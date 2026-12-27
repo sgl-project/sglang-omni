@@ -430,6 +430,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             or self.held_progress is not self.current_progress()
         ):
             return
+        elif (
+            event["type"] == "confirm_request"
+            and self.pending_confirm is not None
+            and self.pending_confirm.done()
+        ):
+            return
         else:
             kind, speech_text = spoken
             await self.tts.speak(speech_text, kind)

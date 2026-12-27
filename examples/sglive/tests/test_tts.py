@@ -1002,6 +1002,38 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             await sender.stop()
             self.gateway.browser_senders.pop(self.socket, None)
 
+    async def test_a_slow_browser_cannot_replay_an_answered_confirmation(self) -> None:
+        """The user already declined on another browser while this one was blocked."""
+        release = asyncio.Event()
+        sender = BrowserSender(self.socket)
+        self.gateway.browser_senders[self.socket] = sender
+
+        async def slow_send(text: str) -> None:
+            await release.wait()
+            self.receive_text(text)
+
+        self.socket.send_text.side_effect = slow_send
+        other = AsyncMock()
+        self.gateway.clients.add(other)
+        try:
+            for index in range(EVENT_HIGH_WATER):
+                sender.enqueue("action", json.dumps({"type": "action", "id": index}))
+            confirmation = asyncio.create_task(
+                self.gateway.ask_confirm({"action": "click", "label": "Submit"})
+            )
+            await asyncio.sleep(0)
+            prompt = json.loads(other.send_text.await_args.args[0])
+            assert prompt["type"] == "confirm_request"
+            assert self.gateway.pending_confirm is not None
+            self.gateway.pending_confirm.set_result(False)
+            release.set()
+            assert not await asyncio.wait_for(confirmation, timeout=5)
+            assert self.requests == []
+            assert self.synthesizer.active_task is None
+        finally:
+            release.set()
+            await sender.stop()
+
     async def test_last_browser_disconnect_closes_the_stream(self) -> None:
         stream = PcmStream(b"\x00\x01", pause=True)
         self.response = httpx.Response(200, stream=stream)
