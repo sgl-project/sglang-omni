@@ -1615,6 +1615,31 @@ def test_the_screenshot_after_a_scroll_shows_the_page_there():
     asyncio.run(run())
 
 
+def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
+    async def seconds(runner, dy):
+        started = time.perf_counter()
+        await runner.execute({"action": "scroll", "dy": dy})
+        return time.perf_counter() - started
+
+    async def run():
+        async with browser_page('<div style="height:5000px">long') as page:
+            runner = runner_for(page)
+            await page.mouse.move(600, 400)
+            assert await seconds(runner, 500) < 1
+            assert await seconds(runner, -2000) >= 1
+            assert await seconds(runner, 500) < 1
+            assert await seconds(runner, 9000) >= 1
+        async with browser_page(
+            '<div style="height:300px;overflow:auto"><div style="height:5000px">list'
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            assert await seconds(runner, 500) < 1
+
+    monkeypatch.setattr(browser, "EDGE_BOUNCE_S", 1)
+    asyncio.run(run())
+
+
 def test_a_scroll_on_a_page_that_hangs_still_succeeds():
     async def run():
         async with browser_page("<p>page") as page:
