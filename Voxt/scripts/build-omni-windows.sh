@@ -5,8 +5,8 @@
 # the speech recognition servers (qwen3_asr_server.exe, its copy
 # silero_vad_server.exe, whisper, parakeet, sensevoice, cohere, nemotron and moss),
 # MLX and the CUDA libraries, headers and MSVC runtime they load; and in
-# omni/executorch/ the servers of the models exported for ExecuTorch (Qwen3-ASR,
-# Silero and MOSS) with what those load. It needs an NVIDIA GPU and driver to run.
+# omni/executorch/ the same servers for the models exported for ExecuTorch, with
+# what those load. It needs an NVIDIA GPU and driver to run.
 #
 #   scripts/build-omni-windows.sh            # build and stage it for the installer
 #   scripts/build-omni-windows.sh --out DIR  # stage it in DIR (for VOXTNEW_OMNI_RUNTIME)
@@ -70,7 +70,7 @@ for server in "${servers[@]}"; do
     exit 1
   fi
 done
-for server in qwen3_asr_server moss_transcribe_diarize_server; do
+for server in qwen3_asr_server "${servers[@]}"; do
   probe="$("$OUT/executorch/$server.exe" --model-kind none 2>&1 || true)"
   if [[ "$probe" != *"--model-kind"* ]]; then
     echo "the staged ExecuTorch $server does not start: $probe" >&2

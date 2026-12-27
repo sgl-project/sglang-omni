@@ -7,10 +7,10 @@ import (
 
 // TestWithExported: Windows and Linux get the ExecuTorch programs of their own
 // system and the weights both share, under the ids that settings keep, and the
-// MLX weights only to delete them; Macs keep the MLX weights. A draft that a
-// model of MLX weights still uses can be downloaded.
+// MLX weights only to delete them, as those of Qwen3-ASR 1.7B (6bit) and the
+// drafts, which the programs include; Macs keep the MLX weights.
 func TestWithExported(t *testing.T) {
-	replaced := []string{ASRAccurate, ASRFast, ASRMoss}
+	replaced := []string{ASRAccurate, ASRFast, ASRMoss, ASRWhisperTurbo, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron}
 	for _, m := range withExported(macCatalog, "darwin") {
 		if m.Repo == exportedRepo {
 			t.Errorf("a Mac gets %s", m.Repo)
@@ -20,8 +20,7 @@ func TestWithExported(t *testing.T) {
 		got := withExported(macCatalog, system)
 		for i, m := range got[len(macCatalog):] {
 			before := macCatalog[slices.IndexFunc(macCatalog, func(m Model) bool { return m.ID == replaced[i] })]
-			draft := got[slices.IndexFunc(got, func(m Model) bool { return m.ID == before.Draft })]
-			if m.ID != before.ID+".mlx" || m.Repo != before.Repo || !m.Retired || m.Default || draft.Retired != (draft.ID != ASRAccurateDraft) {
+			if m.ID != before.ID+".mlx" || m.Repo != before.Repo || !m.Retired || m.Default {
 				t.Errorf("%s: %+v is not %s retired", system, m, before.ID)
 			}
 		}
@@ -29,8 +28,12 @@ func TestWithExported(t *testing.T) {
 			t.Errorf("%s: %d models", system, len(got))
 		}
 		for _, m := range got {
-			if i := slices.IndexFunc(got, func(d Model) bool { return d.ID == m.Draft }); !m.Retired && i >= 0 && got[i].Retired {
-				t.Errorf("%s: the draft of %s is retired", system, m.ID)
+			i := slices.IndexFunc(got, func(d Model) bool { return d.ID == m.Draft })
+			if i >= 0 && got[i].Retired != m.Retired {
+				t.Errorf("%s: %s and its draft are not retired together", system, m.ID)
+			}
+			if m.ID == ASRQwen6bit && !m.Retired {
+				t.Errorf("%s: %s is offered beside the programs of the same weights", system, m.ID)
 			}
 		}
 		revisions := map[string]bool{}
@@ -42,7 +45,7 @@ func TestWithExported(t *testing.T) {
 				}
 				continue
 			}
-			if m.ID != before.ID || m.Kind != ASR || m.Runtime != Omni || m.Family != before.Family || m.Default != before.Default || !slices.Equal(m.Needs, before.Needs) {
+			if m.ID != before.ID || m.Kind != ASR || m.Runtime != Omni || m.Family != before.Family || m.Default != before.Default || !slices.Equal(m.Needs, []string{VADSilero}) {
 				t.Errorf("%s: %s changed to %+v", system, before.ID, m)
 			}
 			if m.Draft != "" {
@@ -59,11 +62,17 @@ func TestWithExported(t *testing.T) {
 					t.Errorf("%s: %s: %+v", system, m.ID, f)
 				}
 			}
-			want := []string{"decoder.ptd", "encoder.ptd", system + "/decoder.pte", system + "/encoder.pte"}
-			if m.ID == ASRMoss {
-				want = append(want, "processor_config.json")
-			}
-			want = append(want, "settings.json", "tokenizer.json")
+			want := map[string][]string{
+				ASRAccurate:     {"decoder.ptd", "encoder.ptd", system + "/decoder.pte", system + "/encoder.pte", "tokenizer.json"},
+				ASRFast:         {"decoder.ptd", "encoder.ptd", system + "/decoder.pte", system + "/encoder.pte", "tokenizer.json"},
+				ASRMoss:         {"decoder.ptd", "encoder.ptd", system + "/decoder.pte", system + "/encoder.pte", "processor_config.json", "tokenizer.json"},
+				ASRWhisperTurbo: {"model.ptd", system + "/model.pte", "generation_config.json", "merges.txt", "tokenizer_config.json", "vocab.json"},
+				ASRParakeet:     {"model.ptd", system + "/model.pte"},
+				ASRSenseVoice:   {"model.ptd", system + "/model.pte", "chn_jpn_yue_eng_ko_spectok.bpe.model"},
+				ASRCohere:       {"model.ptd", system + "/model.pte", "tokenizer.model", "tokenizer_config.json"},
+				ASRNemotron:     {"model.ptd", system + "/model.pte"},
+			}[m.ID]
+			want = append(want, "settings.json")
 			slices.Sort(want)
 			if slices.Sort(paths); !slices.Equal(paths, want) {
 				t.Errorf("%s: %s has %v, want %v", system, m.ID, paths, want)

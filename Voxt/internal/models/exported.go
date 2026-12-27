@@ -7,9 +7,10 @@ import (
 
 // withExported is catalog for system (runtime.GOOS): on Windows and Linux with
 // exportedModels in place of the MLX weights of the same id. The programs
-// include the draft, so there is none to add. The weights are retired, and so
-// are their drafts that no other model uses, so that a user who has them can
-// delete them.
+// include the draft and the tokenizer, so there is none to add. The weights are
+// retired, and so are Qwen3-ASR 1.7B's of 6 bits, which its programs have as
+// well, and the drafts that no other model uses, so that a user who has them
+// can delete them.
 func withExported(catalog []Model, system string) []Model {
 	if system != "windows" && system != "linux" {
 		return catalog
@@ -19,6 +20,9 @@ func withExported(catalog []Model, system string) []Model {
 	for _, m := range catalog {
 		e, ok := exportedModels[m.ID]
 		if !ok {
+			if m.ID == ASRQwen6bit {
+				m.Retired, drafts[m.Draft] = true, true
+			}
 			out = append(out, m)
 			continue
 		}
@@ -26,6 +30,7 @@ func withExported(catalog []Model, system string) []Model {
 		old.ID, old.Name, old.Default, old.Needs, old.Retired = m.ID+replacedSuffix, m.Name+" MLX", false, nil, true
 		retired, drafts[m.Draft] = append(retired, old), true
 		m.Name, m.Quant, m.Repo, m.Revision, m.Draft = e.Name, e.Quant, e.Repo, e.Revision, ""
+		m.Needs = slices.DeleteFunc(slices.Clone(m.Needs), func(id string) bool { return id == AuxWhisperLarge })
 		m.Files = slices.DeleteFunc(slices.Clone(e.Files), func(f File) bool {
 			folder, _, nested := strings.Cut(f.Path, "/")
 			return nested && folder != system
@@ -103,6 +108,63 @@ var exportedModels = map[string]Model{
 			{"tokenizer.json", 11423222, "bcf03774334462d6e34b5005cb11120a62275f146ee2953e68731ecdbce84fbb", true},
 			{"windows/decoder.pte", 158010487, "ceaf7e0b4870015a3bc7cfb7f4901c6fcb0ce48bc45c29a9f5e89ed29aa2f51a", true},
 			{"windows/encoder.pte", 185787651, "631d361bb234962dd6e7add147b2bc07ad3afe8b2a368b62dc08d827a07f3021", true},
+		},
+	},
+	ASRWhisperTurbo: {
+		Name: "Whisper Large v3 Turbo", Quant: "bf16",
+		Repo: exportedRepo, Revision: "59ea554d1c7a0329751edb352a438f44b02faeb7",
+		Files: []File{
+			{"generation_config.json", 3772, "cce11bfe3aaa6ae9e072ea2637caaec8795e68d9b67e655a5af16ee509681a4c", false},
+			{"linux/model.pte", 51148768, "3112c1a457d52f72a2c59d3e6ee6f6e7ff13b21ad206e6d19397b0af4c619b00", true},
+			{"merges.txt", 493869, "2df2990a395e35e8dfbc7511e08c12d56018d8d04691e0133e5d63b21e154dc6", false},
+			{"model.ptd", 1624130432, "5b640c870b0638b631598945d171513c59ca85c49fb38b1652bc6a6c386a8965", true},
+			{"settings.json", 56, "4821d16a9667465a26f48b4393615389a6f053e0e1f966156931316cb23d8d41", false},
+			{"tokenizer_config.json", 282843, "844b642c73a91359722f47b35705f7174686df33d252695d8572cf9ac03a6389", false},
+			{"vocab.json", 1036558, "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387", false},
+			{"windows/model.pte", 95284487, "fdec7c45909130cee9d33ff944826c8e9eb424c18c750447c787aceaf0831055", true},
+		},
+	},
+	ASRParakeet: {
+		Name: "Parakeet TDT 0.6B v3", Quant: "bf16",
+		Repo: exportedRepo, Revision: "ea5669aad89576ded1f17365c281a790d4488782",
+		Files: []File{
+			{"linux/model.pte", 33920824, "cf799be4aae0e37606214e2e22e9ebc6db79fc5ae5f7c9bdb59f8a4dd1e9fbcf", true},
+			{"model.ptd", 1290567520, "7517633c60c524ec4cc478274351df7d1203a6d5ef91181bcd0e9be710849901", true},
+			{"settings.json", 115808, "c487917991f86980f2a63aea4125f37b96b583f2f4c120b930d490baab3ed157", false},
+			{"windows/model.pte", 63504050, "c9f449860bbbecea1e5dedeec49440464448b368ba4231ba481f19a4cfdcc473", true},
+		},
+	},
+	ASRSenseVoice: {
+		Name: "SenseVoice Small", Quant: "bf16",
+		Repo: exportedRepo, Revision: "bff1325facc3f1c632670b0ef39916dce84b2e12",
+		Files: []File{
+			{"chn_jpn_yue_eng_ko_spectok.bpe.model", 377341, "aa87f86064c3730d799ddf7af3c04659151102cba548bce325cf06ba4da4e6a8", true},
+			{"linux/model.pte", 19408416, "4393fb47032b486471f6444b7de90e5b059809aa8b92e9b29686df29a4820ab8", true},
+			{"model.ptd", 473546816, "1710bf7e21e440b8dc0bde9af02297aa2bb39899761433bc23e2753bca34fa7f", true},
+			{"settings.json", 47, "cfa8fdea1428ddf136602f3c7f183adbef0b3d6f76bc221048acb43874a4ca86", false},
+			{"windows/model.pte", 34535785, "17806d5bcdb9858476d47e41c3b8b5b14cdb4569aaef8e4ad93993a10d4c35be", true},
+		},
+	},
+	ASRCohere: {
+		Name: "Cohere Transcribe 03-2026", Quant: "bf16",
+		Repo: exportedRepo, Revision: "eecff263143829b28d98badc399fd5aa45875710",
+		Files: []File{
+			{"linux/model.pte", 61061416, "43c813db451b7cad2a58d896e7da6a917f833a7be521a1c2db34939ee1d43073", true},
+			{"model.ptd", 4107148288, "740b9e5c4de6e60ddf4bc9a728a18354fdb13d3ad16720341025ae68e3d0b628", true},
+			{"settings.json", 77, "66953b1e7f6a54ed5b43056c5637e3191ccba0f239e24de26fcb23832f95eda2", false},
+			{"tokenizer.model", 492827, "6d21e6a83b2d0d3e1241a7817e4bef8eb63bcb7cfe4a2675af9a35ff3bbf0e14", true},
+			{"tokenizer_config.json", 48141, "0dfeb3eeba07bccaa1b4bf78f3135ad3059acf8d18f681675832b285ac0035b0", false},
+			{"windows/model.pte", 106232571, "d305c20e91b14540c0b8c79ec665fcfc4bf43b39bdc302b56d563323e9553df8", true},
+		},
+	},
+	ASRNemotron: {
+		Name: "Nemotron 3.5 ASR 0.6B", Quant: "bf16",
+		Repo: exportedRepo, Revision: "87ae55ef64f6b5f846449eaf85adb15da6a356be",
+		Files: []File{
+			{"linux/model.pte", 59321832, "69390da36c9e36cbca1e0f9c5dcb946071c5790668cee51321419943d21dd2c1", true},
+			{"model.ptd", 1278268744, "9b1567105e83e8f65bdc70f2132e3fd0cd673e3428398e7fc35036179c68f77d", true},
+			{"settings.json", 153745, "d366e1b02f732f54246cfc6865058d258e7d4a51dfe3c16abdb761aaddafb5e3", false},
+			{"windows/model.pte", 103831951, "fa352d4f0d1af3118f8c5c1e29f20030de48b519fec095cdcda81f0ffb93b40a", true},
 		},
 	},
 }

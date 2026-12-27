@@ -307,7 +307,9 @@ func (t *tail) String() string {
 // exported reports whether dir holds a model exported for ExecuTorch
 // (examples/executorch_asr/export.py), which only the servers of
 // sglang_omni_mlx/native/executorch run.
-func exported(dir string) bool { return exists(filepath.Join(dir, "decoder.ptd")) }
+func exported(dir string) bool {
+	return exists(filepath.Join(dir, "decoder.ptd")) || exists(filepath.Join(dir, "model.ptd"))
+}
 
 // exportedServer is the ExecuTorch server for spec's model in dir, from the
 // executorch folder beside binary's: the exported models', and Silero's, which
