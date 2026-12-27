@@ -752,6 +752,104 @@ def test_the_native_box_is_placed_by_the_capsule_the_user_sees(
     session.run(scenario)
 
 
+@pytest.mark.parametrize("backing_scale", [1, 2])
+def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
+    monkeypatch: pytest.MonkeyPatch, backing_scale: int
+) -> None:
+    """A long instruction lost its end both in the task event and in the single-line button."""
+    monkeypatch.setattr(bar_macos, "panel_is_on_screen", lambda: False)
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), backing_scale)
+    text = "核对每一项合成记录的日期和编号" * 14 + "\n最后保留纸鸢"
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.move((100, 200))
+        session.event({"type": "task", "text": "打开列表", "route": "look"})
+        compact = session.frame.size
+        assert compact == (
+            bar_macos.WIDTH + bar_macos.CLOSE_OVERHANG,
+            bar_macos.BAR_HEIGHT + bar_macos.CLOSE_OVERHANG,
+        )
+        card, capsule, close = session.content.subviews()
+        one_line = "核对每一项合成记录的日期和编号" * 3
+        session.event({"type": "task", "text": one_line, "route": "look"})
+        button = next(
+            v for v in capsule.subviews() if isinstance(v, bar_macos.StatusButton)
+        )
+        assert session.frame.size.width > compact.width
+        assert session.frame.size.height == compact.height
+        assert one_line in button.accessibilityLabel()
+        room = button.cell().titleRectForBounds_(button.bounds()).size.width
+        assert button.attributedTitle().size().width <= room
+        session.event({"type": "task", "text": text, "route": "look"})
+        assert not card.isHidden() and session.frame.size.width > compact.width
+        scroll = next(v for v in card.subviews() if isinstance(v, AppKit.NSScrollView))
+        document = scroll.documentView()
+        assert document.string() == document.accessibilityLabel() == text
+        assert not scroll.hasVerticalScroller()
+        assert capsule.frame().origin.y >= AppKit.NSMaxY(card.frame())
+        assert AppKit.NSContainsRect(session.content.bounds(), close.frame())
+        session.event({"type": "pointer_lock", "id": 1})
+        session.panel.orderOut_.assert_called()
+        session.event({"type": "pointer_unlock", "id": 1})
+        assert document.string() == text
+        session.event(
+            {"type": "assistant_message", "kind": "progress", "text": "甲：已核对"}
+        )
+        progress, _, _, occupied = session.box.show.call_args.args[:4]
+        assert progress.text == "甲：已核对"
+        assert occupied[3] == AppKit.NSMaxY(capsule.frame())
+        session.event(
+            {"type": "confirm_request", "action": {"action": "click", "target": "提交"}}
+        )
+        assert document.string() == "点击 提交"
+        session.event({"type": "task", "text": "打开列表", "route": "look"})
+        assert session.frame.size == compact and session.origin() == (100, 200)
+        assert card.isHidden()
+
+    session.run(scenario)
+
+
+def test_mac_transcription_survives_the_line_limit_and_display_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long transcribed command needs a readable tail even on a small display."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    text = "TestIdentifier" * 100 + "Final"
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "user_text", "text": text})
+        card, capsule, close = session.content.subviews()
+        assert not card.isHidden()
+        scroll = next(v for v in card.subviews() if isinstance(v, AppKit.NSScrollView))
+        assert scroll.documentView().string() == text
+        session.screen_frame = (0, 0, 320, 260)
+        session.tick()
+        assert AppKit.NSContainsRect(
+            AppKit.NSMakeRect(*session.screen_frame), session.frame
+        )
+        assert AppKit.NSContainsRect(session.content.bounds(), close.frame())
+        assert scroll.hasVerticalScroller()
+        visible = scroll.contentView().bounds()
+        assert AppKit.NSMaxY(visible) >= scroll.documentView().frame().size.height - 1
+        scroll.contentView().scrollToPoint_((0, 0))
+        session.event({"type": "phase", "phase": "routing"})
+        assert scroll.contentView().bounds().origin.y == 0
+        session.controls.begin_editing()
+        assert card.isHidden()
+        session.controls.cancel_editing()
+        assert not card.isHidden()
+        session.event({"type": "session_state", "connected": False})
+        session.event({"type": "session_state", "connected": True})
+        assert card.isHidden()
+        session.event({"type": "dictation", "on": True})
+        session.event({"type": "user_text", "text": text})
+        assert card.isHidden()
+
+    session.run(scenario)
+
+
 def test_a_long_native_status_is_cut_with_an_ellipsis_in_one_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

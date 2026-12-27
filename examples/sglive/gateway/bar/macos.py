@@ -59,8 +59,11 @@ CARD_HEIGHT = 54
 GAP = 8
 # As wide as the boxes, so that a status is not cut after a few words.
 WIDTH = BOX_WIDTH
+MAX_COMMAND_WIDTH_POINTS = 956
+STATUS_FONT_POINTS = 12
 BAR_HEIGHT = 44
 ACTION_SIZE = 28
+STATUS_INSET_POINTS = ACTION_SIZE + 34
 CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
 DRAG_THRESHOLD_POINTS = 4
@@ -431,7 +434,7 @@ def style_button(
     control: ControlButton,
     title: str,
     background: str | None,
-    size: float = 12,
+    size: float = STATUS_FONT_POINTS,
     color: str = FOREGROUND,
 ) -> None:
     """Without a background of its own the button lets the glass show."""
@@ -531,7 +534,7 @@ def main() -> None:
     )
     actual_origin = panel.frame().origin
     placed = actual_origin.x, actual_origin.y
-    last_layout = width, 0.0, tracked_screen
+    last_layout = width, 0.0, False, tracked_screen
     panel.setLevel_(AppKit.NSStatusWindowLevel)
     panel.setCollectionBehavior_(
         AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
@@ -581,7 +584,7 @@ def main() -> None:
     status = label(((16, 12), (width - 32, 21)), body)
     status.setTextColor_(text_color(FOREGROUND))
     status_button = button(
-        ((12, 8), (width - ACTION_SIZE - 34, 28)),
+        ((12, 8), (width - STATUS_INSET_POINTS, 28)),
         controls,
         "beginEditing:",
         "",
@@ -590,7 +593,7 @@ def main() -> None:
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
     step_button = button(
-        ((12, 5), (width - ACTION_SIZE - 34, 15)),
+        ((12, 5), (width - STATUS_INSET_POINTS, 15)),
         controls,
         "beginEditing:",
         "",
@@ -653,6 +656,10 @@ def main() -> None:
     dismissed_revision = dismissed_reply = -1
     reply_timer = ReplyTimer(sys.argv)
     step_text = ""
+    bar_offset_points = 0.0
+    command_font = AppKit.NSFont.systemFontOfSize_weight_(
+        STATUS_FONT_POINTS, AppKit.NSFontWeightMedium
+    )
     editing_question_id: int | None = None
 
     def remember_position() -> None:
@@ -663,7 +670,10 @@ def main() -> None:
         anchor = panel_anchor(
             placed,
             (
-                (width + CLOSE_OVERHANG, BAR_HEIGHT + CLOSE_OVERHANG)
+                (
+                    width + CLOSE_OVERHANG,
+                    bar_offset_points + BAR_HEIGHT + CLOSE_OVERHANG,
+                )
                 if has_controls
                 else (frame.size.width, frame.size.height)
             ),
@@ -672,7 +682,7 @@ def main() -> None:
 
     def place_status() -> None:
         """The name of the task moves up while there is a step to show under it."""
-        room = width - ACTION_SIZE - 34
+        room = width - STATUS_INSET_POINTS
         status_button.setFrame_(
             ((12, 19), (room, 20)) if step_text else ((12, 8), (room, 28))
         )
@@ -688,14 +698,26 @@ def main() -> None:
         dismissed_reply = current_view.assistant_revision
 
     def resize_capsule(target_screen: AppKit.NSScreen | None = None) -> None:
-        nonlocal placed, last_layout
+        nonlocal placed, last_layout, width, bar_offset_points
         actual_origin = panel.frame().origin
         if (actual_origin.x, actual_origin.y) != placed:
             remember_position()
-        place_status()
         screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
-        card_height = 0.0
+        command = (
+            "" if current_view.confirming or panel.editing else current_view.command
+        )
+        text = AppKit.NSString.stringWithString_(command)
+        size_points = text.sizeWithAttributes_(
+            {AppKit.NSFontAttributeName: command_font}
+        )
+        desired_width = math.ceil(size_points.width) + STATUS_INSET_POINTS
+        width = min(
+            max(WIDTH, desired_width),
+            MAX_COMMAND_WIDTH_POINTS,
+            screen_frame[2] - CLOSE_OVERHANG,
+        )
+        bar_offset_points = card_height = 0.0
         if confirmation is not None and current_view.confirming:
             card_height = confirmation.layout(
                 current_view.confirmation_action,
@@ -707,19 +729,46 @@ def main() -> None:
                     else 'Say "confirm" or "cancel"'
                 ),
             )
-            card.setFrameOrigin_((0, BAR_HEIGHT + GAP))
-            card_outline.setFrameSize_((width, card_height))
-            card.setHidden_(False)
+        elif (
+            confirmation is not None
+            and command
+            and (desired_width > width or len(command.splitlines()) > 1)
+        ):
+            card_height = confirmation.layout(
+                command,
+                width,
+                min(
+                    BOX_HEIGHT,
+                    max(1, (screen_frame[3] - BAR_HEIGHT - GAP - CLOSE_OVERHANG) / 2),
+                ),
+                "",
+                first_character=len(command) - 1,
+            )
+            bar_offset_points = card_height + GAP
         else:
-            card.setHidden_(True)
-        layout = width, card_height, screen_key(screen)
+            pass
+        card.setHidden_(not card_height)
+        if card_height:
+            card.setFrameOrigin_((0, 0 if bar_offset_points else BAR_HEIGHT + GAP))
+            card_outline.setFrameSize_((width, card_height))
+        else:
+            pass
+        refresh_status()
+        layout = width, card_height, bool(bar_offset_points), screen_key(screen)
         # State updates must leave a manually parked capsule where the user put it.
         if layout == last_layout:
             return
         last_layout = layout
-        placed, size = confirmation_panel_frame(
-            anchor, width, card_height, screen_frame
-        )
+        if bar_offset_points:
+            size = (
+                width + CLOSE_OVERHANG,
+                bar_offset_points + BAR_HEIGHT + CLOSE_OVERHANG,
+            )
+            placed = panel_origin(anchor, size, screen_frame)
+        else:
+            placed, size = confirmation_panel_frame(
+                anchor, width, card_height, screen_frame
+            )
         frame = panel.frame()
         if (frame.origin.x, frame.origin.y) != placed or (
             frame.size.width,
@@ -729,14 +778,14 @@ def main() -> None:
         # AppKit may align fractional coordinates to whole points; this is not a drag.
         actual_origin = panel.frame().origin
         placed = actual_origin.x, actual_origin.y
-        bar.setFrameSize_((width, BAR_HEIGHT))
+        bar.setFrame_(((0, bar_offset_points), (width, BAR_HEIGHT)))
         bar_outline.setFrameSize_((width, BAR_HEIGHT))
         command_field.setFrame_(((16, 10), (width - ACTION_SIZE - 38, 24)))
         action_button.setFrameOrigin_((width - ACTION_SIZE - 10, 8))
         end_button.setFrameOrigin_(
             (
                 width - CLOSE_SIZE + CLOSE_OVERHANG,
-                BAR_HEIGHT - CLOSE_SIZE + CLOSE_OVERHANG,
+                bar_offset_points + BAR_HEIGHT - CLOSE_SIZE + CLOSE_OVERHANG,
             )
         )
 
@@ -836,6 +885,12 @@ def main() -> None:
         else:
             pass
         name, step_text = capsule_lines(current_view, task_status)
+        if bar_offset_points:
+            name, step_text = step_text or task_status, ""
+        elif current_view.command and not current_view.confirming:
+            name = current_view.command
+        else:
+            pass
         style_button(status_button, name, None)
         style_button(step_button, step_text, None, 11, SECONDARY)
         place_status()
@@ -848,7 +903,8 @@ def main() -> None:
             f"{current_view.confirmation_action or current_view.assistant_text or task_status} · {usage}"
         )
         status_button.setAccessibilityLabel_(
-            task_status + ("，点击输入指令" if chinese else ", click to type a command")
+            (f"{name} · {task_status}" if name != task_status else task_status)
+            + ("，点击输入指令" if chinese else ", click to type a command")
         )
 
     def end_editing(submit: bool) -> None:
@@ -1069,6 +1125,10 @@ def main() -> None:
                 disconnected = True
 
         if has_controls and got_controls_view:
+            if disconnected:
+                limit_notice_until = 0.0
+            else:
+                pass
             resize_capsule()
             panel.setIgnoresMouseEvents_(not current_view.interactive)
             should_show = current_view.connected and current_view.interactive
@@ -1103,11 +1163,6 @@ def main() -> None:
                 if chinese
                 else "End the session and turn off the microphone"
             )
-            if disconnected:
-                limit_notice_until = 0.0
-            else:
-                pass
-            refresh_status(now)
             bar_outline.layer().setBorderColor_(
                 layer_color(
                     STATUS_TINTS.get(
@@ -1135,7 +1190,7 @@ def main() -> None:
                 frame.origin.y,
                 # Without the room the window keeps for the end button.
                 frame.size.width - CLOSE_OVERHANG,
-                BAR_HEIGHT,
+                bar_offset_points + BAR_HEIGHT,
             )
             if reply_timer.is_over(current_view, now, is_reading):
                 dismiss_box()
