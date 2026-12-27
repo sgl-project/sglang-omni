@@ -947,6 +947,33 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.errors(), [])
         self.assertEqual(self.gateway.broadcast.await_args.args[0]["type"], "stopped")
 
+    async def test_stop_discards_a_late_final_route_error(self) -> None:
+        """A router can report a closed stream when a stop cancels the final transcript."""
+
+        async def route(request: httpx.Request) -> httpx.Response:
+            self.started.set()
+            try:
+                await self.resume.wait()
+            except asyncio.CancelledError:
+                raise httpx.ReadError("stream closed", request=request)
+            else:
+                self.fail("The router was not cancelled")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as client:
+            with (
+                patch.object(self.gateway, "http", client),
+                patch.object(
+                    self.gateway, "transcribe", AsyncMock(return_value="press enter")
+                ),
+            ):
+                await self.start_partial_utterance()
+                await asyncio.wait_for(self.started.wait(), timeout=5)
+                for _ in range(3):
+                    await self.gateway.on_mic(bytes(4096))
+                self.assertTrue(self.gateway.utterance_final.is_set())
+                await asyncio.wait_for(self.gateway.stop("button"), timeout=5)
+        self.assertEqual(self.errors(), [])
+
     async def test_stop_during_partial_route(self) -> None:
         """A transport may deliver its reply even after receiving cancellation."""
 
