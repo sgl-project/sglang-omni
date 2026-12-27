@@ -24,6 +24,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import time
 import uuid
 from contextlib import aclosing, suppress
@@ -44,6 +45,8 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
@@ -318,6 +321,19 @@ def create_app(
         Configured FastAPI application.
     """
     app = FastAPI(title="sglang-omni", version=__version__)
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation_error(
+        request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # note (shichangs): Echoed inputs can contain numbers like 1e400 that overflow.
+        detail = jsonable_encoder(
+            exc.errors(),
+            custom_encoder={
+                float: lambda value: value if math.isfinite(value) else None
+            },
+        )
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     app.add_middleware(
         CORSMiddleware,

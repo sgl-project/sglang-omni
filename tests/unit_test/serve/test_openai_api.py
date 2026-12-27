@@ -914,6 +914,29 @@ def test_chat_empty_messages_need_top_level_media(
         assert "cuda out of memory" in response.json()["detail"]
 
 
+def test_chat_validation_replaces_nonfinite_error_inputs_with_null() -> None:
+    """An overflowing number in a rejected input turned a 422 response into a 500."""
+    client = TestClient(
+        create_app(fault_client("qwen3-omni")), raise_server_exceptions=False
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        headers={"content-type": "application/json"},
+        content=(
+            '{"messages":[{"role":"user","content":"hi"}],"stream":true,'
+            '"presence_penalty":1e400,"max_tokens":{"values":[-1e400,1.5]}}'
+        ),
+    )
+
+    assert response.status_code == 422
+    errors = response.json()["detail"]
+    assert {tuple(error["loc"]): error["input"] for error in errors} == {
+        ("body", "presence_penalty"): None,
+        ("body", "max_tokens"): {"values": [None, 1.5]},
+    }
+
+
 def test_speech_stream_admission_reject_returns_503_without_traceback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
