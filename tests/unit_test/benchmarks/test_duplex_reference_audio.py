@@ -93,6 +93,7 @@ class AudioFixture(unittest.TestCase):
         trace_text: str,
         expected_input_sha256: str | None = None,
         send_receipts: list[dict[str, JsonValue]] | None = None,
+        input_sample_rate: int = SAMPLE_RATE,
     ) -> tuple[dict[str, JsonValue], bytes | None, NDArray[np.int16] | None]:
         variant_directory = self.root / f"v{len(list(self.root.iterdir()))}"
         variant_directory.mkdir()
@@ -110,8 +111,27 @@ class AudioFixture(unittest.TestCase):
             else expected_input_sha256
         )
         return reference_audio.analyze_variant(
-            variant_directory, TraceFormat.PCM16, expected_input_sha256
+            variant_directory,
+            TraceFormat.PCM16,
+            expected_input_sha256,
+            input_sample_rate=input_sample_rate,
         )
+
+
+class InputSampleRate(AudioFixture):
+    def test_window_follows_the_input_sample_rate(self) -> None:
+        pcm = make_input_pcm(24000)
+        trace = make_session_trace(pcm, input_sample_rate=24000)
+        record, input_pcm, _ = self.analyze(
+            pcm,
+            trace,
+            send_receipts=make_send_receipts(trace),
+            input_sample_rate=24000,
+        )
+        self.assertEqual(input_pcm, pcm)
+        self.assertEqual(record["input"]["sample_rate"], 24000)
+        self.assertEqual(record["input"]["duration_s"], 1.0)
+        self.assertTrue(record["window"]["valid"], record["window"]["reasons"])
 
 
 class WindowEligibility(AudioFixture):

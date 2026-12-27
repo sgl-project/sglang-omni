@@ -258,10 +258,14 @@ class DuplexPeer:
         mode: PeerMode = "healthy",
         rejected_updates: int = 0,
         rejection_code: str = "admission_rejected",
+        input_rate: int = 16000,
     ) -> None:
         self.mode = mode
         self.rejected_updates = rejected_updates
         self.rejection_code = rejection_code
+        self.input_rate = input_rate
+        self.unit_bytes = input_rate * 2 * PACKET_MS // 1000
+        self.bytes_per_ms = input_rate * 2 / 1000
         self.received: list[dict[str, JsonValue]] = []
         self.sent: list[dict[str, JsonValue]] = []
         self.pcm = bytearray()
@@ -463,6 +467,8 @@ class DuplexPeer:
                         websocket, "client_closed", event["event_id"]
                     )
                     return
+                grant = copy.deepcopy(GRANTED)
+                grant["input_audio_format"]["rate"] = self.input_rate
                 await self.send(
                     websocket,
                     {
@@ -475,9 +481,9 @@ class DuplexPeer:
                             "model": "fixture",
                             "output_modalities": ["audio"],
                             "audio": {
-                                "output": {"format": GRANTED["output_audio_format"]}
+                                "output": {"format": grant["output_audio_format"]}
                             },
-                            "sglang": {"granted": GRANTED},
+                            "sglang": {"granted": grant},
                         },
                     },
                 )
@@ -517,11 +523,11 @@ class DuplexPeer:
                         {
                             "type": "sglang.input_audio.accepted",
                             "seq": event["sglang"]["seq"],
-                            "accepted_end_ms": len(self.pcm) / 32,
+                            "accepted_end_ms": len(self.pcm) / self.bytes_per_ms,
                             "client_event_id": event["event_id"],
                         },
                     )
-                    while (self.frames + 1) * UNIT_BYTES <= len(self.pcm):
+                    while (self.frames + 1) * self.unit_bytes <= len(self.pcm):
                         unit = self.frames
                         await self.open_response(websocket)
                         await self.emit_audio(
@@ -531,8 +537,8 @@ class DuplexPeer:
                         )
                         await self.emit_unit_done(websocket, unit, PACKET_MS)
             elif kind == "sglang.input_audio.end":
-                accepted_ms = len(self.pcm) / 32
-                units = -(-len(self.pcm) // UNIT_BYTES)
+                accepted_ms = len(self.pcm) / self.bytes_per_ms
+                units = -(-len(self.pcm) // self.unit_bytes)
                 await self.send(
                     websocket,
                     {
@@ -855,6 +861,7 @@ def make_session_trace(
     *,
     audio_deltas: Sequence[tuple[float, bytes | str]] = (),
     output_sample_rate: int = SAMPLE_RATE,
+    input_sample_rate: int = SAMPLE_RATE,
     server_error_offsets_s: Sequence[float] = (),
     client_error_offsets_s: Sequence[float] = (),
     close_offset_s: float | Literal[False] | None = None,
@@ -866,7 +873,8 @@ def make_session_trace(
 ) -> str:
     """Records in time order; deltas are (elapsed_s, bytes or raw base64 string)."""
     input_samples = np.frombuffer(input_pcm, "<i2")
-    window_s = len(input_samples) / SAMPLE_RATE
+    window_s = len(input_samples) / input_sample_rate
+    packet_samples = input_sample_rate * PACKET_MS // 1000
     rows: list[tuple[float, TraceDirection, dict[str, JsonValue]]] = []
     append_delays_s = append_delays_s or {}
     rows.append(
@@ -885,13 +893,15 @@ def make_session_trace(
             },
         )
     )
-    frame_indexes = range(-(-len(input_samples) // 1280))
+    frame_indexes = range(-(-len(input_samples) // packet_samples))
     for index in frame_indexes:
         if omit_last_append and index == frame_indexes[-1]:
             continue
         else:
             pass
-        input_chunk = input_samples[index * 1280 : (index + 1) * 1280]
+        input_chunk = input_samples[
+            index * packet_samples : (index + 1) * packet_samples
+        ]
         audio_payload = (
             input_chunk.tobytes()
             if corrupted_append_index != index
@@ -901,7 +911,10 @@ def make_session_trace(
             "type": "input_audio_buffer.append",
             "event_id": f"a{index}",
             "audio": encode_audio(audio_payload),
-            "sglang": {"seq": index, "t_start_ms": index * 1280 / SAMPLE_RATE * 1000},
+            "sglang": {
+                "seq": index,
+                "t_start_ms": index * packet_samples / input_sample_rate * 1000,
+            },
         }
         rows.append(
             (

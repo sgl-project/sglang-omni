@@ -142,10 +142,12 @@ def analyze_variant(
     expected_input_sha: str | None,
     receipts_required: bool = False,
     profile_rate: int | None = None,
+    input_sample_rate: int = RATE,
 ) -> tuple[dict[str, JsonValue], bytes | None, NDArray[np.int16] | None]:
     """Stream one trace; return (record, input_pcm or None, output int16 at 16 kHz or None).
 
     profile_rate is the recorded profile's output rate for the legacy format.
+    input_sample_rate is the caller rate the recorded input.pcm carries.
     """
     reasons, post_window_events, anomalies = [], [], []
     pcm_path, trace_path = variant_dir / "input.pcm", variant_dir / "continuous.jsonl"
@@ -176,8 +178,8 @@ def analyze_variant(
     else:
         pass
     sample_count = len(samples)
-    window_s = sample_count / RATE
-    packet = PACKET_SAMPLES
+    window_s = sample_count / input_sample_rate
+    packet = round(input_sample_rate * PACKET_S)
     expected_appends = -(-sample_count // packet)
     first_append_s = window_end_s = None
     out_rate = None
@@ -433,7 +435,9 @@ def analyze_variant(
                     pass
                 if playout is None:
                     out_rate = rate
-                    playout = np.zeros(math.ceil(sample_count * rate / RATE), "<i2")
+                    playout = np.zeros(
+                        math.ceil(sample_count * rate / input_sample_rate), "<i2"
+                    )
                     cursor = 0
                 else:
                     pass
@@ -517,7 +521,11 @@ def analyze_variant(
             "input_pcm_sha256": input_sha,
             "input_send_receipts_sha256": receipts_sha,
         },
-        "input": {"samples": sample_count, "sample_rate": RATE, "duration_s": window_s},
+        "input": {
+            "samples": sample_count,
+            "sample_rate": input_sample_rate,
+            "duration_s": window_s,
+        },
         "window": {
             "t0": "send start of first input_audio_buffer.append",
             "T_s": window_s,
@@ -713,6 +721,6 @@ def diagnostics(run: Path, state: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return kept
 
 
-def write_wav(path: Path, pcm16: NDArray[np.int16]) -> str:
-    soundfile.write(str(path), pcm16, RATE, subtype="PCM_16")
+def write_wav(path: Path, pcm16: NDArray[np.int16], sample_rate: int = RATE) -> str:
+    soundfile.write(str(path), pcm16, sample_rate, subtype="PCM_16")
     return file_sha256(path)

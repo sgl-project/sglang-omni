@@ -26,6 +26,8 @@ class DuplexProfile:
     stop_requires_eos: bool
     continuous_output: bool
     protocol: Protocol
+    # Caller rate of input_audio_buffer.append; 16 kHz unless the model takes another.
+    input_sample_rate: int = 16000
 
 
 PROFILES: dict[ProfileName, DuplexProfile] = {
