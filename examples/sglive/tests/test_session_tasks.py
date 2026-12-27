@@ -2184,12 +2184,7 @@ def test_a_desktop_session_is_logged_only_with_dump_dir(
     assert not dump or "白天模式" in log.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("text", ["The train leaves at nine. Are you coming?", "1"])
-def test_fast_typing_requires_evidence_without_a_focused_field(
-    monkeypatch: pytest.MonkeyPatch,
-    text: str,
-) -> None:
-    """The gateway reported completion with the only draft field still empty."""
+def route_browser_typing(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
     monkeypatch.setattr(routing, "SPECULATE", False)
     monkeypatch.setattr(
         routing,
@@ -2197,38 +2192,122 @@ def test_fast_typing_requires_evidence_without_a_focused_field(
         AsyncMock(return_value={"action": "type_text", "text": text}),
     )
 
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<textarea></textarea>",
+        "<input type=search><button>New draft</button>",
+        "<input><textarea></textarea>",
+        "<textarea readonly></textarea>",
+        "<button autofocus>Save</button>",
+    ],
+)
+def test_routed_typing_needs_a_focused_field(
+    monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """A successful keyboard call need not have typed anything."""
+    route_browser_typing(monkeypatch, "Blue Sky")
+
     async def run() -> None:
-        content = """<textarea></textarea><span id="clock">9:59</span>
-<script>onkeydown=()=>clock.textContent="10:00"</script>"""
-        async with session(content) as (gateway, client, page):
-            await ask(gateway, f"Type in the draft box: {text}")
-            assert await page.inner_text("#clock") == "10:00"
-            assert await page.input_value("textarea") == ""
-            assert client.of("action")[-1]["status"] == "uncertain"
+        page_body = (
+            content
+            + "<script>let events=0;onkeydown=onclick=oninput=()=>events++</script>"
+        )
+        async with session(page_body) as (gateway, client, page):
+            await ask(gateway, "In the draft, type Blue Sky")
+            assert await page.evaluate("events") == 0
+            assert client.of("action")[-1]["status"] == "failed"
             assert client.of("done")[-1]["status"] == "stuck"
+            assert "focus" in client.of("done")[-1]["answer"].lower()
 
     asyncio.run(run())
 
 
-def test_fast_typing_on_a_page_that_echoes_keys(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("delay", [0, 170])
+def test_routed_typing_keeps_autofocus(
+    monkeypatch: pytest.MonkeyPatch, delay: int
 ) -> None:
-    """A page can accept the whole phrase without an editable focus."""
-    text = "  Friday meeting"
-    monkeypatch.setattr(routing, "SPECULATE", False)
-    monkeypatch.setattr(
-        routing,
-        "route_request",
-        AsyncMock(return_value={"action": "type_text", "text": text}),
-    )
+    text = "  Blue Sky\nAgain"
+    route_browser_typing(monkeypatch, text)
 
     async def run() -> None:
-        content = """<pre id="editor">Prefix</pre>
-<script>onkeydown=e=>{if(e.key.length===1) setTimeout(() => editor.append(e.key), 120)}</script>"""
-        async with session(content) as (gateway, client, page):
-            await ask(gateway, "Type the phrase.")
-            assert await page.inner_text("pre") == "Prefix" + text
+        async with session("<input><textarea></textarea>") as (gateway, client, page):
+            await page.evaluate(
+                "ms => setTimeout(() => document.querySelector('textarea').focus(), ms)",
+                delay,
+            )
+            await ask(gateway, "Type in the draft")
+            assert await page.input_value("input") == ""
+            assert await page.input_value("textarea") == text
             assert client.of("done")[-1]["status"] == "completed"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("echo", [True, False])
+def test_routed_typing_keeps_page_keys(
+    monkeypatch: pytest.MonkeyPatch, echo: bool
+) -> None:
+    text = "  Blue Sky"
+    route_browser_typing(monkeypatch, text)
+
+    async def run() -> None:
+        content = "<pre id=log>Prefix</pre>" if echo else "<canvas></canvas>"
+        async with session(content) as (gateway, client, page):
+            await page.evaluate(
+                """() => {
+                window.keys = '';
+                onkeydown = e => {
+                    keys += e.key;
+                    document.querySelector('pre')?.append(e.key);
+                };
+            }"""
+            )
+            await ask(gateway, "Type the phrase")
+            assert await page.evaluate("keys") == text
+            assert client.of("done")[-1]["status"] == ("completed" if echo else "stuck")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("interrupt", ["stop", "tab"])
+def test_routed_typing_cannot_move_to_another_page(
+    monkeypatch: pytest.MonkeyPatch, interrupt: str
+) -> None:
+    route_browser_typing(monkeypatch, "Blue Sky")
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, client, page):
+            other = await page.context.browser.new_page()
+            await other.set_content("<textarea autofocus></textarea>")
+            gateway.tabs.pages.append(other)
+            reading = asyncio.Event()
+            resume = asyncio.Event()
+            read = Executor.read_pressed
+
+            async def paused(self, script):
+                reading.set()
+                await resume.wait()
+                return await read(self, script)
+
+            monkeypatch.setattr(Executor, "read_pressed", paused)
+            gateway.start_text("Type Blue Sky", 0)
+            task = gateway.pending
+            await asyncio.wait_for(reading.wait(), 3)
+            if interrupt == "stop":
+                await gateway.stop("user")
+            else:
+                gateway.tabs.select(1)
+            resume.set()
+            await asyncio.gather(task, return_exceptions=True)
+            if interrupt == "stop":
+                assert not client.of("done")
+            else:
+                assert client.of("action")[-1]["status"] == "failed"
+                assert client.of("done")[-1]["status"] == "stuck"
+            assert await page.input_value("textarea") == ""
+            assert await other.input_value("textarea") == ""
 
     asyncio.run(run())
 
@@ -2297,7 +2376,6 @@ def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
         async with session(content) as (gateway, client, page):
             read_pressed = Executor.read_pressed
             checks = 0
-            paused = asyncio.Event()
 
             async def resume_speech(self: Executor, script: str, *point: float) -> list:
                 nonlocal checks
@@ -2305,18 +2383,11 @@ def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
                 checks += 1
                 if checks == 1:
                     gateway.hold()
-                    paused.set()
-                else:
-                    pass
                 return result
 
             monkeypatch.setattr(Executor, "read_pressed", resume_speech)
-            gateway.start_text("Start dictation. Hello", 0)
-            task = gateway.pending
-            await asyncio.wait_for(paused.wait(), timeout=5)
-            assert await page.evaluate("keys") == []
+            await ask(gateway, "Start dictation. Hello")
             gateway.release()
-            await asyncio.wait_for(task, timeout=5)
             await ask(gateway, ", world. Stop dictation.")
             assert await page.evaluate("keys.join('')") == "Hello, world."
             assert len(client.of("done")) == 2

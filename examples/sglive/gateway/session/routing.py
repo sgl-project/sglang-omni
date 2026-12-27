@@ -12,12 +12,7 @@ import anthropic
 import httpx
 from gateway.bar.state import BarProcess
 from gateway.config import settings
-from gateway.executor.browser import (
-    FOCUS_JS,
-    REACTION_S,
-    press_shortcut,
-    released_on_cancel,
-)
+from gateway.executor.browser import REACTION_S, press_shortcut, released_on_cancel
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
@@ -1900,76 +1895,61 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def type_in_browser(self, text: str) -> bool:
-        """Allow autofocus to settle. A page can also draw the keys it receives on its body."""
+    async def type_shortcut(self, text: str, generation: int) -> str:
+        """A typing shortcut may use the focus, but cannot choose a field or start another action."""
         executor = self.executor
+        permission = executor.may_act.generation
         page = executor.page
-        generation = executor.tabs.generation
-        read = "() => document.body.innerText"
-
-        def can_type() -> bool:
-            if executor.stopped.is_set() or executor.tabs.generation != generation:
-                raise asyncio.CancelledError
-            else:
-                return permission == executor.may_act.generation
-
-        while True:
-            await executor.may_act.wait()
-            permission = executor.may_act.generation
-            focus = []
-            try:
-                async with asyncio.timeout(REACTION_S):
-                    while can_type():
-                        try:
-                            focus = await executor.read_pressed(
-                                f"e=>[e&&({FOCUS_JS})(e)]"
-                            )
-                        except PlaywrightError:
-                            focus = []
-                        if focus and focus[0]:
-                            break
-                        else:
-                            await asyncio.sleep(0.02)
-            except TimeoutError:
-                pass
-            if not can_type():
-                continue
-            elif focus == ["press"]:
-                raise PlaywrightError("The focused control is not a text field.")
-            elif focus and focus[0]:
-                await executor.enter_text(text)
-                return True
-            else:
-                before = await executor.answered(page.evaluate(read))
-                if can_type():
-                    break
-                else:
-                    pass
-
-        # Send the original text once, and look for its echo locally. A scroll or clock tick is not evidence.
+        target = await executor.answered(
+            executor.read_pressed(
+                "e=>{if(e?.isContentEditable||e?.matches('input:read-write,textarea:read-write'))return ['field'];"
+                "if(e?.matches('canvas')||e?.matches('body,html')&&!e.ownerDocument.querySelector("
+                "'input:not([type=hidden]),textarea,select,[contenteditable],button,[role=button]'))"
+                "return ['page',e.ownerDocument.body.innerText];return []}"
+            )
+        )
+        if (
+            executor.stopped.is_set()
+            or not executor.may_act.is_set()
+            or permission != executor.may_act.generation
+        ):
+            raise asyncio.CancelledError
+        if (
+            generation != self.tabs.generation
+            or self.request_target != (page, page.url)
+            or not target
+            or not target[0]
+        ):
+            return "failed"
         await executor.enter_text(text)
+        if target[0] != "page":
+            return "succeeded"
+        # A page may echo keys on the body. A scroll or a clock tick does not confirm the text.
+        before = target[1]
         for delay in (0, REACTION_S):
             await asyncio.sleep(delay)
-            after = await executor.answered(page.evaluate(read))
-            added = len(after) - len(before)
-            if added < len(text):
-                continue
-            else:
-                start = len(commonprefix((before, after)))
-                end = start + added
+            after = await executor.answered(
+                page.evaluate("() => document.body.innerText")
+            )
+            start = len(commonprefix((before, after)))
+            end = start + len(after) - len(before)
             if (
-                after[end:] == before[start:]
+                end > start
+                and after[end:] == before[start:]
                 and after[start:end].strip("\n") == text.strip("\n")
                 and text in after[start:end]
             ):
-                return True
-            else:
-                pass
-        return False
+                return "succeeded"
+        return "uncertain"
 
     async def fast(self, action: dict, route_ms: float) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
+        generation = (
+            self.tabs.generation
+            if kind == "type_text" and not DESKTOP and not self.dictating
+            else None
+        )
         target, focus = self.task_target
         self.fast_action_id += 1
         action_details = {
@@ -1985,8 +1965,8 @@ class Routing:
         if not await self.executor.allowed(action, target, focus, None, self.dictating):
             return
         started = time.perf_counter()
-        done_status = "completed"
         result = {"status": "succeeded"}
+        done_status = "completed"
         answer = ""
         try:
             if CLIENT:
@@ -2021,18 +2001,46 @@ class Routing:
                         raise
                     result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
-                if DESKTOP:
+                if not DESKTOP:
+                    # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+                    try:
+                        async with asyncio.timeout(0.6):
+                            while self.executor.may_act.is_set():
+                                try:
+                                    focused = await self.executor.read_pressed(
+                                        "e=>[!!e&&!e.matches('body,html')]"
+                                    )
+                                except PlaywrightError:
+                                    focused = []
+                                if focused == [True]:
+                                    break
+                                else:
+                                    await asyncio.sleep(0.02)
+                    except TimeoutError:
+                        pass
+                    if self.executor.stopped.is_set():
+                        return
+                if generation is None:
                     await self.executor.enter_text(action["text"])
-                elif not await self.type_in_browser(action["text"]):
-                    answer = (
-                        "无法确认文字是否已输入，请检查输入框。"
-                        if CJK_CHARACTER.search(action["text"])
-                        else "I couldn't confirm the text was entered. Check the input field."
-                    )
-                    result = {"status": "uncertain", "message": answer}
-                    done_status = "stuck"
                 else:
-                    pass
+                    status = await self.type_shortcut(action["text"], generation)
+                    if status != "succeeded":
+                        self.typed_target = None
+                        done_status = "stuck"
+                        chinese = CJK_CHARACTER.search(self.task_text or "")
+                        if status == "failed":
+                            answer = (
+                                "未输入文字。请先点选目标输入框。"
+                                if chinese
+                                else "Nothing was typed. Focus the intended field first."
+                            )
+                        else:
+                            answer = (
+                                "已发送按键，无法确认文字是否已输入，请检查页面。"
+                                if chinese
+                                else "I sent the keys but could not verify the text. Check the page."
+                            )
+                        result = {"status": status, "message": answer}
             elif kind == "press_key":
                 async with released_on_cancel(page):
                     await press_shortcut(page, action["key"])
