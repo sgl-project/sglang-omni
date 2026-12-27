@@ -181,15 +181,20 @@ func sglivePermissionName(permission string) (name, short string) {
 // System Settings. With Accessibility, Voxt can have Input Monitoring too, so
 // that one is last.
 func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gateway) error {
-	permissions, err := gateway.Permissions(ctx)
-	if err != nil {
-		return fmt.Errorf("%w: %w", errSGLiveUnread, err)
-	}
+	var permissions sglive.Permissions
 	for _, name := range []string{proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring} {
 		var has bool
+		var err error
 		if name == proto.PermissionMicrophone {
 			has, err = a.sgliveHas(ctx, gateway, name)
 		} else {
+			if name == proto.PermissionAccessibility {
+				got, probeErr := gateway.Permissions(ctx)
+				if probeErr != nil {
+					return fmt.Errorf("%w: %w", errSGLiveUnread, probeErr)
+				}
+				permissions = got
+			}
 			has = map[string]bool{
 				proto.PermissionAccessibility:   permissions.Accessibility,
 				proto.PermissionScreenRecording: permissions.ScreenRecording,
@@ -211,12 +216,8 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 		}
 		waits := sgliveWaits(name)
 		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showSGLiveStartNotice(waits.notice()) })
-		if err := a.waitForPermission(ctx, gateway, name); err != nil {
+		if err := a.waitForPermission(ctx, gateway, name, &permissions); err != nil {
 			return err
-		}
-		permissions, err = gateway.Permissions(ctx)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errSGLiveUnread, err)
 		}
 		show(sgliveView{Phase: sgliveStarting}, a.showSGLiveStarting)
 	}
@@ -224,13 +225,30 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 }
 
 // waitForPermission has macOS ask the user, and returns once Voxt has it.
-func (a *app) waitForPermission(ctx context.Context, gateway sglive.Gateway, name string) error {
+func (a *app) waitForPermission(ctx context.Context, gateway sglive.Gateway, name string, permissions *sglive.Permissions) error {
 	until, done := context.WithTimeout(ctx, permissionWait)
 	defer done()
 	// Without the question, the word in view still names it.
 	_ = a.askHelper(until, proto.MethodPermissionsRequest, proto.PermissionsRequestParams{Permission: name}, nil)
 	for {
-		has, err := a.sgliveHas(until, gateway, name)
+		var has bool
+		var err error
+		if name == proto.PermissionMicrophone {
+			has, err = a.sgliveHas(until, gateway, name)
+		} else {
+			var got sglive.Permissions
+			got, err = gateway.Permissions(until)
+			if err == nil {
+				*permissions = got
+				has = map[string]bool{
+					proto.PermissionAccessibility:   got.Accessibility,
+					proto.PermissionScreenRecording: got.ScreenRecording,
+					proto.PermissionInputMonitoring: got.InputMonitoring,
+				}[name]
+			} else {
+				err = fmt.Errorf("%w: %w", errSGLiveUnread, err)
+			}
+		}
 		if has {
 			return nil
 		} else if err != nil && until.Err() == nil {

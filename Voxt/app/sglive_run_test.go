@@ -170,6 +170,9 @@ func TestSGLiveBarShortcut(t *testing.T) {
 		b.pump("the microphone", func() bool { return b.sgliveNow() == sgliveView{Phase: sgliveOpen, Mic: on} })
 	}
 	mic(true)
+	if probes := b.gateway.Probes(t); probes != 1 {
+		t.Fatalf("authorized startup used %d gateway permission probes, want 1", probes)
+	}
 	b.press()
 	mic(false)
 	b.gateway.ClickMic(t, b.run(1))
