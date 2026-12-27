@@ -373,6 +373,8 @@ std::optional<int> IntegerField(const FormFields &form,
     value = std::stoi(*text, &parsed);
   } catch (const std::logic_error &) {
     // Note (khazic): parsed stays 0, so the check below names the field.
+    // libc++ sets it before it throws for a value past int.
+    parsed = 0;
   }
   if (parsed != text->size()) {
     throw std::invalid_argument(name + " must be an integer");

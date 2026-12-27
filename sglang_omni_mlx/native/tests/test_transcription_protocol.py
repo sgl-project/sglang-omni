@@ -131,6 +131,8 @@ def test_a_client_that_waits_for_100_continue_gets_it_before_its_body(
         ({}, float_wav([0.0, math.inf, 0.0]), "audio must be finite"),
         ({"include_generation_metadata": "true"}, silent_wav(FRAME_COUNT), "include_generation_metadata requires stream=true"),
         ({"max_new_tokens": "ten"}, silent_wav(FRAME_COUNT), "max_new_tokens must be an integer"),
+        ({"max_new_tokens": "2147483648"}, silent_wav(FRAME_COUNT), "max_new_tokens must be an integer"),
+        ({"max_new_tokens": "-2147483649"}, silent_wav(FRAME_COUNT), "max_new_tokens must be an integer"),
     ],
 )  # fmt: skip
 def test_invalid_requests_get_400(
