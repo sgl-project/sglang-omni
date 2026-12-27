@@ -181,8 +181,22 @@ func sglivePermissionName(permission string) (name, short string) {
 // System Settings. With Accessibility, Voxt can have Input Monitoring too, so
 // that one is last.
 func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gateway) error {
+	permissions, err := gateway.Permissions(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errSGLiveUnread, err)
+	}
 	for _, name := range []string{proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring} {
-		if has, err := a.sgliveHas(ctx, gateway, name); err != nil {
+		var has bool
+		if name == proto.PermissionMicrophone {
+			has, err = a.sgliveHas(ctx, gateway, name)
+		} else {
+			has = map[string]bool{
+				proto.PermissionAccessibility:   permissions.Accessibility,
+				proto.PermissionScreenRecording: permissions.ScreenRecording,
+				proto.PermissionInputMonitoring: permissions.InputMonitoring,
+			}[name]
+		}
+		if err != nil {
 			return err
 		} else if has {
 			continue
@@ -199,6 +213,10 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showSGLiveStartNotice(waits.notice()) })
 		if err := a.waitForPermission(ctx, gateway, name); err != nil {
 			return err
+		}
+		permissions, err = gateway.Permissions(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errSGLiveUnread, err)
 		}
 		show(sgliveView{Phase: sgliveStarting}, a.showSGLiveStarting)
 	}
