@@ -898,9 +898,11 @@ class Paste:
                 data = item.dataForType_(kind)
                 if data is None:
                     continue
-                # setData_forType_ can return False for lazy or invalid data.
-                # Skip only that format; never clear the user's readable data.
-                saved.setData_forType_(data, kind)
+                # A readable format that cannot be saved makes replacing the
+                # clipboard unsafe. Keep the original and use Unicode key events.
+                if not saved.setData_forType_(data, kind):
+                    self.use_unicode = True
+                    return self
             if saved.types():
                 self.previous.append(saved)
         if self.board.types() and not self.previous:

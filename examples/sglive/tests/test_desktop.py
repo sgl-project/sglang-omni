@@ -3979,21 +3979,20 @@ def test_paste_with_no_readable_format_uses_unicode_and_keeps_clipboard(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
-def test_paste_set_data_false_skips_only_the_unsaved_format(
+def test_paste_set_data_false_uses_unicode_without_clearing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """False is not a whole-input failure: the readable format is still restored."""
+    """A readable format that cannot be saved makes clipboard replacement unsafe."""
     original = Mock()
     original.types.return_value = ["com.example.good", "com.example.bad"]
     original.dataForType_.side_effect = lambda kind: object()
     saved = Mock()
     saved.types.return_value = ["com.example.good"]
     saved.setData_forType_.side_effect = lambda data, kind: kind == "com.example.good"
-    pasted = Mock()
     monkeypatch.setattr(
         ax.AppKit,
         "NSPasteboardItem",
-        Mock(new=Mock(side_effect=[saved, pasted])),
+        Mock(new=Mock(return_value=saved)),
     )
     board = Mock()
     board.pasteboardItems.return_value = [original]
@@ -4006,13 +4005,14 @@ def test_paste_set_data_false_skips_only_the_unsaved_format(
     )
 
     with ax.Paste("你好") as paste:
-        assert paste.use_unicode is False
+        assert paste.use_unicode is True
 
     assert [call.args[1] for call in saved.setData_forType_.call_args_list] == [
         "com.example.good",
         "com.example.bad",
     ]
-    assert board.writeObjects_.call_args_list[-1].args[0] == [saved]
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
@@ -4053,7 +4053,13 @@ def test_unreadable_clipboard_types_unicode_without_touching_clipboard(
     monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
     monkeypatch.setattr(ax, "focus", lambda pid: 1)
     typed: list[str] = []
-    monkeypatch.setattr(macos, "type_characters", typed.append)
+
+    def type_characters(text: str, check=None) -> None:
+        typed.append(text)
+        if check is not None:
+            check()
+
+    monkeypatch.setattr(macos, "type_characters", type_characters)
 
     async def wait_for_paste(element, before) -> None:
         return None

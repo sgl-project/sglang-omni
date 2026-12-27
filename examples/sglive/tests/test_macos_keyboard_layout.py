@@ -457,6 +457,44 @@ def test_a_shortcut_from_another_thread_is_refused(keyboard: Keyboard) -> None:
     assert not keyboard.events
 
 
+def test_typing_refuses_a_newline_before_posting_any_key(keyboard: Keyboard) -> None:
+    """A chat Return must not send half a dictated message during clipboard fallback."""
+    with pytest.raises(PlaywrightError, match="剪贴板.*换行"):
+        macos_input.type_characters("半句话\n不要发送")
+    assert not keyboard.events
+
+
+def test_typing_counts_surrogate_pairs_as_utf16(
+    keyboard: Keyboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CGEventKeyboardSetUnicodeString takes UTF-16 units, not Python code points."""
+    lengths = []
+    set_unicode = Q.CGEventKeyboardSetUnicodeString
+
+    def capture_length(event, length: int, text: str) -> None:
+        lengths.append(length)
+        set_unicode(event, length, text)
+
+    monkeypatch.setattr(Q, "CGEventKeyboardSetUnicodeString", capture_length)
+    macos_input.type_characters("😀")
+    assert lengths == [2, 2]
+
+
+def test_typing_checks_between_chunks(keyboard: Keyboard) -> None:
+    """A stop or focus change is noticed after a small chunk, not after the whole text."""
+    checks = []
+
+    def check() -> None:
+        checks.append(len(keyboard.events))
+        if len(checks) == 2:
+            raise PlaywrightError("stop")
+
+    with pytest.raises(PlaywrightError, match="stop"):
+        macos_input.type_characters("a" * 33, check)
+    assert checks == [32, 64]
+    assert len(keyboard.events) == 64
+
+
 def test_the_layout_in_use_has_the_letters_that_appkit_reads() -> None:
     """The one test that reads the input source of this Mac. UnicodeUtilities.h recommends this AppKit method to applications."""
     key_codes = macos_input.PRINTING_KEY_CODES

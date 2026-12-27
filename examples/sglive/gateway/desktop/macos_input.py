@@ -195,14 +195,22 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
             post(event)
 
 
-def type_characters(text: str) -> None:
-    """Press one key per character, whatever the keyboard layout."""
-    for character in text:
-        for down in (True, False):
-            event = Q.CGEventCreateKeyboardEvent(None, 0, down)
-            Q.CGEventSetFlags(event, 0)
-            Q.CGEventKeyboardSetUnicodeString(event, len(character), character)
-            post(event)
+def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
+    """Type in small chunks, checking the target between them, whatever the layout."""
+    if "\n" in text or "\r" in text:
+        raise PlaywrightError(
+            "剪贴板无法备份，因此拒绝输入换行"
+        )
+    for start in range(0, len(text), 16):
+        for character in text[start : start + 16]:
+            for down in (True, False):
+                event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+                Q.CGEventSetFlags(event, 0)
+                length = len(character.encode("utf-16-le")) // 2
+                Q.CGEventKeyboardSetUnicodeString(event, length, character)
+                post(event)
+        if check is not None:
+            check()
 
 
 def modifier_flags(names: list[str]) -> int:
