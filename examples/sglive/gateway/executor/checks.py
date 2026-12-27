@@ -446,8 +446,8 @@ class PageChecks:
         """Two drafts can have identical Send buttons. Compare the buttons, even if they moved."""
         matching = [done for done in self.irreversible if same_target(done, action)]
         prior = [
-            button
-            for sent, button in self.send_buttons
+            (button, item)
+            for sent, button, item in self.send_buttons
             if any(done is sent for done in matching)
         ]
         try:
@@ -464,21 +464,36 @@ class PageChecks:
                     "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
                     "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
                     "const field=fields?.length===1?fields[0]:null;"
-                    "const item=[location.href,document.title,...[...document.querySelectorAll('h1,h2,h3')].map(h=>h.innerText)].join('\\n');"
-                    "return {b,field,item,text:(field?.value??field?.innerText??'').trim()}}"
+                    "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
                 )
             )
-            self.send_buttons.append((action, button))
+            # A counter in the title, "#comments" or a lesser heading does not make it another item.
+            item = await self.answered(
+                button.evaluate(
+                    "()=>[location.href.replace(/#[^\\/]*$/,''),document.title.replace(/^\\(\\d+\\+?\\)\\s*/,''),"
+                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText].join('\\n')"
+                )
+            )
+            self.send_buttons.append((action, button, item))
             if not prior or len(prior) != len(matching):
                 return bool(matching)
-            # A button drawn anew can still send the same draft, unless the page now shows another item.
-            return await self.answered(
-                button.evaluate(
-                    "(now,old)=>!now||old.some(s=>!s||(s.b.isConnected?s.b===now.b&&"
-                    "(!now.text||s.field!==now.field||s.text===now.text):s.item===now.item))",
-                    prior,
-                )
-            )
+            for old, shown in prior:
+                try:
+                    repeats = await self.answered(
+                        button.evaluate(
+                            "(now,s)=>!now||!s||(s.b.isConnected?s.b===now.b&&"
+                            "(!now.text||s.field!==now.field||s.text===now.text):null)",
+                            old,
+                        )
+                    )
+                except PlaywrightError:
+                    repeats = None  # The button went away with its document.
+                # A button drawn anew can still send the same draft, unless the page now shows another item.
+                if repeats or repeats is None and shown == item:
+                    return True
+                else:
+                    pass
+            return False
         except PlaywrightError:
             return bool(matching)
 
@@ -708,7 +723,7 @@ class PageChecks:
         try:
             yield
         finally:
-            self.handles.extend(button for _, button in self.send_buttons)
+            self.handles.extend(button for _, button, _ in self.send_buttons)
             self.send_buttons.clear()
             await self.release()
 
