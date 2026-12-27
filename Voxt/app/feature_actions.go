@@ -16,6 +16,7 @@ type featureActions interface {
 	setFeatureEnhance(on bool)
 	setFeatureCleanup(on bool)
 	setFeatureStructure(on bool)
+	setFeatureCard(feature string, on bool)
 	setFeatureCleanWhen(when string) // a settings.Clean* value
 	selectFeatureTarget(code string)
 	addFeatureTargetVariable()

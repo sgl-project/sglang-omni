@@ -215,7 +215,7 @@ const TEXTS = {
     failed: "发生错误",
     failedBecause: (reason) => `发生错误：${reason}`,
     tryAgain: "请重试。",
-    noCommand: "模型没有给出有效的下一步操作，任务未完成。",
+    noCommand: "模型没有给出可用的操作，任务未完成。请再说一遍，或换一个模型。",
     stuck: "操作没有产生预期的变化，任务暂时无法继续。",
     actions: "操作进度",
     noActions: "任务开始后，这里会依次显示每个操作。",
@@ -341,7 +341,7 @@ const TEXTS = {
     failed: "Error",
     failedBecause: (reason) => `Error: ${reason}`,
     tryAgain: "Please try again.",
-    noCommand: "The model gave no valid next action, so the task was not completed.",
+    noCommand: "The model gave no usable step, so the task was not completed. Say it again, or choose another model.",
     stuck: "The action did not change the screen as expected, so the task cannot continue for now.",
     actions: "Actions",
     noActions: "Once a task starts, each action is listed here.",
@@ -537,7 +537,7 @@ function describe(action = {}) {
 }
 function friendlyMessage(message) {
   const value = String(message || "");
-  if (value === "The model wrote no command for this request.") return texts.noCommand;
+  if (value === "The model gave no usable step. Say it again, or choose another model.") return texts.noCommand;
   if (value.startsWith("Stuck:")) return texts.stuck;
   return value;
 }
@@ -875,7 +875,7 @@ ws.onmessage = (message) => {
     stoppedSpeechId = Math.max(stoppedSpeechId, e.speech_id || activeSpeechId);
     if (stoppedSpeechId < activeSpeechId) return;
     // Note (Zihao Wang): At the same sample rate, closing the shared context would also cut off the front.
-    if (["speech_started", "other conversation"].includes(e.reason) && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
+    if (["speech_started", "other conversation", "superseded"].includes(e.reason) && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
       for (const source of ttsSources) source.stop();
       ttsSources.clear();
       playAt = frontAudioEndSeconds;
@@ -894,6 +894,12 @@ ws.onmessage = (message) => {
       showText($("voiceState"), () => texts.waitingForCommand);
     }
     if (e.offer) { setResult(() => e.text); return; }
+    // An independent answer can arrive after the last action. Keep the task result in its own row.
+    if (e.side_answer && !taskActive && $("taskState").dataset.state === "completed") {
+      showSubtitle(e.text, "final");
+      caption(() => texts.modelSaid(e.text), "front");
+      return;
+    }
     if (e.kind === "progress" || e.kind === "question") {
       showSubtitle(e.text, e.kind, e.id);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");
@@ -918,7 +924,11 @@ ws.onmessage = (message) => {
   if (e.type === "speech_stopped" && pendingSpeech) showText($("voiceState"), () => texts.phases.recognizing);
   if (e.type === "user_text") {
     showText($("heard"), () => e.text || "—");
-    showText($("voiceState"), () => e.partial ? texts.phases.recognizing : texts.phases.routing);
+    // A dictation action can finish after the next sentence starts. End recognition on the final transcript.
+    if (!e.partial && taskActive && taskRoute === "dictation" && pendingQuestionId === null) {
+      pendingSpeech = false;
+      showText($("voiceState"), () => texts.dictating);
+    } else showText($("voiceState"), () => e.partial ? texts.phases.recognizing : texts.phases.routing);
     if (!e.partial) {
       requestedAt = performance.now();
       caption(() => texts.youSaid(e.text), "you");
@@ -932,12 +942,12 @@ ws.onmessage = (message) => {
   if (e.type === "dictation") {
     dictating = Boolean(e.on);
     pendingSpeech = false;
-    showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
     if (e.on) {
       if (!taskActive) startTask({ route: "dictation" });
       taskRoute = "dictation";
       setTaskState("working", () => texts.dictatingTask);
     } else if (taskRoute === "dictation" && taskActive) finishTask("completed", () => texts.dictationEnded);
+    showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
   }
   if (e.type === "action_started") {
     updateAgentPoint(e.px, true);
@@ -950,7 +960,11 @@ ws.onmessage = (message) => {
     showText(row.description, () => describe(e.action));
     const status = e.status || (e.failed ? "failed" : "succeeded");
     setActionStatus(row, status, () => friendlyMessage(e.message));
-    if (row === pendingAction) pendingAction = null;
+    if (taskRoute === "dictation" && pendingAction && row !== pendingAction) return;
+    if (row === pendingAction) {
+      pendingAction = null;
+      if (taskActive && taskRoute === "dictation" && pendingQuestionId === null) setTaskState("idle", () => texts.dictatingTask);
+    }
     if (e.status === "succeeded" && validPoint(e.px_end)) updateAgentPoint(e.px_end);
     else updateAgentPoint(e.px);
     if (validPoint(e.px) && pointerMotion) pointerMotion.confirmed = true;
@@ -976,6 +990,11 @@ ws.onmessage = (message) => {
     if (pendingAction) setActionStatus(pendingAction, "waiting");
     setTaskState("working", () => texts.waitingForConfirmation);
   }
+  // A sentence ends without ending dictation or dismissing a later question.
+  if (e.type === "done" && e.dictation && (pendingAction || pendingQuestionId !== null || !taskActive || taskRoute !== "dictation")) {
+    if (e.answer) caption(() => friendlyMessage(e.answer), e.status === "completed" ? "front" : "err");
+    return;
+  }
   if (["declined", "stopped", "done", "action"].includes(e.type)) $("confirm").style.display = "none";
   if (e.type === "declined" || e.type === "stopped" || (e.type === "action_feedback" && e.status === "skipped")) cancelPendingPointerMotion();
   if (e.type === "declined") {
@@ -997,23 +1016,28 @@ ws.onmessage = (message) => {
   }
   if (e.type === "stopped") {
     clearSubtitle();
-    subtitlesBlocked = true;
     stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
+    showMetrics(e.summary);
+    // The next phrase takes over unsent words without ending dictation.
+    if (e.reason === "superseded" && dictating && taskActive && taskRoute === "dictation") {
+      finishPending("cancelled");
+      return;
+    }
+    subtitlesBlocked = true;
     if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped);
     showText($("voiceState"), () => texts.waitingForCommand);
-    showMetrics(e.summary);
   }
   if (e.type === "done") {
     const answer = friendlyMessage(e.answer);
-    const inferredStatus = String(e.answer || "").startsWith("Stuck:") ? "stuck" : e.answer === "The model wrote no command for this request." ? "failed" : "completed";
+    const inferredStatus = String(e.answer || "").startsWith("Stuck:") ? "stuck" : e.answer === "The model gave no usable step. Say it again, or choose another model." ? "failed" : "completed";
     const status = e.status || inferredStatus;
     if (taskRoute !== "dictation") {
       const previousResult = $("taskResult").shownText;
       finishTask(status, status === "completed" ? completedLabel() : () => status === "stuck" ? texts.taskStuck : texts.taskFailed, answer ? () => friendlyMessage(e.answer) : previousResult);
     }
     if (answer) caption(() => friendlyMessage(e.answer), status === "completed" ? "front" : "err");
-    const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
+    const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model gave no usable step. Say it again, or choose another model.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
     if (status === "completed" && answer && !failureAnswer) showSubtitle(answer, "final");
     else clearSubtitle();
   }

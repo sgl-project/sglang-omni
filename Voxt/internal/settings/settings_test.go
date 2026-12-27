@@ -95,6 +95,7 @@ func TestStore(t *testing.T) {
 	if err := s.Update(ctx, func(s *Settings) {
 		s.General.Language = "zh-Hans"
 		s.Appearance.Scale = 1.12
+		s.Features.SGLive.LargeBar = true
 		s.Appearance.Theme = "sepia"
 		s.Appearance.Palette = " #B25280 "
 		s.Appearance.WindowTransparency = 25
@@ -128,7 +129,7 @@ func TestStore(t *testing.T) {
 	}
 	// Reopened from the documents.
 	again, err := Open(ctx, d, nil)
-	if err != nil || !reflect.DeepEqual(again.Get(), s.Get()) {
+	if err != nil || !again.Get().Features.SGLive.LargeBar || !reflect.DeepEqual(again.Get(), s.Get()) {
 		t.Fatalf("reopened %+v %v", again.Get(), err)
 	}
 	// A failed save changes nothing.
@@ -526,17 +527,19 @@ func TestMuteOutput(t *testing.T) {
 	}
 }
 
-// TestMigrateShowCard: the card switches have left the settings window. A
-// document of before that starts at the default, whatever it had; one
-// written since keeps what the settings file says.
+// TestMigrateShowCard: the card switches of a document from before Panel stay
+// as they were, Translate's own included, and 2.0.3 betas' one switch for the
+// three turns each on.
 func TestMigrateShowCard(t *testing.T) {
 	type cards struct{ transcribe, translate, rewrite bool }
 	for _, tc := range []struct {
 		doc  string
 		want cards
 	}{
-		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, false, true}},
-		{`{"version":8,"features":{"showCard":true,"rewrite":{"showCard":false}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
+		{`{"version":8,"features":{"translate":{"cleanup":true}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"showCard":true,"translate":{}}}`, cards{true, true, true}},
+		{`{"version":8,"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 		{`{"version":8,"panel":{},"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
 		{`{"version":8,"panel":{},"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 	} {

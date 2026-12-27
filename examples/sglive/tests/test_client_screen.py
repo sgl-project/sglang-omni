@@ -26,6 +26,7 @@ from gateway.executor import actions, browser, checks, executor, model, tabs
 from gateway.executor.tabs import Tabs
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
+from pydantic import JsonValue
 
 FOLDER = Path(__file__).resolve().parents[1]
 RECORDINGS = sorted(
@@ -129,7 +130,13 @@ def test_the_gateway_still_does_what_voxt_is_tested_with(
     asyncio.run(play())
 
 
-@pytest.mark.parametrize("replies", [("click #3", "done Sent."), ("done Sent.",)])
+@pytest.mark.parametrize(
+    "replies",
+    [
+        ("click #3", "done Sent."),
+        ("done Sent.", "done 还没有，当前没有发送。"),
+    ],
+)
 def test_a_real_gateway_names_the_models_that_are_still_loading(
     tmp_path: Path, replies: tuple[str, ...]
 ) -> None:
@@ -159,7 +166,7 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
                 assert time.monotonic() - started < 10
                 await asyncio.sleep(0.01)
             loaded.set()
-            screen = Voxt({"result": "done", "confirmed": True})
+            screen = Voxt({"result": "done", "confirmed": True, "change": "seen"})
             while (await receive())["type"] != "ended":
                 if events[-1]["type"] == "call":
                     output, image = screen.output(events[-1])
@@ -187,10 +194,13 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
     # Each model stops loading before the first event that its reply brings.
     assert events.index(reports[-2]) < kinds.index("task")
     # A reply that only ends the task counts as well.
-    first = "action" if len(replies) == 2 else "done"
+    first = "action" if replies[0].startswith("click") else "done"
     assert events.index(reports[-1]) < kinds.index(first)
-    assert ("action" in kinds) == (len(replies) == 2)
-    assert [event["answer"] for event in events if event["type"] == "done"] == ["Sent."]
+    assert ("action" in kinds) == replies[0].startswith("click")
+    expected = "Sent." if replies[0].startswith("click") else "还没有，当前没有发送。"
+    assert [event["answer"] for event in events if event["type"] == "done"] == [
+        expected
+    ]
 
 
 async def greet(client: Client) -> None:
@@ -336,6 +346,7 @@ class Voxt:
         self.screen = remote.ClientScreen(self.send)
         self.looks = 0
         self.acts: list[dict] = []
+        self.controls = CONTROLS
 
     async def send(self, call: dict) -> None:
         assert call["type"] == "call"
@@ -353,7 +364,7 @@ class Voxt:
             "title": "Form",
             "size": [1000, 500],
             "image_size": [64, 40],
-            "controls": CONTROLS,
+            "controls": self.controls,
             "cut": False,
         }
         image = picture(40 * self.looks % 256)
@@ -428,7 +439,7 @@ def test_a_task_looks_and_clicks_through_the_client(
 
 @contextmanager
 def scripted_model(
-    *replies: str, loaded: threading.Event | None = None
+    *replies: str, loaded: threading.Event | None = None, judgment: str = "change"
 ) -> Iterator[str]:
     """A model that routes every request to the screen and then gives these replies, none of them before it has loaded."""
     waiting = list(replies)
@@ -444,8 +455,15 @@ def scripted_model(
                 # The gateway's warm-up also sends a picture.
                 asked = "Send the form" in json.dumps(body["messages"])
                 text = waiting.pop(0) if asked else "done warm"
+                if text == "__FAIL__":
+                    self.send_error(400, "Change model failed")
+                    return
+                else:
+                    pass
                 delta = {"choices": [{"delta": {"content": text}}]}
                 answer = f"data: {json.dumps(delta)}\n\ndata: [DONE]\n\n"
+            elif "tools" not in body:
+                answer = json.dumps({"choices": [{"message": {"content": judgment}}]})
             else:
                 call = {"name": "look", "arguments": "{}"}
                 calls = [{"id": "1", "type": "function", "function": call}]
@@ -466,13 +484,22 @@ def scripted_model(
         server.shutdown()
 
 
+@pytest.mark.parametrize("control, noted", [("#3", True), ("#2", False)])
+def test_a_send_the_client_did_not_ask_about_is_noted(
+    monkeypatch: pytest.MonkeyPatch, control: str, noted: bool
+) -> None:
+    voxt = Voxt({"result": "done", "change": "seen"})
+    _, _, texts = asyncio.run(work(monkeypatch, voxt, f"click {control}", "done"))
+    assert ("cannot be undone" in texts[1]) is noted
+
+
 def test_a_real_gateway_works_on_the_clients_screen(tmp_path: Path) -> None:
     async def play(url: str) -> list[dict]:
         async with websockets.connect(url) as connection:
             client = Client(connection)
             await greet(client)
             await client.send(type="text", id="r1", text="Send the form", app="Mail")
-            screen = Voxt({"result": "done", "confirmed": True})
+            screen = Voxt({"result": "done", "confirmed": True, "change": "seen"})
             events = []
 
             async def reply(call_id: str, output: dict, image: str | None) -> None:
@@ -561,6 +588,16 @@ def test_the_model_looks_again_after_a_click_that_was_not_done(
     assert len(voxt.acts) == 1 and voxt.looks == 2
     assert told in asked[1]
     assert status in [event.get("status") for event in events]
+
+
+def test_a_partial_control_number_cannot_click_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A malformed control number used to click the button named by its integer prefix."""
+    voxt = Voxt({"result": "done", "change": "seen"})
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, "click #3.5", "done ok"))
+    assert not voxt.acts
+    assert "failed" in [event.get("status") for event in events]
 
 
 def test_counted_clicks_count_although_no_change_was_seen(
@@ -729,6 +766,24 @@ def test_a_look_that_failed_says_why(
         remote.read_look(output, image)
 
 
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"size": [0, 500]},
+        {"image_size": [64, 0]},
+        {"controls": [{**CONTROLS[0], "rect": [100, 100, 500]}]},
+        {"controls": [{**CONTROLS[0], "rect": [100, 100, "NaN", 130]}]},
+    ],
+)
+def test_a_look_with_unusable_geometry_is_rejected(
+    geometry: dict[str, JsonValue],
+) -> None:
+    """Invalid geometry used to reach click targeting and crash the running task."""
+    output, image = Voxt().output({"name": "look"})
+    with pytest.raises(PlaywrightError, match="cannot be read"):
+        remote.read_look(output | geometry, image)
+
+
 def test_a_client_that_does_not_show_its_screen_is_given_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -762,3 +817,178 @@ def test_the_router_is_told_of_a_mac(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(run())
     assert "Command+s" in asked[0] and "controls a Mac" in asked[0]
     assert "Windows" not in asked[0] and "Alt+F4" not in asked[0]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_cancelled_follow_up_wait_does_not_cancel_the_previous_client_call(
+    monkeypatch: pytest.MonkeyPatch, timeout: bool
+) -> None:
+    async def run() -> None:
+        calls = asyncio.Queue()
+        screen = remote.ClientScreen(calls.put)
+        old_call = asyncio.create_task(screen.act({"action": "click"}))
+        call = await calls.get()
+        if timeout:
+            monkeypatch.setattr(remote, "LOOK_TIMEOUT_S", 0.01)
+        else:
+            pass
+        waiting = asyncio.create_task(screen.wait_idle())
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        if timeout:
+            with pytest.raises(PlaywrightError, match="still running"):
+                await waiting
+        else:
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        assert not old_call.done()
+        screen.answer(call["call_id"], {"result": "done"})
+        assert await old_call == {"result": "done"}
+        await screen.wait_idle()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "judge-ignore",
+        "executor-ignore",
+        "failure",
+        "failure-decline",
+        "replace",
+        "invalid-id",
+        "unsupported",
+        "wrong-target",
+        "wait-ignore",
+    ],
+)
+def test_follow_up_preserves_or_replaces_the_live_task(
+    tmp_path: Path, mode: str
+) -> None:
+    async def play(url: str) -> tuple[list[dict], list[dict]]:
+        screen = Voxt(*[{"result": "done", "change": "seen"}] * 10)
+        screen.controls = [
+            {
+                "role": "checkbox",
+                "name": f"Box {number}",
+                "state": "",
+                "rect": [100, 40 * number, 120, 40 * number + 20],
+            }
+            for number in range(1, 11)
+        ]
+        async with websockets.connect(url) as connection:
+            client = Client(connection)
+            await greet(client)
+            await client.send(
+                type="text", id="original", text="Send the form", app="Mail"
+            )
+            expected = {"original", "change"}
+            recovery_question_id = None
+            ended: set[str] = set()
+            events: list[dict] = []
+            sent = False
+            while ended != expected or (
+                mode == "failure-decline"
+                and not any(event["type"] == "stopped" for event in events)
+            ):
+                event = await client.receive()
+                events.append(event)
+                if event["type"] == "assistant_message" and event["kind"] == "question":
+                    assert event["request"] == "original"
+                    recovery_question_id = event["id"]
+                elif event["type"] == "ended":
+                    ended.add(event["request"])
+                    if event["request"] == "change" and mode in (
+                        "failure",
+                        "failure-decline",
+                    ):
+                        assert len(screen.acts) == 4
+                        # The gateway must not dispatch another action before resume.
+                        with pytest.raises(asyncio.TimeoutError):
+                            await asyncio.wait_for(client.receive(), 0.1)
+                        assert recovery_question_id is not None
+                        await client.send(
+                            type="question_response",
+                            id=recovery_question_id,
+                            text="yes" if mode == "failure" else "no",
+                        )
+                    else:
+                        pass
+                elif event["type"] == "call":
+                    if event["name"] == "act" and len(screen.acts) == 3 and not sent:
+                        sent = True
+                        await client.send(
+                            type="text",
+                            id="change",
+                            text="Actually change it",
+                            app="Mail",
+                        )
+                    else:
+                        pass
+                    output, image = screen.output(event)
+                    if event["name"] == "act":
+                        box = screen.controls[event["arguments"]["control"] - 1]
+                        assert box["state"] == ""
+                        box["state"] = "checked"
+                    else:
+                        pass
+                    await client.send(
+                        type="call_result",
+                        call_id=event["call_id"],
+                        output=output,
+                        **({"image": image} if image else {}),
+                    )
+                else:
+                    pass
+            return events, screen.acts
+
+    first = [f"click #{number}" for number in range(1, 5)]
+    rest = [f"click #{number}" for number in range(5, 11)] + ["done Sent."]
+    if mode == "replace":
+        replies = first + ["click #10", "done Corrected."]
+    elif mode == "executor-ignore":
+        replies = first + ["ignore"] + rest
+    elif mode in ("failure", "failure-decline"):
+        replies = first + ["__FAIL__"] + (rest if mode == "failure" else [])
+    elif mode == "invalid-id":
+        replies = first + ["click #99", "ignore"] + rest
+    elif mode == "unsupported":
+        replies = first + ["key Enter", "ignore"] + rest
+    elif mode == "wrong-target":
+        replies = first + ["click 110 100 Not a checkbox", "ignore"] + rest
+    elif mode == "wait-ignore":
+        replies = first + ["wait", "ignore"] + rest
+    else:
+        replies = first + rest
+    judgment = "ignore" if mode == "judge-ignore" else "change"
+    with (
+        scripted_model(*replies, judgment=judgment) as model,
+        running_gateway(tmp_path, model) as url,
+    ):
+        events, acts = asyncio.run(play(url))
+    assert [act["control"] for act in acts] == (
+        [1, 2, 3, 4, 10]
+        if mode == "replace"
+        else [1, 2, 3, 4] if mode == "failure-decline" else list(range(1, 11))
+    )
+    assert [event["answer"] for event in events if event["type"] == "done"] == (
+        ["Corrected."]
+        if mode == "replace"
+        else [] if mode == "failure-decline" else ["Sent."]
+    )
+    assert [event["reason"] for event in events if event["type"] == "stopped"] == (
+        ["superseded"]
+        if mode == "replace"
+        else ["voice"] if mode == "failure-decline" else []
+    )
+    if mode in ("failure", "failure-decline"):
+        assert any(
+            event["type"] == "error"
+            and event["request"] == "change"
+            and not event["terminal"]
+            for event in events
+        )
+    else:
+        pass

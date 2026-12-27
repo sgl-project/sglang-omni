@@ -87,11 +87,12 @@ func settingsSectionIcon(id string) icons.Icon {
 // forced light or dark theme, the UI scale, which grows the text and the
 // spacing (sizes of our own scale with px), and the design tokens
 // (ui_tokens.go) over MyGo's colours.
-func applyTheme(c *ui.Context, theme string, scale float64, palette string) {
+func applyTheme(c *ui.Context, theme string, scale float64, palette, readingFont string) {
 	sys := c.Theme()
 	th := *sys
-	if (theme == "light" && sys.Dark) || (theme == "dark" && !sys.Dark) {
-		if theme == "dark" {
+	forceDark := theme == "dark" || theme == "black"
+	if (theme == "light" && sys.Dark) || (forceDark && !sys.Dark) {
+		if forceDark {
 			th = *ui.DarkTheme()
 		} else {
 			th = *ui.LightTheme()
@@ -105,7 +106,8 @@ func applyTheme(c *ui.Context, theme string, scale float64, palette string) {
 		th.FontSize *= s
 		th.Spacing *= s
 	}
-	styleTheme(&th, palette)
+	styleThemeMode(&th, palette, theme == "black")
+	th.Font = readingFont
 	c.SetTheme(&th)
 }
 
@@ -332,10 +334,8 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			languageSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
 		case "general":
 			generalSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
-		case "models":
+		case "models", "language-models":
 			modelsSettingsSection(c, state.Models, actions, local.Models)
-		case "language-models":
-			remoteSettingsView(c, state.Remote, actions, &local.Remote, settingsSectionWidth(c)) // remote_page.go
 		case "permissions":
 			permissionsSettings(c, *state.Permissions, actions)
 		case "audio":
@@ -391,79 +391,6 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 		return
 	}
 	ui.Text(c, i18n.T("There is no page at %s.", state.ShownPath)).TextColor(c.Theme().TextMuted)
-}
-
-func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, actions settingsDialogActions, local *modelsLocalUI) {
-	onboardingBackBar(c, state.BackBar, actions)
-	models := &state.Models
-	settingGroup(c, i18n.T("AI services"), func() {
-		services := configuredServices(&state.Services)
-		for _, service := range services {
-			remoteServiceRow(c, service, actions)
-		}
-		if len(services) > 1 {
-			title, value := i18n.T("If one fails"), i18n.T("Never switches")
-			if order := state.Fallback.Order; len(order) > 1 {
-				names := make([]string, len(order))
-				for i, row := range order {
-					names[i] = row.Name
-				}
-				value = strings.Join(names, i18n.T(", "))
-			}
-			navRow(c, "models-order", title, i18n.T("Try the next, in your order. Each one asked gets the same text"), value, func() { local.orderOpen = !local.orderOpen })
-			if local.orderOpen && settingsTextMatches(settingsSearchQuery, title) {
-				groupBlock(c, func() { llmOrderList(c, state.Fallback, actions, &local.order) })
-			}
-		}
-		note := ""
-		if len(services) == 0 {
-			note = i18n.T("Ask and Translate need one. Voxt sends it text, never your audio")
-		}
-		navRow(c, "models-add-service", i18n.T("Add an AI service…"), note, "", func() { actions.navigate("/settings/language-models") })
-	})
-	if models.NoRuntimeText != "" {
-		pageNotice(c, "models-no-runtime", noticeWarn, i18n.T("Speech models can’t run here"), models.NoRuntimeText, nil)
-	}
-	settingGroup(c, i18n.T("Speech models"), func() {
-		modelCards(c, models.ASR, actions, local)
-		if models.Dictation != nil {
-			modelCard(c, *models.Dictation, actions, local)
-		}
-		online := configuredServices(&state.RemoteCards)
-		for _, service := range online {
-			remoteServiceRow(c, service, actions)
-		}
-		title, value := i18n.T("Online speech services"), i18n.T("%d connected", len(online))
-		if len(online) == 0 {
-			value = i18n.X("speech services", "None")
-		}
-		navRow(c, "models-online", title, i18n.T("Your account at OpenAI, Doubao and others"), value, func() { local.onlineOpen = !local.onlineOpen })
-		if local.onlineOpen && settingsTextMatches(settingsSearchQuery, title) {
-			groupBlock(c, func() {
-				remoteProviderCards(c, &state.RemoteCards, actions, settingsSectionWidth(c)-2*px(c.Theme(), sp3))
-			})
-		}
-		keepModelsLoaded(c, &models.Advanced, actions, local)
-	})
-	if models.ShowLLM {
-		settingGroup(c, i18n.T("Language models no longer used"), func() {
-			groupBlock(c, func() { caption(c, i18n.T("Voxt no longer uses these. Delete them to free up space.")) })
-			modelCards(c, models.LLM, actions, local)
-		})
-	}
-}
-
-// configuredServices are the services the user set up.
-func configuredServices(cards *remoteCardsViewState) []remoteProviderCardState {
-	var services []remoteProviderCardState
-	for _, group := range cards.Groups {
-		for _, card := range group.Cards {
-			if card.Configured {
-				services = append(services, card)
-			}
-		}
-	}
-	return services
 }
 
 // settingsSheets are the section's own dialogs, over all of Settings.

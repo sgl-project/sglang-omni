@@ -33,7 +33,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"language-models", translator.T("AI services"), "Language models services providers API"},
 		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
 		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
-		{"rewrite", translator.X("voice feature", "Ask"), "Ask rewrite shortcut review before inserting instructions rules test"},
+		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
 		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},
 		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model shortcut"},
 		{labTasks, translator.T("Tasks"), "Tasks model folder backup capsule agent"},
@@ -56,7 +56,6 @@ type settingsDialogViewState struct {
 	Sections    []settingsDialogSectionViewState `json:"sections"`
 	General     *settingsGeneralViewState        `json:"general,omitempty"`
 	Models      *settingsModelsViewState         `json:"models,omitempty"`
-	Remote      *remoteViewState                 `json:"language_models,omitempty"`
 	Permissions *permissionsViewState            `json:"permissions,omitempty"`
 	Audio       *settingsAudioViewState          `json:"audio,omitempty"`
 	Overlay     *settingsOverlayViewState        `json:"overlay,omitempty"`
@@ -77,14 +76,15 @@ type settingsDialogViewState struct {
 	Updates     *updatesViewState                `json:"updates,omitempty"`
 }
 
-// settingsModelsViewState is Settings → Speech models: the models of
-// this Mac, the setup guide's way back and the remote speech services.
+// settingsModelsViewState is Settings → Models and Settings → AI services:
+// the shared LLM cards, this Mac's models and the remote speech services.
 type settingsModelsViewState struct {
-	Models      modelsViewState         `json:"models"`
-	BackBar     onboardingBackViewState `json:"back_bar"`
-	RemoteCards remoteCardsViewState    `json:"remote_cards"`
-	Services    remoteCardsViewState    `json:"services"` // the AI services
-	Fallback    fallbackViewState       `json:"fallback"` // If one fails
+	TaskModelHint string                  `json:"task_model_hint,omitempty"`
+	Models        modelsViewState         `json:"models"`
+	BackBar       onboardingBackViewState `json:"back_bar"`
+	RemoteCards   remoteCardsViewState    `json:"remote_cards"`
+	Services      remoteCardsViewState    `json:"services"` // the AI services
+	Fallback      fallbackViewState       `json:"fallback"` // If one fails
 }
 
 func buildSettingsDialogViewState(sections []settingsSectionCatalogEntry, open bool, currentPath, shownPath string) settingsDialogViewState {

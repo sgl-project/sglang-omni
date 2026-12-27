@@ -49,7 +49,7 @@
         },
         {
           "id": "rewrite",
-          "label": "Ask",
+          "label": "Rewrite",
           "checked": true
         }
       ],
@@ -111,7 +111,7 @@
       "transcribe_cleanup": "default",
       "title": "Team chat",
       "where": "Slack, WeChat",
-      "use": "Transcribe, Ask",
+      "use": "Transcribe, Rewrite",
       "facts": [
         {
           "name": "Instruction",
@@ -119,7 +119,7 @@
         },
         {
           "name": "Use for",
-          "text": "Transcribe, Ask"
+          "text": "Transcribe, Rewrite"
         },
         {
           "name": "AI polish",
@@ -155,7 +155,7 @@
         },
         {
           "id": "rewrite",
-          "label": "Ask",
+          "label": "Rewrite",
           "checked": true
         }
       ],
@@ -217,7 +217,7 @@
       "transcribe_cleanup": "default",
       "title": "Team chat",
       "where": "Slack, WeChat",
-      "use": "Transcribe, Ask",
+      "use": "Transcribe, Rewrite",
       "facts": [
         {
           "name": "Instruction",
@@ -225,7 +225,7 @@
         },
         {
           "name": "Use for",
-          "text": "Transcribe, Ask"
+          "text": "Transcribe, Rewrite"
         },
         {
           "name": "AI polish",
@@ -259,7 +259,7 @@
         },
         {
           "id": "rewrite",
-          "label": "Ask",
+          "label": "Rewrite",
           "checked": true
         }
       ],
@@ -314,7 +314,7 @@
       "transcribe_cleanup": "default",
       "title": "Code review",
       "where": "github.com, gitlab.com/acme/*",
-      "use": "Transcribe, Ask",
+      "use": "Transcribe, Rewrite",
       "facts": [
         {
           "name": "Instruction",
@@ -322,7 +322,7 @@
         },
         {
           "name": "Use for",
-          "text": "Transcribe, Ask"
+          "text": "Transcribe, Rewrite"
         },
         {
           "name": "AI polish",
@@ -356,7 +356,7 @@
         },
         {
           "id": "rewrite",
-          "label": "Ask",
+          "label": "Rewrite",
           "checked": true
         }
       ],
@@ -411,7 +411,7 @@
       "transcribe_cleanup": "default",
       "title": "Work browser",
       "where": "Google Chrome",
-      "use": "Transcribe, Translate, Ask",
+      "use": "Transcribe, Translate, Rewrite",
       "facts": [
         {
           "name": "Instruction",
@@ -419,7 +419,7 @@
         },
         {
           "name": "Use for",
-          "text": "Transcribe, Translate, Ask"
+          "text": "Transcribe, Translate, Rewrite"
         },
         {
           "name": "AI polish",

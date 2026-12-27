@@ -362,7 +362,7 @@ func (r *run) swapFallback(err error) bool {
 		return true
 	})
 	if swapped {
-		r.logf("warning", "language model %s (model %s) failed: %v: asking the fallback %s (model %s)", failed.ID, failed.Model, err, fallback.ID, fallback.Model)
+		r.logf("warning", "language model %s (model %s) failed: %s: asking the fallback %s (model %s)", failed.ID, failed.Model, r.logError(err), fallback.ID, fallback.Model)
 	}
 	return swapped
 }

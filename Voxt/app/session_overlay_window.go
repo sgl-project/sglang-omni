@@ -288,6 +288,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Palette = a.prefs.Appearance.Palette
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
+	model.BlackFace = a.prefs.Appearance.Theme == settings.ThemeBlack
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.voiceOpensDown(a.ov.area)

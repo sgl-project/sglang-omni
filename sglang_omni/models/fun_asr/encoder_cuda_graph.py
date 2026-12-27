@@ -27,10 +27,15 @@ import threading
 
 import torch
 from sglang.srt.utils import get_available_gpu_memory
+from torch._inductor.autotune_process import (  # noqa: PLC2701  # no public API ends the autotuning process
+    get_tuning_process_pool,
+)
 
+from sglang_omni.models.fun_asr.sglang_model import (
+    FunAsrNanoAudioEncoder,
+    sanm_mask_from_lengths,
+)
 from sglang_omni.platforms.device_graph import DeviceGraphBackend
-
-from .sglang_model import sanm_mask_from_lengths
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +66,38 @@ def bucket_t(t: int) -> int | None:
     return max(bucket, _T_BUCKET_STEP)
 
 
+def compile_encoder_layers(
+    audio_tower: FunAsrNanoAudioEncoder,
+) -> list[torch.nn.Module]:
+    """Fuse the identical encoder layers with Inductor, so a captured graph replays fewer kernels."""
+    layers = []
+    for layer in audio_tower.layers:
+        # note (emre570): the first layer and the two layers with a final norm would each need their own compile of every bucket.
+        if layer.in_size == layer.size and isinstance(
+            layer.final_layernorm, torch.nn.Identity
+        ):
+            layer.self_attn.stack_qkv()
+            layers.append(
+                torch.compile(
+                    layer,
+                    # note (emre570): autotuning in this process would keep about 1.7 GB of driver memory until exit.
+                    options={"max_autotune": True, "autotune_in_subproc": True},
+                    fullgraph=True,
+                    dynamic=False,
+                    # note (emre570): one more batch bucket than the table, for a maximum batch between two powers of two.
+                    recompile_limit=(len(_BATCH_BUCKETS) + 1)
+                    * (_T_BUCKET_MAX // _T_BUCKET_STEP),
+                )
+            )
+        else:
+            layers.append(layer)
+    return layers
+
+
 class FunASREncoderCudaGraphRunner:
     """Capture-once/replay per (batch, LFR-length) bucket.
 
-    Holds references to the *eager* audio_tower and multi_modal_projector;
-    capturing dynamo-compiled callables is unsupported.
+    Holds references to the eager audio_tower and multi_modal_projector. With is_encoder_compiled, precapture compiles the encoder layers. A capture without precapture stays uncompiled, so no request waits for a compile.
     """
 
     def __init__(
@@ -74,6 +106,7 @@ class FunASREncoderCudaGraphRunner:
         multi_modal_projector,
         *,
         graph_backend: DeviceGraphBackend,
+        is_encoder_compiled: bool = False,
         max_batch_size: int = 8,
         min_free_gb: float = 3.0,
         warmup_iters: int = 3,
@@ -81,6 +114,9 @@ class FunASREncoderCudaGraphRunner:
         self.audio_tower = audio_tower
         self.projector = multi_modal_projector
         self.graph_backend = graph_backend
+        self.is_encoder_compiled = is_encoder_compiled
+        # note (emre570): only the captures use compiled layers. The eager fallback sees every length, and each new length would compile again.
+        self.compiled_layers: list[torch.nn.Module] | None = None
         reference = next(audio_tower.parameters())
         self.device = reference.device
         self.dtype = reference.dtype
@@ -100,7 +136,10 @@ class FunASREncoderCudaGraphRunner:
         self.event_recorded = False
 
     def forward(self, xs: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
-        enc_out = self.audio_tower(xs, mask)
+        if self.compiled_layers is None:
+            enc_out = self.audio_tower(xs, mask)
+        else:
+            enc_out = self.audio_tower(xs, mask, self.compiled_layers)
         return self.projector(enc_out, mask)
 
     def enough_free_gb(self) -> tuple[bool, float]:
@@ -158,6 +197,66 @@ class FunASREncoderCudaGraphRunner:
             len(self.graphs) + 1,
         )
         return graph, static_xs, static_ilens, static_out
+
+    # note (emre570): the encoder service runs in inference mode, and Dynamo guards on that mode.
+    @torch.inference_mode()
+    def precapture(self, feat_dim: int) -> None:
+        """Compile every bucket, then capture it, so no request waits for a compile."""
+        batch_buckets = sorted(
+            {
+                bucket_batch(batch_size, self.max_batch)
+                for batch_size in range(1, self.max_batch + 1)
+            }
+        )
+        buckets = [
+            (batch_bucket, t_bucket)
+            for t_bucket in range(_T_BUCKET_STEP, _T_BUCKET_MAX + 1, _T_BUCKET_STEP)
+            for batch_bucket in batch_buckets
+        ]
+        # note (emre570): every bucket views a prefix of one buffer, because its size only matters for the largest bucket.
+        zeros = torch.zeros(
+            batch_buckets[-1] * _T_BUCKET_MAX * feat_dim,
+            device=self.device,
+            dtype=self.dtype,
+        )
+        features = {
+            (batch_bucket, t_bucket): zeros[: batch_bucket * t_bucket * feat_dim].view(
+                batch_bucket, t_bucket, feat_dim
+            )
+            for batch_bucket, t_bucket in buckets
+        }
+        if self.is_encoder_compiled:
+            self.compile_buckets(features)
+        else:
+            pass
+        for (batch_bucket, t_bucket), bucket_features in features.items():
+            self.run(bucket_features, [t_bucket] * batch_bucket)
+
+    def compile_buckets(self, features: dict[tuple[int, int], torch.Tensor]) -> None:
+        """Compile the encoder for every bucket. On a failure the captures use the uncompiled encoder."""
+        try:
+            self.compiled_layers = compile_encoder_layers(self.audio_tower)
+            for (batch_bucket, t_bucket), bucket_features in features.items():
+                lengths = torch.full((batch_bucket,), t_bucket, device=self.device)
+                mask = sanm_mask_from_lengths(
+                    lengths, t_bucket, dtype=self.dtype, device=self.device
+                )
+                self.forward(bucket_features, mask)
+        except Exception as error:
+            logger.warning(
+                f"Fun-ASR encoder compile failed: {error}; capturing the uncompiled encoder",
+                exc_info=True,
+            )
+            self.compiled_layers = None
+        finally:
+            # note (emre570): the autotuning process holds more than 2 GB, and its trial buffers stay in the allocator cache. The memory check before each capture counts neither as free.
+            if get_tuning_process_pool.cache_info().currsize > 0:
+                get_tuning_process_pool().shutdown()
+                get_tuning_process_pool.cache_clear()
+            else:
+                # note (emre570): a warm start reads the compiled kernels from disk, and a call here would start the process.
+                pass
+            self.device_module.empty_cache()
 
     @torch.no_grad()
     def run(self, xs: torch.Tensor, lengths: list[int]) -> torch.Tensor | None:
