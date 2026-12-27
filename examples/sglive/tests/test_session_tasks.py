@@ -295,7 +295,10 @@ def test_double_click_on_a_redrawn_target(
     [
         ("SGLive, what is 17 plus 26?", "ignore", "43", False),
         ("SGLive, is Paris in France?", "ignore", "Yes", False),
+        ("SGLive, what type of animal is a whale?", "ignore", "A mammal", False),
+        ("SGLive, type how many days are in a year", "ignore", None, False),
         ("SGLive, what is 2.5 times four?", "ignore", "10", False),
+        ("小助手，输入法是软件吗？", "other", "是的。", False),
         ("小助手，巴黎在法国吗？", "other", "是的。", False),
         ("小助手，水的沸点是多少", "ignore", "100 摄氏度", False),
         ("小助手，两个小时是多少分钟？", "other", "120 分钟", False),
@@ -617,7 +620,8 @@ def test_a_correction_late_in_a_long_session_keeps_the_rest_of_the_request(
                 await ask(gateway, "book a table in Paris for 4")
                 booked = "[city.value, guests.value]"
                 assert await page.evaluate(booked) == ["Paris", "4"]
-                for number in range(3):
+                # The router keeps three earlier instructions in addition to the latest events.
+                for number in range(4):
                     await ask(gateway, f"press the buttons, round {number}")
                 await reconnect()
                 if is_wrong:
@@ -766,6 +770,79 @@ def test_browser_accepts_the_key_names_of_the_desktop(
         async with session(content) as (gateway, _, page):
             await ask(gateway, f"Press {shortcut}")
             assert await page.evaluate("pressed") == pressed
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "pressed", "typed"),
+    [
+        ("Shift+g", "G KeyG shift", "G"),
+        ("shift + a", "A KeyA shift", "A"),
+        ("Shift+G", "G KeyG shift", "G"),
+        ("Alt+Shift+g", "G KeyG shift", ""),
+        ("Shift+/", "? Slash shift", "?"),
+        ("Shift+1", "! Digit1 shift", "!"),
+        ("Shift+=", "+ Equal shift", "+"),
+        ("Shift++", "+ Equal shift", "+"),
+        ("Shift+?", "? Slash shift", "?"),
+        # Without Shift the key stays as it is written.
+        ("g", "g KeyG", "g"),
+        ("/", "/ Slash", "/"),
+    ],
+)
+def test_browser_shift_with_a_key_presses_the_shifted_key(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, pressed: str, typed: str
+) -> None:
+    """Shift+g reached the page as g with Shift held, so a shortcut on G or ? did not run and a field got the lower-case letter."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = """<input><script>pressed=[];
+onkeydown=e=>pressed.push([e.key,e.code,...(e.shiftKey?['shift']:[])].join(' '))</script>"""
+        async with session(content) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"Press {shortcut}")
+            assert client.of("action")[0]["status"] == "succeeded"
+            assert (await page.evaluate("pressed"))[-1] == pressed
+            assert await page.input_value("input") == typed
+
+    asyncio.run(run())
+
+
+def test_browser_shifted_keys_are_those_of_the_same_key() -> None:
+    async def run() -> None:
+        content = (
+            "<script>pressed=[];onkeydown=e=>pressed.push([e.key,e.code])</script>"
+        )
+        async with session(content) as (_, _, page):
+            for plain, shifted in executor_browser.SHIFTED_KEYS.items():
+                await page.keyboard.press(chr(plain))
+                await executor_browser.press_shortcut(page, f"Shift+{chr(plain)}")
+                (_, code), *_, (key, shifted_code) = await page.evaluate(
+                    "pressed.splice(0)"
+                )
+                assert (key, shifted_code) == (chr(shifted), code)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize("shortcut", ["Control+Shift+z", "ctrl+shift+Z"])
+def test_browser_redo_with_control_and_shift(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str
+) -> None:
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await page.keyboard.type("one")
+            await page.keyboard.press("ControlOrMeta+z")
+            assert await page.input_value("textarea") == ""
+            await ask(gateway, f"Press {shortcut}")
+            assert await page.input_value("textarea") == "one"
 
     asyncio.run(run())
 

@@ -70,6 +70,11 @@ BROWSER_KEYS: dict[str, str] = {
 }
 # Select all, copy, paste, cut and undo. A model writes them with Control, which does none of them in a page on a Mac.
 MAC_EDIT_KEYS = frozenset("acvxz")
+# What Shift makes of each key of the US keyboard that Playwright presses.
+SHIFTED_KEYS = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz`1234567890-=[]\\;',./",
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?',
+)
 # The keys of the browser's own Back, Forward and Reload. The page does not see them, so a press alone does nothing.
 PAGE_KEYS = {
     **dict.fromkeys(("alt+arrowleft", "meta+[", "browserback"), "go_back"),
@@ -364,6 +369,12 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
         else:
             await getattr(page, move)(wait_until="domcontentloaded", timeout=15000)
             return move
+    else:
+        pass
+    *held, key = shortcut.split("+")
+    if not DESKTOP and "Shift" in held and len(key) == 1:
+        # Playwright presses one character as it is written, so Shift+g reached the page as g with Shift held, which no keyboard sends: a shortcut on G did not run and a field got g.
+        shortcut = "+".join((*held, key.translate(SHIFTED_KEYS)))
     else:
         pass
     try:
@@ -1024,8 +1035,26 @@ class BrowserActions:
                 )
             else:
                 pass
-            wanted = action["option"].lower()
-            match = next((label for label in labels if label.lower() == wanted), None)
+            # A label can hold a space that the model cannot write: with two no-break spaces before "Laptops" in a
+            # tree of options, select Laptops failed, and the listed '\xa0\xa0Laptops' could not be copied either.
+            plain = [" ".join(label.split()) for label in labels]
+            written = " ".join(action["option"].split())
+            # The label as it is written comes first: with the options Mb and MB, select MB chose Mb.
+            match = next(
+                (label for label, shown in zip(labels, plain) if shown == written), None
+            )
+            wanted = written.lower()
+            if match is None:
+                match = next(
+                    (
+                        label
+                        for label, shown in zip(labels, plain)
+                        if shown.lower() == wanted
+                    ),
+                    None,
+                )
+            else:
+                pass
             if match is None:
                 # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
                 # that failed select until the run timed out.
@@ -1045,8 +1074,8 @@ class BrowserActions:
                     (
                         label
                         for option in [bare, *filter(None, named)]
-                        for label in labels
-                        if label.lower().rstrip(".。") == option
+                        for label, shown in zip(labels, plain)
+                        if shown.lower().rstrip(".。") == option
                     ),
                     None,
                 )
@@ -1056,7 +1085,7 @@ class BrowserActions:
                 else:
                     pass
                 raise PlaywrightError(
-                    f"no option {action['option']!r}; the options are {labels}"
+                    f"no option {action['option']!r}; the options are {plain}"
                 )
             if greyed[1 + labels.index(match)]:
                 if picker_open:

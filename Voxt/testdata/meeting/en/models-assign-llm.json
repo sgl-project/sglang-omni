@@ -389,6 +389,14 @@
           "current": "Current: Automatic",
           "note": "This model does not support this feature.",
           "disabled": true
+        },
+        {
+          "key": "sglive",
+          "title": "SGLive",
+          "label": "Apply model to SGLive",
+          "current": "Current: Automatic",
+          "note": "This model does not support this feature.",
+          "disabled": true
         }
       ],
       "checked": [

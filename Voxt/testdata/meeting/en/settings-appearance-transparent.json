@@ -175,6 +175,28 @@
       "reduce_motion": false,
       "notes": true,
       "meetings": true,
+      "features": [
+        {
+          "id": "notes",
+          "title": "Notes",
+          "on": true
+        },
+        {
+          "id": "meetings",
+          "title": "Meetings",
+          "on": true
+        },
+        {
+          "id": "tasks",
+          "title": "Tasks",
+          "on": true
+        },
+        {
+          "id": "sglive",
+          "title": "SGLive",
+          "on": false
+        }
+      ],
       "palette": "#b25280",
       "default_palette": "#0d9384"
     }

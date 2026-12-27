@@ -26,6 +26,7 @@ from gateway.executor import actions, browser, checks, executor, model, tabs
 from gateway.executor.tabs import Tabs
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
+from pydantic import JsonValue
 
 FOLDER = Path(__file__).resolve().parents[1]
 RECORDINGS = sorted(
@@ -763,6 +764,24 @@ def test_a_look_that_failed_says_why(
 ) -> None:
     with pytest.raises(PlaywrightError, match=error):
         remote.read_look(output, image)
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"size": [0, 500]},
+        {"image_size": [64, 0]},
+        {"controls": [{**CONTROLS[0], "rect": [100, 100, 500]}]},
+        {"controls": [{**CONTROLS[0], "rect": [100, 100, "NaN", 130]}]},
+    ],
+)
+def test_a_look_with_unusable_geometry_is_rejected(
+    geometry: dict[str, JsonValue],
+) -> None:
+    """Invalid geometry used to reach click targeting and crash the running task."""
+    output, image = Voxt().output({"name": "look"})
+    with pytest.raises(PlaywrightError, match="cannot be read"):
+        remote.read_look(output | geometry, image)
 
 
 def test_a_client_that_does_not_show_its_screen_is_given_up(

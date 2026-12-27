@@ -313,13 +313,16 @@ def test_the_dialog_of_the_page_is_left_open_and_the_user_is_told(
     )
 
 
-def test_a_list_without_an_action_is_continued(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("empty_replies", [0, 1], ids=["same-screen", "new-screen"])
+def test_a_list_without_an_action_is_continued(
+    monkeypatch: pytest.MonkeyPatch, empty_replies: int
+) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert (
             "ended after this list, so nothing was done:\n- save it | Save | no\n"
-            in (texts[2])
+            in texts[2 + empty_replies]
         )
-        assert "still missing: save it | Save | no\n" in texts[3]
+        assert "still missing: save it | Save | no\n" in texts[3 + empty_replies]
         assert await page.evaluate("window.presses") == 1
         assert answer == "It is saved."
 
@@ -328,6 +331,7 @@ def test_a_list_without_an_action_is_continued(monkeypatch: pytest.MonkeyPatch) 
         [
             "done",
             "- save it | Save | no\n",
+            *([""] * empty_replies),
             SAVE,
             "done It is saved.",
             "- save it | Saved 1 | yes\ndone",
