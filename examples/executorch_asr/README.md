@@ -107,7 +107,7 @@ They listen on 127.0.0.1 only:
 curl -F file=@recording.wav http://127.0.0.1:8000/v1/audio/transcriptions
 ```
 
-For Windows there is `sglang_omni_mlx/native/scripts/build_executorch_windows.ps1`.
+For Windows there is `sglang_omni_mlx/native/scripts/build_executorch_windows.ps1`, which puts the libraries beside the servers. If you build them there with the commands above, add `executorch\lib`, `executorch\backends\cuda` and `nvidia\cu13\bin\x86_64` of the environment's `site-packages` to `PATH` before you start one.
 
 ### Compare them with MLX
 
