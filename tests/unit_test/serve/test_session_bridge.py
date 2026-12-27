@@ -579,6 +579,42 @@ async def test_screen_and_word_timing_can_follow_completed_audio(
 
 
 @pytest.mark.asyncio
+async def test_an_empty_commit_during_a_reply_has_its_own_response() -> None:
+    """An empty second turn ended the first reply and split its text across two responses."""
+    harness = Harness(QWEN3_OMNI_PORTS)
+    await harness.open()
+    try:
+        harness.client.control(TURN_STARTED, turn=1)
+        harness.client.emit(TEXT, TEXT_DELTA, {"text": "First "}, turn=1)
+        harness.client.emit(AUDIO, PCM_F32, np.zeros(1, dtype="<f4").tobytes(), turn=1)
+        harness.client.control(TURN_QUEUED, turn=2)
+        harness.client.control(TURN_EMPTY, turn=2)
+        harness.client.emit(TEXT, TEXT_DELTA, {"text": "reply."}, turn=1)
+        harness.client.control(TURN_DONE, turn=1)
+        harness.client.control(TURN_STARTED, turn=3)
+        harness.client.control(TURN_EMPTY, turn=2)
+        harness.client.control(TURN_EMPTY, turn=3)
+        await asyncio.sleep(0)
+        assert harness.published == [
+            ResponseStarted("resp_0"),
+            TextDelta("resp_0", "item_0", "First "),
+            AudioDelta("resp_0", "item_0", b"\0\0"),
+            ResponseStarted("resp_1"),
+            ResponseFinished("resp_1", "item_1", "", False, "completed", "empty_turn"),
+            TextDelta("resp_0", "item_0", "reply."),
+            TextFinished("resp_0", "item_0", "First reply."),
+            AudioFinished("resp_0", "item_0"),
+            ResponseFinished(
+                "resp_0", "item_0", "First reply.", True, "completed", "stop"
+            ),
+            ResponseStarted("resp_2"),
+            ResponseFinished("resp_2", "item_2", "", False, "completed", "empty_turn"),
+        ]
+    finally:
+        await harness.bridge.close()
+
+
+@pytest.mark.asyncio
 async def test_a_late_terminal_cannot_duplicate_or_finish_a_newer_response():
     h = Harness()
     await h.open()

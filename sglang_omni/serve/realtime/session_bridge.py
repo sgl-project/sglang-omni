@@ -568,16 +568,20 @@ class SessionBridge(InteractionAdapter):
         self.is_user_item_open = True
         return self.user_item_id
 
+    def new_response_ids(self, turn: int | None) -> tuple[str, str]:
+        response_id = f"resp_{self.turn_count}"
+        item_id = f"item_{self.turn_count}"
+        self.item_turns[item_id] = turn
+        self.turn_responses[turn] = response_id
+        self.turn_count += 1
+        return response_id, item_id
+
     def start_response(self, turn: int | None) -> list[OutputEvent]:
         if self.response_id is not None:
             return []
         else:
-            self.response_id = f"resp_{self.turn_count}"
+            self.response_id, self.response_item_id = self.new_response_ids(turn)
             self.response_turn = turn
-            self.response_item_id = f"item_{self.turn_count}"
-            self.item_turns[self.response_item_id] = turn
-            self.turn_responses[turn] = self.response_id
-            self.turn_count += 1
             self.response_text = ""
             self.has_audio = False
             return [ResponseStarted(self.response_id)]
@@ -717,18 +721,27 @@ class SessionBridge(InteractionAdapter):
             return self.finish_response("completed", "stop", output)
 
     def on_turn_empty(self, output: OutputChunk) -> list[OutputEvent]:
-        events = self.start_response(output.turn)
+        if (
+            output.turn is not None
+            and output.turn in self.turn_responses
+            and self.turn_responses[output.turn] != self.response_id
+        ):
+            return []
+        elif self.response_id is not None and output.turn not in (
+            None,
+            self.response_turn,
+        ):
+            # note (shichangs): An empty commit can finish while a different turn is still speaking.
+            response_id, item_id = self.new_response_ids(output.turn)
+            events: list[OutputEvent] = [ResponseStarted(response_id)]
+        else:
+            events = self.start_response(output.turn)
+            assert self.response_id is not None
+            response_id, item_id = self.response_id, self.response_item_id
+            self.response_id = None
         events.append(
-            ResponseFinished(
-                self.response_id,
-                self.response_item_id,
-                "",
-                False,
-                "completed",
-                "empty_turn",
-            )
+            ResponseFinished(response_id, item_id, "", False, "completed", "empty_turn")
         )
-        self.response_id = None
         return events
 
     def on_configured(self, output: OutputChunk) -> list[OutputEvent]:
