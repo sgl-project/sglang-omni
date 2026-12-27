@@ -109,6 +109,50 @@ func (t *Turn) started() bool {
 	return slices.ContainsFunc(t.requests, func(r request) bool { return r.started })
 }
 
+// Resumes are the requests whose words are still to be done, for a turn that
+// broke off: the newest that started, then the follow-ups that answered its
+// question or were not decided. Those that the gateway ignored are not. If the
+// newest is over, only the undecided ones are left, if there are any.
+func (t *Turn) Resumes() []string {
+	started, first := t.started(), 0
+	for i, r := range t.requests {
+		if r.started || !started && (r.outcome == nil || r.outcome.Type != "ignored") {
+			first = i
+		}
+	}
+	var ids []string
+	for i, r := range t.requests {
+		follows := i > first && started && (r.outcome == nil || r.outcome.Type == "question_answered")
+		if i == first || follows {
+			ids = append(ids, r.id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if end := t.requests[first].outcome; end != nil && (end.Type == "done" || end.Type == "declined") {
+		waits := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return t.requests[t.index(id)].outcome != nil })
+		if len(waits) > 0 {
+			return waits
+		}
+	}
+	return ids
+}
+
+// Done is the end of a turn with nothing left to do, also before the gateway
+// says that its requests ended. nil: something is.
+func (t *Turn) Done() *Event {
+	for _, r := range slices.Backward(t.requests) {
+		if r.outcome == nil || r.started && r.outcome.Type != "done" {
+			return nil
+		}
+		if r.started {
+			return r.outcome
+		}
+	}
+	return nil
+}
+
 // Refuses reports whether e says that a follow-up does not start.
 func (t *Turn) Refuses(e Event) bool {
 	i := t.index(e.Request)
@@ -127,7 +171,7 @@ func (t *Turn) Apply(e Event) bool {
 		t.Ask = Ask{}
 	}
 	if t.Begins(e) {
-		t.Sent(e.Request)
+		t.requests = append(t.requests, request{id: e.Request, started: true}) // the old task is over
 	}
 	i := t.index(e.Request)
 	if i < 0 {

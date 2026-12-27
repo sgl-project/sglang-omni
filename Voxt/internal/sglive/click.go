@@ -184,7 +184,7 @@ func (h *Hand) confirm(ctx context.Context, screen Screen, about Question) error
 		return context.Cause(ctx)
 	case !yes:
 		return errDeclined
-	case h.composing:
+	case h.spoken(h.acting):
 		return errUserSpoke
 	}
 	return nil

@@ -5,10 +5,14 @@ package main
 // in one of more than taskFilesMost files, only its answer tells.
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
@@ -92,8 +96,10 @@ func (a *app) taskFolderChanged(item *taskItem) {
 		valid := err == nil && statErr == nil && os.SameFile(before.root, root)
 		var files []foldersnap.Change
 		var undo taskUndo
+		var finderOnly map[string]bool
 		if valid {
 			files = foldersnap.Diff(before.files, now)
+			finderOnly = taskFinderOnly(before.path, files)
 			if archive != nil && len(files) != 0 {
 				choices := foldersnap.UndoFiles(before.path, archive, before.files, now)
 				undo = undoChoices(turn, undoTargets(item.dir, before.path, steps, choices))
@@ -107,7 +113,20 @@ func (a *app) taskFolderChanged(item *taskItem) {
 			if !valid {
 				return
 			}
-			item.files, item.undo = files, undo
+			item.files, item.undo, item.finderOnly = files, undo, finderOnly
+			for path := range taskLocalPaths(item.dir, a.homeDir, files) {
+				if !finderOnly[path] {
+					a.requestTaskPreview(item.id, path, false)
+				}
+			}
+			if !item.private {
+				for _, file := range files[:min(taskFilesMax, len(files))] {
+					path := cmp.Or(file.To, file.Path)
+					if file.Kind != "deleted" && taskLocalVideo(path) && !finderOnly[path] {
+						a.loadTaskLocalCover(item.id, path)
+					}
+				}
+			}
 			// A snapshot compares metadata inside this folder only. Never
 			// infer a successful or failed write from the answer or tool name.
 			item.noDiff = len(files) == 0 && taskGives(item.snap) &&
@@ -202,4 +221,88 @@ func undoTargets(dir, resolved string, steps []harness.Step, files []foldersnap.
 		}
 	}
 	return slices.DeleteFunc(files, func(file foldersnap.Undo) bool { return !paths[file.Path] })
+}
+
+// Only regular documents get an Open action or automatic preview. Check
+// again on click because a file can change after the scan.
+func taskFinderOnly(root string, files []foldersnap.Change) map[string]bool {
+	hidden := make(map[string]bool)
+	for _, file := range files[:min(len(files), taskFilesMax)] {
+		path := cmp.Or(file.To, file.Path)
+		if file.Kind == foldersnap.Deleted {
+			continue
+		}
+		if !filepath.IsLocal(path) {
+			hidden[path] = true
+			continue
+		}
+		full := filepath.Join(root, filepath.FromSlash(path))
+		resolved, err := filepath.EvalSymlinks(full)
+		info, statErr := os.Lstat(full)
+		if err != nil || statErr != nil || resolved != full || !taskOpenable(path, info) {
+			hidden[path] = true
+		}
+	}
+	return hidden
+}
+
+func taskOpenable(path string, info os.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Mode().Perm()&0111 == 0 && !strings.EqualFold(filepath.Ext(path), ".command")
+}
+
+var openTaskDocument = mygo.Shell.OpenPath
+
+func (a *app) copyTaskFilePath(id, path string, nameOnly bool) {
+	item := a.task(id)
+	if item == nil || !filepath.IsLocal(filepath.FromSlash(path)) {
+		return
+	}
+	full := filepath.Join(item.dir, filepath.FromSlash(path))
+	if nameOnly {
+		full = filepath.Base(full)
+	}
+	a.copyFeatureText(full)
+}
+
+// Only open a file from the current change list. A reply can mention any
+// path, and a saved entry may have been replaced since the folder scan.
+func (a *app) openTaskFile(id, path string) {
+	item := a.task(id)
+	if item == nil || !filepath.IsLocal(filepath.FromSlash(path)) || !slices.ContainsFunc(item.files, func(f foldersnap.Change) bool {
+		return f.Kind != "deleted" && cmp.Or(f.To, f.Path) == path
+	}) {
+		return
+	}
+	dir := item.dir
+	a.async(func() {
+		full := filepath.Join(dir, filepath.FromSlash(path))
+		root, rootErr := filepath.EvalSymlinks(dir)
+		resolved, err := filepath.EvalSymlinks(full)
+		info, statErr := os.Lstat(full)
+		a.post(func() {
+			if a.task(id) != item {
+				return
+			}
+			if err != nil || rootErr != nil || statErr != nil {
+				a.toast(i18n.T("Could not open this file."))
+				return
+			}
+			// Reveal executables, application bundles and redirected paths
+			// instead of launching them from a task result.
+			if resolved != filepath.Join(root, filepath.FromSlash(path)) || !taskOpenable(path, info) {
+				revealInFinder(full)
+				return
+			}
+			if err := openTaskDocument(full); err != nil {
+				a.toast(i18n.T("Could not open this file."))
+			}
+		})
+	})
+}
+
+// showTaskFolder shows the folder a task works in, where its files are.
+func (a *app) showTaskFolder(id string) {
+	if item := a.task(id); item != nil {
+		revealInFinder(item.dir)
+	}
 }

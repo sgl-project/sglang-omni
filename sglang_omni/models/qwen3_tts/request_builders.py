@@ -505,7 +505,6 @@ def build_qwen3_tts_state(
     ref_text = None
     x_vector_only_mode = False
     non_streaming_mode = resolve_non_streaming_mode(
-        task_type=task_type,
         params=params,
         tts_params=tts_params,
     )
@@ -754,7 +753,6 @@ def has_param(
 
 def resolve_non_streaming_mode(
     *,
-    task_type: str,
     params: dict[str, object],
     tts_params: dict[str, object],
 ) -> bool:
@@ -763,7 +761,8 @@ def resolve_non_streaming_mode(
             return bool(source["non_streaming_mode"])
         else:
             pass
-    return task_type in (QWEN3_TTS_TASK_CUSTOM_VOICE, QWEN3_TTS_TASK_VOICE_DESIGN)
+    # note (ratish): the other layout adds the text onto the reference clip's audio rows, where the talker lost its place in 45 of 6,144 short clones against 1 with the whole text first.
+    return True
 
 
 def resolve_stream_codec_output(

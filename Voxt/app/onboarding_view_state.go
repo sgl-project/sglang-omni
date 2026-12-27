@@ -307,15 +307,17 @@ func onboardingNoticeActionLabel(translator *i18n.Translator, action string) str
 	case actionUsage:
 		return translator.T("Manage usage")
 	case actionModels:
-		return translator.T("Open Speech models")
+		return translator.T("Open Models")
 	case actionLanguage:
-		return translator.T("Open Language models")
+		return translator.T("Open Models")
 	case actionPermissions:
 		return translator.T("Open Permissions")
 	case actionHelper:
 		return translator.T("Restart helper")
 	case actionRetry:
 		return translator.T("Retry")
+	case actionUndo:
+		return translator.T("Undo")
 	case actionMeeting:
 		return translator.T("View meeting")
 	}
@@ -343,10 +345,10 @@ func buildOnboardingViewState(translator *i18n.Translator, input onboardingViewS
 		state.Subtitle = translator.T("Speak in any app and get text where your cursor is: transcribe, translate and rewrite. There are a few short steps, and you can skip any of them.")
 	case obPermissions:
 		state.Title = translator.T("Permissions")
-		state.Subtitle = translator.T("Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings → Permissions.")
+		state.Subtitle = translator.T("Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings › Permissions.")
 	case obModels:
 		state.Title = translator.T("Models")
-		state.Subtitle = i18n.PlatformFor(translator, "Voxt recognises speech with a model on this Mac and cleans up, translates and rewrites with a language model you set up. The model below is the best start, with others in Settings → Speech models.", "Voxt recognises speech with a model on this PC and cleans up, translates and rewrites with a language model you set up. The model below is the best start, with others in Settings → Speech models.")
+		state.Subtitle = i18n.PlatformFor(translator, "Voxt recognises speech with a model on this Mac and polishes, translates and rewrites with an AI service you set up. The model below is the best start, with others in Settings › Models.", "Voxt recognises speech with a model on this PC and polishes, translates and rewrites with an AI service you set up. The model below is the best start, with others in Settings › Models.")
 	case obTranscribe:
 		state.Title = translator.T("Try Transcribe")
 		state.Subtitle = translator.T("Transcribe writes down what you say. Press the shortcut (or Start), read the sentence below, then press it again to stop.")

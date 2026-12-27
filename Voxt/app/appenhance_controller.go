@@ -1,17 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 type appEnhancementCatalog struct {
@@ -27,6 +25,8 @@ type appEnhancementModelKey struct {
 	urlReads                              string
 	rulesSeq, catalogSeq, previewSeq      int
 	enabled, helperReady                  bool
+	draft                                 *appRuleDraft
+	draftSeq                              int
 	previewApp                            proto.App
 	previewReading, previewRead           bool
 	previewURL, previewErr                string
@@ -63,7 +63,54 @@ func (a *app) aeGroup() (appctx.Group, int) {
 	return appctx.Group{}, -1
 }
 
+// The rule's sheet changes a draft: Done saves it, and closing the sheet any
+// other way leaves the rules as they were.
+type appRuleDraft struct {
+	group appctx.Group
+	isNew bool
+	seq   int // counts the changes, for the view state's cache
+}
+
+func (a *app) syncRuleDraft() {
+	if !a.aeUI.editing {
+		a.aeDraft = nil
+		return
+	}
+	if a.aeDraft != nil {
+		return
+	}
+	if group, index := a.aeGroup(); index >= 0 {
+		a.aeDraft = &appRuleDraft{group: cloneRules(appctx.Rules{Groups: []appctx.Group{group}}).Groups[0]}
+		a.aeUI.editFor = ""
+		return
+	}
+	a.aeUI.editing = false
+}
+
+func (a *app) saveAppEnhancementGroup() {
+	a.syncRuleDraft()
+	draft := a.aeDraft
+	if draft == nil {
+		return
+	}
+	a.aeUI.editing, a.aeDraft = false, nil
+	if draft.isNew {
+		rules := cloneRules(a.aeRules)
+		rules.Groups = append(rules.Groups, draft.group)
+		a.setRules(rules)
+		a.aeUI.sel = draft.group.ID
+		a.toast(i18n.T("Rule added"))
+		return
+	}
+	a.updateGroup(draft.group.ID, func(group *appctx.Group) { *group = draft.group })
+}
+
 func (a *app) updateGroup(id string, change func(*appctx.Group)) {
+	if a.aeDraft != nil && a.aeDraft.group.ID == id {
+		change(&a.aeDraft.group)
+		a.aeDraft.seq++
+		return
+	}
 	rules := cloneRules(a.aeRules)
 	for index := range rules.Groups {
 		if rules.Groups[index].ID == id {
@@ -74,8 +121,9 @@ func (a *app) updateGroup(id string, change func(*appctx.Group)) {
 }
 
 func (a *app) appEnhancementModel() appEnhancementViewState {
+	a.syncRuleDraft()
 	group, index := a.aeGroup()
-	if index < 0 {
+	if index < 0 && a.aeDraft == nil {
 		a.aeUI.appsOpen, a.aeUI.delAsk = false, false
 	}
 	selected := ""
@@ -95,6 +143,9 @@ func (a *app) appEnhancementModel() appEnhancementViewState {
 		deleteAsk: a.aeUI.delAsk, urlInput: a.aeUI.urlIn, urlError: a.aeUI.urlErr,
 		autoKeyCustom: a.aeUI.keyCustom, autoKeyText: a.aeUI.keyText, autoKeyError: a.aeUI.keyErr,
 	}
+	if a.aeDraft != nil {
+		key.draft, key.draftSeq = a.aeDraft, a.aeDraft.seq
+	}
 	if a.aeUI.browsersOpen {
 		key.urlReads = appEnhancementURLReadsKey(a.urlReads)
 	}
@@ -102,6 +153,7 @@ func (a *app) appEnhancementModel() appEnhancementViewState {
 		return a.aeCache.state
 	}
 	state := buildAppEnhancementViewState(i18n.CurrentTranslator(), appEnhancementViewStateInput{
+		Draft:   a.aeDraft,
 		Enabled: a.prefs.AppEnhancement.Enabled, Error: a.aeErr, Rules: a.aeRules, SelectedID: selected, EditorGroupID: a.aeUI.editFor,
 		CustomBrowsers: a.prefs.AppEnhancement.Browsers, PreviewApp: previewApp, Preview: a.aePrev,
 		HelperReady: helperReady, Apps: a.aeCatalog.apps, URLReads: a.urlReads,
@@ -150,19 +202,29 @@ func appEnhancementURLReadsKey(reads map[string]urlRead) string {
 	return key.String()
 }
 
-func (a *app) setAppEnhancementEnabled(on bool) {
-	a.updateSettings(func(settings *settings.Settings) { settings.AppEnhancement.Enabled = on })
+func (a *app) addAppEnhancementGroup() {
+	group := appctx.NewGroup(newGroupID(), i18n.T("Rule %d", len(a.aeRules.Groups)+1))
+	if app := a.previewApp(); app.BundleID != "" {
+		group.Name = cmp.Or(app.Name, group.Name)
+		group.Apps = []appctx.App{{BundleID: app.BundleID, Name: app.Name}}
+	}
+	a.aeDraft = &appRuleDraft{group: group, isNew: true}
+	a.aeUI.editing, a.aeUI.editFor = true, ""
 }
 
-func (a *app) addAppEnhancementGroup() {
+// duplicateAppEnhancementGroup puts a copy of the rule after it and
+// chooses the copy.
+func (a *app) duplicateAppEnhancementGroup(id string) {
 	rules := cloneRules(a.aeRules)
-	name := i18n.T("Group %d", len(rules.Groups)+1)
-	group := appctx.NewGroup(newGroupID(), name)
-	rules.Groups = append(rules.Groups, group)
+	index := slices.IndexFunc(rules.Groups, func(group appctx.Group) bool { return group.ID == id })
+	if index < 0 {
+		return
+	}
+	group := cloneRules(appctx.Rules{Groups: rules.Groups[index : index+1]}).Groups[0]
+	group.ID, group.Name = newGroupID(), i18n.T("%s copy", group.Name)
+	rules.Groups = slices.Insert(rules.Groups, index+1, group)
 	a.setRules(rules)
-	a.aeUI.sel = group.ID
-	a.aeUI.editFor = ""
-	a.aeUI.list.open = false
+	a.aeUI.sel, a.aeUI.editFor = group.ID, ""
 }
 
 func (a *app) deleteAppEnhancementGroup(id string) {
@@ -170,7 +232,7 @@ func (a *app) deleteAppEnhancementGroup(id string) {
 	rules.Groups = slices.DeleteFunc(rules.Groups, func(group appctx.Group) bool { return group.ID == id })
 	a.setRules(rules)
 	a.aeUI.sel, a.aeUI.editFor = "", ""
-	a.toast(i18n.T("Group deleted"))
+	a.toast(i18n.T("Rule deleted"))
 }
 
 func (a *app) openAppEnhancementApps() {
@@ -252,20 +314,11 @@ func (a *app) setAppEnhancementGroupTranscribeCleanup(id, value string) {
 	})
 }
 
-func (a *app) copyAppEnhancementVariable(token string) {
-	if a.copyText != nil {
-		_ = a.copyText(token)
-	} else {
-		_ = mygo.Clipboard.Write(transfer.TextData(token))
-	}
-	a.toast(i18n.T("Copied"))
-}
-
 func (a *app) toggleAppEnhancementApp(bundleID string) {
-	group, index := a.aeGroup()
-	if index < 0 {
+	if a.aeDraft == nil {
 		return
 	}
+	id := a.aeDraft.group.ID
 	var info proto.AppInfo
 	for _, candidate := range a.aeCatalog.apps {
 		if strings.EqualFold(candidate.BundleID, bundleID) {
@@ -273,7 +326,7 @@ func (a *app) toggleAppEnhancementApp(bundleID string) {
 			break
 		}
 	}
-	a.updateGroup(group.ID, func(group *appctx.Group) {
+	a.updateGroup(id, func(group *appctx.Group) {
 		if group.HasApp(bundleID) {
 			group.Apps = slices.DeleteFunc(group.Apps, func(app appctx.App) bool { return strings.EqualFold(app.BundleID, bundleID) })
 			return
@@ -306,11 +359,10 @@ func (a *app) addAppEnhancementURL(id, pattern string) {
 	if pattern == "" {
 		return
 	}
-	group, ok := a.aeRules.Group(id)
-	if !ok {
+	if a.aeDraft == nil {
 		return
 	}
-	if errorText := appEnhancementURLError(i18n.CurrentTranslator(), group, pattern); errorText != "" {
+	if errorText := appEnhancementURLError(i18n.CurrentTranslator(), a.aeDraft.group, pattern); errorText != "" {
 		a.aeUI.urlErr = errorText
 		return
 	}
@@ -337,7 +389,7 @@ func (a *app) commitAppEnhancementCustomAutoKey(id, keys string) {
 		return
 	}
 	canonical := appctx.CanonicalAutoKey(keys)
-	a.aeUI.keyErr, a.aeUI.keyCustom, a.aeUI.keySel = "", false, uitext.AutoKeyLabel(canonical)
+	a.aeUI.keyErr, a.aeUI.keyCustom, a.aeUI.keySel = "", false, appEnhancementKeyLabel(i18n.CurrentTranslator(), canonical)
 	a.updateGroup(id, func(group *appctx.Group) { group.AutoKey = canonical })
 }
 
@@ -358,29 +410,4 @@ func (a *app) removeAppEnhancementBrowser(bundleID string) {
 			return strings.EqualFold(browser.BundleID, bundleID)
 		})
 	})
-}
-
-func (a *app) refreshAppEnhancementPreview() { a.refreshPreview(true) }
-
-func (a *app) addAppEnhancementPreviewApp() {
-	preview := a.previewApp()
-	group, index := a.aeGroup()
-	if index < 0 || preview.BundleID == "" || group.HasApp(preview.BundleID) {
-		return
-	}
-	a.updateGroup(group.ID, func(group *appctx.Group) {
-		group.Apps = append(group.Apps, appctx.App{BundleID: preview.BundleID, Name: preview.Name})
-	})
-}
-
-func (a *app) addAppEnhancementPreviewSite() {
-	address, ok := appctx.ParseAddress(a.aePrev.url)
-	if !ok {
-		return
-	}
-	group, index := a.aeGroup()
-	if index < 0 {
-		return
-	}
-	a.updateGroup(group.ID, func(group *appctx.Group) { group.URLs = append(group.URLs, address.Host) })
 }

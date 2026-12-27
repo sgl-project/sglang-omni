@@ -6,7 +6,6 @@ import asyncio
 import io
 import sys
 import time
-from collections.abc import Awaitable, Callable
 from contextlib import suppress
 
 import httpx
@@ -30,7 +29,6 @@ TYPED = [
 SESSIONS = ([], TYPED[:1], TYPED[:2], TYPED[1:])
 SECOND_OF_SILENCE = bytes(2 * 16000)
 YIELD_CHECK_S = 0.05
-MODEL_ORDER = ("router", "executor", "asr")
 
 
 class NoScreen(Tabs):
@@ -57,16 +55,13 @@ async def is_warmable(server: Executor) -> bool:
         return True
 
 
-async def warm_models(
-    gateway,
-    vocabulary: str,
-    on_ready: Callable[[str], Awaitable[None]] | None = None,
-) -> str:
+async def warm_models(gateway, vocabulary: str) -> str:
     router = gateway.make_executor(False, no_events, never)
     vision = gateway.make_executor(True, no_events, never)
     vision.tabs = NoScreen([])
     # Note (Jiaxin Deng): asked before the first request, which would count as load on a server that does both.
     routes, looks = await is_warmable(router), await is_warmable(vision)
+    await gateway.models_loading(("router",) * routes + ("executor",) * looks)
     router_report = executor_report = "skipped"
     # Note (Jiaxin Deng): a server that has replied is warm, even if its reply cannot be read as an action.
     if routes:
@@ -86,9 +81,9 @@ async def warm_models(
                     )
         except httpx.HTTPError as exc:
             router_report = f"failed with {exc!r}"
+            await gateway.model_answered("router")
         else:
-            if on_ready is not None:
-                await on_ready("router")
+            await gateway.model_answered("router", is_warm=True)
     else:
         pass
     if looks:
@@ -106,25 +101,26 @@ async def warm_models(
                         pass
         except httpx.HTTPError as exc:
             executor_report = f"failed with {exc!r}"
+            await gateway.model_answered("executor")
         else:
-            if on_ready is not None:
-                await on_ready("executor")
+            await gateway.model_answered("executor", is_warm=True)
     else:
         pass
     return f"router {router_report}, executor {executor_report}"
 
 
-async def warm_speech(
-    gateway,
-    asr_url: str,
-    on_ready: Callable[[str], Awaitable[None]] | None = None,
-) -> str:
+async def warm_speech(gateway, asr_url: str) -> str:
     if is_own_server(asr_url):
+        await gateway.models_loading(("asr",))
         # Note (Jiaxin Deng): a sample of its own, so that a cold server does not count in the latency of the user's speech.
         gateway.samples["warm_up_asr_ms"] = []
-        await gateway.transcribe(SECOND_OF_SILENCE, sample="warm_up_asr_ms")
-        if on_ready is not None:
-            await on_ready("asr")
+        try:
+            await gateway.transcribe(SECOND_OF_SILENCE, sample="warm_up_asr_ms")
+        except Exception:
+            # Not only an HTTP error: the reply may also be no JSON.
+            await gateway.model_answered("asr")
+            raise
+        await gateway.model_answered("asr", is_warm=True)
         return "speech recognition warm"
     else:
         return "speech recognition skipped"
@@ -133,22 +129,9 @@ async def warm_speech(
 async def warm_up(gateway, asr_url: str, vocabulary: str) -> None:
     """Performs nothing, ends as soon as the user has a request, and prints one line."""
     started = time.perf_counter()
-    ready: set[str] = set()
-
-    async def on_ready(name: str) -> None:
-        ready.add(name)
-        gateway.ready_models = tuple(model for model in MODEL_ORDER if model in ready)
-        await gateway.broadcast(
-            {"type": "models_ready", "models": list(gateway.ready_models)}
-        )
-
     warming = {
-        "router and executor": asyncio.create_task(
-            warm_models(gateway, vocabulary, on_ready)
-        ),
-        "speech recognition": asyncio.create_task(
-            warm_speech(gateway, asr_url, on_ready)
-        ),
+        "router and executor": asyncio.create_task(warm_models(gateway, vocabulary)),
+        "speech recognition": asyncio.create_task(warm_speech(gateway, asr_url)),
     }
     try:
         while not all(task.done() for task in warming.values()) and not (

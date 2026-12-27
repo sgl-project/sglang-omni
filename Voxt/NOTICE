@@ -21,6 +21,13 @@ texts: LICENSES/Apache-2.0.txt, LICENSES/Unicode-3.0.txt,
 third_party/mygo/LICENSE, LICENSES/go/ (the Go modules' own files,
 copied unchanged) and LICENSES/omni/ (the speech runtime's libraries).
 
+Chinese word frequencies
+  internal/learn/chinese_terms.txt contains a filtered and repacked subset
+  of data/dict/zh/s_1.txt from GSE v1.3.4 (https://github.com/go-ego/gse,
+  Apache-2.0, LICENSES/Apache-2.0.txt). See scripts/chinese-terms.py.
+  Jieba (https://github.com/fxsjy/jieba), Copyright (c) 2013 Sun Junyi,
+  MIT (LICENSES/jieba.txt).
+
 KaTeX
   internal/transcriptpreview/katex.min.js contains KaTeX 0.19.1
   (https://katex.org), Copyright the KaTeX authors, MIT
@@ -152,6 +159,24 @@ The Omni native runtime (VoxtNew.app/Contents/Resources/omni)
   The models it runs are downloaded by the user, not shipped:
   Qwen3-ASR (Qwen, Apache License 2.0) in the MLX conversions of
   mlx-community, and Silero VAD (MIT).
+
+The SGLive gateway (VoxtNew.app/Contents/Resources/sglive)
+  scripts/build-sglive.sh builds it from this repository's
+  examples/sglive/gateway (Apache License 2.0). It carries:
+  - CPython 3.12.16, Copyright the Python Software Foundation, PSF License
+    (sglive/lib/python3.12/LICENSE.txt), in the build 20261215 of
+    python-build-standalone
+    (https://github.com/astral-sh/python-build-standalone), without parts
+    that the gateway does not use. Linked into it are OpenSSL 3 (Apache
+    License 2.0), libffi, Expat and mpdecimal (MIT and BSD-2-Clause),
+    bzip2, zlib and liblzma (LICENSES/sglive/, copied to sglive/licenses)
+  - the Python packages of scripts/sglive/requirements.txt, unmodified
+    but for the parts that are left out and the Intel halves and library
+    paths of their modules. Each but some of PyObjC has its licence in its
+    .dist-info folder in sglive/lib/python3.12/site-packages. certifi's list of root
+    certificates is under the Mozilla Public License 2.0; its source is
+    the file itself. PyObjC (Copyright Ronald Oussoren and others) is
+    MIT, with its text in the folders of its Cocoa and Quartz packages.
 
 The Omni native runtime on Windows (<install dir>/omni)
   bin/qwen3_asr_server.exe (and its copy bin/silero_vad_server.exe) is

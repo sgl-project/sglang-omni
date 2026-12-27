@@ -9,8 +9,12 @@ from pathlib import Path
 from sglang.kernels.ops.mamba.triton_ops import (
     initialize_mamba_selective_state_update_backend,
 )
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 from transformers import AutoTokenizer
 
+from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.nemotron_voicechat.duplex_config import CONTEXT_LENGTH
 from sglang_omni.models.nemotron_voicechat.hf_config import (
     VOICECHAT_MODEL_ARCH_OVERRIDE,
@@ -45,8 +49,16 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 from sglang_omni.vendor.sglang.server_args import override_server_args
+
+if current_platform.is_cpu():
+    from sglang_omni.models.nemotron_voicechat.cpu_mamba import (
+        VoiceChatCPUMamba2Backend,
+    )
+else:
+    pass
 
 TALKER_SPEAKER = "Aria"
 TALKER_PROMPT_FRAMES = 37
@@ -129,6 +141,34 @@ class VoiceChatEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         }
         return defaults
 
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if not current_platform.is_cpu():
+            return
+        elif not cpu_has_amx_support():
+            raise ValueError(
+                "VoiceChat on CPU requires an Intel Xeon with AMX: SGLang's CPU "
+                "convolution reads weights that only AMX loading packs."
+            )
+        elif resolved_view(server_args).dtype != "bfloat16":
+            raise ValueError(
+                "VoiceChat on CPU requires bfloat16 engines because SGLang's CPU "
+                "convolution and RMSNorm kernels have no float32 path. Set dtype=bfloat16."
+            )
+        else:
+            pass
+
     def setup_model(self, *, model_worker, checkpoint_dir, device, gpu_id, server_args):
         del model_worker, checkpoint_dir, device, gpu_id, server_args
 
@@ -202,6 +242,23 @@ class NemotronVoiceChatEngineBuilder(VoiceChatEngineBuilder):
     def customize_server_args(self, server_args):
         initialize_mamba_selective_state_update_backend(server_args)
 
+    def setup_model(
+        self,
+        *,
+        model_worker: ModelWorker,
+        checkpoint_dir: str,
+        device: str,
+        gpu_id: int,
+        server_args: ServerArgs,
+    ) -> None:
+        if current_platform.is_cpu():
+            model_runner = model_worker.model_runner
+            mamba_backend = VoiceChatCPUMamba2Backend(model_runner)
+            model_runner.attn_backend.linear_attn_backend = mamba_backend
+            model_runner.attn_backend.attn_backend_list[1] = mamba_backend
+        else:
+            pass
+
     def make_model_runner(self, model_worker, output_proc):
         return NemotronVoiceChatModelRunner(model_worker, output_proc)
 
@@ -245,6 +302,9 @@ class NemotronVoiceChatTalkerEngineBuilder(VoiceChatEngineBuilder):
         defaults = super().generation_defaults(dtype=dtype)
         if current_platform.is_cuda() and get_visible_gpu_sm_version(self.gpu_id) != 90:
             defaults["attention_backend"] = "triton"
+        elif current_platform.is_cpu():
+            # SGLang's AMX attention needs a head width divisible by 32; the talker's is 72.
+            defaults["attention_backend"] = "torch_native"
         else:
             pass
         return defaults
