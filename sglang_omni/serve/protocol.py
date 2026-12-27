@@ -215,6 +215,9 @@ class ImageGenerationParams(BaseModel):
         return self
 
 
+MessagePackInt = Annotated[int, Field(ge=-(2**63), lt=2**64)]
+
+
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request."""
 
@@ -226,12 +229,12 @@ class ChatCompletionRequest(BaseModel):
     # Sampling parameters
     temperature: float | None = None
     top_p: float | None = None
-    top_k: int | None = None
+    top_k: MessagePackInt | None = None
     min_p: float | None = None
     repetition_penalty: float | None = None
     presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
-    max_tokens: int | None = Field(default=None, ge=1)
-    max_completion_tokens: int | None = Field(default=None, ge=1)
+    max_tokens: MessagePackInt | None = Field(default=None, ge=1)
+    max_completion_tokens: MessagePackInt | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
     seed: int | None = None
 
@@ -256,10 +259,10 @@ class ChatCompletionRequest(BaseModel):
     # Can be a list of video file paths (local paths or URLs)
     videos: list[str] | None = None
     video_fps: float | None = None
-    video_max_frames: int | None = None
-    video_min_pixels: int | None = None
-    video_max_pixels: int | None = None
-    video_total_pixels: int | None = None
+    video_max_frames: MessagePackInt | None = None
+    video_min_pixels: MessagePackInt | None = None
+    video_max_pixels: MessagePackInt | None = None
+    video_total_pixels: MessagePackInt | None = None
     use_audio_in_video: bool | None = None
 
     # Per-stage sampling overrides (sglang-omni specific)
@@ -269,9 +272,9 @@ class ChatCompletionRequest(BaseModel):
     # Talker-specific overrides for Qwen3-Omni speech output
     talker_temperature: float | None = None
     talker_top_p: float | None = None
-    talker_top_k: int | None = None
+    talker_top_k: MessagePackInt | None = None
     talker_repetition_penalty: float | None = None
-    talker_max_new_tokens: int | None = None
+    talker_max_new_tokens: MessagePackInt | None = None
 
     # Misc
     return_spec_tokens_details: bool = False

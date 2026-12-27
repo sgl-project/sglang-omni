@@ -873,12 +873,23 @@ def test_chat_stream_failure_before_output_reports_error_before_done_sentinel(
     [
         ({"max_tokens": 0}, "max_tokens"),
         ({"max_tokens": -1}, "max_tokens"),
+        ({"max_tokens": 2**64}, "max_tokens"),
         ({"max_completion_tokens": 0}, "max_completion_tokens"),
+        ({"max_completion_tokens": 2**64, "stream": True}, "max_completion_tokens"),
+        ({"top_k": -(2**63) - 1}, "top_k"),
+        ({"top_k": 2**64}, "top_k"),
+        ({"talker_top_k": 2**64}, "talker_top_k"),
+        ({"talker_max_new_tokens": 2**64}, "talker_max_new_tokens"),
+        ({"video_max_frames": 2**64}, "video_max_frames"),
+        ({"video_min_pixels": 2**64}, "video_min_pixels"),
+        ({"video_max_pixels": 2**64}, "video_max_pixels"),
+        ({"video_total_pixels": 2**64}, "video_total_pixels"),
     ],
 )
 def test_chat_rejects_invalid_envelope_before_generation(
     invalid_fields: dict[str, int | list[str]], field: str
 ) -> None:
+    """Out-of-range chat integers caused server errors after request admission."""
     client = TestClient(create_app(fault_client("qwen3-omni"), model_name="qwen3-omni"))
 
     response = client.post(
@@ -1865,6 +1876,23 @@ def test_chat_request_forwards_video_options(
     assert inputs["use_audio_in_video"] is use_audio_in_video
     assert inputs["video_fps"] == 4.0
     assert inputs["video_max_frames"] == 8
+
+
+@pytest.mark.parametrize(
+    ("token_field", "top_k"),
+    [("max_tokens", -(2**63)), ("max_completion_tokens", 2**64 - 1)],
+)
+def test_chat_forwards_messagepack_integer_limits(token_field: str, top_k: int) -> None:
+    req = ChatCompletionRequest(
+        messages=[{"role": "user", "content": "hello"}],
+        top_k=top_k,
+        **{token_field: 2**64 - 1},
+    )
+
+    params = Client.build_omni_request(build_chat_generate_request(req)).params
+
+    assert params["max_new_tokens"] == 2**64 - 1
+    assert params["top_k"] == top_k
 
 
 def test_chat_request_keeps_every_set_sampling_value() -> None:
