@@ -1880,3 +1880,105 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
         f'<p>Draft to Kai</p><button aria-label="{spoken}" style="position:fixed;inset:0">Send</button>',
         check,
     )
+
+
+@pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
+@pytest.mark.parametrize("first", ["click", "ask click"])
+def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
+    replies = [f"{first} 380 500 Send\n", second, "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        asked = []
+
+        async def confirm(action):
+            asked.append(action.get("again", False))
+            return not await page.evaluate("window.sends")
+
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await runner.run("Send it once.")
+        assert await page.evaluate("window.sends") == 1
+        assert not runner.send_buttons
+        assert asked == ([False, True] if first == "ask click" else [True])
+
+    run_on_page(
+        '<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">Send</button>'
+        "<script>window.sends=0</script>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("ask", [False, True])
+def test_separate_send_buttons_are_not_repeats(ask):
+    async def check(page):
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        async with runner.reading():
+            for x in (250, 750):
+                assert await runner.allowed(
+                    {"action": "click", "x": x, "y": 500, "ask": ask}, None
+                )
+        assert confirm.await_count == (2 if ask else 0)
+        assert all("again" not in call.args[0] for call in confirm.await_args_list)
+
+    run_on_page(
+        '<button style="position:fixed;inset:0 50% 0 0">Send</button>'
+        '<button style="position:fixed;inset:0 0 0 50%">Send</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "text,second,again",
+    [
+        ("Blue", "click 500 750 Send", []),
+        ("Blue", "ask click 500 750 Send", [False]),
+        ("Blue", "enter", []),
+        ("Red", "click 500 750 Send", [True]),
+        ("", "click 500 750 Send", [True]),
+    ],
+)
+def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, again):
+    edit = (
+        f"click 500 375 Message\ntype {text}"
+        if text
+        else "click 500 125 Search\ntype Blue"
+    )
+    replies = ["click 500 750 Send", edit, second, "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        asked = []
+
+        async def confirm(action):
+            asked.append(action.get("again", False))
+            return not asked[-1]
+
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await runner.run("Send Red, then Blue.")
+        assert asked == again
+        assert await page.evaluate("sent") == (
+            ["Red", "Blue"] if text == "Blue" else ["Red"]
+        )
+
+    run_on_page(
+        '<input placeholder="Search" style="position:fixed;inset:0 0 75%">'
+        "<form onsubmit=\"sent.push(message.value);message.value='';return false\">"
+        '<input id=message placeholder="Message" value=Red style="position:fixed;inset:25% 0 50%">'
+        '<button style="position:fixed;inset:50% 0 0">Send</button></form>'
+        "<script>window.sent=[]</script>",
+        check,
+    )

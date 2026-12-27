@@ -442,6 +442,45 @@ class PageChecks:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
+    async def repeated_send(self, action: dict) -> bool:
+        """Two drafts can have identical Send buttons. Compare the buttons, even if they moved."""
+        matching = [done for done in self.irreversible if same_target(done, action)]
+        prior = [
+            button
+            for sent, button in self.send_buttons
+            if any(done is sent for done in matching)
+        ]
+        try:
+            element = await self.innermost(
+                *(self.pixel(action) if "x" in action else ())
+            )
+            if element is None:
+                return bool(matching)
+            # A chat can use one Send button for a whole conversation. Keep the draft in
+            # the page and only compare it when there is one unambiguous message field.
+            button = await self.answered(
+                element.evaluate_handle(
+                    f"a=>{{{PRESSED_JS}const b=up(a,'{BUTTONS}')||made(a)||a.form?.querySelector('{SUBMITS}');"
+                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
+                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
+                    "const field=fields?.length===1?fields[0]:null;"
+                    "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
+                )
+            )
+            self.send_buttons.append((action, button))
+            if not prior or len(prior) != len(matching):
+                return bool(matching)
+            # A button drawn anew can still send the same draft.
+            return await self.answered(
+                button.evaluate(
+                    "(now,old)=>!now||old.some(s=>!s?.b.isConnected||s.b===now.b&&"
+                    "(!now.text||s.field!==now.field||s.text===now.text))",
+                    prior,
+                )
+            )
+        except PlaywrightError:
+            return bool(matching)
+
     async def addresses(self, action: dict) -> list[str]:
         """The email addresses typed next to the button that a browser action presses, if it presses one."""
         # Note (Wilson Zheng): fields only. A mail site that turns a recipient into a chip shows no address here.
@@ -503,6 +542,16 @@ class PageChecks:
                     break
         # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
         checkout = action.get("checkout", False)
+        if (
+            not DESKTOP
+            and not action.get("disabled")
+            and SENDS.fullmatch(action.get("target") or "")
+        ):
+            # Note (XXXXRT666): 35B asked before the first Send but dropped the mark on its retry.
+            again = await self.repeated_send(action)
+            risky = risky or again
+        else:
+            again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
         key = str(action.get("key") or "")
         # A key that is safe only in a text field, so the field is checked again right before the press.
@@ -520,7 +569,7 @@ class PageChecks:
                 prompt = {**prompt, "target": f"{name} ({shown}{more})".strip()}
             else:
                 pass
-            if any(same_target(done, action) for done in self.irreversible):
+            if again:
                 prompt = {**prompt, "again": True}
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
             await self.may_act.wait()
@@ -658,6 +707,8 @@ class PageChecks:
         try:
             yield
         finally:
+            self.handles.extend(button for _, button in self.send_buttons)
+            self.send_buttons.clear()
             await self.release()
 
     async def focused(self) -> tuple[Page, ElementHandle] | None:
