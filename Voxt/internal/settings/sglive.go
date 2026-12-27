@@ -15,6 +15,8 @@ type SGLive struct {
 	// Shortcut opens the bar with the microphone on, and then turns the
 	// microphone on and off. Only a tap; empty keys: off.
 	Shortcut Hotkey `json:"shortcut,omitzero"`
+	// StopShortcut stops what SGLive does while its bar is open. Only a tap; empty keys: Esc.
+	StopShortcut Hotkey `json:"stopShortcut,omitzero"`
 	// Model sees the screen. The zero value: none chosen yet.
 	Model TaskModel `json:"model,omitzero"`
 	// ToldModel is the Model that the user agreed to send the screen to.

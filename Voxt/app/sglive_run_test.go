@@ -19,7 +19,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -118,7 +117,7 @@ func (b *barApp) phase(want sglivePhase) {
 }
 
 func (b *barApp) press() {
-	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLive, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: b.openID(), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 }
 
 // said waits until the last run got line, a number of times in all.
