@@ -220,7 +220,7 @@ def test_a_risky_key_that_presses_no_button_still_asks() -> None:
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
-        action = {"action": "press_key", "key": "Command+w"}
+        action = {"action": "press_key", "key": "Command+Shift+Backspace"}
         assert not await runner.allowed(action, None)
         assert confirm.await_args.args[0].get("target") is None
 
@@ -1179,6 +1179,21 @@ def test_the_mark_of_the_model_adds_a_question(
     )
 
 
+@pytest.mark.parametrize(
+    "text,asks", [("Welcome", 0), ("You are about to delete 3 repositories.", 1)]
+)
+def test_a_marked_enter_is_judged_by_the_button_and_the_page(text, asks) -> None:
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        await runner.allowed({"action": "enter", "ask": True}, None)
+        assert confirm.await_count == asks
+
+    run_on_page(f"<p>{text}</p><button>Continue</button>", check)
+
+
 @pytest.mark.parametrize("line", ["ask type hello", "ask done", "ask question Which?"])
 def test_a_mark_on_a_line_that_presses_nothing_is_refused(line: str) -> None:
     # As a command that cannot be read, the model gets it back; as prose it would be dropped without a word.
@@ -1566,7 +1581,7 @@ def test_a_confirmation_ends_at_a_whole_word() -> None:
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
         assert not await runner.allowed(
-            {"action": "click", "x": 40, "y": 40, "ask": True}, None
+            {"action": "click", "x": 40, "y": 40, "element": "Pay"}, None
         )
         assert (
             confirm.await_args.args[0]["target"]

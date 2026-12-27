@@ -310,8 +310,11 @@ class PageChecks:
                 )
             else:
                 risky = named or posts or risky_control(label)
-            # The model can call the button "Send to Kai", which hides from is_mark_needless that it sends.
-            risky = risky or bool(action.get("ask") and SENDS.fullmatch(label))
+            # The model can call the button "Send to Kai" or name none for Enter, so the button's own label counts too.
+            risky = risky or bool(
+                action.get("ask")
+                and not await self.is_mark_needless({**action, "element": label})
+            )
             if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
                 context = await self.read_pressed(
                     "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
