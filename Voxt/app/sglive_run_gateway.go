@@ -181,7 +181,7 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 		if err := a.waitForPermission(ctx, gateway, name); err != nil {
 			return err
 		}
-		show(sgliveView{Phase: sgliveStarting}, func() {})
+		show(sgliveView{Phase: sgliveStarting}, a.showSGLiveStarting)
 	}
 	return nil
 }

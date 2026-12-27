@@ -405,13 +405,46 @@ func TestSGLiveAsksForOnePermission(t *testing.T) {
 	b.gateway.Allow(t, allowed(true, false, true))
 	waits(proto.PermissionScreenRecording, "Screen Recording")
 	b.gateway.Allow(t, allowed(true, true, true))
+	b.pump("permission granted", func() bool { return b.sgliveNow().Missing == "" })
+	if b.sgliveNow().Phase != sgliveStarting || b.notice == nil || b.notice.text != "SGLive is starting…" {
+		t.Errorf("after granting permission: %+v, notice %+v", b.sgliveNow(), b.notice)
+	}
 	b.phase(sgliveOpen)
+	if b.notice != nil {
+		t.Errorf("ready: notice %+v", b.notice)
+	}
 	b.said(`{"mic":true}`, 1)
 	if got := b.helper.requested(); !slices.Equal(got, []string{proto.PermissionAccessibility, proto.PermissionScreenRecording}) {
 		t.Errorf("asked for %q", got)
 	}
 	if b.sgliveNow().Missing != "" || b.sgliveNow().Problem != "" {
 		t.Errorf("%+v", b.sgliveNow())
+	}
+}
+
+func TestSGLivePermissionNotice(t *testing.T) {
+	for _, end := range []string{"close", "another notice"} {
+		t.Run(end, func(t *testing.T) {
+			b := newBarApp(t, "")
+			waitForPermissions(t, time.Minute)
+			b.gateway.Allow(t, allowed(true, true, false))
+			b.press()
+			b.pump("Input Monitoring", func() bool { return b.sgliveNow().Missing == proto.PermissionInputMonitoring })
+			b.press()
+			if end == "close" {
+				b.closeSGLive()
+				if b.notice != nil {
+					t.Errorf("closed: notice %+v", b.notice)
+				}
+				return
+			}
+			b.showNotice(sessionNotice{text: "another notice"})
+			b.gateway.Allow(t, allowed(true, true, true))
+			b.phase(sgliveOpen)
+			if b.notice == nil || b.notice.text != "another notice" {
+				t.Errorf("ready: notice %+v", b.notice)
+			}
+		})
 	}
 }
 
