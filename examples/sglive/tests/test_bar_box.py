@@ -653,15 +653,20 @@ def test_the_reader_keeps_the_place_while_the_windows_box_is_resized(
     windows.run(script)
 
 
-def test_the_windows_bar_is_hidden_before_it_is_layered(
+def test_the_windows_bar_is_hidden_after_exclusion_and_first_layered_frame(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The other way round, Windows refused every picture of the bar with error 87."""
+    """Windows 10 rejects WDA_EXCLUDEFROMCAPTURE after SW_HIDE or UpdateLayeredWindow, and hiding before the first UpdateLayeredWindow causes error 87 on later updates."""
     pytest.importorskip("tkinter")
     windows = FakeWindows(monkeypatch)
     windows.run(lambda: None)
     calls = [name for name, *_ in windows.user.method_calls]
-    assert calls.index("ShowWindow") < calls.index("SetWindowLongW")
+    assert (
+        calls.index("SetWindowLongW")
+        < calls.index("SetWindowDisplayAffinity")
+        < calls.index("UpdateLayeredWindow")
+        < calls.index("ShowWindow")
+    )
 
 
 @pytest.mark.parametrize("late", [False, True])

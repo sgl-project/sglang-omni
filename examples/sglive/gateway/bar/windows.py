@@ -220,21 +220,24 @@ class PictureWindow:
         window.update_idletasks()
         self.handle = user32.GetAncestor(window.winfo_id(), GA_ROOT)
         self.is_shown = is_shown
-        if not is_shown:
-            # Note (Jiaxin Deng): nothing is connected yet. Hidden only after it is layered, the window refuses every picture.
-            user32.ShowWindow(self.handle, SW_HIDE)
-        else:
-            pass
         user32.SetWindowLongW(
             self.handle,
             GWL_EXSTYLE,
             user32.GetWindowLongW(self.handle, GWL_EXSTYLE) | BAR_STYLE,
         )
+        # On Windows 10, SetWindowDisplayAffinity fails once a layered window is hidden or already updated via
+        # UpdateLayeredWindow, while hiding before the first UpdateLayeredWindow causes later updates to fail.
+        # Set capture exclusion first, seed a 1x1 transparent layered surface when starting hidden, and then hide.
         self.is_excluded = is_hidden_from_capture(self.handle)
         self.memory = gdi32.CreateCompatibleDC(None)
         self.pixels = ctypes.c_void_p()
         self.bitmap = self.original_bitmap = None
         self.size: tuple[int, int] | None = None
+        if not is_shown:
+            self.show(Image.new("RGBA", (1, 1), (0, 0, 0, 0)), 0, 0)
+            user32.ShowWindow(self.handle, SW_HIDE)
+        else:
+            pass
 
     def show(self, picture: Image.Image, left: int, top: int) -> None:
         width, height = picture.size
