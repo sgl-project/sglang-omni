@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 
@@ -599,8 +600,14 @@ class ModelCalls:
                 pass
             # The user may want such a line typed.
             may_switch = "<function=" not in task
+            request_started = time.monotonic()
+            logger.debug("Vision request started")
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
+                    if not self.last_reply:
+                        logger.debug(
+                            f"Vision first text: elapsed_ms={(time.monotonic() - request_started) * 1000:.2f}"
+                        )
                     self.last_reply += delta
                     pending += action_text.feed(delta)
                     while self.reasoning in (None, "", "none"):
@@ -680,6 +687,10 @@ class ModelCalls:
                         elif is_command(line):
                             yielded += 1
                             action, call = self.read_line(line)
+                            if yielded == 1:
+                                logger.debug(
+                                    f"Vision first action: elapsed_ms={(time.monotonic() - request_started) * 1000:.2f}"
+                                )
                             yield last_part(typed, action, call)
                             typed = ""
                             if action["action"] == "unreadable" and call.split(" ", 1)[

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import time
 import unicodedata
@@ -58,6 +59,8 @@ from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_secur
 from gateway.executor.targets import CHINESE_ROLES
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+logger = logging.getLogger(__name__)
 
 APP_IDS = {
     "textedit": "com.apple.TextEdit",
@@ -329,6 +332,7 @@ def screenshot(
             raise PlaywrightTimeoutError("Screen capture timed out") from exc
 
     with objc.autorelease_pool():
+        capture_started = time.monotonic()
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
             True,
@@ -367,6 +371,7 @@ def screenshot(
         image, error = wait(image_result)
         if error or image is None:
             raise PlaywrightError(f"Screen capture failed: {error}")
+        encoding_started = time.monotonic()
         output = AppKit.NSMutableData.data()
         encoder = Q.CGImageDestinationCreateWithData(output, "public.jpeg", 1, None)
         Q.CGImageDestinationAddImage(
@@ -376,7 +381,12 @@ def screenshot(
         )
         if not Q.CGImageDestinationFinalize(encoder):
             raise PlaywrightError("JPEG encoding failed")
-        return bytes(output)
+        jpeg = bytes(output)
+        logger.debug(
+            f"Screen capture: acquisition_ms={(encoding_started - capture_started) * 1000:.2f} "
+            f"encoding_ms={(time.monotonic() - encoding_started) * 1000:.2f}"
+        )
+        return jpeg
 
 
 def bundle_id(pid: int) -> str | None:
