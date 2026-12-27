@@ -16,12 +16,7 @@ import anyio
 import numpy as np
 import soxr
 
-from sglang_omni.client.audio import (
-    DEFAULT_SAMPLE_RATE,
-    apply_speed,
-    encode_pcm,
-    select_audio_delta,
-)
+from sglang_omni.client.audio import DEFAULT_SAMPLE_RATE, encode_pcm, select_audio_delta
 from sglang_omni.client.types import GenerateChunk
 from sglang_omni.serve.protocol import SpeechStreamOutcome
 from sglang_omni.serve.speech_errors import speech_generation_error
@@ -60,6 +55,8 @@ class SpeechAudioStream:
     output_sample_rate: int | None
     speed: float
     emitted_samples: int = field(default=0, init=False)
+    speed_adjusted_samples: int = field(default=0, init=False)
+    last_source_sample: np.float32 | None = field(default=None, init=False)
     source_sample_rate: int | None = field(default=None, init=False)
     resampler: soxr.ResampleStream | None = field(default=None, init=False)
     is_finished: bool = field(default=False, init=False)
@@ -114,8 +111,23 @@ class SpeechAudioStream:
             return None
         else:
             pass
-        if self.speed != 1.0:
-            audio, _ = apply_speed(audio, self.speed, source_sample_rate)
+        if self.speed <= 0.0:
+            raise ValueError(f"speed must be positive, got {self.speed}")
+        elif self.speed != 1.0 and audio.size:
+            # note (shichangs): Align sample centers across the stream and wait for the right neighbor at each boundary.
+            if self.last_source_sample is not None:
+                audio = np.concatenate(([self.last_source_sample], audio))
+            else:
+                pass
+            self.last_source_sample = audio[-1]
+            available_samples = int((self.emitted_samples - 0.5) / self.speed + 0.5)
+            output_indices = np.arange(self.speed_adjusted_samples, available_samples)
+            audio = np.interp(
+                (output_indices + 0.5) * self.speed - 0.5,
+                np.arange(self.emitted_samples - audio.size, self.emitted_samples),
+                audio,
+            ).astype(np.float32)
+            self.speed_adjusted_samples = available_samples
         else:
             pass
         if self.resampler is not None:
@@ -129,13 +141,22 @@ class SpeechAudioStream:
             return None
         else:
             self.is_finished = True
-        if self.resampler is None:
+        if self.last_source_sample is not None:
+            total_samples = max(1, round(self.emitted_samples / self.speed))
+            audio = np.full(
+                total_samples - self.speed_adjusted_samples,
+                self.last_source_sample,
+                dtype=np.float32,
+            )
+        elif self.resampler is None:
             return None
         else:
-            audio = self.resampler.resample_chunk(
-                np.empty(0, dtype=np.float32), last=True
-            )
-            return encode_pcm(audio, self.sample_rate) or None
+            audio = np.empty(0, dtype=np.float32)
+        if self.resampler is not None:
+            audio = self.resampler.resample_chunk(audio, last=True)
+        else:
+            pass
+        return encode_pcm(audio, self.sample_rate) or None
 
 
 def create_speech_sse_response(

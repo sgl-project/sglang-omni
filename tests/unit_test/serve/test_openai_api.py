@@ -2013,6 +2013,64 @@ def test_speech_stream_keeps_pcm16_samples_and_only_appends_the_terminal_tail() 
     assert stream.finish() is None
 
 
+@pytest.mark.parametrize(
+    ("speed", "output_sample_rate"), [(1.1, None), (1.25, None), (0.8, 16000)]
+)
+def test_speech_stream_speed_is_independent_of_chunk_boundaries(
+    speed: float, output_sample_rate: int | None
+) -> None:
+    """Adjusting speed per chunk changed both the waveform and its duration."""
+    audio = np.linspace(-0.75, 0.75, 4800, dtype=np.float32)
+    terminal = GenerateChunk(
+        request_id="speech", audio_data=audio, sample_rate=24000, finish_reason="stop"
+    )
+    whole = SpeechAudioStream(output_sample_rate=output_sample_rate, speed=speed)
+    expected = (whole.push(terminal) or b"") + (whole.finish() or b"")
+
+    stream = SpeechAudioStream(output_sample_rate=output_sample_rate, speed=speed)
+    packets = [
+        stream.push(
+            GenerateChunk(request_id="speech", audio_data=chunk, sample_rate=24000)
+        )
+        for chunk in np.split(audio, 10)[:-1]
+    ]
+    if output_sample_rate is None:
+        assert packets[0]
+    else:
+        pass
+    packets.extend([stream.push(terminal), stream.finish()])
+    actual = b"".join(packet for packet in packets if packet)
+    assert len(actual) == 2 * round(audio.size / speed * stream.sample_rate / 24000)
+    assert actual == expected
+    assert stream.finish() is None
+
+
+@pytest.mark.parametrize(
+    ("speed", "samples", "expected"),
+    [
+        (0.5, [0.0, 1.0], [0.0, 0.25, 0.75, 1.0]),
+        (4.0, [0.25], [0.25]),
+        (4.0, [0.25] * 5, [0.25]),
+        (4.0, [0.25] * 6, [0.25] * 2),
+        (4.0, [0.25] * 10, [0.25] * 2),
+    ],
+)
+def test_speech_stream_adjusts_speed_across_single_sample_chunks(
+    speed: float, samples: list[float], expected: list[float]
+) -> None:
+    """Individual samples repeated or survived when the stream needed to interpolate or skip them."""
+    stream = SpeechAudioStream(output_sample_rate=None, speed=speed)
+    packets = [
+        stream.push(
+            GenerateChunk(request_id="speech", audio_data=[sample], sample_rate=24000)
+        )
+        for sample in samples
+    ]
+    packets.append(stream.finish())
+    actual = b"".join(packet for packet in packets if packet)
+    assert actual == encode_pcm(np.array(expected, dtype=np.float32), 24000)
+
+
 def test_speech_stream_rejects_an_incomplete_pcm16_sample() -> None:
     stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
     with pytest.raises(ValueError, match="Incomplete PCM16"):
