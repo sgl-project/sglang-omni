@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/chunk_tokens.h"
 #include "common/kv_cache.h"
 #include "mlx/mlx.h"
 
@@ -31,25 +32,6 @@ struct ChunkModel {
   int decoder_layer_count = 0;
   int max_positions = 0;
   int end_of_text_id = 0;
-};
-
-struct ChunkDecodeOptions {
-  std::vector<int> prompt_ids;
-  // One budget the chunks share in order; without it, each chunk has the
-  // decoder's positions past the prompt.
-  std::optional<int> max_new_tokens;
-  // Zero decodes greedily.
-  float temperature = 0.0f;
-  // A chunk whose last 24 tokens use at most 3 ids stops, cut back to the
-  // first copy of the repeating unit.
-  bool stop_on_token_loop = false;
-  // A shorter chunk is padded to this with silence.
-  size_t min_chunk_samples = 0;
-};
-
-struct ChunkTokens {
-  std::vector<int> token_ids;
-  bool reached_token_limit = false;
 };
 
 // The tokens of each of chunks, [start, end) sample ranges, decoded eight at a

@@ -20,6 +20,7 @@
 
 #include "common/asr_service.h"
 #include "sensevoice/sensevoice_transcriber.h"
+#include "silero_vad/silero_vad_cache.h"
 
 namespace {
 

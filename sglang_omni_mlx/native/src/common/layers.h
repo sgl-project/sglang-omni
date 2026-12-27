@@ -98,6 +98,7 @@ mlx::core::array Gelu(const mlx::core::array &x);
 // GELU's tanh approximation, mlx.nn.gelu_approx.
 mlx::core::array TanhGelu(const mlx::core::array &x);
 mlx::core::array Silu(const mlx::core::array &x);
+mlx::core::array Relu(const mlx::core::array &x);
 // Silu(gate) * up, the gated MLP's activation.
 mlx::core::array Swiglu(const mlx::core::array &gate,
                         const mlx::core::array &up);

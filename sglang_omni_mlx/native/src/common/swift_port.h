@@ -9,8 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "mlx/mlx.h"
-
 namespace swift_port {
 
 // Swift's trimmingCharacters(in: .whitespaces) on valid UTF-8, or with
@@ -19,8 +17,6 @@ std::string TrimWhitespace(const std::string &text, bool newlines);
 
 // x * sigmoid(x) and max(x, 0), compiled shapeless as the Swift port compiles
 // them.
-mlx::core::array Silu(const mlx::core::array &x);
-mlx::core::array Relu(const mlx::core::array &x);
 
 // The pieces of a SentencePiece model file, read as the Swift port's
 // SentencePieceTokenizer reads them.

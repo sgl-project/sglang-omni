@@ -15,8 +15,6 @@ namespace swift_port {
 
 namespace {
 
-namespace mx = mlx::core;
-
 // SentencePiece piece types that decoding skips.
 constexpr int kControlPiece = 3;
 constexpr int kUnusedPiece = 5;
@@ -111,14 +109,6 @@ bool IsValidUtf8(const std::string &bytes) {
   return true;
 }
 
-std::vector<mx::array> SiluGraph(const std::vector<mx::array> &inputs) {
-  return {mx::multiply(inputs[0], mx::sigmoid(inputs[0]))};
-}
-
-std::vector<mx::array> ReluGraph(const std::vector<mx::array> &inputs) {
-  return {mx::maximum(inputs[0], mx::array(0.0f, inputs[0].dtype()))};
-}
-
 bool IsWhitespace(uint32_t code_point, bool newlines) {
   const bool is_newline = (code_point >= 0x0A && code_point <= 0x0D) ||
                           code_point == 0x85 || code_point == 0x2028 ||
@@ -170,16 +160,6 @@ uint32_t CodePointAt(const std::string &text, size_t offset, size_t &length) {
 }
 
 } // namespace
-
-mx::array Silu(const mx::array &x) {
-  static const auto compiled = mx::compile(SiluGraph, true);
-  return compiled({x})[0];
-}
-
-mx::array Relu(const mx::array &x) {
-  static const auto compiled = mx::compile(ReluGraph, true);
-  return compiled({x})[0];
-}
 
 std::string TrimWhitespace(const std::string &text, bool newlines) {
   size_t begin = 0;

@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "common/transcription.h"
+#include "common/wav.h"
 
 namespace nemotron {
 
@@ -106,7 +107,7 @@ void NemotronRealtimeSession::Append(const nlohmann::json &audio) {
   } else if (failed_) {
     return;
   } else if (received_samples_ + static_cast<int64_t>(appended->size()) >
-             kMaxSessionSeconds * transcriber_.front_end().sampling_rate) {
+             kMaxSessionSeconds * omni_common::kSampleRate) {
     lock.unlock();
     SendError("invalid_request_error", "session_too_long",
               "A session takes at most 24 hours of audio.");

@@ -10,8 +10,8 @@
 #include <string>
 #include <vector>
 
-#include "common/nemo_features.h"
 #include "common/transcription.h"
+#include "nemotron/nemotron_decoder.h"
 #include "nemotron/nemotron_model.h"
 
 namespace nemotron {
@@ -53,35 +53,12 @@ private:
     double start_seconds = 0.0;
   };
 
-  void Decode(int mel_frame_limit, bool flush, const std::atomic<bool> &cancel);
-  // Subsampled frames of mel frames consumed_mel_frames_ up to end, from the
-  // kept audio's mel, which starts at first_frame; none once the last chunk
-  // adds no frame.
-  std::optional<mlx::core::array> SubsampleTo(const mlx::core::array &mel,
-                                              int first_frame, int end,
-                                              bool last_chunk);
-  void DecodeChunk(const mlx::core::array &prompted);
+  // Those with text.
+  std::vector<Token> Tokens() const;
 
   const NemotronTranscriber &transcriber_;
   std::optional<std::string> language_;
-  int prompt_index_ = 0;
-  int chunk_frames_ = 0;
-  // The audio from sample_offset_ on; earlier samples feed no mel frame that
-  // is still to be decoded, so they are dropped.
-  std::vector<float> samples_;
-  int sample_offset_ = 0;
-
-  // Encoder state between chunks.
-  std::vector<LayerCache> layer_caches_;
-  std::optional<mlx::core::array> mel_cache_;
-  int emitted_frames_ = 0;
-  int consumed_mel_frames_ = 0;
-
-  // Greedy RNN-T state between chunks.
-  int last_token_ = 0;
-  std::optional<LstmState> prediction_state_;
-  int decoded_frames_ = 0;
-  std::vector<Token> tokens_;
+  NemotronDecoder decoder_;
 };
 
 class NemotronTranscriber {
@@ -97,14 +74,8 @@ public:
              const std::atomic<bool> &cancel) const;
 
   const NemotronModel &model() const { return model_; }
-  const omni_common::NemoFeatureExtractor &features() const {
-    return features_;
-  }
-  const omni_common::NemoProcessorConfig &front_end() const {
-    return front_end_;
-  }
   // Seconds of audio per encoder frame.
-  double frame_seconds() const;
+  double frame_seconds() const { return model_.frame_seconds(); }
   bool IsSpecialToken(int token_id) const;
   // The token's text, its word marker read as a space.
   const std::string &TokenText(int token_id) const;
@@ -112,8 +83,6 @@ public:
 
 private:
   NemotronModel model_;
-  omni_common::NemoProcessorConfig front_end_;
-  omni_common::NemoFeatureExtractor features_;
   std::vector<std::string> token_texts_;
   std::vector<bool> standalone_spaces_;
   std::vector<bool> special_tokens_;

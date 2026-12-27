@@ -180,8 +180,6 @@ std::vector<float> FbankFeatures(const std::vector<float> &samples,
   return features;
 }
 
-mx::array Relu(const mx::array &x) { return mx::maximum(x, mx::array(0.0f)); }
-
 // [batch, channels, time] <-> [batch, time, channels].
 mx::array SwapTimeAndChannels(const mx::array &x) {
   return mx::transpose(x, {0, 2, 1});

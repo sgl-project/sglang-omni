@@ -6,7 +6,6 @@
 #include <stdexcept>
 
 #include "common/fastconformer.h"
-#include "common/swift_port.h"
 
 namespace nemotron {
 
@@ -21,6 +20,20 @@ constexpr int kCausalPadBefore = 2;
 constexpr int kCausalPadAfter = 1;
 constexpr int kSubsamplingStride = 2;
 
+omni_common::NemoProcessorConfig FrontEnd(const nlohmann::json &config) {
+  const int sample_rate = config.at("sample_rate").get<int>();
+  omni_common::NemoProcessorConfig front_end;
+  front_end.feature_size = config.at("features").get<int>();
+  front_end.sampling_rate = sample_rate;
+  front_end.fft_size = config.at("n_fft").get<int>();
+  front_end.window_length = static_cast<int>(
+      std::lround(config.at("window_size").get<double>() * sample_rate));
+  front_end.hop_length = static_cast<int>(
+      std::lround(config.at("window_stride").get<double>() * sample_rate));
+  front_end.preemphasis = config.at("preemph").get<float>();
+  return front_end;
+}
+
 mx::array Scalar(float value, mx::Dtype dtype) {
   return mx::array(value, dtype);
 }
@@ -33,7 +46,8 @@ NemotronModel::NemotronModel(const std::filesystem::path &model_directory)
 
 NemotronModel::NemotronModel(const nlohmann::json &config,
                              const std::filesystem::path &model_directory)
-    : checkpoint_(omni_common::LoadSafetensors(model_directory), config) {
+    : front_end_(FrontEnd(config.at("preprocessor"))), features_(front_end_),
+      checkpoint_(omni_common::LoadSafetensors(model_directory), config) {
   const nlohmann::json &encoder = config.at("encoder");
   const nlohmann::json &context = config.at("default_att_context_size");
   config_.feature_count = config.at("preprocessor").at("features").get<int>();
@@ -94,6 +108,12 @@ NemotronModel::NemotronModel(const nlohmann::json &config,
   }
 }
 
+double NemotronModel::frame_seconds() const {
+  return static_cast<double>(config_.subsampling_factor *
+                             front_end_.hop_length) /
+         front_end_.sampling_rate;
+}
+
 mx::array NemotronModel::Conv2d(const mx::array &x, const std::string &prefix,
                                 int stride, int groups) const {
   return mx::add(mx::conv2d(x, checkpoint_.Weight(prefix + ".weight"),
@@ -110,14 +130,14 @@ mx::array NemotronModel::Subsample(const mx::array &mel) const {
   };
   const std::string prefix = "encoder.pre_encode";
   mx::array x = mx::expand_dims(mel, 3);
-  x = swift_port::Relu(
+  x = omni_common::Relu(
       Conv2d(causal_pad(x), prefix + ".conv.0", kSubsamplingStride, 1));
   const int channels = x.shape(3);
   // Note (Dayuxiaoshui): conv.1 and conv.4 are the ReLUs between stages.
   for (const auto &[depthwise, pointwise] :
        {std::pair{".conv.2", ".conv.3"}, std::pair{".conv.5", ".conv.6"}}) {
     x = Conv2d(causal_pad(x), prefix + depthwise, kSubsamplingStride, channels);
-    x = swift_port::Relu(Conv2d(x, prefix + pointwise, 1, 1));
+    x = omni_common::Relu(Conv2d(x, prefix + pointwise, 1, 1));
   }
   const int frame_count = x.shape(1);
   const int frequency_bins = x.shape(2);
@@ -206,7 +226,7 @@ mx::array NemotronModel::Layer(const mx::array &x, int layer, int chunk_frames,
                  checkpoint_.Weight(conv_prefix + ".depthwise_conv.weight"), 1,
                  0, 1, config_.model_width);
   // Note (Dayuxiaoshui): conv_norm_type layer_norm keeps the batch_norm name.
-  convolved = swift_port::Silu(checkpoint_.LayerNorm(
+  convolved = omni_common::Silu(checkpoint_.LayerNorm(
       convolved, conv_prefix + ".batch_norm", kLayerNormEps));
   hidden = mx::add(
       hidden,
@@ -251,7 +271,7 @@ mx::array NemotronModel::ApplyPrompt(const mx::array &encoded,
                            encoded.dtype())},
       2);
   return checkpoint_.Linear(
-      swift_port::Relu(checkpoint_.Linear(conditioned, "prompt_kernel.0")),
+      omni_common::Relu(checkpoint_.Linear(conditioned, "prompt_kernel.0")),
       "prompt_kernel.2");
 }
 
@@ -296,8 +316,8 @@ mx::array NemotronModel::ProjectFrames(const mx::array &frames) const {
 mx::array NemotronModel::JointTokens(const mx::array &projected_frames,
                                      const mx::array &prediction) const {
   const mx::array logits = checkpoint_.Linear(
-      swift_port::Relu(mx::add(projected_frames,
-                               checkpoint_.Linear(prediction, "joint.pred"))),
+      omni_common::Relu(mx::add(projected_frames,
+                                checkpoint_.Linear(prediction, "joint.pred"))),
       "joint.joint_net.2");
   return mx::astype(mx::reshape(mx::argmax(logits, -1), {-1}), mx::int32);
 }

@@ -23,6 +23,7 @@
 #include "cohere/cohere_transcriber.h"
 #include "common/asr_service.h"
 #include "common/cohere_language.h"
+#include "silero_vad/silero_vad_cache.h"
 #include "silero_vad/speech_segments.h"
 
 namespace {

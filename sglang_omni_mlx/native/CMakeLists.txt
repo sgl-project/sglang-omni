@@ -261,8 +261,8 @@ endif()
 # tokenizer above.
 add_library(swift_port STATIC src/common/swift_port.cpp)
 target_include_directories(swift_port PUBLIC src)
-target_link_libraries(swift_port PUBLIC mlx)
-add_library(whisper_asr STATIC src/whisper/whisper_model.cpp src/whisper/whisper_transcriber.cpp)
+add_library(whisper_asr STATIC src/whisper/whisper_decoder.cpp src/whisper/whisper_model.cpp
+  src/whisper/whisper_transcriber.cpp)
 target_link_libraries(whisper_asr PUBLIC common swift_port)
 # Note (khazic): CPU float math rounds each operation, as Swift does: no fused multiply-add.
 target_compile_options(swift_port PRIVATE ${OMNI_WARNINGS} ${OMNI_NO_FP_CONTRACT})
@@ -335,8 +335,8 @@ if(NOT WIN32)
 endif()
 # Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
 # and Qwen3-ASR's checkpoint loading, with its own server and parity tool.
-add_library(nemotron_asr STATIC src/nemotron/nemotron_model.cpp src/nemotron/nemotron_transcriber.cpp
-  src/nemotron/nemotron_realtime.cpp)
+add_library(nemotron_asr STATIC src/nemotron/nemotron_decoder.cpp src/nemotron/nemotron_model.cpp
+  src/nemotron/nemotron_realtime.cpp src/nemotron/nemotron_transcriber.cpp)
 target_link_libraries(nemotron_asr PUBLIC common swift_port)
 # Note (Dayuxiaoshui): the positional table is float math that must round as
 # Swift's does, so no fused multiply-add.

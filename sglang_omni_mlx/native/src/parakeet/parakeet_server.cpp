@@ -13,6 +13,7 @@
 #include <optional>
 
 #include "common/asr_service.h"
+#include "common/engine.h"
 #include "parakeet/parakeet_transcriber.h"
 
 namespace {
@@ -21,7 +22,7 @@ class ParakeetModelService : public asr_service::ServedModel {
 public:
   explicit ParakeetModelService(const std::filesystem::path &model_directory)
       : transcriber_(model_directory) {
-    mlx::core::set_cache_limit(parakeet::kBufferCacheLimitBytes);
+    omni_server::SetCacheLimit(parakeet::kBufferCacheLimitBytes);
   }
 
   asr_service::Transcription

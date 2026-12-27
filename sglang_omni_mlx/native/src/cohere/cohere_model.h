@@ -4,12 +4,15 @@
 // port runs them.
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "common/chunk_tokens.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
 #include "mlx/mlx.h"
@@ -48,6 +51,13 @@ public:
                           const mlx::core::array &encoder_states,
                           const std::optional<mlx::core::array> &encoder_mask,
                           std::vector<DecoderLayerCache> &caches) const;
+
+  // As omni_common::DecodeChunks.
+  std::vector<omni_common::ChunkTokens>
+  DecodeChunks(const std::vector<float> &samples,
+               const std::vector<std::pair<size_t, size_t>> &chunks,
+               const omni_common::ChunkDecodeOptions &options,
+               int end_of_text_id, const std::atomic<bool> &cancel) const;
 
 private:
   mlx::core::array RelativePositions(int length, mlx::core::Dtype dtype) const;

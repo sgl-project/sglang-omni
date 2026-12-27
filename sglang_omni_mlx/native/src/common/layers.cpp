@@ -89,6 +89,10 @@ std::vector<mx::array> SiluGraph(const std::vector<mx::array> &inputs) {
   return {mx::multiply(inputs[0], mx::sigmoid(inputs[0]))};
 }
 
+std::vector<mx::array> ReluGraph(const std::vector<mx::array> &inputs) {
+  return {mx::maximum(inputs[0], mx::array(0.0f, inputs[0].dtype()))};
+}
+
 std::vector<mx::array> SwigluGraph(const std::vector<mx::array> &inputs) {
   return {mx::multiply(SiluGraph({inputs[0]})[0], inputs[1])};
 }
@@ -211,6 +215,11 @@ mx::array TanhGelu(const mx::array &x) {
 
 mx::array Silu(const mx::array &x) {
   static const auto compiled = mx::compile(SiluGraph, true);
+  return compiled({x})[0];
+}
+
+mx::array Relu(const mx::array &x) {
+  static const auto compiled = mx::compile(ReluGraph, true);
   return compiled({x})[0];
 }
 
