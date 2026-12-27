@@ -104,6 +104,7 @@
   "The language model did not answer in time, so the recognised text was inserted.": "语言模型没有及时响应，已插入识别原文",
   "The language model failed, so the recognised text was inserted.": "语言模型出错了，已插入识别原文",
   "Inserted into %s": "已插入到 %s",
+  "Wait for the reply to finish before adding an image.": "请等回复结束后再添加图片",
   "another app": "另一个 App",
   "Inserting…": "插入中…",
   "Language model": "语言模型",
