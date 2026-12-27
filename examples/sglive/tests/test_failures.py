@@ -110,8 +110,11 @@ def test_the_log_line_does_not_quote_the_user(error_type: type[Exception]) -> No
     [
         ({"error": {"message": "Unknown field: rid"}}, "Unknown field: rid "),
         ({"message": "1 error: rid, input_value='call Anna'"}, "1 error: rid, "),
-        ({"detail": f"Bad text '{'call Anna ' * 5}' at 3"}, "Bad text […] at 3 "),
+        ({"detail": "Can't read 'call Anna' at 3"}, "Can't read […] at 3 "),
+        ({"detail": "Bad text 'call Anna and"}, "Bad text […] "),
+        ({"message": "Unknown field 'rid'"}, "Unknown field 'rid' "),
         ({"error": {"message": f"Bad key {KEY}"}}, "Bad key [hidden] "),
+        ({"message": "x" * 190 + KEY}, "x" * 190 + "[hidden] "),
         (["no reason"], ""),
     ],
 )
@@ -123,7 +126,9 @@ def test_the_log_line_says_why_the_server_refused_a_stream(
     async def run() -> None:
         answer = httpx.MockTransport(lambda request: httpx.Response(400, json=body))
         async with ModelClient(transport=answer) as client:
-            async with client.stream("POST", "http://model/v1") as reply:
+            async with client.stream(
+                "POST", "http://model/v1", json={"rid": "call Anna"}
+            ) as reply:
                 reply.raise_for_status()
 
     with pytest.raises(httpx.HTTPStatusError) as caught:
@@ -132,4 +137,4 @@ def test_the_log_line_says_why_the_server_refused_a_stream(
     assert line.startswith(
         f"{failures.LOG_PREFIX}HTTPStatusError: {reason}Client error '400 Bad Request'"
     )
-    assert "Anna" not in line
+    assert "Anna" not in line and KEY[:8] not in line

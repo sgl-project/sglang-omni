@@ -22,9 +22,9 @@ SYSTEM_DIALOG = re.compile(r"(macos|windows) is asking you", re.IGNORECASE)
 # Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
 LOG_PREFIX = "SGLive could not do a request: "
 SHORTEST_SECRET = 8
-# A validator can write the request itself after this word, and a server can quote a long part of it.
+# A validator can write the request itself after this word, and a server can quote a part of it.
 ECHOED_INPUT = re.compile(r"\binput(?:_value)?\b['\"]?\s*[=:]", re.IGNORECASE)
-LONG_QUOTE = re.compile(r"(['\"`]).{30,}\1", re.DOTALL)
+QUOTE = re.compile(r"(?<!\w)(['\"`])(.*?)(?:\1(?!\w)|$)", re.DOTALL)
 
 
 def error_code(error: Exception) -> str:
@@ -124,7 +124,7 @@ def paused_sentence(reason: str, chinese: bool, *, change: bool = False) -> str:
 
 
 def refusal(error: httpx.HTTPStatusError) -> str:
-    """What the server wrote about a request that it refused, without what it quotes of the request."""
+    """What the server wrote about a request that it refused. Of its quotes, only names of the request's fields stay."""
     try:
         body = error.response.json()
         reason = body.get("error") or body.get("message") or body.get("detail")
@@ -133,7 +133,25 @@ def refusal(error: httpx.HTTPStatusError) -> str:
         return ""
     if not isinstance(reason, str):
         return ""
-    return LONG_QUOTE.sub("[…]", ECHOED_INPUT.split(reason)[0])[:200]
+    sent = error.request.content.decode(errors="replace")
+
+    def field_name(quote: re.Match[str]) -> str:
+        return quote[0] if f'"{quote[2]}":' in sent else "[…]"
+
+    # Without the secrets before it is cut, which could leave a part of one.
+    return without_secrets(QUOTE.sub(field_name, ECHOED_INPUT.split(reason)[0]))[:200]
+
+
+def without_secrets(text: str) -> str:
+    for secret in (
+        os.environ.get("EXECUTOR_API_KEY", "").strip(),
+        urlsplit(ASR_URL).path.removesuffix("/v1"),
+    ):
+        if len(secret) >= SHORTEST_SECRET:
+            text = text.replace(secret, "[hidden]")
+        else:
+            pass
+    return text
 
 
 def failure_log_line(error: Exception) -> str:
@@ -145,12 +163,4 @@ def failure_log_line(error: Exception) -> str:
         # Note (Jiaxin Deng): the text of these errors can quote the request, the model's reply or the screen.
         place = traceback.extract_tb(error.__traceback__)[-1]
         text = f"{type(error).__name__} in {Path(place.filename).name}:{place.lineno}"
-    for secret in (
-        os.environ.get("EXECUTOR_API_KEY", "").strip(),
-        urlsplit(ASR_URL).path.removesuffix("/v1"),
-    ):
-        if len(secret) >= SHORTEST_SECRET:
-            text = text.replace(secret, "[hidden]")
-        else:
-            pass
-    return f"{LOG_PREFIX}{text[:500]}"
+    return f"{LOG_PREFIX}{without_secrets(text)[:500]}"
