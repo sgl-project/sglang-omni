@@ -299,7 +299,7 @@ sgl-omni serve --model-path /path/to/gpt-sovits-v5dev \
 | `--vocoder.factory.block_cache` | `auto` | `off` disables reuse. `f1`, `f2`, `f4`, `f8` and `f16` specify how many front blocks run at every step. |
 | `--vocoder.factory.block_cache_threshold` | 0.05 for v5dev with float16 NVIDIA graphs, 0.02 otherwise | Reuse requires a relative L1 change strictly below this value. Zero disables reuse. |
 | `--vocoder.factory.block_cache_warmup_steps` | 1 for v5dev with float16 NVIDIA graphs, 8 otherwise | Initial steps per chunk that run every block. Zero and one both start with one full step to populate the cache. |
-| `--vocoder.factory.block_cache_downsample` | 4 | Frame stride of the change measure. |
+| `--vocoder.factory.block_cache_downsample` | 4 | Frame stride of the change measure. The CuTe DSL kernels treat values above 64 as 64. |
 
 ## Apple Silicon
 

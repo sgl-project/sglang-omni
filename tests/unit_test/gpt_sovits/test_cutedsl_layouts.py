@@ -7,6 +7,8 @@ import math
 import pkgutil
 import subprocess
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,8 +19,10 @@ from sglang_omni.models.gpt_sovits.cutedsl.runtime import (
     MAX_DECODE_ROWS,
     BlockLimits,
 )
+from sglang_omni.models.gpt_sovits.sovits_v5.block_cache import BlockCacheConfig
 
 if HAS_CUTE_DSL:
+    from sglang_omni.models.gpt_sovits.cutedsl import flow_sampler
     from sglang_omni.models.gpt_sovits.cutedsl.attention import fit_attention
     from sglang_omni.models.gpt_sovits.cutedsl.convolution import Shape
     from sglang_omni.models.gpt_sovits.cutedsl.decode import (
@@ -227,3 +231,39 @@ def test_flow_layouts_follow_the_number_of_processors() -> None:
             limits = BlockLimits(processors, LARGE)
             for tiles in CAPACITIES:
                 assert pick_layout(layouts, tiles, limits) in dict(layouts).values()
+
+
+@pytest.mark.parametrize(
+    "warmup_steps,full_steps,downsample,stride",
+    [(0, 1, 4, 4), (1, 1, 64, 64), (3, 3, 200, 64)],
+)
+def test_the_block_cache_starts_full_and_always_samples_a_frame_of_each_tile(
+    monkeypatch: pytest.MonkeyPatch,
+    warmup_steps: int,
+    full_steps: int,
+    downsample: int,
+    stride: int,
+) -> None:
+    choose, settle = Mock(), Mock()
+    monkeypatch.setattr(flow_sampler, "compile_choose", lambda: choose)
+    monkeypatch.setattr(flow_sampler, "compile_settle", lambda: settle)
+    monkeypatch.setattr(flow_sampler, "current_stream", lambda: 0)
+    sampler = Mock(
+        spec=flow_sampler.FlowSampler,
+        block_cache=BlockCacheConfig(
+            mode="f1", threshold=0.05, warmup_steps=warmup_steps, downsample=downsample
+        ),
+    )
+    for name in ("entered", "front", "front_added", "middle_added", "hidden"):
+        setattr(sampler, name, name)
+    sampler.configure_mock(change="change", work_list="work", sums="sums", max_rows=2)
+    every = SimpleNamespace(tiles="tiles", rows="rows", row_tiles=9, capacity=16)
+    for step in range(5):
+        flow_sampler.FlowSampler.run_blocks(
+            sampler, SimpleNamespace(front_blocks=1), every, step, 0
+        )
+    assert [call.args[-3] for call in choose.mock_calls] == [
+        int(step < full_steps) for step in range(5)
+    ]
+    assert {call.args[-4] for call in choose.mock_calls} == {stride}
+    assert {call.args[-2] for call in settle.mock_calls} == {stride}

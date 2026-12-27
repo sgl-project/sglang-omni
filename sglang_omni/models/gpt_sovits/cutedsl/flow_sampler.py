@@ -1033,7 +1033,11 @@ class FlowSampler:
     ) -> int:
         """All blocks from self.entered to self.hidden, or what they added last time for the rows whose front blocks add almost the same."""
         source, work = self.entered, every
-        front_blocks, stride = schedule.front_blocks, self.block_cache.downsample
+        front_blocks = schedule.front_blocks
+        # note (XXXXRT666): the kernels take the sampled frames of each tile, and a longer stride would leave none to compare.
+        stride = min(self.block_cache.downsample, TILE_TOKENS)
+        # note (XXXXRT666): the buffers still hold what an earlier chunk left, so the first step fills them whatever the setting.
+        full_steps = max(1, self.block_cache.warmup_steps)
         for index in range(BLOCK_COUNT):
             if index == front_blocks > 0:
                 compile_choose()(
@@ -1048,7 +1052,7 @@ class FlowSampler:
                     every.row_tiles,
                     every.capacity,
                     stride,
-                    int(step < self.block_cache.warmup_steps),
+                    int(step < full_steps),
                     self.block_cache.threshold,
                     current_stream(),
                 )
