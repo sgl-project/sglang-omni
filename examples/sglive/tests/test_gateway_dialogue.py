@@ -1803,20 +1803,25 @@ def test_grant_phrase_answers_only_the_current_confirmation(monkeypatch, words):
 
 
 @pytest.mark.parametrize(
-    "words,granted",
+    "words,approved,rest",
     [
-        ("都确认", True),
-        ("我确认一切。", True),
-        ("好的，后面都确认", True),
-        ("不用再问我了", True),
-        ("Yes to all", True),
-        ("Don't ask me again", True),
-        ("都确认，但是先别发", False),
-        ("不要都确认", False),
-        ("没确认", False),
+        ("我确认一切。", True, True),
+        ("好的，后面我都确认", True, True),
+        ("不用再问我了", True, True),
+        ("I approve everything.", True, True),
+        ("Don't ask me again", True, True),
+        ("都确认。", True, False),
+        ("Approve all.", True, False),
+        ("Yes to all.", True, False),
+        ("后面都确认。", False, False),
+        ("都不用我确认。", False, False),
+        ("我都确认，但是先别发", False, False),
+        ("不要都确认", False, False),
     ],
 )
-def test_one_answer_can_approve_the_rest_of_the_task(monkeypatch, words, granted):
+def test_one_answer_can_approve_the_rest_of_the_task(
+    monkeypatch, words, approved, rest
+):
     async def run():
         async with dialogue(monkeypatch) as gateway:
             gateway.start_connecting = Mock()
@@ -1824,7 +1829,7 @@ def test_one_answer_can_approve_the_rest_of_the_task(monkeypatch, words, granted
             check = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
             await asyncio.sleep(0)
             await submit_reply(gateway, "voice", words)
-            assert await asyncio.wait_for(check, 1) is granted
-            assert gateway.executor.approves_all is granted
+            assert await asyncio.wait_for(check, 1) is approved
+            assert gateway.executor.approves_all is rest
 
     asyncio.run(run())
