@@ -31,6 +31,8 @@ type meetingOverlayLocalUI struct {
 	// screen: the window's own is stale once the pill grew or shrank under a
 	// still pointer, and it flickered between the two. nil: the window's.
 	pointer func() bool
+	// resizing: an edge of the card is held.
+	resizing bool
 }
 
 type meetingOverlayAnimation struct {
@@ -113,6 +115,9 @@ func meetingOverlayView(
 				if ui.ButtonBase(c.Key("mt-menu-close")).Absolute().Left(0).Right(0).Top(meetingCardRowH).Bottom(0).Label(i18n.T("Close the menu")).Clicked() {
 					actions.toggleMeetingMenu(local.menu)
 				}
+			}
+			if local.resizing || local.menu == meetingMenuNone && state.resizes() {
+				cardResizeEdges(c, cardEdgesAll, actions.resizeMeetingCard, actions.endMeetingResize, &local.resizing)
 			}
 		})
 		if model.MenuH > 0 {

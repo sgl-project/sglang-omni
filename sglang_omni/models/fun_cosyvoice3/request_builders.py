@@ -32,8 +32,9 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
 )
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.utils.audio import decode_audio
 from sglang_omni.utils.audio import decode_audio_data_uri as _decode_audio_data_uri
-from sglang_omni.utils.audio import load_audio as _shared_load_audio
+from sglang_omni.utils.audio import resample_audio
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
 from .sglang_model import (
@@ -198,11 +199,11 @@ def clone_reference_tensor(value: object) -> torch.Tensor:
 class CosyVoice3SGLangRequestData(SGLangARRequestData):
     """Fun-CosyVoice3 scheduler-owned request state."""
 
-    output_codes: list[torch.Tensor] = None
+    output_codes: list[int] = field(default_factory=list)
     prompt_input_embeds: torch.Tensor | None = None
     engine_start_s: float = 0.0
     stream_metadata: Mapping[str, object] | None = None
-    stream_code_buffer: list[torch.Tensor] = field(default_factory=list)
+    stream_code_buffer: list[int] = field(default_factory=list)
     stream_code_seen: int = 0
     stream_code_next_flush: int = 0
     stream_prompt_sent: bool = False
@@ -210,12 +211,6 @@ class CosyVoice3SGLangRequestData(SGLangARRequestData):
     flow_prompt_speech_token: torch.Tensor | None = None
     flow_prompt_speech_feat: torch.Tensor | None = None
     flow_embedding: torch.Tensor | None = None
-
-    def __post_init__(self) -> None:
-        if self.output_codes is None:
-            self.output_codes = []
-        else:
-            pass
 
 
 @dataclass
@@ -311,7 +306,7 @@ class CosyVoice3ReferenceEncodeHook(
         speech_tokenizer: SpeechTokenizerV3,
         speaker_encoder: SpeakerEncoder,
     ) -> None:
-        """Attach the process-local ONNX encoders after hook construction."""
+        """Attach the process-local reference encoders after hook construction."""
         self.speech_tokenizer = speech_tokenizer
         self.speaker_encoder = speaker_encoder
 
@@ -335,15 +330,17 @@ class CosyVoice3ReferenceEncodeHook(
         else:
             pass
 
-        prompt_audio_16k = load_prompt_audio(item.ref_audio)
-        prompt_audio_24k = load_prompt_audio_24k(item.ref_audio)
-        speaker_embedding = self.speaker_encoder.extract_embedding(
+        prompt_audio_16k, prompt_audio_24k = load_prompt_audio(item.ref_audio)
+        speaker = self.speaker_encoder.enqueue_embedding(
             prompt_audio_16k, _PROMPT_AUDIO_SR
         )
-        prompt_speech_token = self.speech_tokenizer.extract_speech_token(
+        speech = self.speech_tokenizer.enqueue_speech_token(
             prompt_audio_16k, _PROMPT_AUDIO_SR
         )
+        # Both encoders can run while the CPU prepares the Flow prompt.
         prompt_speech_feat = extract_prompt_speech_feat(prompt_audio_24k, _SAMPLE_RATE)
+        prompt_speech_token = speech.wait()
+        speaker_embedding = speaker.wait()
         flow_prompt_speech_token, flow_prompt_speech_feat = align_flow_prompt(
             prompt_speech_token, prompt_speech_feat
         )
@@ -493,20 +490,13 @@ def pop_prepared_cosyvoice3_request(
     return prepared
 
 
-def load_prompt_audio(source: object) -> NDArray[np.float32]:
-    return _shared_load_audio(
-        source,
-        source_name="Fun-CosyVoice3",
-        target_sample_rate=_PROMPT_AUDIO_SR,
-    )
-
-
-def load_prompt_audio_24k(source: object) -> NDArray[np.float32]:
-    """Load the same reference audio at the Flow mel sample rate."""
-    return _shared_load_audio(
-        source,
-        source_name="Fun-CosyVoice3",
-        target_sample_rate=_SAMPLE_RATE,
+def load_prompt_audio(
+    source: object,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    audio, rate = decode_audio(source, source_name="Fun-CosyVoice3")
+    return (
+        resample_audio(audio, rate, _PROMPT_AUDIO_SR),
+        resample_audio(audio, rate, _SAMPLE_RATE),
     )
 
 
@@ -1009,8 +999,8 @@ def apply_sglang_cosyvoice3_result(
     data: CosyVoice3SGLangRequestData,
 ) -> StagePayload:
     if data.output_codes:
-        codes = torch.stack(data.output_codes, dim=0).to(dtype=torch.long)
-        codes = filter_cosyvoice3_silent_runs(codes).cpu()
+        codes = torch.tensor(data.output_codes, dtype=torch.long).unsqueeze(1)
+        codes = filter_cosyvoice3_silent_runs(codes)
     else:
         codes = torch.empty((0,), dtype=torch.long)
 
@@ -1061,10 +1051,9 @@ def filter_cosyvoice3_silent_runs(codes: torch.Tensor) -> torch.Tensor:
 
 
 def accept_cosyvoice3_stream_token(
-    data: CosyVoice3SGLangRequestData, token: torch.Tensor
+    data: CosyVoice3SGLangRequestData, token_id: int
 ) -> bool:
     """Apply the buffered silent-run policy before emitting a stream chunk."""
-    token_id = int(token.reshape(-1)[0].item())
     if token_id in _COSYVOICE3_SILENT_TOKEN_IDS:
         data.stream_silent_run += 1
         return data.stream_silent_run <= _COSYVOICE3_MAX_CONSECUTIVE_SILENT_TOKENS

@@ -285,7 +285,7 @@ func buildAppEnhancementGroupDetail(translator *i18n.Translator, group appctx.Gr
 		Features: []appEnhancementFeatureOption{
 			{ID: appctx.Transcribe, Label: translator.T("Transcribe"), Checked: group.Features.Transcribe},
 			{ID: appctx.Translate, Label: translator.T("Translate"), Checked: group.Features.Translate},
-			{ID: appctx.Rewrite, Label: translator.X("voice feature", "Ask"), Checked: group.Features.Rewrite},
+			{ID: appctx.Rewrite, Label: translator.T("Rewrite"), Checked: group.Features.Rewrite},
 		},
 		URLInput: input.URLInput, URLError: input.URLError,
 		Apps: make([]appEnhancementAppRow, len(group.Apps)), URLs: make([]appEnhancementURLRow, len(group.URLs)),

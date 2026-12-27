@@ -151,7 +151,7 @@ func topSearch(c *ui.Context, key string, value *string, placeholder string) ui.
 // groupRows counts the rows of the settingGroup being built, -1 outside one.
 var groupRows = -1
 
-// settingGroup is settings in one card, a hairline between them, under title ("" for none). A search that leaves no row takes the title away too.
+// settingGroup is settings in one card, a hairline between them, under title ("" for none). A search that matches the title shows all of them; one that leaves no row takes the title away too.
 func settingGroup(c *ui.Context, title string, rows func()) {
 	settingGroupBy(c, title, nil, rows)
 }
@@ -166,7 +166,12 @@ func settingGroupBy(c *ui.Context, title string, trailing, rows func()) {
 			groupTitle(c, title, trailing)
 		}
 		groupRows = 0
+		query := settingsSearchQuery
+		if title != "" && settingsSearchShows(title) {
+			settingsSearchQuery = "" // its title matching shows the group whole
+		}
 		groupCard(c).Children(rows)
+		settingsSearchQuery = query
 	})
 	if groupRows == 0 {
 		box.Invisible().Height(0).Margin(0, 0, -px(t, groupGap), 0)

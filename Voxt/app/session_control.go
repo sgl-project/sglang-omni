@@ -141,6 +141,10 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	}
 	a.notice = nil
 	req.Composer = inAsk
+	if req.Task {
+		// A delayed synthetic Copy can land in chat as the user changes windows.
+		req.SelectionWithoutCopy = a.protectChat() || meetingApp(req.Target.BundleID)
+	}
 	id, err := a.mgr.Start(req)
 	if err != nil {
 		a.resurface()  // no session took the card's place

@@ -3,7 +3,7 @@ package compose
 import "strings"
 
 // addDictionary adds the personal dictionary's layer, if any: after the
-// task's own layers and before the scene, glossary and input, so the
+// task's own layers and before the glossary, scene and input, so the
 // system prompt's prefix stays the same from one request to the next
 // (the model server's prompt cache keeps it). The layer is the user's
 // notes as written, with no text or tags of Voxt's around them: every

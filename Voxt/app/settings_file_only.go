@@ -1,7 +1,7 @@
 package main
 
 // The settings that have no control in the window: numbers and switches most
-// people cannot judge. docs/settings.md lists them; Lab shows the ones that
+// people cannot judge. docs/settings.md lists them; How it works shows the ones that
 // are not Voxt's, so each can be put back.
 
 import (
@@ -25,7 +25,6 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 	sec, ms, words, chars, mins := translator.T("s"), translator.T("ms"), translator.T("words"), translator.T("characters"), translator.T("min")
 	asr, clean, meeting := &s.Tuning.ASR, &s.Tuning.Clean, &s.Tuning.Meeting
 	return []fileOnlySetting{
-		{"features.hidden", translator.T("Left out of the sidebar"), "", &s.Features.Hidden},
 		{"general.copyResult", translator.T("Also copy the result to the clipboard"), "", &s.General.CopyResult},
 		{"general.closeToTray", translator.T("Keep running when the window closes"), "", &s.General.CloseToTray},
 		{"privacy.sendClipboardImageWithSelection", translator.T("Send selected text and a copied picture together"), "", &s.Privacy.SendClipboardImageWithSelection},
@@ -44,14 +43,10 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"appearance.openingMillis", translator.T("Opening speed"), ms, &s.Appearance.OpeningMillis},
 		{"overlay.liveLines", translator.T("Live text on several lines"), "", &s.Overlay.LiveLines},
 		{"features.returnFinishes", translator.T("Return finishes recording"), "", &s.Features.ReturnFinishes},
-		{"features.transcribe.showCard", translator.T("Transcribe shows a card"), "", &s.Features.Transcribe.ShowCard},
-		{"features.translate.showCard", translator.T("Translate shows a card"), "", &s.Features.Translate.ShowCard},
-		{"features.rewrite.showCard", translator.T("Ask shows a card"), "", &s.Features.Rewrite.ShowCard},
 		{"features.strictShortcuts", translator.T("Strict shortcuts"), "", &s.Features.StrictShortcuts},
-		{"features.transcribe.cleanup", translator.T("Basic clean-up for Transcribe"), "", &s.Features.Transcribe.Cleanup},
 		{"features.translate.cleanup", translator.T("Basic clean-up for Translate"), "", &s.Features.Translate.Cleanup},
-		{"features.rewrite.cleanup", translator.T("Clean up what you say to Ask"), "", &s.Features.Rewrite.Cleanup},
-		{"features.rewrite.polishInstruction", translator.T("Polish what you say to Ask"), "", &s.Features.Rewrite.PolishInstruction},
+		{"features.rewrite.cleanup", translator.T("Clean up what you say to Rewrite"), "", &s.Features.Rewrite.Cleanup},
+		{"features.rewrite.polishInstruction", translator.T("Polish what you say to Rewrite"), "", &s.Features.Rewrite.PolishInstruction},
 		{"features.meeting.presentationSeconds", translator.T("Longest caption in Subtitles"), sec, &s.Features.Meeting.PresentationSeconds},
 		{"features.translate.fallback", translator.T("Translate asks first"), "", &s.Features.Translate.Fallback},
 		{"features.tasksOn", translator.T("Show Tasks"), "", &s.Features.TasksOn},
@@ -94,7 +89,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 	}
 }
 
-// fileOnlyChanges are the ones that are not the default, as Lab's list shows them.
+// fileOnlyChanges are the ones that are not the default, as How it works lists them.
 func fileOnlyChanges(translator *i18n.Translator, prefs settings.Settings) []labChangeViewState {
 	defaults := settings.Defaults()
 	was := fileOnlySettings(translator, &defaults)

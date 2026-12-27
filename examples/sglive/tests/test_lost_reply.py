@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from gateway.executor import requests
 from gateway.executor.model import ModelCalls, wait_after
 from patching import patch_all
 from test_executor_dialogue import line_executor
@@ -23,6 +24,18 @@ class CutOff(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         yield sse("key ArrowRight\nkey Arr")
         raise DROPPED
+
+
+class Paced(httpx.AsyncByteStream):
+    """Sends one part every 0.05 s."""
+
+    def __init__(self, parts: list[bytes]) -> None:
+        self.parts = parts
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for part in self.parts:
+            await asyncio.sleep(0.05)
+            yield part
 
 
 def reply(text: str) -> httpx.Response:
@@ -117,3 +130,40 @@ def test_wait_follows_the_server(
 def test_slow_reply_is_not_asked_for_again() -> None:
     """The user has already waited the full 60 s."""
     assert wait_after(httpx.ReadTimeout("slow"), 0) is None
+
+
+@pytest.mark.parametrize("part", [b": waiting\n\n", b" "], ids=["comment", "space"])
+def test_a_step_ends_when_the_model_only_keeps_the_connection_open(
+    monkeypatch: pytest.MonkeyPatch, part: bytes
+) -> None:
+    """The bar said that it was looking at the screen for as long as the server sent anything."""
+    monkeypatch.setattr(requests, "SILENT_LIMIT_S", 0.3)
+    waiting = httpx.Response(200, stream=Paced([part] * 100))
+    ended, sent, keys = run_task(monkeypatch, [waiting])
+    assert isinstance(ended, httpx.ReadTimeout)
+    assert (len(sent), keys) == (1, 0)
+
+
+def test_a_long_reply_may_take_longer_than_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(requests, "SILENT_LIMIT_S", 0.3)
+    words = [sse(word) for word in ["done ", *["word "] * 12, "\n"]]
+    ended, _, _ = run_task(monkeypatch, [httpx.Response(200, stream=Paced(words))])
+    assert ended == " ".join(["word"] * 12)
+
+
+def test_the_time_of_an_action_is_not_the_silence_of_the_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(requests, "SILENT_LIMIT_S", 0.2)
+
+    async def read() -> list[str]:
+        lines = []
+        stream = Paced([sse("key a\n"), sse("key b\n")])
+        async for line in requests.sse_lines(httpx.Response(200, stream=stream)):
+            lines.append(line)
+            await asyncio.sleep(0.4)
+        return lines
+
+    assert len(asyncio.run(read())) == 2

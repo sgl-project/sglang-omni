@@ -4,6 +4,8 @@ package main
 // before the bar can open, in that order.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -30,6 +32,21 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 			func() { problemLines(c, state.Problems) }, func() { keyButton(c, state.Key, actions) })
 		sgliveStatus(c, state, actions)
 	})
+	settingGroup(c, i18n.T("Tasks"), func() { sgliveSteps(c, state, actions) })
+}
+
+func sgliveSteps(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
+	title := i18n.T("Most steps in one task")
+	settingRow(c, "sglive-steps-row", title, i18n.T("At the limit, the task stops. A change closes SGLive."), func() {
+		labels := make([]string, len(sgliveStepChoices))
+		for i, steps := range sgliveStepChoices {
+			labels[i] = i18n.T("%d steps", steps)
+		}
+		chosen := i18n.T("%d steps", state.Steps)
+		if ui.Select(c.Key("sglive-steps"), &chosen, labels).Label(title).Width(px(c.Theme(), 140)).Changed() {
+			actions.setSGLiveSteps(sgliveStepChoices[slices.Index(labels, chosen)])
+		}
+	})
 }
 
 func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
@@ -54,7 +71,7 @@ func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settings
 	navRow(c, "sglive-service", i18n.T("Add an AI service…"), "", "", func() { actions.navigate(remotePath) })
 	if state.SpeechProblem != "" {
 		settingRowNote(c, "sglive-speech-row", i18n.T("Speech model"), state.SpeechProblem, func() {
-			if ui.Button(c.Key("sglive-speech-open"), i18n.T("Open AI and speech")).Clicked() {
+			if ui.Button(c.Key("sglive-speech-open"), i18n.T("Open Models")).Clicked() {
 				actions.navigate(modelsPath)
 			}
 		})

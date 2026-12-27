@@ -43,7 +43,7 @@ func audioSettings(c *ui.Context, state settingsAudioViewState, actions settings
 			groupBlock(c, func() { microphoneOrder(c, state, actions) })
 		}
 		title = i18n.T("Mute other audio while recording")
-		settingRowTip(c, "audio-mute", title, i18n.T("Keeps videos, music and calls out of the recording. A device you muted yourself stays muted."), func() {
+		settingRowTip(c, "audio-mute", title, i18n.T("Mute playback during voice input, except while a Voxt meeting is active. A device you muted yourself stays muted."), func() {
 			if toggle(c.Key("audio-mute-switch"), &local.muteOutput).Label(title).Changed() {
 				actions.setMuteOutput(local.muteOutput)
 			}

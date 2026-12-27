@@ -51,8 +51,9 @@ var sgliveShipped = func() bool {
 }
 
 // runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
-func (a *app) runSGLive(ctx context.Context, start int, model settings.TaskModel) error {
+func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup) error {
 	gateway, _ := gatewayInApp()
+	gateway.MaxSteps = setup.steps
 	gateway.Log = a.logSGLive
 	if a.logDir != "" {
 		gateway.LogDir = filepath.Join(a.logDir, "sglive")
@@ -61,7 +62,7 @@ func (a *app) runSGLive(ctx context.Context, start int, model settings.TaskModel
 	gateway.Ended = func(pid int) { a.followSGLive(pid, false) }
 	gateway.Mic = func(on bool) { a.post(func() { a.sgliveMicIs(start, on) }) }
 	gateway.Typing = func(on bool) { a.post(func() { a.sgliveTyping(start, on) }) }
-	err := a.runGateway(ctx, start, gateway, model)
+	err := a.runGateway(ctx, start, gateway, setup.model)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, sglive.ErrClosed) {
 		a.logSGLive("warning", err.Error())
 	}
@@ -176,7 +177,7 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 			})
 		}
 		waits := sgliveWaits(name)
-		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showNotice(waits.notice()) })
+		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showSGLiveStartNotice(waits.notice()) })
 		if err := a.waitForPermission(ctx, gateway, name); err != nil {
 			return err
 		}

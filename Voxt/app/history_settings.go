@@ -44,7 +44,7 @@ func histRecordingsSection(c *ui.Context, state *historySettingsViewState, actio
 		if ui.Button(c.Key("hist-set-choose"), i18n.T("Choose…")).Disabled(state.Busy).Clicked() {
 			actions.chooseHistoryRecordingFolder()
 		}
-		if iconButton(c.Key("hist-set-reveal"), icons.FolderOpen, i18n.T("Show in Finder")).Clicked() {
+		if iconButton(c.Key("hist-set-reveal"), icons.FolderOpen, i18n.Platform("Show in Finder", "Show in File Explorer")).Clicked() {
 			actions.showHistoryRecordingFolder()
 		}
 		if state.CanUseDefault && ui.Button(c.Key("hist-set-default"), i18n.T("Use default")).Disabled(state.Busy).Clicked() {

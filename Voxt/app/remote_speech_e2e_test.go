@@ -254,7 +254,7 @@ func TestRemoteSpeechPage(t *testing.T) {
 	a.navigate(modelsPath)
 	clickControl(t, tt, "Online speech services")
 	if !has(tt, "Online speech services") || hasExact(tt, "Set up") || !has(tt, "OpenAI Transcribe") {
-		t.Fatal("no speech services in Settings › AI and speech, or a Set up group with none set up")
+		t.Fatal("no speech services in Settings › Models, or a Set up group with none set up")
 	}
 	// A service that takes no key from a server on this Mac says so.
 	keyless := platformText("Optional for a server on this Mac. Saved in this Mac's Keychain.")
@@ -287,7 +287,7 @@ func TestRemoteSpeechPage(t *testing.T) {
 	if strings.Contains(string(raw), "token-0123") {
 		t.Fatal("the key is in the settings")
 	}
-	if !has(tt, "Used by Transcribe, Translate, Ask") {
+	if !has(tt, "Used by Transcribe, Translate, Rewrite") {
 		t.Errorf("the card does not say where Doubao is used: %q", tt.Texts())
 	}
 	if before != "both" || a.problemCode[problemModels] != "llm" {

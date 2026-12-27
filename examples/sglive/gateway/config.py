@@ -107,6 +107,9 @@ class Settings(BaseModel):
     front_ws: str = option(
         "", "models", "full-duplex front WebSocket URL (default: off)"
     )
+    front_hooks: str = option(
+        "", "models", "module:Class of hooks for a front that does more than talk"
+    )
 
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
@@ -135,14 +138,14 @@ class Settings(BaseModel):
     executor_style: Literal["line", "tools"] = option(
         "line", "executor", "action lines or streamed function calls"
     )
-    max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    max_steps: int = option(25, "executor", "most steps in one request", ge=1, le=100)
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
     draft_steps: bool = option(
         True,
         "executor",
-        "write the next reply while a click settles, on a server of your own",
+        "write the next reply while a click settles",
     )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
@@ -162,7 +165,18 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
-    native_client: bool = option(False, "screen", "macOS desktop without a web page")
+    reply_seconds: float | None = option(
+        None,
+        "screen",
+        "seconds a finished reply stays beside the pointer or over the status bar (default: until the next reply)",
+        gt=0,
+        allow_inf_nan=False,
+    )
+    native_client: bool = option(
+        False,
+        "screen",
+        "desktop without a web page; --desktop turns it on unless another setting needs the page",
+    )
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
     )
@@ -259,30 +273,44 @@ class Settings(BaseModel):
             raise ValueError(
                 "--supervised chooses the address; leave out --host --port"
             )
+        elif self.native_client and sys.platform != "darwin":
+            # Otherwise the supervisor hears that a gateway without a microphone is ready.
+            raise ValueError("--native-client requires macOS")
         else:
             return self
+
+    @model_validator(mode="after")
+    def default_native_client(self) -> Settings:
+        """A desktop needs no web page, except for a Voxt client or a setup that the native client refuses."""
+        if (
+            "native_client" not in self.model_fields_set
+            and self.desktop
+            and self.status_bar
+            and self.port != 0
+            and self.has_loopback_name()
+            and not self.client_screen
+            # Voxt starts this mode, and connects itself unless it asks for the native client.
+            and not self.supervised
+        ):
+            return self.model_copy(update={"native_client": True})
+        else:
+            return self
+
+    def has_loopback_name(self) -> bool:
+        host = WILDCARD_TO_LOOPBACK.get(self.host, self.host)
+        return host.lower() in LOOPBACK_HOSTS
 
     @model_validator(mode="after")
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
-        elif self.tts_base_url:
-            raise ValueError(
-                "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
-            )
         elif not self.desktop:
             raise ValueError("--native-client requires --desktop")
         elif not self.status_bar:
             raise ValueError("--native-client requires --status-bar")
         elif self.port == 0:
             raise ValueError("--native-client requires a nonzero --port")
-        elif self.front_ws:
-            raise ValueError(
-                "Native audio playback is unsupported; use --front-ws off with --native-client."
-            )
-        elif (
-            WILDCARD_TO_LOOPBACK.get(self.host, self.host).lower() not in LOOPBACK_HOSTS
-        ):
+        elif not self.has_loopback_name():
             raise ValueError(
                 "--native-client requires a loopback or wildcard --host "
                 "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"

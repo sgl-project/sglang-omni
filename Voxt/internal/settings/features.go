@@ -36,6 +36,10 @@ type Features struct {
 	// file only). On by default since 12-2026: a document without it, from
 	// when it was off, turns on.
 	TasksOn bool `json:"tasksOn"`
+	// TaskComputer exposes the optional tool, without granting app access.
+	TaskExtension    bool `json:"taskExtension,omitempty"`
+	TaskRememberMail bool `json:"taskRememberMail,omitempty"`
+	TaskComputer     bool `json:"taskComputer,omitempty"`
 	// TaskCapsule keeps a floating status visible after folding a task.
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
@@ -43,14 +47,11 @@ type Features struct {
 	// Tap, double tap or long press. Empty keys (the default) turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
-	TaskDir string `json:"taskDir,omitempty"`
-	// TaskAsk: a task asks before it writes outside TaskDir. On by
-	// default. When off, it asks for nothing and can change or delete anything the
-	// user's account can.
-	TaskAsk    bool      `json:"taskAsk"`
-	TaskBackup bool      `json:"taskBackup,omitempty"`
-	TaskModel  TaskModel `json:"taskModel,omitzero"`
-	SGLive     SGLive    `json:"sglive,omitzero"`
+	TaskDir        string    `json:"taskDir,omitempty"`
+	TaskPermission string    `json:"taskPermission,omitempty"`
+	TaskBackup     bool      `json:"taskBackup,omitempty"`
+	TaskModel      TaskModel `json:"taskModel,omitzero"`
+	SGLive         SGLive    `json:"sglive,omitzero"`
 	// TaskTold: the user was told what a task may do, and that what it
 	// reads goes to the selected model (Got it, once). No task is sent before. Keep the
 	// existing consent field independent of the approval preference.
@@ -146,6 +147,18 @@ func (f Features) ShowsCard(kind string) bool {
 	return false
 }
 
+// SetShowsCard turns kind's card switch on or off.
+func (f *Features) SetShowsCard(kind string, on bool) {
+	switch kind {
+	case "transcribe":
+		f.Transcribe.ShowCard = on
+	case "translate":
+		f.Translate.ShowCard = on
+	case "rewrite":
+		f.Rewrite.ShowCard = on
+	}
+}
+
 // Feature is what every feature has: its shortcuts, the models it uses
 // (internal/local's Model.ID: a local model's, or LLM a remote one's,
 // Provider.ID; "" = the first one installed, the recommended one) and the
@@ -183,6 +196,27 @@ type Transcribe struct {
 	// Stop, so that what was said last can correct them; 0: only the text
 	// left (DefaultRecleanSentences, no page).
 	RecleanSentences int `json:"recleanSentences"`
+	// OmitTrailingPeriod deterministically strips one isolated trailing
+	// declarative period after transcription (preserving ellipses, questions,
+	// exclamations, abbreviations, and protected spans).
+	OmitTrailingPeriod bool `json:"omitTrailingPeriod,omitempty"`
+	// ChineseSpacing controls automatic half-width spaces between Han
+	// characters and ASCII letters/digits: "off" | "latin" | "latin_and_digits".
+	// Empty defaults to "latin" (EffectiveChineseSpacing).
+	ChineseSpacing string `json:"chineseSpacing,omitempty"`
+}
+
+// EffectiveChineseSpacing resolves Transcribe.ChineseSpacing, defaulting empty
+// or unrecognized values to "latin".
+func (t Transcribe) EffectiveChineseSpacing() string {
+	switch strings.ToLower(strings.TrimSpace(t.ChineseSpacing)) {
+	case "off":
+		return "off"
+	case "latin_and_digits":
+		return "latin_and_digits"
+	default:
+		return "latin"
+	}
 }
 
 // The Transcribe page's "Clean up" choices (Transcribe.CleanWhen).
@@ -376,4 +410,20 @@ func splitChord(keys string) (key string, mods map[string]string) {
 		key = part
 	}
 	return key, mods
+}
+
+const (
+	TaskAutomatic = "automatic"
+	TaskCritical  = "critical"
+	TaskAll       = "all"
+)
+
+// TaskMode also handles absent, legacy and unrecognized preferences.
+func TaskMode(mode string) string {
+	switch mode {
+	case TaskCritical, TaskAll:
+		return mode
+	default:
+		return TaskAutomatic
+	}
 }

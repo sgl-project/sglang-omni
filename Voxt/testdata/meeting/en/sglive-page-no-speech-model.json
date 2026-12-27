@@ -3,9 +3,9 @@
   "kind": "sglive-page",
   "sglive_page": {
     "status": "SGLive is closed.",
-    "problem": "SGLive needs a speech model to hear you. Download one, or set up an online service, in Settings › AI and speech.",
+    "problem": "SGLive needs a speech model to hear you. Download one, or set up an online service, in Settings › Models.",
     "first": {
-      "label": "Open AI and speech",
+      "label": "Open Models",
       "action": "models"
     },
     "key": {

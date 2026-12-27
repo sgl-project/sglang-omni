@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 )
 
@@ -16,7 +17,8 @@ import (
 // "busy". Record is the long recording's; Listener is the Audio of the
 // others.
 type MicTee struct {
-	Audio Audio // the microphone
+	Audio    Audio // the microphone
+	playback echoReference
 
 	mu      sync.Mutex
 	started *proto.CaptureStartedParams // of the recording that runs; nil when none does, or until it starts
@@ -40,6 +42,12 @@ func (t *MicTee) Record(ctx context.Context, id string, p proto.CaptureParams, f
 	ready := make(chan struct{})
 	var once sync.Once
 	t.mu.Lock()
+	// A second start (for example a reconnect) must not replace the
+	// active recording and detach all its listeners when it fails.
+	if t.ready != nil {
+		t.mu.Unlock()
+		return proto.CaptureResult{}, proto.Errorf(proto.CodeBusy, "A microphone recording is already running")
+	}
 	t.ready = ready
 	t.mu.Unlock()
 	res, err := t.Audio.Record(ctx, id, p, func(ev AudioEvent) {
@@ -138,6 +146,9 @@ func (l micListener) Record(ctx context.Context, id string, p proto.CaptureParam
 			switch {
 			case ev.PCM != nil:
 				pcm := *ev.PCM
+				if started.SampleRate == asr.SampleRate {
+					t.playback.suppress(ctx, tap, &pcm)
+				}
 				pcm.Job, pcm.Seq, pcm.Offset = id, res.Frames, res.Samples
 				if res.Frames == 0 {
 					res.FirstFrameMS = float64(time.Since(begin).Microseconds()) / 1000

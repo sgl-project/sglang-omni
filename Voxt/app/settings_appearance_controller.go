@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func (a *app) appearanceSettingsModel() settingsAppearanceViewState {
-	return buildSettingsAppearanceViewState(i18n.CurrentTranslator(), a.prefs.Appearance)
+	return buildSettingsAppearanceViewState(i18n.CurrentTranslator(), a.prefs.Appearance, a.prefs.Features)
 }
 
 func (a *app) setTheme(theme string) {
@@ -27,7 +28,7 @@ func (a *app) setFont(font string) {
 // windows and open meeting details in the new reading font.
 func (a *app) fontChanged() {
 	a.ov.textW = nil
-	a.ov.live.id, a.ov.live.w = "", 0
+	a.ov.live = liveFace{}
 	a.ov.stream.h = 0
 	if a.mv.detail != nil {
 		a.rebuildMeetingDetail()
@@ -38,6 +39,20 @@ func (a *app) fontChanged() {
 
 func (a *app) setReduceMotion(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.ReduceMotion = on })
+}
+
+func (a *app) setNotesOn(on bool)    { a.setFeatureOn(settings.HideNotes, on) }
+func (a *app) setMeetingsOn(on bool) { a.setFeatureOn(settings.HideMeetings, on) }
+
+// setFeatureOn turns Notes or Meetings on or off: its page, shortcut and the rest.
+func (a *app) setFeatureOn(id string, on bool) {
+	a.updateSettings(func(current *settings.Settings) {
+		hidden := slices.DeleteFunc(slices.Clone(current.Features.Hidden), func(have string) bool { return have == id })
+		if !on {
+			hidden = append(hidden, id)
+		}
+		current.Features.Hidden = hidden
+	})
 }
 
 // syncSavedPalette puts the saved accent in appearance, unless one is

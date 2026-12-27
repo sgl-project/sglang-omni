@@ -1,7 +1,7 @@
 package main
 
 // The sidebar's pages (shell.go): their groups, paths, titles, icons and
-// badges, the ⌘1–⌘6 shortcuts and the paths that moved.
+// badges, the ⌘1–⌘5 shortcuts and the paths that moved.
 
 import (
 	"slices"
@@ -29,56 +29,30 @@ type navGroup struct {
 var navGroups = []navGroup{
 	{"", []navPage{
 		{"/home", "Home", homeIcon},
-		{sglivePath, "SGLive", sgliveIcon},
-	}},
-	{"Saved", []navPage{
 		{"/history", "History", historyIcon},
+	}},
+	{"Features", []navPage{
 		{"/notes", "Notes", notesIcon},
 		{"/meetings", "Meetings", meetingIcon},
 		{tasksPath, "Tasks", tasksIcon},
+		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Resources", []navPage{
 		{"/dictionary", "Dictionary", dictionaryIcon},
 		{"/snippets", "Snippets", snippetsIcon},
 	}},
-	{"System", []navPage{ // not in the sidebar: Lab's, About's and the footer's
-		{"/app-enhancement", "App rules", appEnhancementIcon},
+	{"System", []navPage{ // not in the sidebar: About's and the footer's
 		{"/logs", "Logs", logsIcon},
 		{settingsPath, "Settings", settingsIcon}, // the dialog over the page, not a page of the router
 	}},
-}
-
-// labPages are Lab's: how it works, the features with instructions, and
-// what is not settled yet.
-var labPages = []navPage{
-	{"/lab", "Lab", icons.LineFlask},
-	{"/lab-transcribe", "Transcribe", transcribeIcon},
-	{"/lab-translate", "Translate", translateIcon},
-	{"/lab-rewrite", "Ask", rewriteIcon},
-	{"/lab-meetings", "Meetings", meetingIcon},
-	{labTasksPath, "Tasks", tasksIcon},
-	{labExperimentsPath, "Experiments", icons.LineSliders},
-}
-
-// labExperimentsPath is Lab's page of the settings that are not settled yet.
-const labExperimentsPath = "/lab-experiments"
-
-// labTasksPath is Tasks' page in Lab, there while Tasks is on.
-const labTasksPath = "/lab-tasks"
-
-// labFeaturePages are the pages of labPages with a feature's instructions.
-var labFeaturePages = labPages[1 : len(labPages)-1]
-
-func inLab(path string) bool {
-	return path == "/lab" || strings.HasPrefix(path, "/lab-") || path == "/app-enhancement"
 }
 
 // settingsPath opens the settings dialog (navigate), at the section shown
 // last.
 const settingsPath = "/settings"
 
-// shortcutPages are the pages ⌘1…⌘6 open, in that order.
-var shortcutPages = []string{"/home", "/history", "/notes", "/meetings", "/dictionary", "/lab"}
+// shortcutPages are the pages ⌘1…⌘5 open, in that order.
+var shortcutPages = []string{"/home", "/history", "/notes", "/meetings", "/dictionary"}
 
 // pageHidden reports whether path is the page of a feature the user hid
 // (settings.Features.Hidden, whose ids are the pages' paths).
@@ -107,7 +81,7 @@ var pages = func() []navPage {
 
 // topLevel reports whether path is a page the sidebar goes to, which has no way back in its top bar.
 func topLevel(path string) bool {
-	return inLab(path) || path != "/logs" && slices.ContainsFunc(pages, func(p navPage) bool { return p.path == path })
+	return path != "/logs" && slices.ContainsFunc(pages, func(p navPage) bool { return p.path == path })
 }
 
 // meetingPath is the page of a meeting, and meetingOf the meeting of a page, "" for the others.
@@ -133,10 +107,10 @@ func pageKeys(path string) string {
 
 func groupTitleFor(translator *i18n.Translator, id string) string {
 	switch id {
-	case "Saved":
-		return translator.T("Saved")
+	case "Features":
+		return translator.T("Features")
 	case "Resources":
-		return translator.T("Yours")
+		return translator.T("Across features")
 	case "System":
 		return translator.T("System")
 	}
@@ -163,12 +137,6 @@ func pageTitle(path string) string { return pageTitleFor(i18n.CurrentTranslator(
 
 func pageTitleFor(translator *i18n.Translator, path string) string {
 	switch path {
-	case "/lab":
-		return translator.T("Lab")
-	case "/lab-transcribe", "/lab-translate", "/lab-rewrite", "/lab-meetings", labTasksPath:
-		return pageTitleFor(translator, strings.Replace(path, "/lab-", "/", 1))
-	case labExperimentsPath:
-		return translator.T("Experiments")
 	case "/home":
 		return translator.T("Home")
 	case sglivePath:
@@ -180,15 +148,13 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 	case "/translate":
 		return translator.T("Translate")
 	case "/rewrite":
-		return translator.X("voice feature", "Ask")
+		return translator.T("Rewrite")
 	case "/notes":
 		return translator.T("Notes")
 	case tasksPath:
 		return translator.T("Tasks")
 	case "/meetings":
 		return translator.T("Meetings")
-	case "/app-enhancement":
-		return translator.T("App rules")
 	case modelsPath:
 		return translator.T("Speech models")
 	case remotePath:
@@ -215,10 +181,18 @@ var movedPaths = map[string]string{
 	"/settings/notes":          "/settings/shortcuts",
 	"/language-models":         remotePath,
 	// Pages of the sidebar until 12-2026, now sections of Settings.
-	"/transcribe":     "/settings/transcribe",
-	"/translate":      "/settings/translate",
-	"/rewrite":        "/settings/rewrite",
-	tasksSettingsPath: labTasksPath,
+	"/transcribe": "/settings/transcribe",
+	"/translate":  "/settings/translate",
+	"/rewrite":    "/settings/rewrite",
+	// Lab and its pages, sections of Settings since 12-2026.
+	"/lab":             "/settings/how-it-works",
+	"/lab-transcribe":  "/settings/transcribe",
+	"/lab-translate":   "/settings/translate",
+	"/lab-rewrite":     "/settings/rewrite",
+	"/lab-meetings":    "/settings/meetings",
+	"/lab-tasks":       tasksSettingsPath,
+	"/lab-experiments": "/settings/experiments",
+	"/app-enhancement": appRulesPath,
 	// Overlay style, a settings section until wall 181, is part of Appearance.
 	"/settings/overlay": "/settings/appearance",
 }

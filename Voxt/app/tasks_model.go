@@ -163,7 +163,7 @@ func (a *app) taskModelProblem(item *taskItem) *taskFixViewState {
 			pr, err := providers.Config(p).Resolve()
 			official, _ := llm.LookupPreset(taskKeyProvider)
 			if err != nil || pr.BaseURL != official.BaseURL {
-				message = i18n.T("DeepSeek uses a custom address. Choose that model in Settings › General or restore the official address in AI and speech.")
+				message = i18n.T("DeepSeek uses a custom address. Choose that model in Settings › General or restore the official address in Models.")
 			}
 		}
 	}

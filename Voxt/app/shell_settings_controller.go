@@ -42,7 +42,6 @@ type settingsState struct {
 // language. The sections' models have their own caches.
 type settingsDialogCacheKey struct {
 	hidden          string
-	hideLab         bool
 	open            bool
 	path, shownPath string
 	locale          string
@@ -107,6 +106,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	if old.Features.TasksOn != new.Features.TasksOn || !slices.Equal(old.Features.Hidden, new.Features.Hidden) {
 		a.buildMenu() // the menus follow the hidden features
+		a.leaveHiddenPage()
 	}
 	if old.General.MenuBar != new.General.MenuBar {
 		a.applyTray() // tray.go
@@ -193,6 +193,7 @@ func (a *app) loadSettingsForm() {
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.notes, f.meetings = appearance.Notes, appearance.Meetings
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
@@ -232,6 +233,8 @@ func (a *app) openSettings(sub string) {
 // that read something when they show start it here.
 func (a *app) settingsShown(sub string) {
 	switch sub {
+	case "/tasks":
+		a.checkTaskComputer(false)
 	case "/models":
 		a.modelsShown() // models_memory.go
 	case "/appearance":
@@ -248,6 +251,10 @@ func (a *app) settingsShown(sub string) {
 				a.checkTaskServices(item.id, nil)
 			}
 		}
+	case "/transcribe", "/translate", "/rewrite", "/meetings", "/how-it-works":
+		a.loadGlossaryTerms() // its count, and the instructions
+	case "/app-enhancement":
+		a.aeShown() // appenhance_controller.go
 	case "/storage":
 		a.loadStorage() // settings_storage_controller.go
 	case "/about":
@@ -266,10 +273,9 @@ func (a *app) shownPath() string {
 }
 
 func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
-	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), hideLab: a.prefs.Appearance.HideLab, open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
+	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
 		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(a.prefs.Features), key.open, key.path, key.shownPath)
-		a.dialogCache.state.HideLab = key.hideLab
 		a.dialogCache.key, a.dialogCache.valid = key, true
 	}
 	state := a.dialogCache.state
@@ -280,10 +286,6 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	case "general", "languages":
 		a.lastSettings = strings.TrimPrefix(state.Path, "/")
 		section := a.generalSettingsModel()
-		if a.prefs.Features.TasksOn {
-			tasks := a.tasksSettingsModel()
-			section.Tasks = &tasks
-		}
 		state.General = &section
 	case "models":
 		a.lastSettings = "models"
@@ -295,7 +297,9 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = strings.TrimPrefix(state.Path, "/")
 		section := a.featurePageModel(a.lastSettings)
 		choice := a.featureModelChoice(a.lastSettings)
+		section.KeyNotice = a.keyNotice(a.lastSettings)
 		state.Feature, state.Choice = &section, &choice
+		state.Lab, state.Test = a.labModel(), a.labTestModel(a.lastSettings)
 	case "meetings":
 		a.lastSettings = "meetings"
 		section := a.meetingSettingsModel()
@@ -311,6 +315,22 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 			section.Shortcut = strings.Join(keys, "  ")
 		}
 		state.Meeting, state.Choice = &section, &choice
+		state.Lab, state.Test = a.labModel(), a.labTestModel(labMeetingPart(&a.lab.ui))
+	case labTasks:
+		a.lastSettings = labTasks
+		section := a.tasksSettingsModel()
+		state.Tasks, state.Lab = &section, a.labModel()
+	case "how-it-works":
+		a.lastSettings = "how-it-works"
+		state.Lab = a.labModel()
+	case "app-enhancement":
+		a.lastSettings = "app-enhancement"
+		section := a.appEnhancementModel()
+		state.AppRules = &section
+	case "experiments":
+		a.lastSettings = "experiments"
+		section := a.experimentalSettingsModel()
+		state.Experiments = &section
 	case "language-models":
 		a.lastSettings = "language-models"
 		section := a.remotePageModel()

@@ -30,9 +30,9 @@
       "state": "failure",
       "code": "config",
       "text": "Failed",
-      "long_text": "The speech model is not set up correctly. Check it in Settings › AI and speech.",
-      "tooltip": "The speech model is not set up correctly. Check it in Settings › AI and speech.\n\nredacted fixture detail",
-      "long_tooltip": "The speech model is not set up correctly. Check it in Settings › AI and speech.\n\nredacted fixture detail"
+      "long_text": "The speech model is not set up correctly. Check it in Settings › Models.",
+      "tooltip": "The speech model is not set up correctly. Check it in Settings › Models.\n\nredacted fixture detail",
+      "long_tooltip": "The speech model is not set up correctly. Check it in Settings › Models.\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

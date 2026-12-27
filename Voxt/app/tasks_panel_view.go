@@ -19,6 +19,8 @@ import (
 type taskPanelActions interface {
 	sessionRowActions
 	tasksActions // the page's: both show the same cards
+	panelFold()
+	reopenTaskPanel()
 	toggleTaskPanelAfterFrame()
 	closeTaskTab(id string)
 	dismissTaskCapsule()
@@ -78,6 +80,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		}
 		var face ui.Element
 		if !state.Open {
+			// The tab strip is gone. Reveal the current tab once when it returns.
+			local.sessions.sessionShown = 0
 			face = panelCapsule(c, &state.Capsule, k, look, func() {
 				if state.Ticking || state.Draft.Sending {
 					return
@@ -99,7 +103,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 				Padding(0, 18, 14, 18).Gap(10)
 			face.Children(func() {
 				panelCard(c, state, actions, local, k, handle)
-				cardResizeEdges(c, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
+				cardResizeEdges(c, cardEdgesAll, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
 			})
 		}
 		if state.Open {
@@ -130,6 +134,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	editing := local.renameTaskID != ""
 	ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, tasksIcon.Linear).Size(24, 24).TextColor(ovInk(c, 0.88)).Label(i18n.T("Task")).Shrink(0)
+		if len(state.Sessions) != 0 {
+			cardTitle(c, "Voxt").SingleLine().Shrink(0)
+		}
 		panelTabs(c, state, actions, local, k, recording, handle)
 		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
 			actions.panelOpenMain()
@@ -172,6 +179,9 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		tools = func() {
 			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.LineInsert, true) {
 				actions.insertTaskAnswer(task.ID)
+			}
+			if task.Result != nil && task.Result.Mail != nil {
+				return // The draft already has a copy button for each field.
 			}
 			label, icon := i18n.T("Copy"), icons.Copy
 			if local.copied == task.ID {
@@ -527,6 +537,9 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		actions.newSession()
 	}
 	ui.Spacer(c)
+	if state.Card != nil && state.Card.Result != nil && state.Card.Result.edit != nil && state.Card.Result.edit.editing {
+		return
+	}
 	if local.renameTaskID != "" || len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
 		return
 	}

@@ -183,9 +183,9 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 			state.Subtitle = translator.T("For Tasks")
 			state.What = translator.T("Save your DeepSeek key to return to your draft.")
 			if d.endpoint != "" {
-				state.What = translator.T("DeepSeek in AI and speech shares this key. Check its custom address before replacing the key.")
+				state.What = translator.T("DeepSeek in Models shares this key. Check its custom address before replacing the key.")
 			} else if d.exists {
-				state.What = translator.T("Replacing this key also updates DeepSeek in AI and speech. Your draft stays unsent.")
+				state.What = translator.T("Replacing this key also updates DeepSeek in Models. Your draft stays unsent.")
 			}
 			state.CanTest, state.ShowRemove = false, false
 			state.ModelOptions = nil

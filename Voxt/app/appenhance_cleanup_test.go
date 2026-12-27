@@ -18,7 +18,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 			a.setRules(sampleRules())
 			a.updateSettings(func(s *settings.Settings) { s.General.Language = lang })
 			a.aeUI.sel, a.aeUI.editing = "g-chat", true
-			a.navigate("/app-enhancement")
+			a.navigate(appRulesPath)
 			frames(tt)
 			global := a.settings.Get().Features.Transcribe.Enhance
 			defaultLabel := i18n.T("Same as Transcribe")
@@ -89,7 +89,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 			b, _, bt := newTestAppIn(t, dir)
 			bt.SetSize(windowWidth, 1600)
 			b.aeUI.sel, b.aeUI.editing = "g-chat", true
-			b.navigate("/app-enhancement")
+			b.navigate(appRulesPath)
 			if g, _ := b.aeRules.Group("g-chat"); g.TranscribeCleanup != appctx.CleanupOff || !g.Features.Transcribe {
 				t.Fatalf("reloaded group: %+v", g)
 			}

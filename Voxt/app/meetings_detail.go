@@ -117,6 +117,9 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 			}
 			return
 		}
+		if state.CanFillSpeakers && menu.Item(i18n.T("Fill missing speaker labels…")).Chosen() {
+			actions.meetingFillSpeakers(state.ID)
+		}
 		if state.CanUseLLM && menu.Item(i18n.T("Regenerate summary")).Chosen() {
 			local.detail.tab = meetingSummaryTab
 			actions.regenerateMeetingSummary(state.ID)
@@ -149,7 +152,7 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 				}
 			})
 		}
-		if state.CanRevealAudio && menu.Item(i18n.T("Show in Finder")).Chosen() {
+		if state.CanRevealAudio && menu.Item(i18n.Platform("Show in Finder", "Show in File Explorer")).Chosen() {
 			actions.showMeetingInFinder(state.ID)
 		}
 		menu.Separator()
@@ -161,6 +164,9 @@ func meetingMoreMenu(c *ui.Context, state *meetingDetailViewState, actions meeti
 
 // meetingProgress is what the app is still doing with the meeting, or that it was left unfinished.
 func meetingProgress(c *ui.Context, state *meetingDetailViewState, actions meetingsActions) {
+	if state.Filling {
+		meetingWorkRow(c, i18n.T("Checking speaker labels on this Mac…"), nil)
+	}
 	if state.Correcting {
 		meetingWorkRow(c, i18n.T("Correcting the transcript with the language model…"), nil)
 	}
@@ -313,7 +319,7 @@ func meetingTranscriptCard(c *ui.Context, state *meetingDetailViewState, query s
 		if state.SpeakerHelp {
 			ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Padding(0, px(t, 18), px(t, sp2)).Shrink(0).Children(func() {
 				caption(c, i18n.T("Download MOSS-Transcribe-Diarize to tell the other speakers apart after a meeting")).Grow(1).MinWidth(0)
-				if ui.Button(c.Key("mt-open-speakers"), i18n.T("Open AI and speech")).Shrink(0).Clicked() {
+				if ui.Button(c.Key("mt-open-speakers"), i18n.T("Open Models")).Shrink(0).Clicked() {
 					actions.openMeetingSpeechModels()
 				}
 			})

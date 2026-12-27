@@ -83,8 +83,11 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			case "onboarding":
 				onboardingView(c, *fixture.state.Onboarding, host, &host.onboardingUI)
 			case "appenhance":
-				appEnhancementPage(c, host.appEnhancementState(), host, &host.appEnhancementUI, 800, host)
-
+				state := host.appEnhancementState()
+				ui.Scroll(c.Key("demo-app-rules")).Grow(1).Children(func() {
+					pageColumn(c).Children(func() { appEnhancementSection(c, state, host, &host.appEnhancementUI) })
+				})
+				appEnhancementDialogs(c, state, host, &host.appEnhancementUI, host)
 			case "dictionary":
 				dictionaryPage(c, fixture.state.Dictionary, host, &host.dictionaryUI)
 			case "notes":
@@ -127,16 +130,12 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 				modelAssignmentDialog(c, state.Assignment, host, &host.modelsUI.assign)
 			case "feature":
 				state := *fixture.state.Feature
-				if host.feature.lab {
-					lab := host.labState()
-					labFeature(c, &state, &lab, host, &host.feature.local, &host.lab, host.labTestState(fixture.state.Feature.Feature), &host.labTest.llmDebugUI)
-				} else {
-					ui.Scroll(c.Key("demo-feature")).Grow(1).Children(func() {
-						pageColumn(c).Children(func() {
-							featureSettings(c, &state, modelChoiceViewState{Feature: state.Feature, ASR: state.Models.ASR, LLM: state.Models.LLM, ASRLabel: state.Models.ASRLabel, LLMLabel: state.Models.LLMLabel}, host, &host.feature.local)
-						})
+				lab := host.labState()
+				ui.Scroll(c.Key("demo-feature")).Grow(1).Children(func() {
+					pageColumn(c).Children(func() {
+						featureSettings(c, &state, modelChoiceViewState{Feature: state.Feature, ASR: state.Models.ASR, LLM: state.Models.LLM, ASRLabel: state.Models.ASRLabel, LLMLabel: state.Models.LLMLabel}, &lab, host.labTestState(fixture.state.Feature.Feature), host, &host.feature.local, &host.lab, &host.labTest.llmDebugUI)
 					})
-				}
+				})
 			case "settings":
 				settingsPage(c, *fixture.state.Settings, host, host.settingsDialogUI)
 			case "meeting-settings":
