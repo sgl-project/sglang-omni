@@ -130,6 +130,7 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 				if state.Configured {
 					keyRow()
 				}
+				remoteStreamingRow(c, state, actions)
 				ui.Row(c.Key("tags")).Gap(px(t, 6)).AlignItems(ui.Center).Wrap().Children(func() {
 					if state.Where != "" {
 						tagChip(c, state.Where)
@@ -162,6 +163,26 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 	if button.Clicked() {
 		actions.openRemoteProvider(state.Kind, state.ID)
 	}
+}
+
+// remoteStreamingRow is the shared dictation/meeting streaming choice. A
+// stream-only service shows the same control disabled, with its limitation.
+func remoteStreamingRow(c *ui.Context, state remoteProviderCardState, actions remoteCardsActions) {
+	if state.Streaming == nil {
+		return
+	}
+	t := c.Theme()
+	on := state.Streaming.On
+	ui.Row(c.Key("remote-streaming-row")).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, i18n.T("Streaming")).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).Grow(1)
+		if !state.Streaming.CanChange {
+			ui.Text(c, i18n.T("Only streaming")).FontSize(px(t, fsCaption)).TextColor(tok(t).Text3)
+		}
+		if toggle(c.Key("remote-streaming-"+state.Account), &on).Label(i18n.T("Streaming for %s", state.Name)).
+			Disabled(!state.Streaming.CanChange).Changed() {
+			actions.setRemoteSpeechStreaming(state.ID, on)
+		}
+	})
 }
 
 // remoteTestStatus renders a predetermined connection-test state and its
