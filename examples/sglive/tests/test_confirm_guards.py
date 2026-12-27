@@ -1883,7 +1883,7 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
 
 
 @pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
-@pytest.mark.parametrize("first", ["click", "ask click"])
+@pytest.mark.parametrize("first", ["click", "ask click", "double"])
 def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
     replies = [f"{first} 380 500 Send\n", second, "done"]
 
@@ -1933,6 +1933,56 @@ def test_separate_send_buttons_are_not_repeats(ask):
         '<button style="position:fixed;inset:0 0 0 50%">Send</button>',
         check,
     )
+
+
+PULL_REQUEST = (
+    "<title>Reviews - Atlas</title><script>function draw(t){document.body.innerHTML="
+    "`<h2>${t}</h2><h3>running</h3><button style='position:fixed;inset:20% 0 0'>Submit review</button>`}</script>"
+)
+
+
+@pytest.mark.parametrize("is_loaded", [False, True])
+@pytest.mark.parametrize(
+    "heading,change,asks",
+    [
+        ("Pull request 2", "", 0),
+        ("Pull request 1", "", 1),
+        ("Pull request 1", "location.hash='comments'", 1),
+        ("Pull request 1", "document.title='(2) Reviews - Atlas'", 1),
+        ("Pull request 1", "document.title='Reviews (1) - Atlas'", 1),
+        ("Pull request 1", "document.title='Reviews(1)- Atlas'", 1),
+        ("Pull request 1", "document.querySelector('h3').innerText='passed'", 1),
+        ("Pull request 1", "location.hash='pull/2'", 0),
+    ],
+)
+def test_a_button_drawn_anew_is_no_repeat_on_another_item(
+    heading, change, asks, is_loaded
+):
+    async def check(page):
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.route(
+            "http://review.test/**",
+            lambda route: route.fulfill(content_type="text/html", body=PULL_REQUEST),
+        )
+        async with runner.reading():
+            for shown, then in (("Pull request 1", ""), (heading, change)):
+                if is_loaded:
+                    # Another view of the same address names the same item.
+                    await page.goto(
+                        f"http://review.test/1{'?tab=comments' if then else ''}"
+                    )
+                else:
+                    pass
+                await page.evaluate("draw", shown)
+                await page.evaluate(then)
+                action = {"action": "click", "x": 500, "y": 500}
+                assert await runner.allowed(action, None)
+                assert action in runner.irreversible
+        assert confirm.await_count == asks
+
+    run_on_page(PULL_REQUEST, check)
 
 
 @pytest.mark.parametrize(
