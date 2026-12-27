@@ -389,7 +389,9 @@
           "key": "sglive",
           "title": "SGLive",
           "label": "将模型应用到SGLive",
-          "current": "当前：自动（现在用：Fixture language model）"
+          "current": "当前：自动（现在用：Fixture language model）",
+          "note": "此模型不支持该功能",
+          "disabled": true
         }
       ],
       "checked": [

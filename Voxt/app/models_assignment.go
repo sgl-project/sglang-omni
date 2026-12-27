@@ -25,6 +25,15 @@ func assignmentFeatureOffered(kind local.Kind, feature string) bool {
 	return feature != hotkey.SGLive || kind == local.LLM
 }
 
+func (a *app) sgliveAssignmentSupported(id string) bool {
+	for _, model := range a.pictureModels() {
+		if model.Provider == id {
+			return true
+		}
+	}
+	return false
+}
+
 // modelAssignmentLocalUI is the dialog's open state and its checks
 // (local widget state, never saved).
 type modelAssignmentLocalUI struct {
@@ -72,6 +81,8 @@ type modelAssignmentStateInput struct {
 	Settings  settings.Settings
 	Selected  [5]bool
 	Remote    bool
+	// SGLiveSupported is false when pictureModels has no model for this service.
+	SGLiveSupported bool
 	// Unready names the chosen models that cannot be used now, by id.
 	Unready map[string]string
 }
@@ -110,10 +121,11 @@ func assignmentRowViewState(translator *i18n.Translator, input modelAssignmentSt
 		Key: feature, Title: assignmentFeatureTitle(translator, input.Kind, feature),
 		Label: translator.T("Apply model to %s", assignmentFeatureTitle(translator, input.Kind, feature)),
 	}
-	row.Disabled = !available || !model.For(feature)
+	sgliveUnsupported := feature == hotkey.SGLive && input.Kind == local.LLM && !input.SGLiveSupported
+	row.Disabled = !available || !model.For(feature) || sgliveUnsupported
 	row.Current = translator.T("Current: %s", assignmentCurrentLabel(translator, input, feature))
 	switch {
-	case available && !model.For(feature):
+	case available && (!model.For(feature) || sgliveUnsupported):
 		row.Note = translator.T("This model does not support this feature.")
 	case feature == hotkey.Transcribe && input.Kind == local.LLM && !input.Settings.Features.Transcribe.Enhance:
 		row.Note = translator.T("Clean-up is off. This model will be used when you turn it on.")
@@ -173,9 +185,10 @@ func (a *app) openModelAssignment(kind, id string) {
 	}
 	assign := &a.modelsLocalUI.assign
 	assign.open, assign.kind, assign.id = true, modelKind, id
+	sgliveSupported := a.sgliveAssignmentSupported(id)
 	explicit := false
 	for index, feature := range assignmentFeatures {
-		assign.selected[index] = assignmentFeatureOffered(modelKind, feature) && model.For(feature) && assignmentModelID(&a.prefs, modelKind, feature) == id
+		assign.selected[index] = assignmentFeatureOffered(modelKind, feature) && (feature != hotkey.SGLive || sgliveSupported) && model.For(feature) && assignmentModelID(&a.prefs, modelKind, feature) == id
 		explicit = explicit || assign.selected[index]
 	}
 	if explicit {
@@ -183,7 +196,7 @@ func (a *app) openModelAssignment(kind, id string) {
 	}
 	// Nothing named this model: offer every feature it serves.
 	for index, feature := range assignmentFeatures {
-		assign.selected[index] = assignmentFeatureOffered(modelKind, feature) && model.For(feature)
+		assign.selected[index] = assignmentFeatureOffered(modelKind, feature) && (feature != hotkey.SGLive || sgliveSupported) && model.For(feature)
 	}
 }
 
@@ -197,8 +210,9 @@ func (a *app) applyModelAssignment() {
 		return
 	}
 	var features []string
+	sgliveSupported := a.sgliveAssignmentSupported(assign.id)
 	for index, feature := range assignmentFeatures {
-		if assignmentFeatureOffered(assign.kind, feature) && assign.selected[index] && model.For(feature) {
+		if assignmentFeatureOffered(assign.kind, feature) && (feature != hotkey.SGLive || sgliveSupported) && assign.selected[index] && model.For(feature) {
 			features = append(features, feature)
 		}
 	}
@@ -214,8 +228,11 @@ func (a *app) applyModelAssignment() {
 		}
 	})
 	if slices.Contains(features, hotkey.SGLive) {
+		otherApplied := len(features) > 1
 		if name := a.applySGLiveModel(id); name != "" {
 			a.toast(i18n.T("Checking whether %s can see pictures…", name))
+		} else if otherApplied {
+			a.toast(i18n.T("Model applied to selected features."))
 		}
 		assign.open = false
 		return

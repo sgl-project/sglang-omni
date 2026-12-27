@@ -389,7 +389,9 @@
           "key": "sglive",
           "title": "SGLive",
           "label": "Apply model to SGLive",
-          "current": "Current: Automatic (now: Fixture language model)"
+          "current": "Current: Automatic (now: Fixture language model)",
+          "note": "This model does not support this feature.",
+          "disabled": true
         }
       ],
       "checked": [

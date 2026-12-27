@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,6 +114,80 @@ func TestModelAssignmentSGLiveUsesPictureGate(t *testing.T) {
 	}
 	if got := a.prefs.Features.SGLive.ToldModel; got.Provider != "" {
 		t.Fatalf("Apply changed screen-send consent: %+v", got)
+	}
+}
+
+func TestModelAssignmentSGLiveUnsupportedServices(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		id    string
+		setup func(*app)
+	}{
+		{name: "on-device", id: models.LLMFast, setup: func(a *app) {
+			a.local = readyLocal()
+			a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: models.LLMFast, Name: "On-device LLM"}}
+		}},
+		{name: "codex", id: providers.ChatGPT, setup: func(a *app) {
+			a.local = readyLocal()
+			a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: providers.ChatGPT, Name: "ChatGPT (Codex)"}}
+			a.updateSettings(func(s *settings.Settings) { providers.Put(s, settings.Provider{ID: providers.ChatGPT}) })
+			a.keyMasks[providers.Account(local.LLM, providers.ChatGPT)] = "masked"
+		}},
+		{name: "remote-http", id: "custom", setup: func(a *app) {
+			a.local = readyLocal()
+			a.local.(*fakeLocal).MoreLLM = []local.Model{{Kind: local.LLM, ID: "custom", Name: "Remote HTTP"}}
+			a.updateSettings(func(s *settings.Settings) {
+				providers.Put(s, settings.Provider{ID: "custom", Endpoint: "http://192.0.2.1/v1", Model: "test-model"})
+			})
+			a.keyMasks[providers.Account(local.LLM, "custom")] = "masked"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			tc.setup(a)
+			a.openModelAssignment(string(local.LLM), tc.id)
+			index := slices.Index(assignmentFeatures[:], hotkey.SGLive)
+			if index < 0 {
+				t.Fatal("no SGLive assignment row")
+			}
+			if a.modelsLocalUI.assign.selected[index] {
+				t.Error("an unsupported SGLive model is preselected")
+			}
+			input := a.assignmentStateInput()
+			if input == nil {
+				t.Fatal("assignment did not open")
+			}
+			state := buildModelAssignmentViewState(i18n.CurrentTranslator(), *input)
+			var row modelAssignmentRowViewState
+			for _, candidate := range state.Rows {
+				if candidate.Key == hotkey.SGLive {
+					row = candidate
+				}
+			}
+			if !row.Disabled || row.Note != i18n.T("This model does not support this feature.") {
+				t.Errorf("unsupported SGLive row = disabled %v note %q", row.Disabled, row.Note)
+			}
+
+			// Even if the SGLive check is set programmatically, it must not
+			// swallow the confirmation for the other feature that changed.
+			for i := range a.modelsLocalUI.assign.selected {
+				a.modelsLocalUI.assign.selected[i] = false
+			}
+			a.modelsLocalUI.assign.selected[1] = true // Translate
+			a.modelsLocalUI.assign.selected[index] = true
+			before := a.settings.Get()
+			a.applyModelAssignment()
+			after := a.settings.Get()
+			if after.Features.Translate.LLM != tc.id {
+				t.Errorf("Translate was not applied: %+v", after.Features.Translate)
+			}
+			if after.Features.SGLive.Model != before.Features.SGLive.Model {
+				t.Errorf("unsupported SGLive model changed: before %+v after %+v", before.Features.SGLive.Model, after.Features.SGLive.Model)
+			}
+			if !slices.Contains(a.toasts, i18n.T("Model applied to selected features.")) {
+				t.Errorf("other feature applied without its toast: %q", a.toasts)
+			}
+		})
 	}
 }
 
