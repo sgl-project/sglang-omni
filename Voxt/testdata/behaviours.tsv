@@ -330,6 +330,7 @@ The SGLive in Voxt: another shortcut stops its task instead of Esc, while the ba
 The SGLive in Voxt: one shortcut for opening and stopping stops a task, or else turns the microphone on or off	L	TestSGLiveOneShortcut	The gateway decides which; its side is checked in examples/sglive
 The SGLive in Voxt: the keys in view stop its task while a change of its shortcuts is saved, or when that fails	L	TestSGLiveStopWhileSaving	Real keys are not checked
 The SGLive in Voxt: the earlier keys stop its task until the helper watches the new ones	L	TestSGLiveStopBeforeTheHelperKnows	Real keys are not checked
+The SGLive in Voxt: the keys that open it can become the ones that stop it, and Esc again, while its bar is open	L	TestSGLiveStopTakesTheOpenKeys	Real keys are not checked
 The SGLive in Voxt: Esc stops its task again while the helper does not watch the keys	L	TestSGLiveStopWithoutTheHelper	A real crash of the helper is not checked
 The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	L	TestSGLiveTypingBesideACard	The real bar and real keys are not checked
 The SGLive in Voxt: after a microphone that did not open, the next press asks again	L	TestSGLiveMicDoesNotOpen	A real microphone is not checked

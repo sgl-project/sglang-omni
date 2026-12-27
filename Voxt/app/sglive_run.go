@@ -212,15 +212,16 @@ func (a *app) sgliveKeyPressed() {
 }
 
 // sgliveStopPressed takes a press of the keys that the settings or the bar show as
-// the ones that stop SGLive. If they also open it, sgliveKeyPressed takes the press,
-// unless it came late or while a shortcut is recorded: then it can only stop.
+// the ones that stop SGLive, or that did when the press was sent. If they also open
+// it, sgliveKeyPressed takes the press, unless it came late or while a shortcut is
+// recorded: then it can only stop.
 func (a *app) sgliveStopPressed(e proto.HotkeyEventParams) bool {
 	stops := e.Binding == hotkey.SGLiveStop || e.Binding == hotkey.SGLiveHold
-	if keys, ok := hotkey.SGLiveOpenKeys(e.Binding); ok {
+	if keys, stopped, ok := hotkey.ParseSGLiveOpen(e.Binding); ok {
 		late := e.Generation > 0 && e.Generation < a.hotkeyGen
 		inSettings := keys == hotkey.SGLiveStopKeys(a.prefs.Features)
 		both := inSettings && hotkey.SGLiveSharesKeys(a.prefs.Features) && !late && a.keyRec.ID == ""
-		stops = !both && (inSettings || a.bar.process != nil && keys == a.bar.stopKeys)
+		stops = !both && (stopped || inSettings || a.bar.process != nil && keys == a.bar.stopKeys)
 	}
 	if stops && e.Phase != proto.PhaseUp && a.bar.process != nil {
 		a.bar.process.StopTask()
@@ -229,12 +230,13 @@ func (a *app) sgliveStopPressed(e proto.HotkeyEventParams) bool {
 }
 
 // sgliveWatchedStop are the keys that stop SGLive in the configuration for the helper; "": Esc.
-func (a *app) sgliveWatchedStop() string {
-	keys := hotkey.SGLiveStopKeys(a.prefs.Features)
-	if keys == settings.DefaultCancel || a.bar.view.Phase != sgliveOpen && !hotkey.SGLiveSharesKeys(a.prefs.Features) {
-		return ""
+func (a *app) sgliveWatchedStop(plan hotkey.Plan) string {
+	for _, b := range plan.Bindings {
+		if _, stops, _ := hotkey.ParseSGLiveOpen(b.ID); stops || b.ID == hotkey.SGLiveStop {
+			return hotkey.SGLiveStopKeys(a.prefs.Features)
+		}
 	}
-	return keys
+	return ""
 }
 
 // tellSGLiveStopKeys tells the gateway of the keys only once the helper watches them:

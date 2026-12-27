@@ -130,7 +130,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if _, ok := hotkey.SGLiveOpenKeys(e.Binding); ok {
+	if _, _, ok := hotkey.ParseSGLiveOpen(e.Binding); ok {
 		if e.Phase == proto.PhaseTrigger {
 			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
 		}
@@ -376,7 +376,7 @@ func (a *app) syncHotkeys() {
 		a.hotkeysSent, a.bar.watchedStop = "", ""
 		return
 	}
-	watchedStop := a.sgliveWatchedStop()
+	watchedStop := a.sgliveWatchedStop(plan)
 	params := plan.Configure(a.sess.State.Live() || a.answer.open || a.bgID != "")
 	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
@@ -448,34 +448,29 @@ func (a *app) syncCarbon(plan hotkey.Plan) {
 	if !a.hasMenu {
 		return
 	}
-	var want []string
-	byAcc := map[string]string{}
+	var want []hotkey.Carbon
 	if !a.hotkeys.Installed {
-		for _, c := range plan.Carbon {
-			want = append(want, c.Accelerator)
-			byAcc[c.Accelerator] = c.ID
-		}
+		want = plan.Carbon
 	}
-	if strings.Join(want, "\n") == strings.Join(a.carbon, "\n") {
+	if slices.Equal(want, a.carbon) {
 		return
 	}
-	for _, acc := range a.carbon {
-		mygo.GlobalShortcut.Unregister(acc)
+	for _, c := range a.carbon {
+		mygo.GlobalShortcut.Unregister(c.Accelerator)
 	}
 	a.carbon = nil
-	for _, acc := range want {
-		id := byAcc[acc]
-		err := mygo.GlobalShortcut.Register(acc, func() {
+	for _, c := range want {
+		err := mygo.GlobalShortcut.Register(c.Accelerator, func() {
 			a.post(func() {
 				front := a.front
-				a.hotkeyFired(proto.HotkeyEventParams{Binding: id, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+				a.hotkeyFired(proto.HotkeyEventParams{Binding: c.ID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
 			})
 		})
 		if err != nil {
-			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: sessionSource, Message: "shortcut " + acc + ": " + err.Error()})
+			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: sessionSource, Message: "shortcut " + c.Accelerator + ": " + err.Error()})
 			continue
 		}
-		a.carbon = append(a.carbon, acc)
+		a.carbon = append(a.carbon, c)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -61,7 +62,7 @@ func TestSGLiveStopWhileSaving(t *testing.T) {
 			b.openSGLive(false)
 			b.phase(sgliveOpen)
 			b.said(stopLine(both), 1)
-			old := proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen(both), Phase: proto.PhaseTrigger, Generation: b.hotkeyGen}
+			old := proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen(both, true), Phase: proto.PhaseTrigger, Generation: b.hotkeyGen}
 			keys := b.watchKeys()
 			if failed {
 				b.settings = lostSave{b.settings, errors.New("the disk is full")}
@@ -75,11 +76,11 @@ func TestSGLiveStopWhileSaving(t *testing.T) {
 			b.said(`{"stop":true}`, 1)
 			if failed {
 				b.pump("the shortcut as it was", func() bool { return b.prefs.Features.SGLive.Shortcut.Keys == both })
-				b.pump("the helper to know", func() bool { return keys.has(hotkey.SGLiveOpen(both)) })
+				b.pump("the helper to know", func() bool { return keys.has(hotkey.SGLiveOpen(both, true)) })
 				b.press()
 				b.said(`{"stop_or_mic":true}`, 1)
 			} else {
-				b.pump("the helper to know", func() bool { return keys.has(hotkey.SGLiveStop) && keys.has(hotkey.SGLiveOpen("F6")) })
+				b.pump("the helper to know", func() bool { return keys.has(hotkey.SGLiveStop) && keys.has(hotkey.SGLiveOpen("F6", false)) })
 				b.fire(hotkey.SGLiveStop, proto.PhaseTrigger)
 				b.said(`{"stop":true}`, 2)
 				b.hotkeyFired(old)
@@ -103,7 +104,7 @@ func TestSGLiveStopBeforeTheHelperKnows(t *testing.T) {
 			press := escapeKey
 			if from != "" {
 				b.said(stopLine(from), 1)
-				press = proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen(from), Phase: proto.PhaseTrigger, Generation: b.hotkeyGen}
+				press = proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen(from, true), Phase: proto.PhaseTrigger, Generation: b.hotkeyGen}
 			}
 			b.saveKeys(hotkey.SGLiveStop, 0, "Option+Escape")
 			if b.bar.stopKeys != from { // the answer of the helper waits in the queue
@@ -114,4 +115,38 @@ func TestSGLiveStopBeforeTheHelperKnows(t *testing.T) {
 			b.said(stopLine("Option+Escape"), 1)
 		})
 	}
+}
+
+// TestSGLiveStopTakesTheOpenKeys: only the stop shortcut changes, to the keys that
+// already open SGLive, and back to Esc. The helper watches the same keys all along.
+func TestSGLiveStopTakesTheOpenKeys(t *testing.T) {
+	const keys = "Control+Option+S"
+	b := newBarApp(t, "")
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.drain(50 * time.Millisecond) // the helper answers
+	before := b.hotkeyGen
+	b.saveKeys(hotkey.SGLiveStop, 0, keys)
+	b.said(stopLine(keys), 1)
+	if b.hotkeyGen == before {
+		t.Error("the same configuration for keys that stop now")
+	}
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen(keys, false), Phase: proto.PhaseTrigger, Generation: before})
+	b.said(`{"stop":true}`, 1)
+
+	late := proto.HotkeyEventParams{Binding: b.openID(), Phase: proto.PhaseTrigger, Generation: b.hotkeyGen}
+	b.saveKeys(hotkey.SGLiveStop, 0, "")
+	b.said(`{"stop_keys":""}`, 1)
+	b.hotkeyFired(late)
+	b.said(`{"stop":true}`, 2)
+	b.said(`{"mic":true}`, 0)
+	b.drain(50 * time.Millisecond)
+	b.press()
+	b.said(`{"mic":true}`, 1)
+
+	b.closeSGLive()
+	b.saveKeys(hotkey.SGLiveStop, 0, keys)
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	b.said(stopLine(keys), 1) // to the new process
 }

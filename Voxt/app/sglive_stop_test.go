@@ -25,6 +25,16 @@ func (b *barApp) binds(id string) bool {
 	return slices.ContainsFunc(b.hotkeyPlan().Bindings, func(h proto.HotkeyBinding) bool { return h.ID == id })
 }
 
+// openID is the binding of the shortcut that opens SGLive, as the helper gets it.
+func (b *barApp) openID() string {
+	for _, h := range b.hotkeyPlan().Bindings {
+		if _, _, ok := hotkey.ParseSGLiveOpen(h.ID); ok {
+			return h.ID
+		}
+	}
+	return ""
+}
+
 func stopLine(keys string) string { return `{"stop_keys":"` + uitext.HotkeyText(keys) + `"}` }
 
 // TestSGLiveStopShortcut: another shortcut stops instead of Esc, and Voxt has it
@@ -74,7 +84,7 @@ func TestSGLiveOneShortcut(t *testing.T) {
 	b := newBarApp(t, "", func(s *settings.Settings) { s.Features.SGLive.StopShortcut = s.Features.SGLive.Shortcut })
 	b.press()
 	b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
-	if b.binds(hotkey.SGLiveStop) || !b.binds(hotkey.SGLiveOpen("Control+Option+S")) {
+	if b.binds(hotkey.SGLiveStop) || !b.binds(hotkey.SGLiveOpen("Control+Option+S", true)) {
 		t.Errorf("bindings %+v", b.hotkeyPlan().Bindings)
 	}
 	b.press()
@@ -83,7 +93,7 @@ func TestSGLiveOneShortcut(t *testing.T) {
 	b.press()
 	b.said(`{"stop_or_mic":false}`, 2)
 	b.hotkeyGen = 5
-	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen("Control+Option+S"), Phase: proto.PhaseTrigger, Generation: 1})
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen("Control+Option+S", true), Phase: proto.PhaseTrigger, Generation: 1})
 	b.said(`{"stop":true}`, 1)
 	b.keyRec.ID = "note/0"
 	b.press()

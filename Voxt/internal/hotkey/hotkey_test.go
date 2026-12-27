@@ -163,13 +163,13 @@ func TestBuildSGLive(t *testing.T) {
 	f.SGLive.On = true
 	got := Build(f, Features).Bindings
 	if len(got) != len(before)+1 || !slices.ContainsFunc(got, func(b proto.HotkeyBinding) bool {
-		return b.ID == SGLiveOpen("Control+Option+S") && b.Behavior == proto.BehaviorTap
+		return b.ID == SGLiveOpen("Control+Option+S", false) && b.Behavior == proto.BehaviorTap
 	}) || len(HotkeysOf(f, SGLive)) != 1 {
 		t.Errorf("on: %+v", got)
 	}
 	f.SGLive.Shortcut = f.Transcribe.Hotkeys[0]
 	for _, b := range Build(f, Features).Bindings {
-		if _, ok := SGLiveOpenKeys(b.ID); ok {
+		if _, _, ok := ParseSGLiveOpen(b.ID); ok {
 			t.Errorf("it took the keys of Transcribe: %+v", b)
 		}
 	}

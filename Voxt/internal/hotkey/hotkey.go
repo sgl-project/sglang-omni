@@ -336,12 +336,22 @@ var Features = []string{Transcribe, Translate, Rewrite}
 // ID is a feature binding's id: "transcribe/0".
 func ID(feature string, i int) string { return feature + "/" + strconv.Itoa(i) }
 
-// SGLiveOpen is the binding id of keys that open SGLive. It names them, as an
-// event of an older configuration may be about keys that stop SGLive now.
-func SGLiveOpen(keys string) string { return SGLive + "/" + keys }
+// SGLiveOpen is the binding id of keys that open SGLive, and stops says that they
+// also stop it. An event of an older configuration still tells both, and a change of
+// either is another configuration.
+func SGLiveOpen(keys string, stops bool) string {
+	if stops {
+		return SGLive + "/stop/" + keys
+	}
+	return SGLive + "/" + keys
+}
 
-// SGLiveOpenKeys are the keys in an id of SGLiveOpen.
-func SGLiveOpenKeys(id string) (keys string, ok bool) { return strings.CutPrefix(id, SGLive+"/") }
+// ParseSGLiveOpen splits an id of SGLiveOpen.
+func ParseSGLiveOpen(id string) (keys string, stops, ok bool) {
+	keys, ok = strings.CutPrefix(id, SGLive+"/")
+	keys, stops = strings.CutPrefix(keys, "stop/")
+	return keys, stops, ok
+}
 
 // ParseID splits a binding id: ("transcribe", 0, true); PasteLast, Note
 // and the session slots are (id, 0, true); "cancel" and others are false.
@@ -458,7 +468,7 @@ func Build(f settings.Features, enabled []string) Plan {
 		}
 	}
 	if c, err := Parse(f.SGLive.Shortcut.Keys); err == nil && f.SGLive.On { // last: every other feature keeps its keys
-		add(SGLiveOpen(c.String()), f.SGLive.Shortcut, proto.BehaviorTap)
+		add(SGLiveOpen(c.String(), SGLiveSharesKeys(f)), f.SGLive.Shortcut, proto.BehaviorTap)
 	}
 	if keys := SGLiveStopKeys(f); keys != settings.DefaultCancel && slices.Contains(enabled, SGLiveStop) {
 		add(SGLiveStop, settings.Hotkey{Keys: keys}, proto.BehaviorTap) // left out if SGLive's own shortcut has these keys
