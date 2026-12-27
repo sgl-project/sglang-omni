@@ -36,6 +36,7 @@
       "starting": false,
       "waiting": "",
       "can_think": false,
+      "can_skip": true,
       "slow": true,
       "cancel_tip": "Cancel"
     }

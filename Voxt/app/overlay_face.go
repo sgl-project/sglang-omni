@@ -140,16 +140,31 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 	})
 }
 
+// pillUseTranscript is the pill's way out of a stuck language-model step:
+// the same skipLLM action as the answer card's Use transcript button. It
+// appears as soon as the recognised text is ready for polishing, not only
+// after the delayed × appears.
+func pillUseTranscript(c *ui.Context, pill *sessionPillViewState, actions sessionOverlayActions) {
+	if !pill.CanSkip {
+		return
+	}
+	if cardPrimary(c.Key("ov-skip"), i18n.T("Use transcript"), actions != nil) && actions != nil {
+		actions.skipLLM()
+	}
+}
+
 // pillWorkingCapsule is the bar while it works on what was heard: a capsule
-// with only the glowing word ("Cleaning up"), the state's one green. Once
-// the work is slow (pillSlowAfter) × ends the row; until then only Esc
-// cancels. No mode name, time, words or thin line.
+// with the glowing word ("Cleaning up"), the state's one green, and Use
+// transcript while the language model polishes. Once the work is slow
+// (pillSlowAfter) × ends the row; until then only Esc cancels. No mode
+// name, time, words or thin line.
 func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
 	row := ui.Row(c.Key("ov-working")).Fill().AlignItems(ui.Center).Gap(layout.WorkGap).
 		Padding(0, layout.WorkEndPad-layout.Border, 0, layout.WorkPadX-layout.Border)
 	row.Children(func() {
 		glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+		pillUseTranscript(c, pill, actions)
 		if !pill.Slow || actions == nil {
 			return
 		}
@@ -179,6 +194,7 @@ func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLo
 				ui.Box(c).Grow(1).MinWidth(0)
 			}
 			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+			pillUseTranscript(c, pill, actions)
 			ui.Box(c).Grow(1).MinWidth(0)
 			if cancel {
 				pillControls(c, false, pill.CancelTip, actions)

@@ -22,7 +22,13 @@ from gateway.executor.page_scripts import (
     PAGE_LINES_JS,
     STROKES_JS,
 )
-from gateway.executor.prefill import DRAFT_STEPS, FramePrefill, HostedDraft
+from gateway.executor.prefill import (
+    ADMISSION_RECHECK_MARGIN_S,
+    DRAFT_STEPS,
+    PREFILL_AT_S,
+    FramePrefill,
+    HostedDraft,
+)
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server, request_key
 from gateway.executor.screen import (
@@ -1111,7 +1117,15 @@ class BrowserActions:
             if self.prefill.drafts:
                 key = request_key(body)
                 if previous_key is None or key == previous_key:
-                    self.prefill.warm(body)
+                    if type(self.prefill) is FramePrefill and at_s == PREFILL_AT_S[0]:
+                        self.prefill.warm(
+                            body,
+                            retry_until=started
+                            + PREFILL_AT_S[1]
+                            - ADMISSION_RECHECK_MARGIN_S,
+                        )
+                    else:
+                        self.prefill.warm(body)
                 else:
                     self.prefill.close()
                 previous_key = key

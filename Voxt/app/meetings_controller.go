@@ -50,6 +50,7 @@ type meetingsView struct {
 	typing     summaryTyping
 	// The detail's other inputs that change outside its own events, to rebuild it when they do.
 	detailMTD    bool
+	detailVoice  bool
 	detailActive bool
 	// detailFinishing: meetingFinishingSince of the open meeting
 	detailFinishing time.Time
@@ -154,6 +155,7 @@ func (a *app) prepareMeetingsPage() {
 	if a.mv.detail != nil {
 		canUseLLM := len(a.installed(local.LLM)) > 0
 		if a.mv.detailView == nil || a.mv.detailView.CanUseLLM != canUseLLM || a.mv.locale != i18n.Locale() ||
+			a.mv.detailVoice != (a.voiceModel.Load() != nil) ||
 			a.mv.detailMTD != a.meetingMTDInstalled() || a.mv.detailActive != a.meetingActive() ||
 			!a.mv.detailFinishing.Equal(a.meetingFinishingSince(a.mv.detail.id)) ||
 			a.mv.detailPercent != a.meetingFinishingPercent(a.mv.detail.id) {
