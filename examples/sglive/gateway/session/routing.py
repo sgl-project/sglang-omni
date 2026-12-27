@@ -1988,15 +1988,22 @@ class Routing:
                         pass
                     while not executor.may_act.is_set():
                         await executor.may_act.wait()
-                    pending = executor.untyped_dictation
-                    if (
-                        executor.stopped.is_set()
-                        or executor.tabs.typing_target != target
-                        or (pending and pending[0] != target)
-                    ):
+                    if executor.stopped.is_set():
                         return
+                    pending = executor.untyped_dictation
                     executor.untyped_dictation = None
-                await self.executor.enter_text(action["text"])
+                    if executor.tabs.typing_target != target or (
+                        pending and pending[0] != target
+                    ):
+                        self.typed_target = None
+                        answer = (
+                            "页面变了，这句没有输入。"
+                            if CJK_CHARACTER.search(action["text"])
+                            else "The page changed. This sentence was not typed."
+                        )
+                        result = {"status": "failed", "message": answer}
+                if result["status"] == "succeeded":
+                    await self.executor.enter_text(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
                     await press_shortcut(page, action["key"])
@@ -2068,7 +2075,7 @@ class Routing:
         # Fast actions already record their result in memory as an action.
         done = {
             "type": "done",
-            "status": "completed",
+            "status": "stuck" if result["status"] == "failed" else "completed",
             "answer": answer,
             "dictation": self.dictating,
         }

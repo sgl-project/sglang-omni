@@ -2240,7 +2240,7 @@ def test_browser_dictation_can_type_in_an_already_focused_frame() -> None:
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("next_step", ["resume", "continue", "reload"])
+@pytest.mark.parametrize("next_step", ["resume", "continue", "reload", "reload_resume"])
 def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
     monkeypatch: pytest.MonkeyPatch, next_step: str
 ) -> None:
@@ -2263,13 +2263,19 @@ def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
             gateway.start_text("Start dictation. Hello", 0)
             first = gateway.pending
             await asyncio.wait_for(paused.wait(), timeout=5)
-            if next_step == "resume":
+            if next_step in ("reload", "reload_resume"):
+                await page.reload()
+            if next_step in ("resume", "reload_resume"):
                 gateway.release()
                 await asyncio.wait_for(first, timeout=5)
-            elif next_step == "reload":
-                await page.reload()
-            else:
-                pass
+            if next_step == "reload_resume":
+                assert await page.evaluate("keys") == []
+                assert len(client.of("action_started")) == 1
+                assert [e["status"] for e in client.of("action")] == ["failed"]
+                assert [e["status"] for e in client.of("done")] == ["stuck"]
+                assert "page changed" in client.of("done")[0]["answer"].lower()
+                assert not client.of("stopped")
+                return
             gateway.transcribe = AsyncMock(return_value=", world. Stop dictation.")
             await hear(gateway)
             await asyncio.wait_for(gateway.pending, timeout=5)
