@@ -427,6 +427,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 settled_shot, settled_page = None, None if DESKTOP else self.page
                 ordinary_deadline = None
                 if needs_settle:
+                    trailing_history = history[len(screen_history) :]
                     if (
                         wait_pace is not None
                         and wait_pace.action_pending
@@ -454,6 +455,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 last_batch,
                                 repetitions,
                                 deadline - browser.SETTLE_S,
+                                trailing_history,
                             )
                         released = await self.observe_settle(
                             capture,
@@ -475,6 +477,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             clicked_at,
                             last_batch,
                             repetitions,
+                            trailing_history,
                         )
                     needs_settle = False
                     settle_until = None

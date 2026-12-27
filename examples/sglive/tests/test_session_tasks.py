@@ -290,6 +290,106 @@ def test_double_click_on_a_redrawn_target(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "words,verdict,answer,late",
+    [
+        ("SGLive, what is 17 plus 26?", "ignore", "43", False),
+        ("SGLive, is Paris in France?", "ignore", "Yes", False),
+        ("SGLive, what is 2.5 times four?", "ignore", "10", False),
+        ("小助手，巴黎在法国吗？", "other", "是的。", False),
+        ("小助手，水的沸点是多少", "ignore", "100 摄氏度", False),
+        ("小助手，两个小时是多少分钟？", "other", "120 分钟", False),
+        ("SGLive, how many days are in a week?", "other", "Seven", True),
+        ("SG Live. What is ten plus five?", "ignore", "15", True),
+        ("SGLive, what is 12 divided by 6?", "ignore", "2", False),
+        ("S. G. Live, what is ten plus five?", "ignore", "15", False),
+        ("S G Live, what is ten plus five?", "ignore", "15", False),
+        ("小助手。三小时是多少分钟？", "other", "180 分钟", False),
+        ("Nora, what is 17 plus 26?", "ignore", None, False),
+        ("SGLive.", "ignore", None, False),
+        ("小助手，", "ignore", None, False),
+        ("小助手，师傅，一小时多少秒？", "ignore", None, False),
+    ],
+)
+def test_a_spoken_question_does_not_hold_the_next_click(
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    verdict: str,
+    answer: str | None,
+    late: bool,
+) -> None:
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                assert words not in prompt
+                if step == 2:
+                    await hear(gateway)
+                elif step == 3 and gateway.pending and not late:
+                    await asyncio.wait_for(gateway.pending, timeout=3)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done"
+                )
+
+            async def respond(url: str, *, json: dict, headers: dict) -> httpx.Response:
+                assert "tools" not in json
+                system, question = json["messages"]
+                assert system["role"] == "system" and "First" not in system["content"]
+                assert question == {
+                    "role": "user",
+                    "content": re.split(r"(?:Live|小助手)[，,。.]", words, 1)[
+                        1
+                    ].strip(),
+                }
+                assert gateway.executor.may_act.is_set()
+                await page.wait_for_function("clicks.length === 2", timeout=2000)
+                if late:
+                    await asyncio.wait_for(asyncio.shield(gateway.task), timeout=3)
+                else:
+                    pass
+                return httpx.Response(
+                    200,
+                    request=httpx.Request("POST", url),
+                    json={
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {"content": f"ANSWER: {answer}"},
+                            }
+                        ]
+                    },
+                )
+
+            gateway.transcribe = AsyncMock(return_value=words)
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value=verdict)
+            )
+            post = AsyncMock(side_effect=respond)
+            monkeypatch.setattr(gateway.http, "post", post)
+            await ask(gateway, "Press First and then Second")
+            if gateway.pending:
+                await asyncio.wait_for(gateway.pending, timeout=3)
+            else:
+                pass
+            assert await page.evaluate("clicks") == ["First", "Second"]
+            assert not gateway.waiting and gateway.offer is None
+            assert not client.of("stopped") and not client.of("error")
+            assert post.await_count == int(answer is not None)
+            assert all(
+                event.get("side_answer") for event in client.of("assistant_message")
+            )
+            assert [event["text"] for event in client.of("assistant_message")] == (
+                [answer] if answer else []
+            )
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_progress_between_two_clicks(
     monkeypatch: pytest.MonkeyPatch, enabled: bool
