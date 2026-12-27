@@ -20,8 +20,35 @@ var (
 )
 
 func (a *app) updateSGLive(change func(*settings.SGLive)) {
-	a.updateSettings(func(s *settings.Settings) { change(&s.Features.SGLive) })
+	save := a.savingSettings(func(s *settings.Settings) { change(&s.Features.SGLive) })
+	before, done := a.sgliveSave, make(chan struct{})
+	a.sgliveSave = done
+	a.sgliveEdits = append(a.sgliveEdits, change)
 	a.sgliveChanged()
+	// Finish the writes in edit order even after the UI loop stops.
+	a.async(func() {
+		if before != nil {
+			<-before
+		}
+		save()
+		a.post(a.sgliveEditSaved)
+		close(done)
+	})
+}
+
+// The store posts its change before the save returns. A failed save or
+// a no-op sends no notification, so reconcile once all edits have settled.
+func (a *app) sgliveEditSaved() {
+	a.sgliveEdits = a.sgliveEdits[1:]
+	if len(a.sgliveEdits) != 0 {
+		return
+	}
+	a.sgliveSave = nil
+	saved := a.prefs
+	saved.Features.SGLive = a.settings.Get().Features.SGLive
+	if saved.Features.SGLive != a.prefs.Features.SGLive {
+		a.settingsChanged(a.prefs, saved)
+	}
 }
 
 // setSGLiveOn never opens the bar: only the shortcut or Open does.
@@ -64,7 +91,12 @@ func (a *app) sgliveAgreed() (screen, hearing bool) {
 }
 
 func (a *app) allowSGLiveScreen() {
-	a.updateSGLive(func(s *settings.SGLive) { s.ToldModel = s.Model })
+	model := a.prefs.Features.SGLive.Model
+	a.updateSGLive(func(s *settings.SGLive) {
+		if s.Model == model {
+			s.ToldModel = model
+		}
+	})
 }
 
 func (a *app) allowSGLiveHearing() {
@@ -79,7 +111,11 @@ func (a *app) allowSGLiveHearing() {
 // sgliveSettingsChanged follows a change that SGLive's own settings do not show:
 // the services, and the recognizer of Transcribe.
 func (a *app) sgliveSettingsChanged(old, new settings.Settings) {
-	if old.Features.SGLive.On != new.Features.SGLive.On {
+	// A delayed snapshot must not undo a newer choice or close its bar.
+	for _, edit := range a.sgliveEdits {
+		edit(&a.prefs.Features.SGLive)
+	}
+	if old.Features.SGLive.On != a.prefs.Features.SGLive.On {
 		a.buildMenu() // its page is in Go
 		a.leaveHiddenPage()
 	}
