@@ -1030,6 +1030,8 @@ class Coordinator(SessionGraphRunner):
                         pass
                 else:
                     pass
+                # note (shichangs): The next queue read can block long after this event left the backlog.
+                del msg
         finally:
             if self.stream_queues.get(request_id) is queue:
                 try:

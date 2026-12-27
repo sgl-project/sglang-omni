@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import weakref
 from collections.abc import AsyncGenerator
 
 import pytest
@@ -1563,6 +1564,39 @@ async def open_stream_and_take_one(
     await coordinator.handle_stream(audio_chunk(request_id, payload_bytes))
     await first_message
     return stream
+
+
+def test_stream_reader_releases_audio_while_waiting_for_next_chunk() -> None:
+    """An empty stream queue still left the previous audio in the reader."""
+
+    async def run() -> None:
+        coordinator, _ = backlog_coordinator()
+        stream = Client(coordinator).completion_stream(
+            GenerateRequest(prompt="hello", stream=True), request_id="req-1"
+        )
+        first = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        assert coordinator.health()["stream_delivery"]["open_stream_count"] == 1
+        message = audio_chunk("req-1", 4096)
+        message_ref = weakref.ref(message)
+        await coordinator.handle_stream(message)
+        output = await first
+        assert output.audio_b64
+        output_ref = weakref.ref(output)
+        del first, message, output
+
+        following = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        assert not following.done()
+        assert coordinator.health()["stream_delivery"]["stream_backlog_bytes"] == 0
+        assert message_ref() is None
+        assert output_ref() is None
+
+        await coordinator.handle_completion(audio_completion("req-1", 128))
+        assert (await following).audio_b64
+        assert await anext(stream, None) is None
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("is_generation_done", [False, True])

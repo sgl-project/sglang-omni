@@ -221,6 +221,7 @@ class Client:
                         yield self.stream_builder(req_id, msg)
                     else:
                         yield self.result_builder(req_id, msg.result)
+                    del msg
             return
         else:
             pass
@@ -471,6 +472,8 @@ class Client:
                 else:
                     pass
                 yield stream_chunk
+                # note (shichangs): Release both the waveform and its encoding before waiting for more output.
+                del chunk, audio_b64, stream_chunk
             held_text = stop_trimmer.finish() if stop_trimmer is not None else ""
             if held_text:
                 yield CompletionStreamChunk(
