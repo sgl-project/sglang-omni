@@ -5521,7 +5521,6 @@ def test_pending_stream_eviction_during_async_admission(
         scheduler.on_stream_chunk("stream", StreamItem(0, tensor, "thinker"))
         del tensor
         scheduler.on_stream_done("stream")
-        assert reference() is not None
         if outcome == "saturated":
             scheduler.on_stream_chunk("overflow", "extra")
             scheduler.on_stream_done("another")
@@ -5530,6 +5529,7 @@ def test_pending_stream_eviction_during_async_admission(
             for request_id in ("a", "b", "c"):
                 scheduler.on_stream_done(request_id)
         assert len(scheduler.pending_stream_ingress) <= limit
+        assert reference() is not None
         if outcome == "abort":
             scheduler.abort("stream")
             gc.collect()
