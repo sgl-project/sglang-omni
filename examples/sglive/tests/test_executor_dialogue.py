@@ -266,6 +266,35 @@ def test_repeating_a_no_action_sent_claim_is_not_accepted(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "task,answer",
+    [
+        ("发出去了吗？", "已经发送了，页面上显示“邮件已发送”。"),
+        ("Was it sent?", "Yes, it was already sent."),
+        ("Did Kai send the report?", "Yes, Kai sent the report at 9:30."),
+        ("快递发货了吗", "已发出，预计明天到。"),
+    ],
+)
+def test_true_status_answers_still_reach_the_user(
+    monkeypatch: pytest.MonkeyPatch, task: str, answer: str
+) -> None:
+    """A read-only true answer gets the no-action note, not a step-limit loop."""
+    agent, prompts, closed = line_executor(
+        monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
+    )
+    agent.may_act.set()
+    expected = (
+        "本次没有执行任何操作。" + answer
+        if not task.isascii()
+        else ("No action was performed for this request. " + answer)
+    )
+    assert asyncio.run(agent.run(task)) == answer
+    agent.execute.assert_not_awaited()
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["status"] == "completed"
+    assert events[-1]["answer"] == expected
+
+
 def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
