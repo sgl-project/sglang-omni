@@ -32,6 +32,7 @@ from sglang_omni.models.zonos3.components.istft_head import (
 from sglang_omni.models.zonos3.model_runner import Zonos3ModelRunner
 from sglang_omni.models.zonos3.prompt import ReferenceAudio, external_waveform
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.utils.audio import resample_kernel
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 KEPT_SAMPLES = 4 * EXTERNAL_SAMPLES_PER_FRAME
@@ -89,7 +90,7 @@ def test_padded_spectra_preserve_the_end_of_each_clip() -> None:
         assert not waveforms[row, sample_count:].count_nonzero()
 
 
-@pytest.mark.parametrize("sample_rate", [16000, 22050, 44100, 48000])
+@pytest.mark.parametrize("sample_rate", [16000, 22050, 44100, 47952, 48000])
 def test_a_long_clip_reads_only_the_samples_it_keeps(sample_rate: int) -> None:
     torch.manual_seed(42)
     samples = torch.randn(sample_rate) / 8
@@ -106,18 +107,22 @@ def test_a_long_clip_reads_only_the_samples_it_keeps(sample_rate: int) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sample_rate", "resample_device"), [(64000, "meta"), (47952, "cpu")]
+    ("sample_rate", "device_resamples"), [(64000, ["meta"]), (47952, [])]
 )
-def test_a_rate_with_a_large_kernel_resamples_on_the_host(
-    monkeypatch: pytest.MonkeyPatch, sample_rate: int, resample_device: str
+def test_a_large_resample_kernel_stays_off_the_device_and_out_of_the_cache(
+    monkeypatch: pytest.MonkeyPatch, sample_rate: int, device_resamples: list[str]
 ) -> None:
+    resample_kernel.cache_clear()
     resample = Mock(return_value=torch.zeros(1, KEPT_SAMPLES))
     monkeypatch.setattr(prompt, "sinc_resample", resample)
     waveform = external_waveform(
         ReferenceAudio(torch.zeros(sample_rate), sample_rate, KEPT_SAMPLES),
         torch.device("meta"),
     )
-    assert resample.call_args.args[0].device.type == resample_device
+    assert [
+        call.args[0].device.type for call in resample.call_args_list
+    ] == device_resamples
+    assert resample_kernel.cache_info().currsize == len(device_resamples)
     assert waveform.device.type == "meta"
 
 

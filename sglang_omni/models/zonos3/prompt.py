@@ -36,7 +36,13 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
-from sglang_omni.utils.audio import decode_audio, resample_kernel
+from sglang_omni.utils.audio import (
+    cached_resample,
+    decode_audio,
+    resample_kernel,
+    resample_kernel_elements,
+    resample_kernel_half_width,
+)
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
 # Sampling defaults of the model's reference server.
@@ -47,8 +53,8 @@ DEFAULT_REPETITION_PENALTY = 2.4
 MIN_REFERENCE_SECONDS = 0.5
 REFERENCE_AUDIO_FIELDS = ("audio_path", "ref_audio", "audio")
 REFERENCE_CODE_CACHE_MAX_ITEMS = 256
-# note (XXXXRT666): the usual rates need at most 290k kernel values (64 kHz), but an upload can claim one nearly coprime with 44.1 kHz, such as 10007 Hz, whose kernel holds 442M: 1.65 GiB on the device for as long as it is cached.
-MAX_DEVICE_KERNEL_VALUES = 1 << 20
+# note (XXXXRT666): the usual rates need at most 290k kernel elements (64 kHz), but an upload can claim one nearly coprime with 44.1 kHz, such as 10007 Hz, whose kernel holds 442M: 1.65 GiB on the device and on the host for as long as it is cached.
+MAX_DEVICE_KERNEL_ELEMENTS = 1 << 20
 
 
 def build_prompt_rows(
@@ -160,35 +166,40 @@ class ReferenceAudio:
 
 
 def external_waveform(reference: ReferenceAudio, device: torch.device) -> torch.Tensor:
-    """The (1, samples) 44.1 kHz waveform of the clip's kept samples on device, resampled there from only the input those samples read, or on the host for a rate whose kernel exceeds MAX_DEVICE_KERNEL_VALUES."""
+    """The (1, samples) 44.1 kHz waveform of the clip's kept samples on device, resampled there from only the input those samples read, or on the host, without caching the kernel, for a rate whose kernel exceeds MAX_DEVICE_KERNEL_ELEMENTS."""
     if reference.sample_rate == SAMPLE_RATE_HZ:
         return reference.samples[None, : reference.kept_samples].to(device)
     else:
         divisor = math.gcd(reference.sample_rate, SAMPLE_RATE_HZ)
         input_ratio = reference.sample_rate // divisor
         output_ratio = SAMPLE_RATE_HZ // divisor
-        kernel, kernel_half_width = resample_kernel(
-            reference.sample_rate,
-            SAMPLE_RATE_HZ,
-            divisor,
-            (),
-            torch.device("cpu"),
-            torch.float32,
+        kernel_half_width = resample_kernel_half_width(
+            reference.sample_rate, SAMPLE_RATE_HZ
         )
         read_samples = (
             math.ceil(reference.kept_samples / output_ratio) * input_ratio
             + kernel_half_width
         )
-        if kernel.numel() <= MAX_DEVICE_KERNEL_VALUES:
-            samples = reference.samples[None, :read_samples].to(device)
-        else:
-            samples = reference.samples[None, :read_samples]
-        waveform = sinc_resample(
-            samples,
-            kernel,
-            input_ratio,
-            output_ratio,
+        samples = reference.samples[None, :read_samples]
+        kernel_elements = resample_kernel_elements(
+            reference.sample_rate, SAMPLE_RATE_HZ
         )
+        if kernel_elements <= MAX_DEVICE_KERNEL_ELEMENTS:
+            kernel, _ = resample_kernel(
+                reference.sample_rate,
+                SAMPLE_RATE_HZ,
+                divisor,
+                (),
+                torch.device("cpu"),
+                torch.float32,
+            )
+            waveform = sinc_resample(
+                samples.to(device), kernel, input_ratio, output_ratio
+            )
+        else:
+            waveform = cached_resample(
+                samples, reference.sample_rate, SAMPLE_RATE_HZ, None
+            )
         return waveform[:, : reference.kept_samples].to(device)
 
 
