@@ -33,10 +33,10 @@ def run(request: ServeRequest) -> None:
 
 def create_backend():
     """Create the versioned backend descriptor consumed by SGLang core."""
-    from sglang.cli.serve_backends import SERVE_BACKEND_API_VERSION, ServeBackend
+    from sglang.cli.serve_backends import ServeBackend
 
     return ServeBackend(
-        api_version=SERVE_BACKEND_API_VERSION,
+        api_version=1,
         run=run,
         # Omni supports config-only launches where model_path lives in YAML.
         requires_model_path=False,
