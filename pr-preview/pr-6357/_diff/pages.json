@@ -1,0 +1,18 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/nemotron_voicechat.html",
+      "title": "NemotronLabs VoiceChat",
+      "added": 29,
+      "removed": 1
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 1,
+      "removed": 1
+    }
+  ],
+  "added": [],
+  "removed": []
+}
