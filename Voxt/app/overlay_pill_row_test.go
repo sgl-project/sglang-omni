@@ -13,10 +13,10 @@ import (
 )
 
 // TestPillWorksAsACapsule: when the recording ends, the bar becomes the
-// capsule, layout.WorkH high, with only the glowing word: no
-// mode name, time, live text or thinking level, whatever the bar showed
-// (lines or one line, the time or not). "Use transcript" and × show only
-// once the work is slow (pillSlowAfter), inside the capsule.
+// capsule, layout.WorkH high, with the glowing word and no mode name, time,
+// live text or thinking level, whatever the bar showed (lines or one line,
+// the time or not). Use transcript shows as soon as the language model
+// polishes; × shows only once the work is slow (pillSlowAfter).
 func TestPillWorksAsACapsule(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -54,7 +54,10 @@ func TestPillWorksAsACapsule(t *testing.T) {
 			if !tt.HasText(i18n.T("Transcribing")) {
 				t.Errorf("no glowing word: %q", firstTexts(tt))
 			}
-			for _, gone := range []string{i18n.T("Transcribe"), "0:09", "0:07", i18n.T("Use transcript")} {
+			if !tt.HasText(i18n.T("Use transcript")) {
+				t.Errorf("no Use transcript while polishing: %q", firstTexts(tt))
+			}
+			for _, gone := range []string{i18n.T("Transcribe"), "0:09", "0:07"} {
 				if tt.HasText(gone) {
 					t.Errorf("the capsule shows %q: %q", gone, firstTexts(tt))
 				}
@@ -68,8 +71,8 @@ func TestPillWorksAsACapsule(t *testing.T) {
 			slow := composing
 			slow.StoppedAt = now.Add(-pillSlowAfter - time.Second)
 			tt = draw(slow)
-			if tt.HasText(i18n.T("Use transcript")) {
-				t.Errorf("slow: time brought Use transcript: %q", firstTexts(tt))
+			if !tt.HasText(i18n.T("Use transcript")) {
+				t.Errorf("slow: Use transcript went away: %q", firstTexts(tt))
 			}
 			r, ok := tt.Find(i18n.T("Cancel"))
 			if !ok {

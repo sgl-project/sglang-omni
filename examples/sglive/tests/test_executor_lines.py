@@ -1629,7 +1629,7 @@ def test_one_reply_fills_a_dense_form(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "reply", ["click 500 500 Send\n", "key Escape\nclick 500 500 Send\n"]
+    "reply", ["ask click 500 500 Send\n", "key Escape\nask click 500 500 Send\n"]
 )
 def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
     monkeypatch: pytest.MonkeyPatch, reply: str
@@ -1657,7 +1657,7 @@ def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
     original = Executor.allowed
     monkeypatch.setattr(Executor, "allowed", allowed)
     content = BUTTON.format(label="Send")
-    run_script(monkeypatch, [reply, "click 500 500 Send\n"], check, content)
+    run_script(monkeypatch, [reply, "ask click 500 500 Send\n"], check, content)
 
 
 @pytest.mark.parametrize("stopped", [False, True])
@@ -3467,7 +3467,7 @@ def test_mac_does_no_later_act_without_a_screenshot(monkeypatch) -> None:
     assert max(done) == 1
 
 
-@pytest.mark.parametrize("name", ["Send", "Delete"])
+@pytest.mark.parametrize("name", ["Pay", "Delete forever"])
 def test_mac_asks_before_a_later_click_on_a_risky_button(
     monkeypatch, name: str
 ) -> None:
@@ -3528,6 +3528,19 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
         (["</think>", "\n\nclick 1 2 Next\ndone"], ["click", "done"]),
         (list(" \n<think>\nclick 1 2 Next\n</think>\ndone ready"), ["done"]),
         (["<think>\nclick 1 2 Next\n"], []),
+        (["<|close|>thi", "nk<|sep|>click 1 2 Next\n"], ["click"]),
+        (
+            ["The heading is on line one.\n<|close|>think<|sep|>click 1 2 Next\n"],
+            ["click"],
+        ),
+        (["click 1 2 Next<|close|>think<|sep|>", "\ndone"], ["click"]),
+        (
+            list(
+                " \n<|open|>think<|sep|>\nclick 1 2 Next\n<|close|>think<|sep|>\ndone ready"
+            ),
+            ["done"],
+        ),
+        (["<|open|>think<|sep|>\nclick 1 2 Next\n"], []),
     ],
 )
 def test_a_reply_ends_at_think_tag_only_after_an_action(
@@ -3539,15 +3552,85 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
         for delta in deltas:
             yield delta
 
-    async def read() -> list[dict]:
+    async def read() -> list[dict[str, str | int]]:
         actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
         monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
         monkeypatch.setattr(actor, "deltas", reply)
-        return [a async for a, _ in actor.ask_model(None, "t", [], "", b"")]
+        return [action async for action, _ in actor.ask_model(None, "t", [], "", b"")]
 
     actions = asyncio.run(read())
     assert [action["action"] for action in actions] == expected
     assert "think" not in str(actions)
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (
+            "The heading is on line one.\n<|close|>think<|sep|>click 1 2 Next\n",
+            [("click", "")],
+        ),
+        (
+            "The button is on the right.\n</think>\n\nclick 1 2 Next\ndone\n",
+            [("click", ""), ("done", "")],
+        ),
+        (
+            "type uses </think> and then more\nenter\n",
+            [("type", "uses </think> and then more"), ("enter", "")],
+        ),
+        (
+            "The field is focused.\n</think>\ntype uses </think> and then more\nenter\n",
+            [("type", "uses </think> and then more"), ("enter", "")],
+        ),
+        (
+            "type first line\nuses <|close|>think<|sep|> and more\nenter\n",
+            [
+                ("type", "first line\nuses <|close|>think<|sep|> and more"),
+                ("enter", ""),
+            ],
+        ),
+        (
+            'type_json "uses </think> and then more"\nenter\n',
+            [("type", "uses </think> and then more"), ("enter", "")],
+        ),
+        (
+            'Plan first.\n<|close|>think<|sep|>type_json "uses <|close|>think<|sep|> and more"\nenter\n',
+            [("type", "uses <|close|>think<|sep|> and more"), ("enter", "")],
+        ),
+    ],
+)
+def test_reasoning_none_strips_think_tags_only_before_the_first_command(
+    monkeypatch: pytest.MonkeyPatch,
+    response: str,
+    expected: list[tuple[str, str]],
+) -> None:
+    """With reasoning set to none, closing think tags inside typed text must not truncate the text or drop later commands."""
+
+    async def read(chunks: list[str]) -> list[tuple[str, str]]:
+        async def reply(*args: object) -> AsyncIterator[str]:
+            for chunk in chunks:
+                yield chunk
+
+        actor = Executor(
+            "",
+            "local",
+            Tabs([Mock()]),
+            AsyncMock(),
+            AsyncMock(),
+            reasoning="none",
+        )
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        return [
+            (str(action["action"]), str(action.get("text", "")))
+            async for action, _ in actor.ask_model(None, "t", [], "", b"")
+        ]
+
+    whole = asyncio.run(read([response]))
+    split = asyncio.run(read(list(response)))
+
+    assert whole == expected
+    assert split == expected
 
 
 @pytest.mark.parametrize(
@@ -3848,7 +3931,7 @@ if(e.key==='Enter'){e.preventDefault();window.sent.push(e.target.value);}};</scr
     reply = "click 500 125 Message\n" + kind + " " + json.dumps(value) + "\n"
     run_script(
         monkeypatch,
-        [reply, "key Tab\nenter\n", "done Draft remains unsent"],
+        [reply, "key Tab\nask enter\n", "done Draft remains unsent"],
         check,
         content,
         on_request=observe_confirmation,
@@ -4631,3 +4714,157 @@ def test_datetime_local_fields_in_frames_and_shadow_roots_accept_comma_separator
         assert await page.evaluate(read_value) == "2026-06-18T14:30"
 
     run_script(monkeypatch, ["type 2026-06-18, 14:30\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    ("page_html", "aim_px", "element_name", "expected_hit"),
+    [
+        (
+            "<iframe id='frame' style='position:fixed;left:40px;top:40px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<button id="inner" style="position:fixed;left:40px;top:40px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (60, 60),
+            "Apply",
+            "button inner",
+        ),
+        (
+            "<iframe id='frame' style='position:fixed;left:40px;top:40px;width:200px;height:100px;padding:25px;border:4px solid black' "
+            'srcdoc=\'<button id="padded_inner" style="position:fixed;left:10px;top:15px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (95, 108),
+            "Apply",
+            "button padded_inner",
+        ),
+        (
+            "<iframe id='frame' style='position:fixed;left:40px;top:40px;width:200px;height:100px;padding:25px;border:4px solid black' "
+            'srcdoc=\'<button id="padded_inner" style="position:fixed;left:10px;top:25px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (105, 78),
+            "Apply",
+            "button padded_inner",
+        ),
+        (
+            "<button id='outer' style='position:fixed;left:50px;top:30px;width:80px;height:30px'>Apply</button>"
+            "<iframe id='frame' style='position:fixed;left:40px;top:70px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<div id="inside" style="position:fixed;left:0;top:0;width:200px;height:100px">Blank</div>\'></iframe>',
+            (80, 90),
+            "Apply",
+            "div inside",
+        ),
+        (
+            "<div id='outside' style='position:fixed;left:40px;top:20px;width:120px;height:40px'>Blank</div>"
+            "<iframe id='frame' style='position:fixed;left:40px;top:65px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<button id="inner" style="position:fixed;left:10px;top:5px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (80, 45),
+            "Apply",
+            "div outside",
+        ),
+        (
+            "<div id='host' style='position:fixed;left:40px;top:40px;width:200px;height:100px'></div>"
+            "<script>const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<button id="shadow_apply" style="position:fixed;left:60px;top:70px;width:80px;height:30px">Apply</button>\';</script>',
+            (65, 50),
+            "Apply",
+            "button shadow_apply",
+        ),
+        (
+            "<md-b id='host' style='position:fixed;left:40px;top:40px'>Delete</md-b>"
+            "<button id='second_btn' style='position:fixed;left:130px;top:40px;width:90px;height:32px'>Delete all</button>"
+            "<script>const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<button id="first_btn" style="width:80px;height:32px"><slot></slot></button>\';</script>',
+            (116, 56),
+            "Delete",
+            "button first_btn",
+        ),
+        (
+            "<md-b id='host' style='position:fixed;left:40px;top:40px'><span id='slot_item'>Delete</span></md-b>"
+            "<button id='second_btn' style='position:fixed;left:130px;top:40px;width:90px;height:32px'>Delete all</button>"
+            "<script>const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<button id="first_btn" style="width:80px;height:32px"><slot></slot></button>\';</script>',
+            (116, 56),
+            "Delete button",
+            "button first_btn",
+        ),
+        (
+            "<label id='dead' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<div id='picker' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>2026-06-18</div>",
+            (140, 148),
+            "Departure Date",
+            "div picker",
+        ),
+        (
+            "<label id='linked' for='box' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<input id='box' type='checkbox' style='position:fixed;left:260px;top:100px'>"
+            "<div id='blank' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>Blank</div>",
+            (140, 148),
+            "Departure Date",
+            "input box",
+        ),
+        (
+            "<label id='listener_label' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<div id='blank' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>Blank</div>"
+            "<script>document.getElementById('listener_label').addEventListener('click', () => { window.top.activated = 'listener_label'; });</script>",
+            (140, 148),
+            "Departure Date",
+            "activated listener_label",
+        ),
+        (
+            "<div id='clickable_parent' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>"
+            "<label id='parent_label'>Departure Date</label></div>"
+            "<div id='blank' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>Blank</div>"
+            "<script>document.getElementById('clickable_parent').addEventListener('click', () => { window.top.activated = 'clickable_parent'; });</script>",
+            (140, 148),
+            "Departure Date",
+            "activated clickable_parent",
+        ),
+    ],
+)
+def test_snap_stays_within_the_hit_frame_and_handles_slots_padding_and_labels(
+    page_html: str,
+    aim_px: tuple[int, int],
+    element_name: str,
+    expected_hit: str,
+) -> None:
+    async def run() -> str:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(page_html)
+            await page.evaluate(
+                """() => {
+                    const listen = root => root.addEventListener('click', event => {
+                        const target = event.composedPath().find(
+                            node => node.nodeType === 1 && (node.matches('button,input,label') || node.id)
+                        );
+                        const chosen = event.composedPath().find(
+                            node => node.nodeType === 1 && node.tagName === 'BUTTON'
+                        ) || target;
+                        window.top.lastClicked = chosen.tagName.toLowerCase() + ' ' + chosen.id;
+                    }, true);
+                    listen(document);
+                    for (const frame of document.querySelectorAll('iframe')) {
+                        if (frame.contentDocument) listen(frame.contentDocument);
+                    }
+                }"""
+            )
+            runner = Executor("", "local", Tabs([page]), None, None)
+            width, height = runner.image_size
+            action = {
+                "action": "click",
+                "element": element_name,
+                "x": round(aim_px[0] * 1000 / width),
+                "y": round(aim_px[1] * 1000 / height),
+            }
+
+            await runner.snap(action)
+            land_x, land_y = runner.pixel(action)
+            await page.mouse.click(land_x, land_y)
+            hit = str(
+                await page.evaluate(
+                    "window.activated ? 'activated ' + window.activated : window.lastClicked"
+                )
+            )
+            await browser.close()
+            return hit
+
+    assert asyncio.run(run()) == expected_hit
