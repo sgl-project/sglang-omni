@@ -81,21 +81,22 @@ def test_speech_without_a_request_leaves_the_capsule_as_it_was(ending: str) -> N
 def test_only_another_task_replaces_the_accepted_command(route: str) -> None:
     command = "核对日期和编号，" * 24 + "保留最后一条"
     bar, _ = follow(TASK | {"text": command, "route": route})
-    for event in (
-        {"type": "speech_started"},
-        {"type": "ignored", "reason": "no_speech"},
-        {"type": "speech_stopped"},
-        {"type": "user_text", "text": "我在打电话"},
-        {"type": "ignored", "text": "我在打电话"},
-        {"type": "user_text", "text": "进度怎么样"},
-        progress("还在核对。", requested=True),
-        {"type": "done", "answer": "已核对。"},
-        {"type": "speech_started"},
-        {"type": "user_text", "text": "打开", "partial": True},
-        {"type": "speech_stopped"},
-        {"type": "user_text", "text": "打开列表"},
+    for event, shown in (
+        ({"type": "speech_started"}, command),
+        ({"type": "ignored", "reason": "no_speech"}, command),
+        ({"type": "speech_stopped"}, command),
+        ({"type": "user_text", "text": "我在打电话"}, "我在打电话"),
+        ({"type": "ignored", "text": "我在打电话"}, command),
+        ({"type": "user_text", "text": "进度怎么样"}, "进度怎么样"),
+        (progress("还在核对。", requested=True), command),
+        ({"type": "done", "answer": "已核对。"}, command),
+        ({"type": "speech_started"}, command),
+        ({"type": "user_text", "text": "打开", "partial": True}, "打开"),
+        ({"type": "speech_stopped"}, "打开"),
+        ({"type": "user_text", "text": "打开列表"}, "打开列表"),
     ):
-        assert bar.apply(event).command == command, event
+        assert bar.apply(event).command == shown, event
+        assert bar.command == command
     assert bar.apply(TASK | {"text": "打开列表"}).command == "打开列表"
     assert bar.apply(CONNECTED | {"connected": False}).command == ""
 

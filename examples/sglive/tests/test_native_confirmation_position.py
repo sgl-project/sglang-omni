@@ -810,6 +810,75 @@ def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
     session.run(scenario)
 
 
+@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize("top", [True, False])
+def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
+    session = NativePanelSession(monkeypatch, (-1440, 0, 1440, 900), scale)
+    text = "核对每一项的日期和编号，" * 48 + "保留最后一条"
+    action = {"action": "click", "target": "提交报告"}
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": text, "route": "look"})
+        session.move((-1270, 900 - session.frame.size.height if top else 0))
+        session.tick()
+        card, capsule, close = session.content.subviews()
+
+        def positions():
+            stop = capsule.subviews()[-1].frame()
+            x, y = session.origin()
+            y += capsule.frame().origin.y
+            return (
+                x,
+                y,
+                capsule.frame().size.width,
+                x + stop.origin.x,
+                y + stop.origin.y,
+            )
+
+        original = positions()
+        for target in ["提交报告", "请核对这份报告的全部内容。" * 600]:
+            session.event(
+                {"type": "confirm_request", "action": action | {"target": target}}
+            )
+            session.tick()
+            assert positions() == original
+            assert not AppKit.NSIntersectsRect(card.frame(), capsule.frame())
+            assert AppKit.NSContainsRect(
+                AppKit.NSMakeRect(*session.screen_frame), session.frame
+            )
+            scroll = next(
+                v for v in card.subviews() if isinstance(v, AppKit.NSScrollView)
+            )
+            assert target in scroll.documentView().string()
+            assert scroll.hasVerticalScroller() == (len(target) > 100)
+            session.event({"type": "declined", "action": action})
+            assert positions() == original
+            assert scroll.documentView().string() == text
+
+    session.run(scenario)
+
+
+def test_dragging_during_a_confirmation_moves_the_stop_button_only_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "route": "look", "text": "核对报告" * 120})
+        action = {"action": "click", "target": "提交报告"}
+        session.event({"type": "confirm_request", "action": action})
+        capsule = session.content.subviews()[1]
+        session.move((250, 350))
+        session.tick()
+        bottom = session.origin()[1] + capsule.frame().origin.y
+        session.event({"type": "declined", "action": action})
+        assert session.origin()[1] + capsule.frame().origin.y == bottom
+
+    session.run(scenario)
+
+
 def test_mac_transcription_survives_the_line_limit_and_display_change(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -841,12 +910,15 @@ def test_mac_transcription_survives_the_line_limit_and_display_change(
             {"type": "speech_stopped"},
             {"type": "done", "answer": "已核对。"},
             {"type": "phase", "phase": "routing"},
-            {"type": "user_text", "text": "进度怎么样"},
-            {"type": "ignored", "reason": "stale_progress"},
         ):
             session.event(event)
             assert not card.isHidden() and scroll.documentView().string() == text
             assert scroll.contentView().bounds().origin.y == 0
+        session.event({"type": "user_text", "text": "进度怎么样"})
+        assert card.isHidden()
+        session.event({"type": "ignored", "reason": "stale_progress"})
+        assert not card.isHidden() and scroll.documentView().string() == text
+        assert scroll.contentView().bounds().origin.y == 0
         session.controls.begin_editing()
         assert card.isHidden()
         session.controls.cancel_editing()
@@ -941,8 +1013,9 @@ def test_the_native_capsule_shows_no_old_reply_after_speech(
         session.event({"type": "speech_started"})
         assert lines() == ["整理报告", "正在听取指令…"]
         session.event({"type": "user_text", "text": "进度怎么样", "partial": True})
-        assert lines() == ["整理报告", "正在听取指令…"]
+        assert lines() == ["进度怎么样", "正在听取指令…"]
         session.event({"type": "speech_stopped"})
+        session.event({"type": "ignored", "reason": "stale_progress"})
         assert lines() == ["整理报告", "✓ 已完成"]
         step = session.content.subviews()[1].subviews()
         step = [view for view in step if isinstance(view, bar_macos.StatusButton)][1]

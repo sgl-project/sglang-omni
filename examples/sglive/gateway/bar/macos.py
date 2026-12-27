@@ -656,7 +656,7 @@ def main() -> None:
     dismissed_revision = dismissed_reply = -1
     reply_timer = ReplyTimer(sys.argv)
     step_text = ""
-    bar_offset_points = 0.0
+    bar_offset_points = command_offset = 0.0
     command_font = AppKit.NSFont.systemFontOfSize_weight_(
         STATUS_FONT_POINTS, AppKit.NSFontWeightMedium
     )
@@ -667,12 +667,13 @@ def main() -> None:
         screen = panel.screen() or AppKit.NSScreen.mainScreen()
         frame = panel.frame()
         placed = frame.origin.x, frame.origin.y
+        # Dragging the confirmation also moves the command that will replace it.
         anchor = panel_anchor(
-            placed,
+            (placed[0], placed[1] + bar_offset_points - command_offset),
             (
                 (
                     width + CLOSE_OVERHANG,
-                    bar_offset_points + BAR_HEIGHT + CLOSE_OVERHANG,
+                    command_offset + BAR_HEIGHT + CLOSE_OVERHANG,
                 )
                 if has_controls
                 else (frame.size.width, frame.size.height)
@@ -698,15 +699,13 @@ def main() -> None:
         dismissed_reply = current_view.assistant_revision
 
     def resize_capsule(target_screen: AppKit.NSScreen | None = None) -> None:
-        nonlocal placed, last_layout, width, bar_offset_points
+        nonlocal placed, last_layout, width, bar_offset_points, command_offset
         actual_origin = panel.frame().origin
         if (actual_origin.x, actual_origin.y) != placed:
             remember_position()
         screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
-        command = (
-            "" if current_view.confirming or panel.editing else current_view.command
-        )
+        command = "" if panel.editing else current_view.command
         text = AppKit.NSString.stringWithString_(command)
         size_points = text.sizeWithAttributes_(
             {AppKit.NSFontAttributeName: command_font}
@@ -717,18 +716,33 @@ def main() -> None:
             MAX_COMMAND_WIDTH_POINTS,
             screen_frame[2] - CLOSE_OVERHANG,
         )
+        # A confirmation replaces the command card. Keep the stop button where it was.
+        pin = (
+            current_view.confirming
+            and bool(command)
+            and width == last_layout[0]
+            and screen_key(screen) == last_layout[-1]
+        )
+        bar_bottom = actual_origin.y + bar_offset_points
         bar_offset_points = card_height = 0.0
         if confirmation is not None and current_view.confirming:
+            below = bar_bottom - screen_frame[1] - GAP
+            above = screen_frame[1] + screen_frame[3] - bar_bottom - BAR_HEIGHT - GAP
+            available = max(below, above) if pin else screen_frame[3] - BAR_HEIGHT - GAP
             card_height = confirmation.layout(
                 current_view.confirmation_action,
                 width,
-                max(1, screen_frame[3] - BAR_HEIGHT - GAP),
+                max(1, available),
                 (
                     "请说“确认”或“取消”"
                     if current_view.chinese
                     else 'Say "confirm" or "cancel"'
                 ),
             )
+            if pin and below > above:
+                bar_offset_points = card_height + GAP
+            else:
+                pass
         elif (
             confirmation is not None
             and command
@@ -739,12 +753,16 @@ def main() -> None:
                 width,
                 min(
                     BOX_HEIGHT,
-                    max(1, (screen_frame[3] - BAR_HEIGHT - GAP - CLOSE_OVERHANG) / 2),
+                    max(1, (screen_frame[3] - BAR_HEIGHT - GAP - CLOSE_OVERHANG) // 2),
                 ),
                 "",
                 first_character=len(command) - 1,
             )
             bar_offset_points = card_height + GAP
+        else:
+            pass
+        if not current_view.confirming:
+            command_offset = bar_offset_points
         else:
             pass
         card.setHidden_(not card_height)
@@ -759,7 +777,16 @@ def main() -> None:
         if layout == last_layout:
             return
         last_layout = layout
-        if bar_offset_points:
+        if pin:
+            size = (
+                width + CLOSE_OVERHANG,
+                BAR_HEIGHT
+                + GAP
+                + card_height
+                + (CLOSE_OVERHANG if bar_offset_points else 0),
+            )
+            placed = actual_origin.x, bar_bottom - bar_offset_points
+        elif bar_offset_points:
             size = (
                 width + CLOSE_OVERHANG,
                 bar_offset_points + BAR_HEIGHT + CLOSE_OVERHANG,

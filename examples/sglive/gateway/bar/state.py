@@ -736,8 +736,7 @@ class Bar:
             self.heard = event["text"]
             # Until the router accepts a task these words can still be side talk or a progress question.
             if (
-                not self.command
-                and not self.is_dictating
+                not self.is_dictating
                 and self.question_id is None
                 and self.phase is not Phase.CONFIRMING
             ):
@@ -982,7 +981,7 @@ class Bar:
             assistant_revision=self.assistant_revision,
             # The user may be asking for something new, but noise asks for nothing and brings the name back.
             task="" if self.is_hearing and self.is_task_over() else self.task,
-            command="" if self.is_dictating else self.command or self.pending_command,
+            command="" if self.is_dictating else self.pending_command or self.command,
             is_status_reply=bool(self.assistant_text)
             and status == one_line(f"✓ {self.assistant_text}"),
             is_box_over=self.is_box_over,
