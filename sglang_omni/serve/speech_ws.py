@@ -9,6 +9,7 @@ import logging
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Mapping
+from contextlib import aclosing
 
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -403,16 +404,18 @@ class SpeechWebSocketSession:
             total_bytes += len(audio_bytes)
             chunk_count += 1
 
-        async for chunk in self.client.generate(gen_req, request_id=request_id):
-            if chunk.audio_data is None:
-                continue
-            else:
-                pass
-            audio_bytes = audio_stream.push(chunk)
-            if audio_bytes:
-                await send_audio_bytes(audio_bytes)
-            else:
-                pass
+        generate_stream = self.client.generate(gen_req, request_id=request_id)
+        async with aclosing(generate_stream):
+            async for chunk in generate_stream:
+                if chunk.audio_data is None:
+                    continue
+                else:
+                    pass
+                audio_bytes = audio_stream.push(chunk)
+                if audio_bytes:
+                    await send_audio_bytes(audio_bytes)
+                else:
+                    pass
         final_audio_bytes = audio_stream.finish()
         if final_audio_bytes:
             await send_audio_bytes(final_audio_bytes)

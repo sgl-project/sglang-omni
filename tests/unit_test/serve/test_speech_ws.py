@@ -992,6 +992,42 @@ def test_speech_websocket_parent_cancellation_cleans_generation_tasks() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+async def test_speech_websocket_closes_stream_on_send_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed frame must wait for stream cleanup before propagating the disconnect."""
+    client = Client(coordinator=Mock())
+    closed = asyncio.Event()
+
+    async def generate() -> AsyncIterator[GenerateChunk]:
+        try:
+            yield GenerateChunk(
+                request_id="speech-ws",
+                modality="audio",
+                audio_data=[0.0, 0.1, -0.1, 0.0],
+                sample_rate=24000,
+            )
+        finally:
+            await asyncio.sleep(0)
+            closed.set()
+
+    stream = generate()
+    monkeypatch.setattr(client, "generate", Mock(return_value=stream))
+    session = SpeechWebSocketSession(
+        RecordingWebSocket(fail_bytes=True),
+        client=client,
+        speech_service=SpeechRequestValidator(default_model="tts"),
+    )
+    session.config = SpeechStreamSessionConfig(stream_audio=True)
+
+    with pytest.raises(WebSocketDisconnect):
+        await session.stream_sentence_audio(
+            "Hello.", request_id="speech-ws", sentence_index=0
+        )
+    assert closed.is_set()
+
+
 def test_speech_websocket_send_failure_aborts_active_stream() -> None:
     async def run() -> None:
         client_impl = TwoChunkStreamingSpeechClient()
