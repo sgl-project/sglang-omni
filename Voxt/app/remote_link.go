@@ -108,6 +108,19 @@ func setupModel(kind local.Kind, p settings.Provider) string {
 	return providers.Model(p)
 }
 
+// customServiceEndpointHost is the host (and port) of a custom service's
+// configured address.
+func customServiceEndpointHost(p settings.Provider) string {
+	endpoint := strings.TrimSpace(p.Endpoint)
+	if endpoint == "" {
+		endpoint = lookupService(local.LLM, p.ID).endpoint
+	}
+	if u, err := url.Parse(endpoint); err == nil {
+		return u.Host
+	}
+	return ""
+}
+
 // customServiceName names a custom OpenAI-compatible service by what the
 // user configured: the model ID, or the endpoint host when no model ID is
 // set. It returns "" for other services.
@@ -115,26 +128,24 @@ func customServiceName(kind local.Kind, p settings.Provider) string {
 	if kind != local.LLM || !llm.IsCustom(p.ID) {
 		return ""
 	}
-	name := setupModel(kind, p)
-	if name == "" {
-		endpoint := strings.TrimSpace(p.Endpoint)
-		if endpoint == "" {
-			endpoint = lookupService(kind, p.ID).endpoint
-		}
-		if u, err := url.Parse(endpoint); err == nil {
-			name = u.Hostname()
-		}
+	if model := setupModel(kind, p); model != "" {
+		return model
 	}
-	if name == "" {
-		return ""
+	return customServiceEndpointHost(p)
+}
+
+// customServiceNameWithDuplicates appends the endpoint host only when
+// another service shares the same display name.
+func customServiceNameWithDuplicates(kind local.Kind, p settings.Provider, duplicate bool) string {
+	name := customServiceName(kind, p)
+	if name == "" || !duplicate {
+		return name
 	}
-	// The index keeps two custom services with the same model ID or host
-	// distinguishable in pickers.
-	index := "1"
-	if n, ok := strings.CutPrefix(p.ID, llm.Custom+"-"); ok {
-		index = n
+	host := customServiceEndpointHost(p)
+	if host == "" || strings.Contains(name, " @ "+host) {
+		return name
 	}
-	return name + " (" + index + ")"
+	return name + " @ " + host
 }
 
 // setupName is how a ready setup is named where a model is chosen: what

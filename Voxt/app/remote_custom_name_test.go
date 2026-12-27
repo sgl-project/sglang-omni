@@ -18,10 +18,10 @@ func TestCustomServiceNamesUseModelIDOrHost(t *testing.T) {
 	for _, tc := range []struct {
 		id, model, endpoint, want string
 	}{
-		{llm.Custom, "model-a", "https://a.example/v1", "model-a (1)"},
-		{"custom-2", "model-b", "https://b.example/v1", "model-b (2)"},
-		{"custom-3", "", "https://c.example/v1", "c.example (3)"},
-		{"custom-3", "", "http://127.0.0.1:11434/v1", "127.0.0.1 (3)"},
+		{llm.Custom, "model-a", "https://a.example/v1", "model-a"},
+		{"custom-2", "model-b", "https://b.example/v1", "model-b"},
+		{"custom-3", "", "https://c.example/v1", "c.example"},
+		{"custom-3", "", "http://127.0.0.1:11434/v1", "127.0.0.1:11434"},
 	} {
 		p := settings.Provider{ID: tc.id, Model: tc.model, Endpoint: tc.endpoint}
 		if got := setupName(local.LLM, p); got != tc.want {
@@ -38,5 +38,19 @@ func TestCustomServiceNamesUseModelIDOrHost(t *testing.T) {
 		if strings.Contains(card.Name+card.Model, "sk-secret") {
 			t.Errorf("%s: an API key reached the display name: %q %q", tc.id, card.Name, card.Model)
 		}
+	}
+}
+
+func TestCustomServiceNamesDisambiguateDuplicates(t *testing.T) {
+	first := settings.Provider{ID: llm.Custom, Model: "same-model", Endpoint: "http://localhost:9000/v1"}
+	second := settings.Provider{ID: "custom-2", Model: "same-model", Endpoint: "http://localhost:9001/v1"}
+	if got := customServiceNameWithDuplicates(local.LLM, first, true); got != "same-model @ localhost:9000" {
+		t.Errorf("first duplicate = %q", got)
+	}
+	if got := customServiceNameWithDuplicates(local.LLM, second, true); got != "same-model @ localhost:9001" {
+		t.Errorf("second duplicate = %q", got)
+	}
+	if got := customServiceNameWithDuplicates(local.LLM, first, false); got != "same-model" {
+		t.Errorf("unique name = %q", got)
 	}
 }
