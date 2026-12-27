@@ -205,6 +205,39 @@ def test_an_unanswered_question_keeps_the_original_route(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        "SGLive, type how many days are in a year",
+        "SGLive, please write down is Paris in France?",
+        "小助手，输入一年有多少天",
+        "小助手，輸入2.5乘4是多少？",
+        "小助手，把一天有几个小时打出来",
+    ],
+)
+def test_a_question_to_type_keeps_its_place_in_the_queue(
+    monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            route.return_value = {"action": "other"}
+            choice = {"finish_reason": "stop", "message": {"content": "ANSWER: 365"}}
+            post = AsyncMock(
+                return_value=httpx.Response(
+                    200,
+                    request=httpx.Request("POST", "https://example.test/"),
+                    json={"choices": [choice]},
+                )
+            )
+            monkeypatch.setattr(gateway.http, "post", post)
+            await submit_reply(gateway, "voice", words)
+            post.assert_not_awaited()
+            assert list(gateway.waiting) == [words]
+            assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("new_input", ["confirm", "question", "stop"])
 def test_a_late_answer_cannot_take_over_an_interruption(
     monkeypatch: pytest.MonkeyPatch, new_input: str

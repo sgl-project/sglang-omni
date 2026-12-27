@@ -295,7 +295,10 @@ def test_double_click_on_a_redrawn_target(
     [
         ("SGLive, what is 17 plus 26?", "ignore", "43", False),
         ("SGLive, is Paris in France?", "ignore", "Yes", False),
+        ("SGLive, what type of animal is a whale?", "ignore", "A mammal", False),
+        ("SGLive, type how many days are in a year", "ignore", None, False),
         ("SGLive, what is 2.5 times four?", "ignore", "10", False),
+        ("小助手，输入法是软件吗？", "other", "是的。", False),
         ("小助手，巴黎在法国吗？", "other", "是的。", False),
         ("小助手，水的沸点是多少", "ignore", "100 摄氏度", False),
         ("小助手，两个小时是多少分钟？", "other", "120 分钟", False),
