@@ -121,6 +121,27 @@ def attribute(
     return value if error == AX.kAXErrorSuccess else None
 
 
+def attributes(
+    element: AXUIElementRef, names: tuple[str, ...]
+) -> list[str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None]:
+    error, values = AX.AXUIElementCopyMultipleAttributeValues(element, names, 0, None)
+    if error != AX.kAXErrorSuccess or values is None:
+        return [attribute(element, name) for name in names]
+    else:
+        return [
+            (
+                None
+                if isinstance(value, AppKit.NSNull)
+                or (
+                    isinstance(value, AX.AXValueRef)
+                    and AX.AXValueGetType(value) == AX.kAXValueAXErrorType
+                )
+                else value
+            )
+            for value in values
+        ]
+
+
 def is_disabled(element: AXUIElementRef) -> bool:
     # Note (Jiaxin Deng): the rows of System Settings and the tabs of Safari do not say whether they are enabled.
     enabled = attribute(element, "AXEnabled")
@@ -143,8 +164,7 @@ def visible_children(element: AXUIElementRef) -> list[AXUIElementRef]:
 
 
 def explicit_label(element: AXUIElementRef) -> str:
-    for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
-        text = attribute(element, name)
+    for text in attributes(element, ("AXTitle", "AXDescription", "AXPlaceholderValue")):
         if text:
             return " ".join(str(text).split())[:100]
     return ""
@@ -392,9 +412,15 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                 break
             in_page = bool(page)
             element = (page or queue).popleft()
-            if attribute(element, "AXHidden"):
+            hidden, raw_role, subrole = attributes(
+                element, ("AXHidden", "AXRole", "AXSubrole")
+            )
+            if hidden:
                 continue
-            raw_role = role_of(element)
+            if raw_role == "AXButton" and subrole == "AXSwitch":
+                raw_role = "AXCheckBox"
+            else:
+                pass
             # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
             if (
                 not in_page
@@ -409,11 +435,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                 target = page if in_page or raw_role == "AXWebArea" else queue
                 target.extend(children[: MAX_VISITS - len(target)])
             role = ROLES.get(raw_role)
-            if (
-                not role
-                or is_disabled(element)
-                or (subrole := attribute(element, "AXSubrole")) == "AXSecureTextField"
-            ):
+            if not role or is_disabled(element) or subrole == "AXSecureTextField":
                 continue
             # Note (Jiaxin Deng): every row of a plain table in a page is an AXRow, and a click on it does nothing. A
             # page can also have a checkbox in every row, and naming them all would use up the places of its buttons.
