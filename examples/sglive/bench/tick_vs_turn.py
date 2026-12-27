@@ -102,6 +102,7 @@ async def play_tick(browser, url: str, args, video: Path | None) -> dict:
         "load_s": load_s,
         "log": episode["log"],
         "requests": episode["requests"],
+        "n_requests": episode["n_requests"],
         "ticks": episode["ticks"],
         "skipped": episode["skipped"],
     }
@@ -308,6 +309,12 @@ async def main() -> None:
                 requests,
                 sum(row["tick"]["ticks"] for row in group),
                 sum(row["tick"]["skipped"] for row in group),
+                # note (XXXXRT666): when resuming an older run, the saved decisions cannot tell us how many requests were interrupted.
+                (
+                    sum(row["tick"]["n_requests"] for row in group)
+                    if all("n_requests" in row["tick"] for row in group)
+                    else None
+                ),
             ),
         }
     (args.out / "summary.json").write_text(json.dumps(report, indent=1))

@@ -598,6 +598,7 @@ class TickEpisode:
         self.client = client
         self.cast = Screencast(page, policy.config.frame_box)
         self.log: list[str] = []
+        self.n_requests = 0
         self.requests: list[dict] = []
         self.answers: list[str] = []
         self.lags: list[float] = []
@@ -739,37 +740,36 @@ class TickEpisode:
                 pass
             return rec["kind"]
 
-        async with (
-            self.step_request(policy.body(chat)) as body,
-            self.client.stream(
+        async with self.step_request(policy.body(chat)) as body:
+            self.n_requests += 1
+            async with self.client.stream(
                 "POST",
                 f"{policy.base_url}/chat/completions",
                 json=body,
                 headers=policy.headers,
-            ) as reply,
-        ):
-            reply.raise_for_status()
-            async for line in reply.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                chunk = json.loads(data)
-                if chunk.get("usage"):
-                    usage = chunk["usage"]
-                    rec["prompt_tokens"] = usage.get("prompt_tokens")
-                    rec["completion_tokens"] = usage.get("completion_tokens")
-                    rec["cached_tokens"] = (
-                        usage.get("prompt_tokens_details") or {}
-                    ).get("cached_tokens")
-                if not chunk.get("choices"):
-                    continue
-                if not text:
-                    rec["first_token"] = time.monotonic() - sent
-                text += chunk["choices"][0].get("delta", {}).get("content") or ""
-                if kind is None and (match := ANSWER_RE.search(text)):
-                    kind = found(match.group(1))
+            ) as reply:
+                reply.raise_for_status()
+                async for line in reply.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    chunk = json.loads(data)
+                    if chunk.get("usage"):
+                        usage = chunk["usage"]
+                        rec["prompt_tokens"] = usage.get("prompt_tokens")
+                        rec["completion_tokens"] = usage.get("completion_tokens")
+                        rec["cached_tokens"] = (
+                            usage.get("prompt_tokens_details") or {}
+                        ).get("cached_tokens")
+                    if not chunk.get("choices"):
+                        continue
+                    if not text:
+                        rec["first_token"] = time.monotonic() - sent
+                    text += chunk["choices"][0].get("delta", {}).get("content") or ""
+                    if kind is None and (match := ANSWER_RE.search(text)):
+                        kind = found(match.group(1))
         if kind is None and (match := ANSWER_RE.search(text + "</ANSWER>")):
             kind = found(match.group(1))
         rec["latency"] = time.monotonic() - sent
@@ -878,7 +878,7 @@ class TickEpisode:
             "ticks": self.ticks,
             "skipped": self.skipped,
             "late": self.late,
-            "n_requests": len(self.requests),
+            "n_requests": self.n_requests,
             "screencast_frames": self.cast.count,
             "tick_lag_mean": sum(self.lags) / len(self.lags) if self.lags else None,
             "tick_lag_max": max(self.lags, default=None),
@@ -887,8 +887,10 @@ class TickEpisode:
         }
 
 
-def summary(requests: list[dict], ticks: int, skipped: int) -> dict:
-    """Decision latency, decode speed and the share of skipped ticks of one or more episodes."""
+def summary(
+    requests: list[dict], ticks: int, skipped: int, n_requests: int | None
+) -> dict:
+    """Count client attempts, including interruptions. Only recorded decisions contribute timings and kinds."""
 
     def quantiles(values: list[float]) -> dict | None:
         if not values:
@@ -908,7 +910,8 @@ def summary(requests: list[dict], ticks: int, skipped: int) -> dict:
         if r.get("completion_tokens", 0) > 1 and "first_token" in r
     ]
     return {
-        "requests": len(requests),
+        "requests": n_requests,
+        "recorded_requests": len(requests),
         "ticks": ticks,
         "skipped_share": skipped / ticks if ticks else None,
         "first_token_s": quantiles(
@@ -974,7 +977,9 @@ async def main() -> None:
         )
         await context.close()
         await browser.close()
-    stats = summary(episode["requests"], episode["ticks"], episode["skipped"])
+    stats = summary(
+        episode["requests"], episode["ticks"], episode["skipped"], episode["n_requests"]
+    )
     print(
         json.dumps(
             {"completed": episode["completed"], "answer": episode["answer"], **stats},

@@ -25,6 +25,7 @@ from gateway.tick import (
     decision,
     messages,
     phone_context,
+    summary,
     system_prompt,
 )
 from patching import patch_all
@@ -261,6 +262,27 @@ CLICK = '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>'
 COMPLETE = '<ANSWER>{"action": "COMPLETE"}</ANSWER>'
 
 
+@pytest.mark.parametrize("failure", ["body", "step_request"])
+def test_a_request_that_cannot_be_prepared_is_not_counted(failure: str) -> None:
+    async def run() -> None:
+        policy = TickPolicy("https://example.org/v1", "test")
+        client = MagicMock()
+        episode = policy.episode(AsyncMock(), "Next", client=client)
+        if failure == "body":
+            policy.body = MagicMock(side_effect=ValueError("body"))
+        else:
+            episode.step_request = MagicMock()
+            episode.step_request.return_value.__aenter__.side_effect = ValueError(
+                failure
+            )
+        with pytest.raises(ValueError, match=failure):
+            await episode.decide(0, [(0, "screen")], [None], 0)
+        client.stream.assert_not_called()
+        assert episode.record()["n_requests"] == 0
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "boundary", ["reply", "approval", "pending", "in_time", "release"]
 )
@@ -303,6 +325,14 @@ def test_the_task_limit_applies_before_dispatch(boundary: str) -> None:
             )
             async with asyncio.timeout(1):
                 await episode.play()
+        assert episode.record()["n_requests"] == 1
+        if boundary == "pending":
+            stats = summary(
+                episode.requests, episode.ticks, episode.skipped, episode.n_requests
+            )
+            assert stats["requests"] == 1
+            assert stats["recorded_requests"] == 0
+            assert stats["request_s"] is None
         if boundary == "in_time":
             page.touchscreen.tap.assert_awaited_once()
         elif boundary == "release":
