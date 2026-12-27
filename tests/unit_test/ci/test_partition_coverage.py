@@ -898,7 +898,7 @@ def test_partition_coverage_counts_skips_and_expected_failures_on_a_passing_shar
     assert shard_returncodes == [0]
     assert partition_coverage.main(["--partitions", "1", str(manifest_root)]) == 0
     assert re.search(
-        r"\| 0 \| \d+\.1 \| 0 \| 4 \| 1 \| 0 \| 0 \| 1 \| 1 \| 1 \| 0 \|",
+        r"\| 0 \| \d+\.1 \| 0 \| 4 \| 1 \| 0 \| 0 \| 1 \| 1 \| 1 \| 0 \| 0 \|",
         capsys.readouterr().out,
     )
 
@@ -1914,15 +1914,16 @@ def test_repeated_executions_preserve_failures(
         tmp_path,
         {
             "conftest.py": (
-                "def pytest_collection_finish(session):\n"
-                "    for item in session.items: item._nodeid = 'test_repeat'\n"
+                "import pytest\nruns = []\n"
+                "def pytest_collection_finish(session): session.items *= 3\n"
+                "@pytest.hookimpl(tryfirst=True)\ndef pytest_runtest_setup(item):\n"
+                "    runs.append(1)\n    assert len(runs) != 1\n"
                 "def pytest_sessionstart(session): session.config.option.maxfail = 0\n"
                 "def pytest_sessionfinish(session): session.exitstatus = 0\n"
             ),
             "tests/test_repeat.py": (
-                "import pytest\n@pytest.fixture(params=[1,2,3])\ndef number(request):\n"
-                "    assert request.param != 1\n    return request.param\n"
-                "def test_repeat(number): assert number != 2\n"
+                "calls = []\ndef test_repeat():\n"
+                "    calls.append(1)\n    assert len(calls) != 1\n"
             ),
         },
         {"tests/test_repeat.py": 1.0},
@@ -1931,5 +1932,115 @@ def test_repeated_executions_preserve_failures(
     assert codes == [0]
     assert partition_coverage.main(["--partitions", "1", str(directory)]) == 1
     output = capsys.readouterr().out
-    assert "2 test(s) failed" in output
+    assert (
+        "2 test(s) failed: tests/test_repeat.py::test_repeat, tests/test_repeat.py::test_repeat."
+        in output
+    )
     assert "| 0 | 1.1 | 0 | 3 | 1 | 1 | 1 | 0 | 0 | 0 | 0 | 0 |" in output
+
+
+@pytest.mark.skipif(
+    pytest.version_tuple < (9,), reason="Native pytest subtests require pytest 9"
+)
+def test_seeded_subtest_outcomes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each parent contributes one result regardless of the number or order of child reports."""
+    generator = random.Random(5085)
+    cases = [
+        generator.choices(["pass", "skip", "xfail", "fail"], k=generator.randint(1, 6))
+        for _ in range(32)
+    ]
+    codes, directory = run_shards_and_reference(
+        tmp_path,
+        {
+            "conftest.py": (
+                "def pytest_sessionstart(session): session.config.option.maxfail = 0\n"
+                "def pytest_sessionfinish(session): session.exitstatus = 0\n"
+            ),
+            "tests/test_mixed.py": (
+                f"import pytest\n@pytest.mark.parametrize('children', {cases!r})\n"
+                "def test_mixed(children, subtests):\n"
+                "    for child in children:\n"
+                "        with subtests.test(child=child):\n"
+                "            if child == 'skip': pytest.skip('skip')\n"
+                "            if child == 'xfail': pytest.xfail('expected')\n"
+                "            assert child != 'fail'\n"
+            ),
+        },
+        {"tests/test_mixed.py": 1.0},
+        1,
+    )
+    assert codes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(directory)]) == 1
+    output = capsys.readouterr().out
+    failures = sum("fail" in children for children in cases)
+    assert (
+        f"| 0 | 1.1 | 0 | {len(cases)} | {len(cases) - failures} | {failures} | 0 | 0 | 0 | 0 | 0 | 0 |"
+        in output
+    )
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_quiet_extra_phase(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], phase: str
+) -> None:
+    """An extra phase can exit before it logs a report, leaving an earlier pass visible."""
+    codes, directory = run_shards_and_reference(
+        tmp_path,
+        {
+            "conftest.py": (
+                "import pytest\nfrom _pytest.runner import call_and_report, runtestprotocol\n"
+                "runs = []\n@pytest.hookimpl(hookwrapper=True)\n"
+                f"def pytest_runtest_{phase}(item):\n"
+                "    runs.append(1)\n    if len(runs) == 2: pytest.exit('stop', returncode=0)\n"
+                "    yield\n"
+                "@pytest.hookimpl(tryfirst=True)\n"
+                "def pytest_runtest_protocol(item, nextitem):\n"
+                "    runtestprotocol(item, nextitem=None)\n"
+                f"    call_and_report(item, '{phase}', log=False)\n"
+                "    return True\n"
+            ),
+            "tests/test_extra.py": "def test_extra(): pass\n",
+        },
+        {"tests/test_extra.py": 1.0},
+        1,
+    )
+    assert codes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(directory)]) == 1
+    assert "1 extra run(s): tests/test_extra.py::test_extra" in capsys.readouterr().out
+
+
+def test_replayed_pass_cannot_complete_interrupted_call(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A runner that catches pytest.exit can accidentally replay an earlier pass."""
+    codes, directory = run_shards_and_reference(
+        tmp_path,
+        {
+            "conftest.py": (
+                "import pytest\nfrom _pytest.runner import call_and_report\n"
+                "def pytest_collection_finish(session): session.items *= 2\n"
+                "reports = []\n@pytest.hookimpl(tryfirst=True)\n"
+                "def pytest_runtest_protocol(item, nextitem):\n"
+                "    call_and_report(item, 'setup')\n"
+                "    try:\n        reports.append(call_and_report(item, 'call'))\n"
+                "    except pytest.exit.Exception:\n"
+                "        item.ihook.pytest_runtest_logreport(report=reports[-1])\n"
+                "    call_and_report(item, 'teardown', nextitem=nextitem)\n"
+                "    return True\n"
+            ),
+            "tests/test_replay.py": (
+                "import pytest\nruns = []\ndef test_replay():\n"
+                "    runs.append(1)\n    if len(runs) == 2: pytest.exit('stop', returncode=0)\n"
+            ),
+        },
+        {"tests/test_replay.py": 1.0},
+        1,
+    )
+    assert codes == [0]
+    assert partition_coverage.main(["--partitions", "1", str(directory)]) == 1
+    assert (
+        "1 started test(s) reported an outcome: tests/test_replay.py::test_replay"
+        in capsys.readouterr().out
+    )
