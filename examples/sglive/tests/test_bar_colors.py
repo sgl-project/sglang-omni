@@ -6,6 +6,7 @@ import subprocess
 from unittest.mock import Mock
 
 import pytest
+from gateway import config
 from gateway.bar.colors import bar_colors, colors_from, contrast
 from gateway.session import bar_control
 from gateway.session.gateway import Gateway
@@ -38,3 +39,20 @@ def test_the_bar_starts_with_the_colors_of_the_settings(
     monkeypatch.setattr(bar_control, "settings", chosen)
     Gateway().start_bar()
     assert colors_from(start.call_args.args[0]) == bar_colors(theme, "#c2185b")
+
+
+@pytest.mark.parametrize(
+    "platform,large,enabled",
+    [("darwin", False, False), ("darwin", True, True), ("win32", True, False)],
+)
+def test_large_bar_is_opt_in_on_mac(
+    monkeypatch: pytest.MonkeyPatch, platform: str, large: bool, enabled: bool
+) -> None:
+    chosen = config.from_command_line(["--large-bar"] if large else [])
+    monkeypatch.setattr(bar_control, "settings", chosen)
+    monkeypatch.setattr(bar_control.sys, "platform", platform)
+    start = Mock()
+    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setattr(bar_control, "BarProcess", Mock())
+    Gateway().start_bar()
+    assert ("--large-bar" in start.call_args.args[0]) is enabled

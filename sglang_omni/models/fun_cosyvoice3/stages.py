@@ -888,6 +888,7 @@ def generate_flow_packed(
     *,
     streaming: bool,
     finalize: bool,
+    eager_euler_steps: int = FLOW_EULER_STEPS,
 ) -> torch.Tensor:
     """Flow call over the rows packed along the sequence, a non-streaming call
     replayed from the whole history graphs when one holds its rows. Returns the
@@ -916,7 +917,7 @@ def generate_flow_packed(
         generated = solve_flow_euler_packed(
             estimator,
             noise,
-            conditioning.time_span,
+            conditioning.time_span[: eager_euler_steps + 1],
             mu,
             conditioning.speaker_embedding,
             mel_conditioning,
@@ -1040,7 +1041,10 @@ class FunCosyVoice3Flow:
 
     @torch.inference_mode()
     def inference_leftover(
-        self, inputs: Sequence[FlowBatchInput]
+        self,
+        inputs: Sequence[FlowBatchInput],
+        *,
+        eager_euler_steps: int = FLOW_EULER_STEPS,
     ) -> list[torch.Tensor]:
         """Non-streaming Flow over each row's whole token history, the rows
         packed along the sequence."""
@@ -1049,7 +1053,13 @@ class FunCosyVoice3Flow:
         else:
             pass
         packed = pack_flow_inputs(self.flow, inputs)
-        generated = generate_flow_packed(self, packed, streaming=False, finalize=True)
+        generated = generate_flow_packed(
+            self,
+            packed,
+            streaming=False,
+            finalize=True,
+            eager_euler_steps=eager_euler_steps,
+        )
         return split_generated_mels(
             self.flow,
             packed,
@@ -1189,7 +1199,12 @@ class FunCosyVoice3Flow:
         return mels
 
     @torch.inference_mode()
-    def inference_causal(self, inputs: Sequence[FlowBatchInput]) -> list[torch.Tensor]:
+    def inference_causal(
+        self,
+        inputs: Sequence[FlowBatchInput],
+        *,
+        eager_euler_steps: int = FLOW_EULER_STEPS,
+    ) -> list[torch.Tensor]:
         # note (guozhihao-224): causal hops (first and follow-up). Same
         # packing as buffered inference, but strip lookahead per row so
         # mixed prompt lengths can share one DiT call. streaming=True
@@ -1199,7 +1214,11 @@ class FunCosyVoice3Flow:
             generated = generate_flow(self, packed, streaming=True, finalize=False)
         else:
             generated = generate_flow_packed(
-                self, packed, streaming=True, finalize=False
+                self,
+                packed,
+                streaming=True,
+                finalize=False,
+                eager_euler_steps=eager_euler_steps,
             )
         lookahead = self.flow.pre_lookahead_len
         target_token_lengths = tuple(
@@ -2194,7 +2213,12 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             tts_mel, hift_mel=hift_mel, speech_offset=speech_offset, finalize=finalize
         )
 
-    def hop_batch(self, items: Sequence[FlowBatchInput]) -> list[torch.Tensor]:
+    def hop_batch(
+        self,
+        items: Sequence[FlowBatchInput],
+        *,
+        eager_euler_steps: int = FLOW_EULER_STEPS,
+    ) -> list[torch.Tensor]:
         """Causal Flow for one hop per row, the rows packed along the sequence
         with attention within each row; the scheduler keeps the frames past
         token_offset and runs HiFT over the step.
@@ -2204,7 +2228,9 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             dtype=self.autocast_dtype,
             enabled=self.autocast_dtype is not None,
         ):
-            return self.flow.inference_causal(items)
+            return self.flow.inference_causal(
+                items, eager_euler_steps=eager_euler_steps
+            )
 
     def hop_batch_prefix(
         self,
@@ -2260,7 +2286,12 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         else:
             pass
 
-    def leftover_batch(self, items: Sequence[FlowBatchInput]) -> list[torch.Tensor]:
+    def leftover_batch(
+        self,
+        items: Sequence[FlowBatchInput],
+        *,
+        eager_euler_steps: int = FLOW_EULER_STEPS,
+    ) -> list[torch.Tensor]:
         """Non-streaming Flow over each row's whole token history for the
         stream's last chunk when it has no room in the prefix pool, the rows packed
         along the sequence; the scheduler keeps the frames past token_offset and runs
@@ -2275,7 +2306,9 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             dtype=self.autocast_dtype,
             enabled=self.autocast_dtype is not None,
         ):
-            return self.flow.inference_leftover(items)
+            return self.flow.inference_leftover(
+                items, eager_euler_steps=eager_euler_steps
+            )
 
     def hift_delta(
         self,

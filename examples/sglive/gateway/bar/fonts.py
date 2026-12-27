@@ -13,9 +13,16 @@ def bar_font_name(arguments: list[str]) -> str:
 
 
 FONT_NAME = bar_font_name(sys.argv)
+BAR_SCALE = 1.25 if "--large-bar" in sys.argv else 1
+
+
+def bar_points(size: int) -> int:
+    """The Mac bar and its text grow together, in screen points."""
+    return round(size * BAR_SCALE)
 
 
 def bar_font(size: float, is_medium: bool = False) -> AppKit.NSFont:
+    size *= BAR_SCALE
     weight = AppKit.NSFontWeightMedium if is_medium else AppKit.NSFontWeightRegular
     if FONT_NAME == "serif":
         # Charter has no Chinese, and neither font has a medium weight.

@@ -184,6 +184,7 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
+    large_bar: bool = option(False, "screen", "larger macOS controls and captions")
     bar_theme: Literal["light", "dark", "black"] = option(
         "dark",
         "screen",
