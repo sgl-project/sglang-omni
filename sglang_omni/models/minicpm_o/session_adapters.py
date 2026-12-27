@@ -572,9 +572,9 @@ class ThinkerAdapter(ARSessionAdapter):
             policy_order = (
                 self.drop_policy.drop_order(units, retained_keys) if units else []
             )
-            assert sorted(policy_order) == list(range(len(units))), (
-                f"drop policy order {policy_order} is not every unit once"
-            )
+            assert sorted(policy_order) == list(
+                range(len(units))
+            ), f"drop policy order {policy_order} is not every unit once"
             protected_start = next_unit_start - window.protect_tokens
             cut = state.drop_units(
                 [

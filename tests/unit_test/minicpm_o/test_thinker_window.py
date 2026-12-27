@@ -300,15 +300,15 @@ def test_window_activity_tracking_marks_voice_and_speech_units_and_skips_vad_for
         NO_RETAINED_KEYS,
     )
 
-    assert oldest_adapter.states[IDENTITY].activity_detector is None, (
-        "oldest policy must not allocate an activity detector"
-    )
-    assert silence_adapter.states[IDENTITY].activity_detector is not None, (
-        "silence_first policy allocates an activity detector"
-    )
-    assert cut == HistoryCut(((111, 211),)), (
-        "only silent listen unit 1 is dropped before voiced unit 0 and spoken unit 2"
-    )
+    assert (
+        oldest_adapter.states[IDENTITY].activity_detector is None
+    ), "oldest policy must not allocate an activity detector"
+    assert (
+        silence_adapter.states[IDENTITY].activity_detector is not None
+    ), "silence_first policy allocates an activity detector"
+    assert cut == HistoryCut(
+        ((111, 211),)
+    ), "only silent listen unit 1 is dropped before voiced unit 0 and spoken unit 2"
     assert silence_adapter.states[IDENTITY].unit_active_flags == [
         True,
         True,
@@ -372,9 +372,9 @@ def test_keydiff_vectorized_aggregation_matches_per_unit_mean_reference(
     expected_order = sorted(
         range(len(units)), key=lambda index: -reference_scores[index]
     )
-    assert order == expected_order, (
-        "vectorized scatter_reduce_ ranking must match per-unit split mean"
-    )
+    assert (
+        order == expected_order
+    ), "vectorized scatter_reduce_ ranking must match per-unit split mean"
 
 
 def test_silence_first_drops_inactive_units_before_active_without_reading_keys() -> (
@@ -390,9 +390,12 @@ def test_silence_first_drops_inactive_units_before_active_without_reading_keys()
 
     order = SilenceFirst().drop_order(units, key_reader)
 
-    assert order == [1, 3, 0, 2], (
-        "inactive units go first, oldest first within each group"
-    )
+    assert order == [
+        1,
+        3,
+        0,
+        2,
+    ], "inactive units go first, oldest first within each group"
     key_reader.read.assert_not_called()
 
 
@@ -517,9 +520,9 @@ def test_cut_token_ids_handles_many_fragmented_ranges_while_preserving_aliases()
         for position in range(initial_length)
         if position not in dropped_positions
     ]
-    assert first.origin_input_ids is origin_array, (
-        "cut_token_ids must mutate the existing array in place so aliases stay intact"
-    )
+    assert (
+        first.origin_input_ids is origin_array
+    ), "cut_token_ids must mutate the existing array in place so aliases stay intact"
     assert list(first.origin_input_ids) == expected_ids
     assert list(first.full_untruncated_fill_ids) == [*expected_ids, 999]
     assert session.committed_origin_len == len(expected_ids)
@@ -702,9 +705,9 @@ def test_read_and_cut_unwrap_hybrid_linear_kv_pool_without_touching_mamba_state(
         full_kv_pool.get_key_buffer(0)[slots[10:30].to(torch.int64)],
         before_layer_zero[slots[20:40].to(torch.int64)],
     ), "cut_retained_kv must compact full_kv_pool from HybridLinearKVPool"
-    assert torch.equal(hybrid_kv_pool.mamba_pool.mamba_state, expected_mamba_state), (
-        "recurrent mamba state must remain untouched across read and cut"
-    )
+    assert torch.equal(
+        hybrid_kv_pool.mamba_pool.mamba_state, expected_mamba_state
+    ), "recurrent mamba state must remain untouched across read and cut"
     assert (kv.kv_committed_len, kv.kv_allocated_len) == (
         30,
         30,

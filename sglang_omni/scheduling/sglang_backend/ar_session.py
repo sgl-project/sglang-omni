@@ -497,9 +497,9 @@ class ARSessionBridge:
 
     def accept(self, payload: StagePayload, operation: SessionOperation) -> SessionUnit:
         chunk = operation.chunk
-        assert chunk is not None, (
-            f"session append {payload.request_id} requires a chunk"
-        )
+        assert (
+            chunk is not None
+        ), f"session append {payload.request_id} requires a chunk"
         session_identity = operation.session_identity
         session = self.sessions.get(session_identity.id)
         if session is None or session_identity != session.session_identity:
@@ -617,9 +617,9 @@ class ARSessionBridge:
         self.drain()
         unit = self.units_by_request_id[payload.request_id]
         adapter_request = request_data.req
-        assert adapter_request.rid == payload.request_id, (
-            f"session adapter changed request ID: expected {payload.request_id}, got {adapter_request.rid}"
-        )
+        assert (
+            adapter_request.rid == payload.request_id
+        ), f"session adapter changed request ID: expected {payload.request_id}, got {adapter_request.rid}"
         if (
             adapter_request.input_embeds is not None
             or adapter_request.multimodal_inputs is not None
@@ -720,9 +720,9 @@ class ARSessionBridge:
             adapter_request.origin_input_ids
         )
         # note (0xtoward): A cut edits SGLang's session in place, so SGLang must put exactly the kept history ahead of the unit.
-        assert history_cut is None or offset == history_length, (
-            f"SGLang put {offset} history tokens ahead of the unit after a cut, not {history_length}"
-        )
+        assert (
+            history_cut is None or offset == history_length
+        ), f"SGLang put {offset} history tokens ahead of the unit after a cut, not {history_length}"
         unit.native_offset = offset
         unit.prompt_length = len(adapter_request.origin_input_ids)
         request_data.session_history_length = offset
@@ -859,9 +859,9 @@ class ARSessionBridge:
                 self.bridge_scheduler.abort(request_id)
                 self.release_append_unit(request_id)
             else:
-                assert session_request is not None, (
-                    f"enqueued session request {request_id} has no Req"
-                )
+                assert (
+                    session_request is not None
+                ), f"enqueued session request {request_id} has no Req"
                 # note (bianyutong): handle_batch_failure marks a failed forward's request to finish before aborting it; a failed draft's slot may hold unwritten KV, so it takes the ordinary release, which drops the whole session slot.
                 is_failed = session_request.to_finish is not None
                 draft_keeps_session_kv = (
@@ -966,9 +966,9 @@ class ARSessionBridge:
     ) -> str | None:
         unit = self.units_by_request_id[request_id]
         session_request = unit.session_request
-        assert session_request is not None, (
-            f"session capacity check {request_id} requires a session request"
-        )
+        assert (
+            session_request is not None
+        ), f"session capacity check {request_id} requires a session request"
         cache = self.bridge_scheduler.tree_cache
         records = cache.session_records()
         record = records.get(unit.session_identity.id)
@@ -1094,9 +1094,9 @@ class ARSessionBridge:
         if should_flush:
             chunks = self.adapter.flush(unit.session_identity, request_data)
         else:
-            assert output is not None, (
-                f"session stream {request_id} requires request output"
-            )
+            assert (
+                output is not None
+            ), f"session stream {request_id} requires request output"
             chunks = self.adapter.stream(unit.session_identity, request_data, output)
         for chunk in chunks:
             yield OutgoingMessage(

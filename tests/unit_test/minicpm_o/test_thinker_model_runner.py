@@ -334,9 +334,9 @@ def test_committed_verify_tokens_take_the_leading_rows_of_their_request_block() 
 
     torch.testing.assert_close(committed_rows(runner, "c"), block_rows[8:9])
     torch.testing.assert_close(committed_rows(runner, "b"), block_rows[4:7])
-    assert "a" not in runner.pending_hidden, (
-        "a request with no committed tokens gets no rows"
-    )
+    assert (
+        "a" not in runner.pending_hidden
+    ), "a request with no committed tokens gets no rows"
 
 
 def test_a_compact_verify_hands_each_request_its_packed_rows() -> None:

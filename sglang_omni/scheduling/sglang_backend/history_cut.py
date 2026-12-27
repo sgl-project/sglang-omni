@@ -124,9 +124,9 @@ class HistoryCut:
             if cut_start <= start and end <= cut_end:
                 return True
             else:
-                assert end <= cut_start or cut_end <= start, (
-                    f"[{start}, {end}) crosses the history cut {self.ranges}"
-                )
+                assert (
+                    end <= cut_start or cut_end <= start
+                ), f"[{start}, {end}) crosses the history cut {self.ranges}"
         return False
 
 
@@ -217,12 +217,12 @@ def cut_retained_kv(
     The row keeps its slots, so pages stay whole and captured graphs keep reading the same buffers.
     """
     first_start = cut.ranges[0][0]
-    assert first_start >= kv.cache_protected_len, (
-        f"history cut at {first_start} reaches the tree-owned prefix of {kv.cache_protected_len} tokens"
-    )
-    assert cut.ranges[-1][1] <= kv.kv_committed_len, (
-        f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
-    )
+    assert (
+        first_start >= kv.cache_protected_len
+    ), f"history cut at {first_start} reaches the tree-owned prefix of {kv.cache_protected_len} tokens"
+    assert (
+        cut.ranges[-1][1] <= kv.kv_committed_len
+    ), f"history cut {cut.ranges} passes the committed KV of {kv.kv_committed_len} tokens"
     kept_length = kv.kv_committed_len - cut.length
     row = rows.req_to_token_pool.req_to_token[kv.req_pool_idx]
     # note (0xtoward): One mask build avoids launching one arange kernel per dropped range.
