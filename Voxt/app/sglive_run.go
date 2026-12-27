@@ -42,6 +42,8 @@ type sgliveBar struct {
 		needsSpeech bool
 		startNotice int // the starting notice's sequence; 0: none
 	}
+	sgliveEdits  []func(*settings.SGLive)
+	sgliveSave   <-chan struct{} // closed when the last edit has been written
 	sgliveHolds  sgliveHolds
 	sgliveFollow sgliveFollow
 }
@@ -221,11 +223,14 @@ func (a *app) closeSGLive() {
 	a.showSGLive(sgliveView{})
 }
 
-// quitSGLive returns once no process of ours is left.
+// quitSGLive waits for the process and the last save before the library closes.
 func (a *app) quitSGLive() {
 	a.closeSGLive()
 	if a.bar.gone != nil {
 		<-a.bar.gone
+	}
+	if a.sgliveSave != nil {
+		<-a.sgliveSave
 	}
 }
 
