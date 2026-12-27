@@ -5,6 +5,7 @@ import logging
 import os
 import queue
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -12,10 +13,13 @@ import numpy as np
 import pytest
 import torch
 from sglang.srt.arg_groups.overrides import resolution_result
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
 import sglang_omni.platforms as platforms
 from sglang_omni.cli.serve import patches_from_broadcast_flags
+from sglang_omni.client.audio import wav_from_pcm16
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateRequest
 from sglang_omni.config.manager import ConfigManager
@@ -921,6 +925,53 @@ def test_higgs_audio_encoder_uses_shared_cache_for_uploaded_voice(
         reuploaded.data["reference_codes_delayed"]
         != first.data["reference_codes_delayed"]
     )
+
+
+def test_higgs_uploaded_voice_distinguishes_recordings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Same-name uploads from the same second reused the first recording's waveform and reference codes."""
+    tokenizer = Tokenizer(WordLevel({"hello": 0, "speaker": 1}))
+    tokenizer.add_special_tokens(
+        ["<|tts|>", "<|ref_audio|>", "<|ref_text|>", "<|text|>", "<|audio|>"]
+    )
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    calls: list[tuple[int, int, int]] = []
+    codec = make_fake_encoder_codec(calls)
+    codec.model.acoustic_encoder = torch.nn.Identity()
+    monkeypatch.setattr(stages, "get_or_load_codec", lambda *args: codec)
+    preprocess = stages.create_preprocessing_executor(str(tmp_path)).fn
+    encode = stages.create_audio_encoder_executor(str(tmp_path), device="cpu").fn
+    calls.clear()
+    cache = get_speaker_artifact_cache()
+    cache.clear()
+    initial_hits = cache.stats()["hit_count"]
+    codes: list[int] = []
+    for index, sample in enumerate((8192, 16384, 8192)):
+        pcm = np.full(24000, sample, dtype="<i2").tobytes()
+        wav = wav_from_pcm16(pcm, 24000, 1)
+        data = base64.b64encode(wav).decode()
+        reference = {
+            "audio_path": f"data:audio/wav;base64,{data}",
+            "data": data,
+            "text": "speaker",
+            "uploaded_voice_name": "guide",
+            "uploaded_voice_created_at": 7,
+        }
+        payload = StagePayload(
+            request_id=str(index),
+            request=OmniRequest(inputs={"text": "hello", "references": [reference]}),
+            data={},
+        )
+        prepared = preprocess(payload)
+        waveform = prepared.data["reference_waveform"]
+        assert waveform[0, 0, 0].item() == sample / 32768
+        codes.append(encode(prepared).data["reference_codes_delayed"][0][0])
+
+    cache.clear_voice("guide")
+    assert codes == [25, 50, 25]
+    assert len(calls) == 2
+    assert cache.stats()["hit_count"] == initial_hits + 2
 
 
 def test_higgs_preprocessing_uses_waveform_cache(monkeypatch, tmp_path) -> None:

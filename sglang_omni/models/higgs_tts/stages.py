@@ -121,11 +121,7 @@ def reference_audio_cache_key(reference_audio: object) -> str | None:
         return None
     else:
         pass
-    path = reference_audio.get("audio_path") or reference_audio.get("path")
-    if path:
-        return _reference_path_cache_key(path)
-    else:
-        pass
+    # note (shichangs): Match load_audio_to_24k when an upload supplies both inline data and an audio path.
     if "bytes" in reference_audio:
         data = reference_audio["bytes"]
         if isinstance(data, str):
@@ -137,7 +133,8 @@ def reference_audio_cache_key(reference_audio: object) -> str | None:
         pass
     encoded = reference_audio.get("base64") or reference_audio.get("data")
     if encoded is None:
-        return None
+        path = reference_audio.get("audio_path") or reference_audio.get("path")
+        return _reference_path_cache_key(path) if path else None
     else:
         pass
     raw = base64.b64decode(encoded) if isinstance(encoded, str) else bytes(encoded)
@@ -185,11 +182,16 @@ def uploaded_voice_cache_key(
         return None
     else:
         pass
+    source_key = reference_audio_cache_key(reference_audio)
+    if source_key is None:
+        return None
+    else:
+        pass
     return SpeakerCacheKey(
         model_type="higgs_tts",
         voice_name=str(voice_name),
         voice_version=int(created_at),
-        artifact_kind=artifact_kind,
+        artifact_kind=f"{artifact_kind}:{source_key}",
     )
 
 
@@ -198,7 +200,11 @@ def state_uploaded_voice_cache_key(
     *,
     artifact_kind: str,
 ) -> SpeakerCacheKey | None:
-    if state.uploaded_voice_name is None or state.uploaded_voice_created_at is None:
+    if (
+        state.uploaded_voice_name is None
+        or state.uploaded_voice_created_at is None
+        or state.reference_code_cache_key is None
+    ):
         return None
     else:
         pass
@@ -206,7 +212,7 @@ def state_uploaded_voice_cache_key(
         model_type="higgs_tts",
         voice_name=state.uploaded_voice_name,
         voice_version=int(state.uploaded_voice_created_at),
-        artifact_kind=artifact_kind,
+        artifact_kind=f"{artifact_kind}:{state.reference_code_cache_key}",
     )
 
 
