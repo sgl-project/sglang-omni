@@ -361,7 +361,7 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 		item.permissions = taskPermissions{}
 		item.pathChecks = nil
 	}
-	item.checkBrowserRead()
+	item.checkTaskRead()
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
 	if snap.State.Busy() || !old.State.Busy() {

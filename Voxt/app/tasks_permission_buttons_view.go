@@ -11,13 +11,13 @@ import (
 // the keyboard ⌘⏎ allows and Esc refuses; Enter alone does nothing, so a
 // slip of the hand allows nothing.
 func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, actions tasksActions, keys bool) {
-	if ask.OpenPage || ask.ReadOrigin != "" || ask.Reusable {
+	if ask.OpenPage || ask.OfferReads || ask.Reusable {
 		ui.Row(c.Key("scope-" + ask.ID)).Gap(8).Shrink(0).Children(func() {
 			ui.Spacer(c)
 			if ask.OpenPage && ui.Button(c.Key("allow-page"), i18n.T("Open and read")).Clicked() {
 				actions.allowTaskReads(task, ask.ID)
 			}
-			if ask.ReadOrigin != "" && ui.Button(c.Key("allow-reads"), i18n.T("Allow reads for this turn")).Clicked() {
+			if ask.OfferReads && ui.Button(c.Key("allow-reads"), i18n.T("Allow reads for this turn")).Clicked() {
 				actions.allowTaskReads(task, ask.ID)
 			}
 			if ask.Reusable && ui.Button(c.Key("allow-file"), i18n.T("This file for this turn")).Clicked() {

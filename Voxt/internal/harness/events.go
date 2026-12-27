@@ -440,7 +440,20 @@ func (s *Session) askPermission(p *process, m incoming) {
 		var reason string
 		validCall := s.cfg.Computer && want.SessionID != "" && want.ToolName == step.Tool
 		const appPrompt = "voxt-session:Allow computer use to launch if needed, read, capture, and control "
-		if !validCall || json.Unmarshal(want.Reason, &reason) != nil || (reason != "voxt-action" && !strings.HasPrefix(reason, appPrompt)) {
+		if !validCall || json.Unmarshal(want.Reason, &reason) != nil {
+			p.reply(m.ID, allowed(false))
+			return
+		}
+		if reason == "voxt-mail-read" {
+			var args struct{ App, Action string }
+			if !ask.Matched || json.Unmarshal([]byte(step.Input), &args) != nil || args.App != "com.apple.mail" || args.Action != "read" {
+				p.reply(m.ID, allowed(false))
+				return
+			}
+			ask.MailRead = true
+			reason = "voxt-action"
+		}
+		if reason != "voxt-action" && !strings.HasPrefix(reason, appPrompt) {
 			p.reply(m.ID, allowed(false))
 			return
 		}

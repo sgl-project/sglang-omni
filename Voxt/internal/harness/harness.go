@@ -187,6 +187,7 @@ func (s Snapshot) NeedsReview() bool {
 // for Step (Allow), or with Questions the user's answers (Answer). Words
 // said meanwhile (Say) answer the questions too.
 type Ask struct {
+	MailRead      bool   `json:"-"` // main task, verified Apple Mail accessibility read
 	Matched       bool   `json:"-"` // verified tool and top-level session
 	BrowserOrigin string `json:"-"` // eligible read, verified against the plugin
 	ID            string

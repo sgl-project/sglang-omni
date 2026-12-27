@@ -39,7 +39,7 @@ type taskAskViewState struct {
 	Checking    bool               `json:"checking,omitempty"`
 	ShowCommand bool               `json:"showCommand,omitempty"`
 	OpenPage    bool               `json:"-"`
-	ReadOrigin  string             `json:"-"`
+	OfferReads  bool               `json:"-"`
 	ForFolder   bool               `json:"-"`
 	Reusable    bool               `json:"reusable,omitempty"`
 }
@@ -141,12 +141,16 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.")
 		}
 		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
-			view.ReadOrigin = ask.BrowserOrigin
+			view.OfferReads = true
 			view.Impact = translator.T("If you allow reads for this turn, the task model can read text and controls on other pages at %s.", ask.BrowserOrigin)
 			view.Confirm = translator.T("Allow once")
 		}
 	case step.Tool == "voxt_computer":
 		view.describeComputer(translator, ask, args)
+		if ask.MailRead && len(in.Snapshot.Asks) == 1 {
+			view.OfferReads = true
+			view.Impact = translator.T("If you allow reads for this turn, the task model can see text and controls in Apple Mail, including other messages you open.")
+		}
 	case file && args.FilePath != "":
 		// The file by its name in the title, its folder in the line under it.
 		path := args.FilePath
@@ -349,7 +353,7 @@ func (a *app) checkTaskPaths(item *taskItem) {
 // A folded panel waits for the path check. An automatic reply should
 // never pull the user back into the task.
 func (item *taskItem) needsTaskReply(id string) bool {
-	if id != "" && item.permissions.browserAnswered == id {
+	if id != "" && item.permissions.readAnswered == id {
 		return false
 	}
 	check := item.pathChecks[id]

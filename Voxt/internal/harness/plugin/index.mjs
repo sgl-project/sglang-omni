@@ -310,7 +310,7 @@ function compactReads(messages, current, replace) {
     if (!call || message.isError !== false || message.content.length !== 1 ||
         message.content[0]?.type !== 'text' || typeof message.content[0].text !== 'string') continue;
     const { text } = message.content[0];
-    if (text.length < 512) continue;
+    if (index >= current && text.length < 512) continue;
     if (call.name === 'bash' && index < current) {
       reads.push({ index, text, kind: 'command output' });
       continue;
@@ -326,27 +326,19 @@ function compactReads(messages, current, replace) {
     reads.push({ index, app, browser, target, text });
   }
   let apps = 0, pages = 0, files = 0;
-  // Keep recent large text blocks from completed turns within a shared UTF-8 budget.
+  // Keep recent text blocks from completed turns within a shared UTF-8 budget.
   // The current task can still use its full results under the turn limit.
+  const notice = kind => kind ? '[Earlier ' + kind + ' omitted to limit context.]' : '[Earlier read omitted to limit context. Read again if needed.]';
+  // Reserve a marker for each older result, keeping shorter results verbatim.
   let remaining = 48 * 1024;
+  for (const { index, text, kind } of reads) {
+    if (index >= current) break;
+    remaining -= Math.min(Buffer.byteLength(text), notice(kind).length);
+  }
   const seen = new Map();
-  for (let i = reads.length - 1; i >= 0; i--) {
-    const { index, app, browser, target, text, kind } = reads[i];
-    if (index < current) {
-      const size = Buffer.byteLength(text);
-      if (size > remaining) {
-        replace(index, kind ? '[Earlier ' + kind + ' omitted to limit context.]' :
-          '[Earlier read omitted to limit context. Read again if needed.]');
-        continue;
-      }
-      remaining -= size;
-    }
-    if (kind) continue;
-    const key = JSON.stringify([app, browser, target, text]);
-    const later = seen.get(key);
-    if (later === undefined) seen.set(key, index);
+  function compact({ index, app, browser, text }, later) {
     // File reads must not age out the current page's live controls.
-    if ((app ? ++apps : browser ? ++pages : ++files) <= 2) continue;
+    if ((app ? ++apps : browser ? ++pages : ++files) <= 2) return;
     let replacement;
     if (later !== undefined) {
       replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
@@ -354,14 +346,31 @@ function compactReads(messages, current, replace) {
       // Stale element identifiers cannot be used to click. Retain the page
       // text, media state and labels, including labels absent from body text.
       let page;
-      try { page = JSON.parse(text); } catch { continue; }
+      try { page = JSON.parse(text); } catch { return; }
       if (typeof page?.text !== 'string' || !Array.isArray(page.controls) ||
-          !page.controls.every(c => typeof c?.label === 'string')) continue;
+          !page.controls.every(c => typeof c?.label === 'string')) return;
       const { controls, ...rest } = page;
       replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => [c.type, c.label]) });
     }
-    if (!replacement || replacement.length >= text.length) continue;
-    replace(index, replacement);
+    if (replacement && replacement.length < text.length) return replacement;
+  }
+  for (let i = reads.length - 1; i >= 0; i--) {
+    const read = reads[i];
+    const { index, app, browser, target, text, kind } = read;
+    const key = !kind && text.length >= 512 ? JSON.stringify([app, browser, target, text]) : null;
+    const later = seen.get(key);
+    const output = key ? compact(read, later) ?? text : text;
+    if (index < current) {
+      // Charge what the model sees. A short string may still be large in UTF-8.
+      const extra = Math.max(0, Buffer.byteLength(output) - notice(kind).length);
+      if (extra > 0 && extra > remaining) {
+        replace(index, notice(kind));
+        continue;
+      }
+      remaining -= extra;
+    }
+    if (key && later === undefined) seen.set(key, index);
+    if (output !== text) replace(index, output);
   }
 }
 
@@ -517,6 +526,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       if (!['browser', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
       history.begin(sessionId, request);
       resetUsage();
+      turn.sendAttempted = false;
       mode = request.mode;
       turn.app = mode === 'safari' ? 'com.apple.Safari' : mode === 'firefox' ? 'org.mozilla.firefox' : undefined;
       turn.stopped = false;

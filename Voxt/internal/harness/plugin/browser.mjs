@@ -4,6 +4,8 @@ import { connectPipe } from './browser-pipe.mjs';
 import { markTask } from './marker.mjs';
 import { mailboxOrigin, startChrome } from './browser-profile.mjs';
 
+const uncertainSend = 'Delivery unconfirmed. Do not send again through any tool. Check Sent and ask the user if unclear.';
+
 export async function launch(visible = false, labels, approvedOrigin) {
     if (visible && !(labels?.active && labels.paused && labels.outside && labels.site))
         throw Error('Missing task browser labels');
@@ -240,7 +242,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                             ['button', 'submit', 'checkbox', 'radio'].includes(node.type)) &&
                         node.tagName !== 'A'
                     ) {
-                        if ((globalThis.voxtControls.compose(node) ?? null) !== review) throw Error();
+                        if ((globalThis.voxtControls.compose(node) ?? null) !== review) return false;
                         node.click();
                         return 'Clicked. Verify the result before reporting success.';
                     }
@@ -277,7 +279,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 const draft = compose(node);
                 // A localized or incomplete composer may not expose all the fields.
                 if (!draft && node.closest('[role=dialog],form')?.querySelector('textarea,[contenteditable=true],input[type=email]'))
-                    throw Error('Cannot verify this draft');
+                    return false;
                 return draft;
             },
             new URL(args.url).href,
@@ -421,9 +423,10 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         } finally {
                             clearTimeout(timer);
                         }
-                        if ((!review && send) || (review && Buffer.byteLength(review) > 65000))
+                        if ((review || send) && turn.sendAttempted) throw Error(uncertainSend);
+                        if (review === false || (!review && send) || (review && Buffer.byteLength(review) > 65000))
                             throw Error(
-                                'Could not verify the recipients and message. Do not send. Return a draft for manual review.',
+                                'Could not verify the sender, recipients and message. Do not send. Return a draft for manual review.',
                             );
                     }
                     const proof = args.action === 'read' ? await browser?.verify?.(url, signal) : undefined;
@@ -439,8 +442,16 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     if (extension || !browser) turn.stopped = true;
                     if (!browser) await start(false);
                     try {
+                        // A lost reply can follow a successful click. Reset only on a
+                        // definite pre-click mismatch or a new user turn, never on close.
+                        if (review) turn.sendAttempted = true;
                         const result = await browser.run(args, signal, review, proof);
                         check();
+                        if (result === false) {
+                            if (review) turn.sendAttempted = false;
+                            throw Error('Message changed before clicking. Read the page again.');
+                        }
+                        if (review) return 'Clicked. ' + uncertainSend;
                         if (!result?.login) {
                             turn.stopped = false;
                             if (args.action !== 'read') return result;
@@ -488,6 +499,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         }
                     } catch (error) {
                         if (exec.signal.aborted || error.message === 'Task browser closed') close();
+                        if (review && turn.sendAttempted && !exec.signal.aborted) throw Error(uncertainSend);
                         throw error;
                     }
                 } catch (error) {

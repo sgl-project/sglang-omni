@@ -56,7 +56,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	}
 
 	computer := i18n.T("Control Mac apps and browsers")
-	settingRowNote(c, "tasks-computer", computer, i18n.T("Mac app actions need approval. App or page contents may go to the task model."), func() {
+	settingRowNote(c, "tasks-computer", computer, i18n.T("Mac app actions need approval. You can allow repeated Apple Mail reads for one turn. App or page contents may go to the task model."), func() {
 		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskComputer(state.Computer)
 		}

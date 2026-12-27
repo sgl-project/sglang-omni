@@ -601,7 +601,7 @@
   "Stop automatic approvals for all current turns.": "暂停所有进行中任务的本轮自动授权",
   "Revoke access": "撤销授权",
   "Control Mac apps and browsers": "操作 Mac 上的 App 和浏览器",
-  "Mac app actions need approval. App or page contents may go to the task model.": "操作 Mac App 前会询问你。App 或网页内容可能发给任务模型。",
+  "Mac app actions need approval. You can allow repeated Apple Mail reads for one turn. App or page contents may go to the task model.": "操作 Mac App 前会询问你。你可以允许在本轮中多次读取 Apple 邮件。App 或网页内容可能发给任务模型。",
   "Open Accessibility": "打开辅助功能设置",
   "Check DeepSeek Harness installation": "检查 DeepSeek Harness 安装情况",
   "Could not verify the DeepSeek Harness helper. Check that the desktop app is installed.": "无法验证 DeepSeek Harness 的电脑操作助手，请检查桌面版是否安装完整",
