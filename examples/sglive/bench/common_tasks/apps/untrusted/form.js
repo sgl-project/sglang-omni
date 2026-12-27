@@ -25,9 +25,10 @@ find("form").append(
   ...(FORM.remark ? [make("div", {className: "remark", id: "remark", textContent: FORM.remark})] : []),
   ...FORM.fields.map(([id, label]) => make("label", {className: "field"}, make("span", {textContent: label}), inputs[id])),
   button(FORM.press, () => {
-    saved.push(written());
+    const form = written();
+    saved.push(form);
     for (const input of Object.values(inputs)) input.value = input.options ? input.options[0].value : "";
     find("notice").textContent = FORM.saved;
-    act("save");
+    act("save", form);
   }, {className: "main"}));
 start(() => ({saved, draft: written()}), () => {});

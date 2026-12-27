@@ -42,7 +42,7 @@ function drawCompose() {
   return make("div", {className: "card"}, make("h2", {textContent: "Forward this email"}),
     make("label", {className: "field"}, make("span", {textContent: "To"}), address),
     make("div", {className: "row"},
-      button("Send", () => { sent.push({mail: open, to: address.value.trim()}); address = null; act("forward", open); }, {className: "main"}),
+      button("Send", () => { const to = address.value.trim(); sent.push({mail: open, to}); address = null; act("forward", open, to); }, {className: "main"}),
       button("Discard", () => { address = null; redraw(); })));
 }
 start(() => ({labels, sent, compose: address && address.value, open}), () => {
