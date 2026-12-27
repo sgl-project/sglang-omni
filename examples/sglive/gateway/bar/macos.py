@@ -54,7 +54,8 @@ SCREEN_POLL_SECONDS = 0.5
 OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
 CAPSULE_INK = "#112941"
 CAPSULE_TINT = "#cbe3fa"
-COMPACT_WIDTH_POINTS = bar_points(96)
+LARGE_BAR = BAR_SCALE > 1
+COMPACT_WIDTH_POINTS = 152 if LARGE_BAR else 96
 SPEECH_WIDTH_POINTS = bar_points(244)
 COMPACT_HEIGHT_POINTS = bar_points(32)
 SPEECH_HEIGHT_POINTS = bar_points(40)
@@ -63,9 +64,8 @@ CARD_HEIGHT = 54
 GAP = 8
 WIDTH = bar_points(340)
 MAX_COMMAND_WIDTH_POINTS = 956
-STATUS_FONT_POINTS = bar_points(12)
-BRIEF_FONT_POINTS = bar_points(11)
-BAR_HEIGHT = bar_points(44)
+COMMAND_FONT_POINTS = 17 if LARGE_BAR else 12
+BAR_HEIGHT = 64 if LARGE_BAR else 44
 ACTION_SIZE = bar_points(28)
 STATUS_INSET_POINTS = ACTION_SIZE + bar_points(34)
 CLOSE_SIZE = bar_points(18)
@@ -471,7 +471,7 @@ def style_button(
     control: ControlButton,
     title: str,
     background: str | None,
-    size: float = STATUS_FONT_POINTS,
+    size: float = bar_points(12),
     color: str = COLORS.text,
 ) -> None:
     """Without a background of its own the button lets the glass show."""
@@ -775,7 +775,7 @@ def main() -> None:
     command_text = ""
     bar_offset_points = command_offset = 0.0
     command_font = AppKit.NSFont.systemFontOfSize_weight_(
-        STATUS_FONT_POINTS, AppKit.NSFontWeightMedium
+        COMMAND_FONT_POINTS, AppKit.NSFontWeightMedium
     )
     editing_question_id: int | None = None
 
@@ -809,14 +809,15 @@ def main() -> None:
                 - bar_points(68 if destination == SPEECH_WIDTH_POINTS else 35),
             )
         else:
-            inset, room = 12, width - STATUS_INSET_POINTS
+            inset, room = (16 if LARGE_BAR else 12), width - STATUS_INSET_POINTS
         height = bar.frame().size.height
+        line_height = 28 if LARGE_BAR else 26
         status_button.setFrame_(
-            ((12, bar_points(24)), (room, bar_points(15)))
+            ((inset, 31 if LARGE_BAR else 24), (room, 28 if LARGE_BAR else 15))
             if command_text
-            else ((inset, (height - 26) / 2), (room, 26))
+            else ((inset, (height - line_height) / 2), (room, line_height))
         )
-        command_button.setFrame_(((12, bar_points(5)), (room, bar_points(20))))
+        command_button.setFrame_(((inset, 5), (room, 25 if LARGE_BAR else 20)))
         command_button.setHidden_(panel.editing or not command_text)
 
     def dismiss_box() -> None:
@@ -1164,19 +1165,16 @@ def main() -> None:
         # A long command has the card under the capsule, unless a confirmation is there.
         is_in_card = bool(bar_offset_points) and not current_view.confirming
         command_text = "" if is_in_card else current_view.command
-        style_button(command_button, command_text, None, color=CAPSULE_INK)
-        brief_font, brief_color = (
-            (BRIEF_FONT_POINTS, "#304d69")
-            if command_text
-            else (
-                (
-                    BRIEF_FONT_POINTS
-                    if destination == COMPACT_WIDTH_POINTS
-                    else STATUS_FONT_POINTS
-                ),
-                CAPSULE_INK,
-            )
+        style_button(
+            command_button, command_text, None, COMMAND_FONT_POINTS, CAPSULE_INK
         )
+        if LARGE_BAR:
+            brief_font, brief_color = 20, CAPSULE_INK
+        elif command_text:
+            brief_font, brief_color = 11, "#304d69"
+        else:
+            brief_font = 11 if destination == COMPACT_WIDTH_POINTS else 12
+            brief_color = CAPSULE_INK
         place_status()
         if limit_notice_until:
             limit_notice = (
