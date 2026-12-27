@@ -113,7 +113,7 @@ Not checked yet on a real Mac: the real gateway and its bar, the permission dial
 
 ```sh
 # SGLive as it is on its own, with its floating bar and its microphone
-sglive/bin/python3.12 -I -B -m gateway --supervised --desktop --native-client --executor-notes --session-log-dir DIR --executor-base-url https://host/v1 --executor-model MODEL
+sglive/bin/python3.12 -I -B -m gateway --supervised --desktop --native-client --executor-notes --session-log-dir DIR --max-steps 25 --executor-base-url https://host/v1 --executor-model MODEL
 # Voxt as the client, which connects itself
 sglive/bin/python3.12 -I -B -m gateway --supervised --client-screen --executor-base-url https://host/v1 --executor-model MODEL
 ```

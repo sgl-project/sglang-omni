@@ -66,6 +66,11 @@ from sglang_omni.models.fun_cosyvoice3.flow_estimator_trt import (
 )
 from sglang_omni.models.fun_cosyvoice3.hift_channels_last import ChannelsLastHiftDecode
 from sglang_omni.models.fun_cosyvoice3.hift_cuda_graph import HiftDecodeCudaGraphRunner
+from sglang_omni.models.fun_cosyvoice3.hift_packing import (
+    DecodeSpan,
+    minimum_row_count,
+    pack_decode_rows,
+)
 from sglang_omni.models.fun_cosyvoice3.packed_dit import (
     CONV_CONTEXT_FRAMES,
     DIT_INDUCTOR_OPTIONS,
@@ -88,7 +93,12 @@ from sglang_omni.models.fun_cosyvoice3.prefix_cache import (
     forward_prefix,
     grow_rows,
     release_rows,
+    rows_after_prompt,
     solve_flow_euler_prefix,
+)
+from sglang_omni.models.fun_cosyvoice3.prefix_conditioning import (
+    ConditioningRow,
+    TokenConditioning,
 )
 from sglang_omni.models.fun_cosyvoice3.prefix_cuda_graph import PrefixCudaGraphRunner
 from sglang_omni.models.fun_cosyvoice3.request_builders import (
@@ -150,6 +160,8 @@ FLOW_EULER_STEPS = 10
 # note(ratish): the HiFT decode's left receptive field in mel frames, its causal
 # paddings over each stage's samples per frame (28.5, 24 from the stage 0 resblocks).
 HIFT_DECODE_CONTEXT_FRAMES = 29
+# note (XXXXRT): windows share a decode row up to this many frames. cuDNN decodes a few long rows several times faster than many short ones.
+HIFT_ROW_FRAMES = 768
 
 
 class HiFTDecode(Protocol):
@@ -265,6 +277,47 @@ class PackedFlowBatch:
     combined_token_lengths_tensor: torch.Tensor
     prompt_feat: torch.Tensor
     embedding: torch.Tensor
+
+
+@dataclass(kw_only=True, frozen=True)
+class PrefixSolveRow:
+    """One row of a prefix step: the frames it solves, from the conditioning of the item
+    they belong to, and the row whose last frames are its conv context, None for its
+    cache's own."""
+
+    item_index: int
+    start_frame: int
+    end_frame: int
+    cache: tuple[PrefixCacheRow, PrefixCacheRow]
+    is_final: bool
+    context_row: int | None
+
+
+def conditioning_rows(
+    inputs: Sequence[FlowBatchInput], solves: Sequence[PrefixSolveRow]
+) -> list[ConditioningRow]:
+    """The solve rows' host inputs."""
+    item_arrays = [
+        (
+            np.concatenate((item.prompt_token[0].numpy(), item.token[0].numpy())),
+            item.prompt_feat[0].numpy(),
+            item.embedding[0].numpy(),
+        )
+        for item in inputs
+    ]
+    rows: list[ConditioningRow] = []
+    for solve in solves:
+        tokens, prompt_mel, speaker_embedding = item_arrays[solve.item_index]
+        rows.append(
+            ConditioningRow(
+                tokens=tokens,
+                prompt_mel=prompt_mel,
+                speaker_embedding=speaker_embedding,
+                start_frame=solve.start_frame,
+                end_frame=solve.end_frame,
+            )
+        )
+    return rows
 
 
 logger = logging.getLogger(__name__)
@@ -702,35 +755,13 @@ def prepare_flow_conditioning(
     if finalize or lookahead <= 0:
         token_hidden = flow.pre_lookahead_layer(token_embedding)
     else:
-        layer = flow.pre_lookahead_layer
-        lengths = packed.combined_token_lengths
-        if len(set(int(length) for length in lengths)) <= 1:
-            token_hidden = layer(
-                token_embedding[:, :-lookahead],
-                context=token_embedding[:, -lookahead:],
-            )
-        else:
-            # note (guozhihao-224): packing left-aligns and pads to max
-            # combined length. Slice [:, -lookahead:] would read pad on
-            # shorter rows.
-            body_lens = [max(int(length) - lookahead, 0) for length in lengths]
-            max_body = max(body_lens)
-            pieces: list[torch.Tensor] = []
-            for index, length in enumerate(lengths):
-                body_len = body_lens[index]
-                hidden = layer(
-                    token_embedding[index : index + 1, :body_len],
-                    context=token_embedding[
-                        index : index + 1, int(length) - lookahead : int(length)
-                    ],
-                )
-                if hidden.shape[1] < max_body:
-                    pieces.append(
-                        F.pad(hidden, (0, 0, 0, max_body - int(hidden.shape[1])))
-                    )
-                else:
-                    pieces.append(hidden)
-            token_hidden = torch.cat(pieces, dim=0)
+        # The first convolution reads through the lookahead, the second only looks left.
+        # The true context of each shorter row is already inside its padded body.
+        token_hidden = flow.pre_lookahead_layer(
+            token_embedding[:, :-lookahead],
+            context=token_embedding[:, -lookahead:],
+        )
+        token_hidden = token_hidden.masked_fill(~packed.token_mask[:, lookahead:], 0)
 
     token_condition = (
         token_hidden.repeat_interleave(flow.token_mel_ratio, dim=1)
@@ -758,10 +789,7 @@ def prepare_flow_conditioning(
     else:
         mel_lengths = packed.total_mel_lengths
     prompt_mel = torch.zeros_like(token_condition)
-    for index, prompt_mel_frame in enumerate(packed.prompt_mel_lengths):
-        prompt_mel[index, :, :prompt_mel_frame] = packed.prompt_feat[
-            index, :prompt_mel_frame
-        ].transpose(0, 1)
+    prompt_mel[:, :, : packed.prompt_feat.shape[1]] = packed.prompt_feat.transpose(1, 2)
     noisy_mel = (
         decoder.rand_noise[:, :, :max_mel_frame]
         .to(device=token_condition.device, dtype=token_condition.dtype)
@@ -1035,85 +1063,130 @@ class FunCosyVoice3Flow:
         self,
         inputs: Sequence[FlowBatchInput],
         caches: Sequence[tuple[PrefixCacheRow, PrefixCacheRow]],
-    ) -> list[torch.Tensor]:
-        """Causal hops over the frames each row adds past its cached prefix;
-        the returned mels are zero over the prefix."""
+        is_final: Sequence[bool],
+    ) -> list[tuple[torch.Tensor, int]]:
+        """Each row past its cached prefix: a causal hop, or a last chunk whose new
+        frames attend both ways. Returns each row's generated mel from its first solved
+        frame on, and that frame. A prompt that is new to the pool is a row of its own
+        beside the first row that reads it."""
         assert self.packed_estimator is not None and self.prefix_pool is not None
-        packed = pack_flow_inputs(self.flow, inputs)
-        conditioning = prepare_flow_conditioning(self, packed, finalize=False)
-        token_condition = conditioning.token_condition
-        device = token_condition.device
-        total_frames = list(conditioning.mel_lengths)
-        prefix_frames = [pair[0].committed_frames for pair in caches]
-        new_frames = [
-            total - start
-            for total, start in zip(total_frames, prefix_frames, strict=True)
-        ]
+        ratio = self.flow.token_mel_ratio
+        solves: list[PrefixSolveRow] = []
+        prompt_solves: dict[bytes, int] = {}
+        item_solves: list[int] = []
+        for item_index, (item, pair, final) in enumerate(
+            zip(inputs, caches, is_final, strict=True)
+        ):
+            token_count = int(item.prompt_token.shape[1]) + int(item.token.shape[1])
+            if final:
+                end_frame = token_count * ratio
+            else:
+                lookahead = int(self.flow.pre_lookahead_len)
+                end_frame = max(token_count - lookahead, 0) * ratio
+            prompt = pair[0].prompt
+            if prompt is None or prompt.is_solved:
+                context_row = None
+            elif prompt.key in prompt_solves:
+                context_row = prompt_solves[prompt.key]
+            else:
+                context_row = len(solves)
+                prompt_solves[prompt.key] = context_row
+                solves.append(
+                    PrefixSolveRow(
+                        item_index=item_index,
+                        start_frame=0,
+                        end_frame=prompt.frames,
+                        cache=prompt.pair,
+                        is_final=False,
+                        context_row=None,
+                    )
+                )
+            item_solves.append(len(solves))
+            solves.append(
+                PrefixSolveRow(
+                    item_index=item_index,
+                    start_frame=pair[0].committed_frames,
+                    end_frame=end_frame,
+                    cache=pair,
+                    is_final=final,
+                    context_row=context_row,
+                )
+            )
+        new_frames = [solve.end_frame - solve.start_frame for solve in solves]
         if min(new_frames) <= 0:
             raise RuntimeError("Fun-CosyVoice3 prefix hop adds no frames")
         else:
             pass
-        new_frame_index = torch.cat(
-            [
-                torch.arange(start, total, device=device)
-                + row * token_condition.shape[2]
-                for row, (start, total) in enumerate(
-                    zip(prefix_frames, total_frames, strict=True)
-                )
-            ]
-        )
-
-        def take_new_frames(padded: torch.Tensor) -> torch.Tensor:
-            flat = padded.transpose(1, 2).reshape(-1, padded.shape[1])
-            return flat[new_frame_index].unsqueeze(0)
-
-        noise = take_new_frames(conditioning.noisy_mel)
-        mu = take_new_frames(token_condition)
-        mel_conditioning = take_new_frames(conditioning.prompt_mel)
+        solve_caches = [solve.cache for solve in solves]
+        solve_finals = [solve.is_final for solve in solves]
+        context_rows = [solve.context_row for solve in solves]
         if self.prefix_cuda_graph_runner is None:
             generated = None
         else:
             generated = self.prefix_cuda_graph_runner.run(
-                noise=noise,
-                time_span=conditioning.time_span,
-                mu=mu,
-                speaker_embeddings=conditioning.speaker_embedding,
-                mel_conditioning=mel_conditioning,
+                conditioning_rows(inputs, solves),
                 new_frames=new_frames,
-                caches=list(caches),
+                caches=solve_caches,
+                is_final=solve_finals,
+                context_rows=context_rows,
             )
         if generated is None:
+            packed = pack_flow_inputs(self.flow, inputs)
+            conditioning = prepare_flow_conditioning(
+                self, packed, finalize=any(is_final)
+            )
+            token_condition = conditioning.token_condition
+            # note (XXXXRT): past its lookahead a hop reads the same tokens with or without the finals' zero padding.
+            new_frame_index = torch.cat(
+                [
+                    torch.arange(
+                        solve.start_frame,
+                        solve.end_frame,
+                        device=token_condition.device,
+                    )
+                    + solve.item_index * token_condition.shape[2]
+                    for solve in solves
+                ]
+            )
+
+            def take_new_frames(padded: torch.Tensor) -> torch.Tensor:
+                flat = padded.transpose(1, 2).reshape(-1, padded.shape[1])
+                return flat[new_frame_index].unsqueeze(0)
+
             generated = solve_flow_euler_prefix(
                 self.packed_estimator,
                 self.prefix_pool,
-                noise,
+                take_new_frames(conditioning.noisy_mel),
                 conditioning.time_span,
-                mu,
-                conditioning.speaker_embedding,
-                mel_conditioning,
+                take_new_frames(token_condition),
+                torch.stack(
+                    [
+                        conditioning.speaker_embedding[solve.item_index]
+                        for solve in solves
+                    ]
+                ),
+                take_new_frames(conditioning.prompt_mel),
                 new_frames,
-                list(caches),
+                solve_caches,
                 cfg_rate=self.flow.decoder.inference_cfg_rate,
+                is_final=solve_finals,
+                context_rows=context_rows,
             )
         else:
             pass
-        padded = generated.new_zeros(
-            len(inputs), token_condition.shape[2], generated.shape[2]
-        )
-        padded.view(-1, generated.shape[2])[new_frame_index] = generated[0]
-        generated = padded.transpose(1, 2)
-        lookahead = self.flow.pre_lookahead_len
-        return split_generated_mels(
-            self.flow,
-            packed,
-            generated,
-            token_lengths=tuple(
-                max(length - lookahead, 0) for length in packed.combined_token_lengths
-            ),
-            target_token_lengths=tuple(
-                max(length - lookahead, 0) for length in packed.target_token_lengths
-            ),
-        )
+        row_mels = generated[0].T.unsqueeze(0).split(new_frames, dim=2)
+        mels: list[tuple[torch.Tensor, int]] = []
+        for item, solve_index in zip(inputs, item_solves, strict=True):
+            first_frame = solves[solve_index].start_frame - int(
+                item.prompt_feat.shape[1]
+            )
+            mels.append(
+                (
+                    row_mels[solve_index][:, :, max(-first_frame, 0) :],
+                    max(first_frame, 0),
+                )
+            )
+        return mels
 
     @torch.inference_mode()
     def inference_causal(self, inputs: Sequence[FlowBatchInput]) -> list[torch.Tensor]:
@@ -1622,8 +1695,8 @@ def build_prefix_pool(
         head_dim=head_dim,
         dtype=dtype,
     )
-    # note (ratish): a cached row holds a block at least and keeps one conv context
-    # beside the pool, so each block is charged a context.
+    # note (ratish): a cached row holds a block at least and keeps one conv context, so
+    # each block has a context.
     conv_context_bytes = (
         FLOW_EULER_STEPS
         * 2
@@ -1663,11 +1736,10 @@ def build_prefix_pool(
         )
     else:
         budget_bytes = size_gb * 2**30
-    # note (ratish): every key and value tensor also holds the padding block.
-    capacity_frames = (
-        int((budget_bytes - BLOCK_FRAMES * bytes_per_frame) // block_bytes)
-        * BLOCK_FRAMES
-    )
+    # note (ratish): every key and value tensor also holds the padding block, and the
+    # contexts two slots of no row.
+    fixed_bytes = BLOCK_FRAMES * bytes_per_frame + 2 * conv_context_bytes
+    capacity_frames = int((budget_bytes - fixed_bytes) // block_bytes) * BLOCK_FRAMES
     if max_blocks is not None:
         capacity_frames = min(capacity_frames, max_blocks * BLOCK_FRAMES)
     else:
@@ -1686,11 +1758,7 @@ def build_prefix_pool(
         # note (ratish): the allocator maps each tensor in its own rounded segment, so
         # the pool's mapped bytes are read back rather than derived.
         pool_bytes = torch.accelerator.memory_reserved(device) - reserved_bytes
-        overshoot_bytes = (
-            pool_bytes
-            + capacity_frames // BLOCK_FRAMES * conv_context_bytes
-            - budget_bytes
-        )
+        overshoot_bytes = pool_bytes - budget_bytes
         if overshoot_bytes <= 0:
             logger.info(
                 f"Fun-CosyVoice3 Flow prefix cache: {pool.free_frames} frames "
@@ -1937,10 +2005,14 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             self.copy_done_events: list[torch.cuda.Event] = [
                 torch.cuda.Event() for _ in range(2)
             ]
+            self.flow_done_events: list[torch.cuda.Event] = [
+                torch.cuda.Event() for _ in range(2)
+            ]
         else:
             self.stream_context = contextlib.nullcontext()
             self.has_hift_kernels = False
             self.copy_done_events = []
+            self.flow_done_events = []
         self.copy_done_slot: int = 0
 
     def prepare_item(
@@ -2136,14 +2208,16 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         self,
         items: Sequence[FlowBatchInput],
         caches: Sequence[tuple[PrefixCacheRow, PrefixCacheRow]],
-    ) -> list[torch.Tensor]:
-        """hop_batch over the frames past each row's cached prefix."""
+        is_final: Sequence[bool],
+    ) -> list[tuple[torch.Tensor, int]]:
+        """hop_batch, for final rows leftover_batch, over the frames past each row's
+        cached prefix: each mel from its first solved frame on, and that frame."""
         with torch.autocast(
             device_type=current_platform.device_type,
             dtype=self.autocast_dtype,
             enabled=self.autocast_dtype is not None,
         ):
-            return self.flow.inference_causal_prefix(items, caches)
+            return self.flow.inference_causal_prefix(items, caches, is_final)
 
     def prefix_cache_rows(
         self, total_frames: int
@@ -2159,6 +2233,14 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
                 return pair
             else:
                 return None
+
+    def prefix_cache_rows_after_prompt(
+        self, prompt_key: bytes, prompt_frames: int, total_frames: int
+    ) -> tuple[PrefixCacheRow, PrefixCacheRow] | None:
+        """prefix_cache_rows past the prompt the pool shares under prompt_key."""
+        pool = self.flow.prefix_pool
+        assert pool is not None
+        return rows_after_prompt(pool, prompt_key, prompt_frames, total_frames)
 
     def grow_prefix_cache(
         self, pair: tuple[PrefixCacheRow, PrefixCacheRow], total_frames: int
@@ -2178,8 +2260,9 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
 
     def leftover_batch(self, items: Sequence[FlowBatchInput]) -> list[torch.Tensor]:
         """Non-streaming Flow over each row's whole token history for the
-        stream's last chunk, the rows packed along the sequence; the scheduler
-        keeps the frames past token_offset and runs HiFT over the step.
+        stream's last chunk when it has no room in the prefix pool, the rows packed
+        along the sequence; the scheduler keeps the frames past token_offset and runs
+        HiFT over the step.
 
         # note (guozhihao-224): the last chunk keeps DiT bidirectional;
         # streaming=True did not move SeedTTS EN stream TTFC/QPS and dropped
@@ -2209,6 +2292,17 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         delta = tts_speech[:, held:].detach().cpu()
         return delta, tts_mel.detach(), int(tts_speech.shape[1])
 
+    def record_flow_done(self) -> torch.cuda.Event | None:
+        """The event of a streaming step's Flow, recorded before its HiFT is queued; None
+        off CUDA."""
+        if self.flow_done_events:
+            # note (XXXXRT): hift_step moves the slot on, so a step's two events share one.
+            flow_done = self.flow_done_events[self.copy_done_slot]
+            flow_done.record()
+            return flow_done
+        else:
+            return None
+
     @torch.inference_mode()
     def hift_step(self, rows: Sequence[HiftStepRow]) -> HiftStepSamples:
         """HiFT over the rows of a streaming step: each row's new samples and its
@@ -2231,7 +2325,7 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             )
         # Note (Jiaxin Deng): a final row padded to a wider row would end at
         # the padding, not at its own ISTFT edge, and the whole tail is emitted.
-        # note(ratish): hift_group aligns finals right for that. A final whose
+        # note(ratish): hift_group ends a row with a final for that. A final whose
         # window starts at the history's start needs its left edge as well.
         groups: dict[int | None, list[int]] = {}
         for index, window in enumerate(windows):
@@ -2273,18 +2367,35 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
             )
         ]
         max_history_frames = max(history_frame_counts)
-        max_window_frames = max(window_frame_counts)
+        spans = [
+            DecodeSpan(
+                frames=frames,
+                is_first=window.start_frame == 0,
+                is_last=window.row.is_final,
+            )
+            for window, frames in zip(windows, window_frame_counts, strict=True)
+        ]
         runner = self.hift_decode_cuda_graph_runner
         # note (ratish): a final from frame 0 needs both its own edges, so it keeps its
         # width and the eager decode.
-        if runner is None or any(
-            window.row.is_final and window.start_frame == 0 for window in windows
-        ):
-            frame_tier = None
+        if any(span.is_first and span.is_last for span in spans):
+            runner = None
         else:
-            frame_tier = runner.frame_tier(max_window_frames)
+            pass
+        frame_tier: int | None = None
+        for row_count in range(minimum_row_count(spans), len(windows) + 1):
+            packed_rows, row_frames = pack_decode_rows(spans, row_count)
+            if runner is None:
+                is_admitted = row_frames <= HIFT_ROW_FRAMES
+            else:
+                frame_tier = runner.frame_tier(row_count, row_frames)
+                is_admitted = frame_tier is not None
+            if is_admitted:
+                break
+            else:
+                pass
         if frame_tier is not None:
-            max_window_frames = frame_tier
+            row_frames = frame_tier
         else:
             pass
         mel_history = windows[0].row.history.new_zeros(
@@ -2295,21 +2406,30 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         ):
             mel_history[index, :, :history_frames] = window.row.history[0]
         # note(ratish): a final right aligned ends at the decode's edge as in its own
-        # call, and the padding before its context is past the decode's receptive field.
-        origin_frames = [
-            window.start_frame
-            - (max_window_frames - window_frames if window.row.is_final else 0)
-            for window, window_frames in zip(windows, window_frame_counts, strict=True)
-        ]
-        window_mel = mel_history.new_zeros(len(windows), channels, max_window_frames)
+        # call, and what precedes its context is past the decode's receptive field.
+        window_rows = [0] * len(windows)
+        origin_frames = [0] * len(windows)
+        for row, members in enumerate(packed_rows):
+            position = 0
+            for index in members:
+                if spans[index].is_last:
+                    position = row_frames - window_frame_counts[index]
+                else:
+                    pass
+                window_rows[index] = row
+                origin_frames[index] = windows[index].start_frame - position
+                position += window_frame_counts[index]
+        window_mel = mel_history.new_zeros(row_count, channels, row_frames)
         window_source = mel_history.new_zeros(
-            len(windows), 1, max_window_frames * samples_per_frame
+            row_count, 1, row_frames * samples_per_frame
         )
         for index, (window, history_frames, origin) in enumerate(
             zip(windows, history_frame_counts, origin_frames, strict=True)
         ):
             window_mel[
-                index, :, window.start_frame - origin : history_frames - origin
+                window_rows[index],
+                :,
+                window.start_frame - origin : history_frames - origin,
             ] = mel_history[index, :, window.start_frame : history_frames]
         # Note (Jiaxin Deng): F0 and the sine source keep the whole history: the
         # source phase is a cumulative sum and its noise is position-indexed.
@@ -2321,7 +2441,7 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         ).to(mel_history)
         # note(ratish): source chunks aim at this group's decode frames, at least one
         # whole history; the source needs less memory per frame than the decode.
-        source_rows = max(1, len(windows) * max_window_frames // max_history_frames)
+        source_rows = max(1, row_count * row_frames // max_history_frames)
         for first in range(0, len(windows), source_rows):
             excitation = hift.f0_upsamp(f0[first : first + source_rows, None])
             excitation, _, _ = hift.m_source(excitation.transpose(1, 2))
@@ -2331,7 +2451,7 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
                 origin = origin_frames[index]
                 history_frames = history_frame_counts[index]
                 window_source[
-                    index,
+                    window_rows[index],
                     :,
                     (window.start_frame - origin)
                     * samples_per_frame : (history_frames - origin)
@@ -2356,15 +2476,15 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
         return [
             (
                 speech[
-                    index : index + 1,
+                    row : row + 1,
                     (window.emitted_frame - origin)
                     * samples_per_frame : (window.end_frame - origin)
                     * samples_per_frame,
                 ],
                 window.end_frame * samples_per_frame,
             )
-            for index, (window, origin) in enumerate(
-                zip(windows, origin_frames, strict=True)
+            for row, window, origin in zip(
+                window_rows, windows, origin_frames, strict=True
             )
         ]
 
@@ -2742,8 +2862,12 @@ def create_vocoder_executor(
         + HIFT_DECODE_CONTEXT_FRAMES
     )
     first_tier = bisect.bisect_left(whole_history_tier_frames, shortest_window_frames)
-    last_tier = bisect.bisect_left(whole_history_tier_frames, longest_window_frames)
-    hift_tier_frames = whole_history_tier_frames[first_tier : last_tier + 1]
+    window_tier = bisect.bisect_left(whole_history_tier_frames, longest_window_frames)
+    last_tier = max(
+        window_tier, bisect.bisect_left(whole_history_tier_frames, HIFT_ROW_FRAMES)
+    )
+    # note (XXXXRT): every second size, since a packed row pads once and not once per window.
+    hift_tier_frames = whole_history_tier_frames[first_tier : last_tier + 1 : 2]
     # note (ratish): torch.istft reads its window envelope on the host, so HiFT's decode
     # captures only with the vocoder's kernels.
     has_hift_graphs = (
@@ -2785,6 +2909,12 @@ def create_vocoder_executor(
             samples_per_frame=vocoder.hift_samples_per_mel_frame,
             row_tiers=row_tiers(max_batch_size),
             frame_tiers=hift_tier_frames,
+            # note (XXXXRT): what a step holds with every window in a row of its own.
+            max_total_frames=max_batch_size
+            * next(
+                (tier for tier in hift_tier_frames if tier >= longest_window_frames),
+                hift_tier_frames[-1],
+            ),
         )
         hift_decode_cuda_graph_runner.capture()
         vocoder.hift_decode_cuda_graph_runner = hift_decode_cuda_graph_runner
@@ -2799,11 +2929,16 @@ def create_vocoder_executor(
             flow.packed_estimator,
             pool,
             graphs=graphs,
-            frame_dtype=conditioning.noisy_mel.dtype,
-            speaker_dtype=conditioning.speaker_embedding.dtype,
+            conditioning=TokenConditioning(
+                input_embedding=flow.input_embedding,
+                lookahead_conv=flow.pre_lookahead_layer.conv1,
+                history_conv=flow.pre_lookahead_layer.conv2,
+                speaker_projection=flow.spk_embed_affine_layer,
+                noise_table=flow.decoder.rand_noise,
+                token_mel_ratio=token_mel_ratio,
+            ),
+            time_span=conditioning.time_span,
             cfg_rate=flow.decoder.inference_cfg_rate,
-            mel_channels=flow.output_size,
-            speaker_channels=flow.spk_embed_affine_layer.out_features,
             max_rows=max_batch_size,
             hop_frames=longest_hop_tokens * token_mel_ratio,
             min_hop_frames=token_hop_len * token_mel_ratio,

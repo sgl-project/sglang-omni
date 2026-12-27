@@ -165,6 +165,7 @@
         "text": "⌃⌥S"
       },
       "problems": null,
+      "steps": 25,
       "status": "Starting…",
       "starting": true,
       "can_close": true

@@ -36,6 +36,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "sglive bar screen consent", fixture: "en/settings-sglive-consents", steps: historySteps("Allow: What SGLive sends to the model"), want: []string{"allowSGLiveScreen"}},
 		{name: "sglive bar hearing consent", fixture: "en/settings-sglive-consents", steps: historySteps("Allow: What SGLive sends to the speech service"), want: []string{"allowSGLiveHearing"}},
 		{name: "sglive bar shortcut", fixture: "en/settings-sglive-normal", scroll: "SGLive ⌃⌥S", steps: historySteps("SGLive ⌃⌥S"), want: []string{"recordKeys sglive/0"}},
+		{name: "sglive bar steps", fixture: "en/settings-sglive-normal", scroll: "Most steps in one task", steps: settingsDemoSelect("Most steps in one task", ui.KeyEnd), want: []string{"setSGLiveSteps 100"}},
 		{name: "sglive bar open", fixture: "en/settings-sglive-normal", scroll: "Open SGLive", steps: historySteps("Open SGLive"), want: []string{"openSGLiveBar"}},
 		{name: "sglive bar start again", fixture: "en/settings-sglive-failed", scroll: "Open SGLive", steps: historySteps("Open SGLive"), want: []string{"openSGLiveBar"}},
 		{name: "sglive bar close", fixture: "en/settings-sglive-open", scroll: "Close SGLive", steps: historySteps("Close SGLive"), want: []string{"closeSGLive"}},

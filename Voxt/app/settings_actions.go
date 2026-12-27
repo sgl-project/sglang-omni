@@ -104,6 +104,7 @@ type settingsSGLiveActions interface {
 	navigate(path string)
 	setSGLiveOn(on bool)
 	setSGLiveModel(code string)
+	setSGLiveSteps(steps int)
 	retryPictureCheck()
 	allowSGLiveScreen()
 	allowSGLiveHearing()
