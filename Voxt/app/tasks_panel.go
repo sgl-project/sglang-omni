@@ -222,6 +222,9 @@ func (a *app) panelFold() {
 			a.win.Invalidate()
 		}
 	}
+	if a.tasks.newDraft != nil && !a.tasks.sending && a.tasks.to == "" && a.tasksUI.draft == "" {
+		a.reviewNewTask()
+	}
 	p.fromList = false
 	p.selected, p.open, p.keyed, p.hover = false, false, false, false
 	if p.draft {

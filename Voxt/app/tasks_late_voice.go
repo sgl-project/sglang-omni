@@ -15,6 +15,7 @@ type waitingTaskDraft struct {
 	field     string
 	home      proto.App
 	spoken    bool
+	next      *waitingTaskDraft // Another new draft, if late speech was already waiting.
 }
 
 // taskSpeech is what the user said to a task.
@@ -26,7 +27,7 @@ type taskSpeech struct {
 }
 
 func (a *app) currentTaskDraft() waitingTaskDraft {
-	return waitingTaskDraft{a.tasksUI.draft, a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken}
+	return waitingTaskDraft{a.tasksUI.draft, a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken, nil}
 }
 
 func (a *app) showTaskDraft(d waitingTaskDraft) {
@@ -105,11 +106,16 @@ func (a *app) clearEmptyTaskDraft() {
 }
 
 func (a *app) reviewNewTask() {
-	if a.tasks.newDraft == nil || a.tasks.sending || !a.parkTaskDraft() {
+	next := a.tasks.newDraft
+	if next == nil || a.tasks.sending {
 		return
 	}
-	a.showTaskDraft(*a.tasks.newDraft)
-	a.tasks.newDraft = nil
+	a.tasks.newDraft = next.next
+	if !a.parkTaskDraft() {
+		a.tasks.newDraft = next
+		return
+	}
+	a.showTaskDraft(*next)
 	a.tasks.to, a.tasks.problem, a.tasksUI.focusDraft = "", nil, true
 }
 
@@ -118,12 +124,17 @@ func (a *app) parkTaskDraft() bool {
 	if a.tasksUI.draft == "" {
 		return true
 	}
+	current := a.currentTaskDraft()
+	if a.tasks.to == "" {
+		current.next = a.tasks.newDraft
+		a.tasks.newDraft = &current
+		return true
+	}
 	previous := a.task(a.tasks.to)
 	if previous == nil {
 		a.showNotice(sessionNotice{text: i18n.T("Send or clear the current draft first."), info: true})
 		return false
 	}
-	current := a.currentTaskDraft()
 	previous.waitingDraft = &current
 	return true
 }

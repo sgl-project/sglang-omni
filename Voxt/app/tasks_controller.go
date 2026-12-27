@@ -139,7 +139,7 @@ type tasksModel struct {
 	looked                 time.Time
 	setup                  taskSetup // the download of DeepSeek Harness
 	// An empty destination starts a new task. Insert uses the last spoken target.
-	newDraft  *waitingTaskDraft // New-task speech that arrived while editing a follow-up.
+	newDraft  *waitingTaskDraft // Unsent new task, including late speech.
 	to        string
 	selection taskSelection
 	target    proto.App
