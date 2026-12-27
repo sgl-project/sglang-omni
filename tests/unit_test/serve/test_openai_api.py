@@ -3364,11 +3364,20 @@ def test_chunk_segments_skip_silent_chunks() -> None:
 
 @pytest.mark.parametrize(
     ("message", "expected_status"),
-    [("cuda out of memory", 500), (QueueFullError.MESSAGE, 503)],
+    [
+        ("cuda out of memory", 500),
+        (QueueFullError.MESSAGE, 503),
+        ("Request req-1 exceeds the maximum number of tokens: 8193 > 8192", 400),
+        (
+            "kernel assertion: Request req-1 exceeds the maximum number of tokens: temporary buffer",
+            500,
+        ),
+    ],
 )
 def test_chunk_failure_fails_the_whole_request(
     message: str, expected_status: int
 ) -> None:
+    """Adding the chunk's time range turned token limit rejections into HTTP 500 errors."""
     transcription_client = ChunkRecordingTranscriptionClient(
         fail_chunk=1, fail_message=message
     )

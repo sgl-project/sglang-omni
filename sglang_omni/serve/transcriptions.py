@@ -642,8 +642,10 @@ async def transcribe_planned_upload(
             ),
         )
     except ClientError as exc:
+        # note (shichangs): run_chunk adds a time range that hides errors matched at the start of the backend message.
+        generation_error = exc.__cause__ if exc.__cause__ is not None else exc
         raise HTTPException(
-            status_code=generation_error_status_code(exc), detail=str(exc)
+            status_code=generation_error_status_code(generation_error), detail=str(exc)
         ) from exc
     except (HTTPException, asyncio.CancelledError):
         raise
