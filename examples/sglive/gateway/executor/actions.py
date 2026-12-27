@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -437,18 +436,24 @@ ANSWERS = re.compile(
     r"|^\W*(?:是的?\W*$|是的?[,，]|确认|確認|确定|確定|继续|繼續|同意)",
     re.I,
 )
+# The same on a window whose text may not all be readable, where an amount can be drawn.
+STEPS = re.compile(r"^\W*(?:next|done|finish|下一步|完成)\b", re.I)
 LOSSES = re.compile(
-    r"\b(?:delet|remov|eras|wip|transfer)\w*|\bare you sure\b|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
+    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|\bcancel (?:your|the|this)\b|\bare you sure\b"
+    r"|重置|取消(?:你的|您的|订阅|訂閱)|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
     re.I,
 )
 CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
 
 
+def is_generic(name: str) -> bool:
+    return bool(not name or ANSWERS.match(name) or STEPS.match(name))
+
+
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
-    return not (
-        SENDS.fullmatch(name)
-        or CHARGES.match(name)
+    return bool(LEAVES.search(name)) or not (
+        CHARGES.match(name)
         or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))
         # A longer name is a title, such as "Remove the old browser client #103".
         or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
@@ -489,7 +494,7 @@ def risky_control(name: str, *, content: bool = False) -> bool:
     return bool(
         TRANSACTION.search(name)
         or re.match(
-            r"^(?:uninstall|format|reformat|shut ?down|close window|卸载|关机|退出应用|解除安裝|關機|退出應用|結束應用)",
+            r"^(?:uninstall|format|reformat|shut ?down|卸载|关机|解除安裝|關機)",
             name,
             re.I,
         )
@@ -529,50 +534,19 @@ def shortcut_tokens(shortcut: str) -> list[str]:
 ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
 
 
-def is_line_delete_key(combo: str) -> bool:
-    """Whether combo is plain Command+Backspace, which deletes a line inside a macOS text field."""
-    modifiers, key = split_shortcut(combo)
-    return (
-        bool(modifiers)
-        and key == "backspace"
-        and set(modifiers) <= {"cmd", "command", "meta"}
-    )
-
-
-def is_backspace(combo: str) -> bool:
-    """Whether combo is Backspace alone, which outside a text field deletes what is selected, as Delete does."""
-    return split_shortcut(combo) == ([], "backspace")
+def is_deletion_key(combo: str) -> bool:
+    return bool({"delete", "backspace"} & set(shortcut_tokens(combo)))
 
 
 def is_risky_key(combo: str) -> bool:
-    """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
-    tokens = shortcut_tokens(combo)
-    if not tokens:
-        return False
-    else:
-        modifiers = tokens[:-1]
-    token_set = set(tokens)
-    modifier_set = set(modifiers)
-    has_command = bool(modifier_set & {"cmd", "command", "meta"})
-    has_platform_command = has_command or (
-        sys.platform == "darwin" and "controlormeta" in modifier_set
+    """Whether a shortcut deletes for good: Shift+Delete on Windows, or past or out of the Trash in the Finder."""
+    # Note (Jiaxin Deng): Delete alone goes to the Trash, and an app asks itself before it closes with unsaved work.
+    tokens = set(shortcut_tokens(combo))
+    has_command = bool(tokens & {"cmd", "command", "meta", "controlormeta"})
+    return is_deletion_key(combo) and (
+        ("shift" in tokens and (has_command or "delete" in tokens))
+        or (has_command and bool(tokens & {"option", "alt"}))
     )
-    has_close_modifier = has_command or "controlormeta" in modifier_set
-    has_option = bool(modifier_set & {"option", "alt"})
-    if any("delete" in token for token in tokens):
-        return True
-    elif modifiers and bool(token_set & ENTER_KEYS):
-        return True
-    elif "alt" in modifier_set and "f4" in token_set:
-        return True
-    elif has_close_modifier and bool(token_set & {"w", "q"}):
-        return True
-    elif has_platform_command and "backspace" in token_set:
-        return True
-    elif has_platform_command and has_option and bool(token_set & {"esc", "escape"}):
-        return True
-    else:
-        return False
 
 
 # A host label or a path segment of a page where a button buys something, whatever the button says.

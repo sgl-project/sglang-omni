@@ -256,7 +256,7 @@ def web_pages(element: AXUIElementRef) -> Iterator[AXUIElementRef]:
 
 
 def surrounding_text(element: AXUIElementRef) -> str | None:
-    """Every text of the web page that an element is in; None unless all of it could be read."""
+    """Every text of the web page or the native window that an element is in; None unless all of it could be read."""
 
     class Unreadable(Exception):
         pass
@@ -273,15 +273,15 @@ def surrounding_text(element: AXUIElementRef) -> str | None:
     with objc.autorelease_pool():
         try:
             pages = list(web_pages(element))
-            if not pages:
-                # Note (Jiaxin Deng): a native window may draw an amount itself, which is not in this tree.
-                return None
             # The title may be the only place that says Checkout.
             window = read(element, "AXWindow")
             title = read(window, "AXTitle") if window is not None else None
-            texts = [" ".join(str(title or "").split())]
+            if not pages and window is None:
+                return None
+            # The walk through a native window begins with its title.
+            texts = [" ".join(str(title or "").split())] if pages else []
             # Last in, first out, so that the texts keep the order of the page.
-            queue = [pages[-1]]
+            queue = [pages[-1] if pages else window]
             deadline = time.monotonic() + TEXT_BUDGET_SECONDS
             has_text = False
             for _ in range(MAX_TEXT_VISITS):
@@ -306,7 +306,8 @@ def surrounding_text(element: AXUIElementRef) -> str | None:
                     for name in names
                     if isinstance(text := read(node, name), str) and text.strip()
                 ]
-                has_text = has_text or (role == "AXStaticText" and bool(found))
+                is_text = role == "AXStaticText" or not pages
+                has_text = has_text or (is_text and bool(found))
                 texts.extend(found)
         except Unreadable:
             return None

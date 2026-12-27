@@ -139,6 +139,11 @@ class Settings(BaseModel):
         "line", "executor", "action lines or streamed function calls"
     )
     max_steps: int = option(25, "executor", "most steps in one request", ge=1, le=100)
+    approve_all: bool = option(
+        False,
+        "executor",
+        "ask only before a payment, an order, a transfer or a permanent deletion that the screen names",
+    )
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
