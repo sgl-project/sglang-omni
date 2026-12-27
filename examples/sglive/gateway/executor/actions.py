@@ -450,12 +450,21 @@ LOSSES = re.compile(
 CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
 
 
+def one_word(name: str) -> str:
+    """The name, but 支付 (Pay) for 支 付: Ant Design draws a space inside a button of two Chinese characters."""
+    return re.sub(r"^\s*([\u4e00-\u9fff])\s+([\u4e00-\u9fff])\s*$", r"\1\2", name)
+
+
 def is_generic(name: str) -> bool:
+    name = one_word(name)
     return bool(not name or ANSWERS.match(name) or STEPS.match(name))
 
 
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
+    name = one_word(name)
+    # Note (if212): the text shows the other buttons as they are drawn, such as 编 辑删 除 (Edit, Delete). A word joined by mistake only lets the mark count.
+    shown = re.sub(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])", "", shown)
     return bool(LEAVES.search(name)) or not (
         CHARGES.match(name)
         or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))
@@ -469,7 +478,7 @@ def opens_only(name: str, shown: str) -> bool:
 
 def risky_control(name: str, *, content: bool = False) -> bool:
     """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
-    name = " ".join(name.split()).strip(" .!。！")
+    name = one_word(" ".join(name.split()).strip(" .!。！"))
     if re.fullmatch(r"transfer ownership", name, re.I):
         return False
     # Only the noun is harmless: "永久删除交易记录" still deletes for good.
@@ -566,7 +575,7 @@ REFERENCE = re.compile(
 )
 # The whole label of a button that leaves a page.
 LEAVES = re.compile(
-    r"^\W*(?:(?:go )?back(?: to .*)?|cancel|close|返回.*|取消|关闭)\W*$",
+    r"^\W*(?:(?:go )?back(?: to .*)?|cancel|close|返\s*回.*|取\s*消|关\s*闭)\W*$",
     re.IGNORECASE,
 )
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.

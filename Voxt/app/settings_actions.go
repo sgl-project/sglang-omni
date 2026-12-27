@@ -28,8 +28,6 @@ type settingsAppearanceActions interface {
 
 type settingsPrivacyActions interface {
 	historyAccessActions
-	setSendWindow(on bool)
-	setSendClipboardImage(on bool)
 	setKeepHistory(on bool)
 	setKeepAudio(on bool)
 	setHistoryKeep(days int)

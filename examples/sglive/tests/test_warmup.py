@@ -227,8 +227,8 @@ def test_both_routing_prompts_start_as_the_users_does(
         gateway = await make_gateway(monkeypatch, models)
         async with server.lifespan(server.app):
             await warm_up_line(capsys)
-            # The first request falls just outside the last five events but stays in the router's history.
-            gateway.memory.recent_events = 5
+            # Note (Jiaxin Deng): the budget drops the first request before the last sentence, so that session begins with an action.
+            gateway.memory.budget_characters = 140
             for text, tool in (
                 ("Open the first result", "press_key"),
                 ("Now the second", "dictate"),
@@ -241,9 +241,7 @@ def test_both_routing_prompts_start_as_the_users_does(
                 await until(lambda: gateway.pending is None and gateway.task.done())
         warm, users = models.routes[:4], models.routes[4:]
         assert len(users) == 4
-        assert users[3]["messages"][1]["content"].startswith(
-            'Session so far:\nUser: "Open the first result"\n  you: press_key Enter\n'
-        )
+        assert "far:\n  you: " in users[3]["messages"][1]["content"]
         # The last two are spoken while a dictation runs, which has a prompt of its own.
         for (first, second), pair in ((warm[:2], users[:2]), (warm[2:], users[2:])):
             shared = os.path.commonprefix(

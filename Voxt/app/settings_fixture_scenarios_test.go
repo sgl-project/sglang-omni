@@ -65,8 +65,6 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 			scenario.settings.preferences.Overlay.LiveLines = false
 		case "privacy", "storage":
 			scenario.settings.privacy.Privacy.KeepAudio = true
-			scenario.settings.privacy.Privacy.SendWindow = true
-			scenario.settings.privacy.Privacy.SendClipboardImage = true
 		}
 		scenarios = append(scenarios, scenario)
 	}
