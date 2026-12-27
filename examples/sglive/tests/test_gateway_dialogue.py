@@ -1816,6 +1816,9 @@ def test_grant_phrase_answers_only_the_current_confirmation(monkeypatch, words):
         ("后面都确认。", False),
         ("都不用我确认。", False),
         ("我都确认，但是先别发", False),
+        ("我都确认？", False),
+        ("“我确认一切”", False),
+        ("Don't ask me again?", False),
         ("不要都确认", False),
     ],
 )
