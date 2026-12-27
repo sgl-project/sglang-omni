@@ -13,123 +13,18 @@
       "removed": 0
     },
     {
-      "page": "cookbook/amphionlive.html",
-      "title": "AmphionLive-1.0",
-      "added": 2,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/arkasr.html",
-      "title": "ARK-ASR-3B",
-      "added": 30,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/fun_cosyvoice3.html",
-      "title": "Fun-CosyVoice3",
-      "added": 10,
-      "removed": 8
-    },
-    {
-      "page": "cookbook/higgs_tts.html",
-      "title": "Higgs TTS",
-      "added": 5,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/minimax_music3.html",
-      "title": "MiniMax Music 3",
-      "added": 36,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/nemotron3_5_asr.html",
-      "title": "Nemotron 3.5 ASR",
-      "added": 9,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/nemotron_voicechat.html",
-      "title": "NemotronLabs VoiceChat",
-      "added": 29,
-      "removed": 1
-    },
-    {
-      "page": "cookbook/personaplex.html",
-      "title": "PersonaPlex",
-      "added": 2,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/qwen3_omni.html",
-      "title": "Qwen3-Omni",
-      "added": 20,
-      "removed": 0
-    },
-    {
       "page": "cookbook/qwen3_tts/tuning.html",
       "title": "Qwen3-TTS Tuning",
       "added": 19,
       "removed": 5
     },
     {
-      "page": "cookbook/sophon_realtime.html",
-      "title": "Sophon-Realtime",
-      "added": 22,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/sophon_realtime_v2.html",
-      "title": "Sophon-Realtime v2",
-      "added": 85,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/zonos2.html",
-      "title": "Zonos2",
-      "added": 20,
-      "removed": 2
-    },
-    {
-      "page": "cookbook/zonos3.html",
-      "title": "Zonos3",
-      "added": 25,
-      "removed": 59
-    },
-    {
-      "page": "developer_reference/ci_labels.html",
-      "title": "CI Workflows and Labels",
-      "added": 8,
-      "removed": 2
-    },
-    {
       "page": "developer_reference/config.html",
       "title": "Config",
-      "added": 4,
-      "removed": 3
-    },
-    {
-      "page": "developer_reference/full_duplex_guide.html",
-      "title": "Full-Duplex Guide",
-      "added": 15,
-      "removed": 12
-    },
-    {
-      "page": "other_platforms/installation_cpu.html",
-      "title": "Installation \u2014 Intel CPU",
-      "added": 26,
-      "removed": 0
-    },
-    {
-      "page": "other_platforms/installation_xpu.html",
-      "title": "Installation \u2014 Intel XPU",
       "added": 1,
-      "removed": 0
+      "removed": 1
     }
   ],
-  "added": [
-    "cookbook/companies/kyutai.html",
-    "cookbook/moshi.html"
-  ],
+  "added": [],
   "removed": []
 }
