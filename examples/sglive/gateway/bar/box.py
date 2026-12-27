@@ -1,4 +1,4 @@
-"""The macOS windows with a scrollable text: over the capsule, and beside the agent's pointer with the reply."""
+"""The macOS windows with a scrollable text: over the capsule, and beside the pointer of the agent."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from gateway.bar.confirmation import PADDING_POINTS, ConfirmationContent
 from gateway.bar.state import (
     BOX_HEIGHT,
     BOX_WIDTH,
+    CAPTION_GAP,
     GAP,
     SCREEN_MARGIN,
     BoxContent,
@@ -19,6 +20,7 @@ from gateway.bar.state import (
     box_edges,
     clear_height,
     inside_screen,
+    is_at_caption,
 )
 
 # NSCursorFrameResizePosition and NSCursorFrameResizeDirections of AppKit.
@@ -123,8 +125,11 @@ class TaskBox:
         self.background = background
         self.close_button = close_button
         self.content = content
-        # A free box opens beside the pointer, stays there and has four free sides.
+        # A free box is beside the pointer of the agent until the user moves it, and has four free sides.
         self.is_free = is_free
+        self.box_id = -1
+        self.point: tuple[float, float] | None = None
+        self.is_held = False
         self.panel.contentView().addSubview_(background)
         self.panel.contentView().addSubview_(close_button)
         self.is_shown = False
@@ -231,6 +236,7 @@ class TaskBox:
             return False
         elif kind == AppKit.NSEventTypeLeftMouseDragged:
             self.size = self.drag.size_at((pointer.x, pointer.y))
+            self.is_held = True
             self.moved = self.drag, (pointer.x, pointer.y)
             return True
         elif kind == AppKit.NSEventTypeLeftMouseUp:
@@ -238,6 +244,18 @@ class TaskBox:
             return True
         else:
             return False
+
+    def follows(self, box_id: int, point: tuple[float, float]) -> bool:
+        """Whether a free box goes to this point, which it does not while the user has it or is at it."""
+        if box_id != self.box_id:
+            return True
+        elif self.is_held or self.drag is not None:
+            return False
+        else:
+            pointer = AppKit.NSEvent.mouseLocation()
+            return not is_at_caption(
+                (pointer.x, pointer.y), (*self.placed[0], *self.placed[1]), point
+            )
 
     def show(
         self,
@@ -248,13 +266,20 @@ class TaskBox:
         screen: Rectangle,
         point: tuple[float, float] | None = None,
         others: tuple[Rectangle, ...] = (),
+        box_id: int = 0,
     ) -> None:
-        """point is where a free box opens for a new reply."""
+        """A free box goes to the point. Without one it stays where it is."""
+        if box_id != self.box_id:
+            self.box_id, self.is_held = box_id, False
+            self.drag = self.moved = self.point = None
+        else:
+            pass
         self.capsule, self.screen = capsule, screen
         over = screen[1] + screen[3] - capsule[1] - capsule[3] - GAP
         under = capsule[1] - GAP - screen[1]
         is_new = revision != self.revision
-        if self.is_free and is_new:
+        goes = point is not None and (is_new or point != self.point)
+        if self.is_free and goes:
             self.room = (
                 screen[2] - 2 * SCREEN_MARGIN,
                 math.floor(clear_height(screen, capsule)),
@@ -268,8 +293,8 @@ class TaskBox:
             room = under if self.is_under else over
             self.room = screen[2], min(math.floor(room), screen[3])
         width = min(self.size[0], self.room[0])
-        if is_new:
-            self.kept_character = self.drag = self.moved = None
+        if is_new and self.drag is None:
+            self.kept_character = None
         else:
             pass
         button = self.close_button.frame().size
@@ -280,7 +305,11 @@ class TaskBox:
             content.title,
             footer=content.needs,
             # A new reply starts at its first line; more lines of the task leave the reader where they are.
-            first_character=content.reply_start if is_new else self.kept_character,
+            first_character=(
+                min(content.reply_start, len(content.text) - 1)
+                if is_new
+                else self.kept_character
+            ),
             corner_points=button.width + 2 * CLOSE_MARGIN if can_close else 0,
         )
         if self.drag is None:
@@ -297,16 +326,22 @@ class TaskBox:
         if not self.is_free:
             frame = box_origin(size, capsule, screen, self.is_under), size
             self.is_under = frame[0][1] < capsule[1]
-        elif is_new:
-            frame = beside_pointer(point, size, screen, capsule, others), size
+        elif goes or (point is not None and size != self.placed[1]):
+            self.point = point
+            frame = (
+                beside_pointer(point, size, screen, capsule, others, gap=CAPTION_GAP),
+                size,
+            )
         elif self.moved is not None:
             drag, pointer = self.moved
             frame = inside_screen(drag.origin_at(pointer, size), size, screen), size
             self.moved = self.moved if self.drag is not None else None
         else:
             # Note (Jiaxin Deng): macOS moves the window itself when its display goes away.
-            origin = self.panel.frame().origin
-            frame = inside_screen((origin.x, origin.y), size, screen), size
+            shown = self.panel.frame()
+            # More text goes on below, so that the lines the user reads do not move.
+            bottom = shown.origin.y + shown.size.height - size[1]
+            frame = inside_screen((shown.origin.x, bottom), size, screen), size
         if frame != self.placed:
             self.placed = frame
             self.panel.setFrame_display_(frame, True)
