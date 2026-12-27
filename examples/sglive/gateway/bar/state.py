@@ -36,6 +36,8 @@ BOX_MIN_HEIGHT = 120
 # As wide and with the letters of the live text of Voxt, and the lines as far apart as in its long answers (Voxt/internal/overlay/layout).
 BOX_WIDTH, BOX_MIN_WIDTH = 508, 330
 PADDING, TEXT_SIZE, TITLE_SIZE, LINE_HEIGHT = 16, 14, 12, 24
+# The text the user types gets this much room, first in width and then in lines, and then it scrolls.
+INPUT_WIDTH, INPUT_LINES = 540, 8
 # Under the title, over the hint at the lower end, and at the right of the text for the cross.
 TITLE_GAP, HINT_GAP, CROSS_ROOM = 8, 4, 48
 # The line beside the pointer is at most this wide.
