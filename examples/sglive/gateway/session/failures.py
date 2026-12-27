@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import anthropic
 import httpx
+from gateway.child_process import is_credential
 from gateway.executor.checks import Unanswered
 from gateway.session.options import ASR_URL
 from playwright.async_api import Error as PlaywrightError
@@ -133,7 +134,10 @@ def refusal(error: httpx.HTTPStatusError) -> str:
         return ""
     if not isinstance(reason, str):
         return ""
-    sent = error.request.content.decode(errors="replace")
+    request = error.request
+    # The body of an upload cannot be read again, and it has no fields to name.
+    is_json = request.headers.get("Content-Type", "").startswith("application/json")
+    sent = request.content.decode(errors="replace") if is_json else ""
 
     def field_name(quote: re.Match[str]) -> str:
         return quote[0] if f'"{quote[2]}":' in sent else "[…]"
@@ -143,9 +147,10 @@ def refusal(error: httpx.HTTPStatusError) -> str:
 
 
 def without_secrets(text: str) -> str:
-    for secret in (
-        os.environ.get("EXECUTOR_API_KEY", "").strip(),
-        urlsplit(ASR_URL).path.removesuffix("/v1"),
+    keys = [value.strip() for name, value in os.environ.items() if is_credential(name)]
+    # The longest first, as one can be the start of another.
+    for secret in sorted(
+        [*keys, urlsplit(ASR_URL).path.removesuffix("/v1")], key=len, reverse=True
     ):
         if len(secret) >= SHORTEST_SECRET:
             text = text.replace(secret, "[hidden]")

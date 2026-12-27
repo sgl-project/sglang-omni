@@ -138,3 +138,27 @@ def test_the_log_line_says_why_the_server_refused_a_stream(
         f"{failures.LOG_PREFIX}HTTPStatusError: {reason}Client error '400 Bad Request'"
     )
     assert "Anna" not in line and KEY[:8] not in line
+
+
+def test_the_log_line_of_a_refused_upload_hides_every_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recognizer gets the speech as an upload, whose body httpx cannot read again."""
+    monkeypatch.setenv("VISION_API_KEY", KEY)
+    reason = {"error": {"message": f"Bad key {KEY} for 'call Anna'"}}
+
+    class Refusal(httpx.AsyncBaseTransport):
+        """Leaves the body of the request unread, which httpx.MockTransport does not."""
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json=reason)
+
+    async def run() -> None:
+        async with ModelClient(transport=Refusal()) as client:
+            reply = await client.post("http://model/v1", files={"file": b"speech"})
+            reply.raise_for_status()
+
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        asyncio.run(run())
+    line = failures.failure_log_line(caught.value)
+    assert "Bad key [hidden] for […] Client error '400 Bad Request'" in line
