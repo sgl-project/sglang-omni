@@ -396,9 +396,10 @@ class ThinkerAdapter(FrameAdapter):
         return preparation
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
-        """Hold a tool response for the next frame."""
-        if event.format == TOOL_RESPONSE:
-            self.states[session_identity].tool_responses.append(event)
+        """Hold a tool response for the next frame; on a shared node perception's copy rides the frame."""
+        state = self.states[session_identity]
+        if event.format == TOOL_RESPONSE and state.frame_chunk is not None:
+            state.tool_responses.append(event)
         else:
             pass
 

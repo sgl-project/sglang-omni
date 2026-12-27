@@ -158,6 +158,7 @@ def make_thinker() -> ThinkerAdapter:
 def test_thinker_node_matches_the_shared_route_and_commits_each_frame_once() -> None:
     node, shared = make_thinker(), make_thinker()
     tool_response = {"responses": [{"id": "1", "name": "f", "response": {"y": 2}}]}
+    response_event = TimedChunk("tool", 0, 0, 0, tool_response, format=TOOL_RESPONSE)
     for seq in range(4):
         acoustic = torch.full((1, 4), seq + 0.5)
         chunk = over_the_wire(
@@ -172,11 +173,10 @@ def test_thinker_node_matches_the_shared_route_and_commits_each_frame_once() -> 
             "shared", OmniRequest(None), {"acoustic": acoustic}
         )
         if seq == 1:
+            shared.control(SESSION, response_event)
+        elif seq == 2:
             shared_payload.data["tool_response"] = tool_response
-            node.control(
-                SESSION,
-                TimedChunk("tool", 0, 0, 0, tool_response, format=TOOL_RESPONSE),
-            )
+            node.control(SESSION, response_event)
         else:
             pass
         node.prepare_unit(SESSION, chunk, node_payload)
