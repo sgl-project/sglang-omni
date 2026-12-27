@@ -359,6 +359,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
+        successful_actions = 0
+        last_failure = ""
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1351,6 +1353,46 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ][-1:]
                         if (
                             action["action"] == "done"
+                            and successful_actions == 0
+                            and SAYS_SENT.search(
+                                SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
+                            )
+                        ):
+                            # A previous request in this session may have sent
+                            # the same reply. On this reset page, no action has
+                            # run yet, so that claim is not evidence of success.
+                            if questioned_sent:
+                                answer = action.get("answer") or guessed
+                                prefix = (
+                                    "No action was performed for this request. "
+                                    if task.isascii()
+                                    else "本次没有执行任何操作。"
+                                )
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "completed",
+                                        "answer": f"{prefix}{answer}",
+                                    }
+                                )
+                                return answer
+                            failure_reason = (
+                                f"最后一次失败原因：{last_failure}。"
+                                if last_failure
+                                else ""
+                            )
+                            history.append(
+                                f"done   这次请求还没有动作成功。{failure_reason}"
+                                "重新读取当前画面和控件编号：用户要你发就去发，"
+                                "已经发过或用户只是在问就照实回答"
+                            )
+                            communication_history_count += 1
+                            questioned_sent = True
+                            guessed = ""
+                            last_screen_history_index = len(history) - 1
+                            break
+                        if (
+                            action["action"] == "done"
                             and not questioned_sent
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
@@ -1866,9 +1908,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]
+                            last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
                         if status == "succeeded" and action["action"] != "wait":
+                            successful_actions += 1
                             terminal_result_count = len(results)
                         if status == "succeeded" and (
                             clicked or (not DESKTOP and action["action"] == "enter")
