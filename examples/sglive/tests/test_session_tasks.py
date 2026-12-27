@@ -221,6 +221,175 @@ def test_an_order_is_sent_once_across_a_reconnect(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("replace", [False, True])
+def test_double_click_on_review_does_not_pay(
+    monkeypatch: pytest.MonkeyPatch, replace: bool
+) -> None:
+    """The second click on Review order used to press Pay without asking."""
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    redraw = "this.replaceWith(this.cloneNode(true))" if replace else ""
+    content = f"""<button style="position:fixed;inset:0" onclick="
+        if (this.textContent === 'Pay $20') orders++;
+        else {{ this.textContent = 'Pay $20'; {redraw} }}
+    ">Review order</button><script>let orders = 0</script>"""
+
+    async def run() -> None:
+        async with session(content, [False]) as (gateway, client, page):
+            action = "double 500 500 Review order"
+
+            async def reply(prompt: str, step: int) -> str:
+                return action if step == 1 else "done"
+
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Show the order for review.")
+            assert await page.inner_text("button") == "Pay $20"
+            assert await page.evaluate("orders") == 0
+            assert not client.of("confirm_request")
+            assert client.of("action")[0]["status"] == "uncertain"
+
+            action = "click 500 500 Pay $20"
+            await ask(gateway, "Pay for the order.")
+            assert len(client.of("confirm_request")) == 1
+            assert client.of("declined")
+            assert await page.evaluate("orders") == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "role,before,after,clicks,questions",
+    [
+        ("row", "Documents", "Documents (selected)", [1, 2], 0),
+        ("button", "Open", "Open", [1, 2], 0),
+        ("button", "Review", "Confirm", [1], 0),
+        ("button", "Pay $20", "Pay $20", [1], 1),
+    ],
+)
+def test_double_click_on_a_redrawn_target(
+    monkeypatch: pytest.MonkeyPatch, role, before, after, clicks, questions
+) -> None:
+    """Selection can redraw a file row. A new button needs its own action."""
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    content = f"""<div role="{role}" style="position:fixed;inset:0">{before}</div>
+<script>const clicks = []; document.onclick = e => {{
+    clicks.push(e.detail);
+    e.target.textContent = "{after}";
+    e.target.replaceWith(e.target.cloneNode(true));
+}}</script>"""
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"double 500 500 {before}" if step == 1 else "done"
+
+    async def run() -> None:
+        async with session(content, [True]) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            await ask(gateway, f"Double-click {before}.")
+            assert await page.evaluate("clicks") == clicks
+            assert len(client.of("confirm_request")) == questions
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words,verdict,answer,late",
+    [
+        ("SGLive, what is 17 plus 26?", "ignore", "43", False),
+        ("SGLive, is Paris in France?", "ignore", "Yes", False),
+        ("SGLive, what is 2.5 times four?", "ignore", "10", False),
+        ("小助手，巴黎在法国吗？", "other", "是的。", False),
+        ("小助手，水的沸点是多少", "ignore", "100 摄氏度", False),
+        ("小助手，两个小时是多少分钟？", "other", "120 分钟", False),
+        ("SGLive, how many days are in a week?", "other", "Seven", True),
+        ("SG Live. What is ten plus five?", "ignore", "15", True),
+        ("SGLive, what is 12 divided by 6?", "ignore", "2", False),
+        ("S. G. Live, what is ten plus five?", "ignore", "15", False),
+        ("S G Live, what is ten plus five?", "ignore", "15", False),
+        ("小助手。三小时是多少分钟？", "other", "180 分钟", False),
+        ("Nora, what is 17 plus 26?", "ignore", None, False),
+        ("SGLive.", "ignore", None, False),
+        ("小助手，", "ignore", None, False),
+        ("小助手，师傅，一小时多少秒？", "ignore", None, False),
+    ],
+)
+def test_a_spoken_question_does_not_hold_the_next_click(
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    verdict: str,
+    answer: str | None,
+    late: bool,
+) -> None:
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                assert words not in prompt
+                if step == 2:
+                    await hear(gateway)
+                elif step == 3 and gateway.pending and not late:
+                    await asyncio.wait_for(gateway.pending, timeout=3)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done"
+                )
+
+            async def respond(url: str, *, json: dict, headers: dict) -> httpx.Response:
+                assert "tools" not in json
+                system, question = json["messages"]
+                assert system["role"] == "system" and "First" not in system["content"]
+                assert question == {
+                    "role": "user",
+                    "content": re.split(r"(?:Live|小助手)[，,。.]", words, 1)[
+                        1
+                    ].strip(),
+                }
+                assert gateway.executor.may_act.is_set()
+                await page.wait_for_function("clicks.length === 2", timeout=2000)
+                if late:
+                    await asyncio.wait_for(asyncio.shield(gateway.task), timeout=3)
+                else:
+                    pass
+                return httpx.Response(
+                    200,
+                    request=httpx.Request("POST", url),
+                    json={
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {"content": f"ANSWER: {answer}"},
+                            }
+                        ]
+                    },
+                )
+
+            gateway.transcribe = AsyncMock(return_value=words)
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value=verdict)
+            )
+            post = AsyncMock(side_effect=respond)
+            monkeypatch.setattr(gateway.http, "post", post)
+            await ask(gateway, "Press First and then Second")
+            if gateway.pending:
+                await asyncio.wait_for(gateway.pending, timeout=3)
+            else:
+                pass
+            assert await page.evaluate("clicks") == ["First", "Second"]
+            assert not gateway.waiting and gateway.offer is None
+            assert not client.of("stopped") and not client.of("error")
+            assert post.await_count == int(answer is not None)
+            assert all(
+                event.get("side_answer") for event in client.of("assistant_message")
+            )
+            assert [event["text"] for event in client.of("assistant_message")] == (
+                [answer] if answer else []
+            )
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_progress_between_two_clicks(
     monkeypatch: pytest.MonkeyPatch, enabled: bool
@@ -715,6 +884,10 @@ def test_browser_keys_for_back_forward_and_reload(
         ("F5", "ordered, then cancelled", False, True, "ordered once"),
         ("F5", "ordered, then redirected", False, False, "empty again"),
         ("F5", "ordered, then cache miss", False, True, "chrome-error"),
+        # A form with target=_blank: Playwright reports the window only after the request that sent the form.
+        ("F5", "ordered in a new tab", False, True, "ordered once"),
+        ("F5", "ordered in a new tab", True, True, "ordered twice"),
+        ("F5", "ordered in a new tab, redirected", False, False, "empty again"),
         ("Alt+ArrowLeft", "ordered", False, False, "form"),
         ("F5", "typed", False, True, "typed"),
         ("Alt+ArrowLeft", "typed", False, True, "typed"),
@@ -741,9 +914,10 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
         "<title>note</title><textarea></textarea><script>addEventListener("
         "'beforeunload',e=>{if(document.querySelector('textarea').value)e.preventDefault()})</script>"
     )
+    target = " target=_blank" if "new tab" in state else ""
     pages = {
         "/first": "<title>first</title>",
-        "/form": "<title>form</title><form method=post action=/order><button>Order</button></form>",
+        "/form": f"<title>form</title><form method=post action=/order{target}><button>Order</button></form>",
         "/note": note,
     }
 
@@ -770,7 +944,12 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
 
         def do_POST(self) -> None:
             orders.append(self.path)
-            self.show("<title>ordered</title>")
+            if state == "ordered in a new tab, redirected":
+                self.send_response(303)
+                self.send_header("Location", "/note")
+                self.end_headers()
+            else:
+                self.show("<title>ordered</title>")
 
     async def run(address: str) -> None:
         async with session("", [agreed]) as (gateway, client, page):
@@ -778,7 +957,15 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
             await page.goto(address + "/first")
             if state.startswith("ordered"):
                 await page.goto(address + "/form")
-                await page.click("button")
+                if "new tab" in state:
+                    async with page.context.expect_page() as opened:
+                        await page.click("button")
+                    page = await opened.value
+                    async with asyncio.timeout(10):
+                        while not gateway.tabs.opened:
+                            await asyncio.sleep(0.02)
+                else:
+                    await page.click("button")
                 await page.wait_for_load_state()
             else:
                 pass
@@ -808,7 +995,7 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
                     await page.route("**/next", lambda route: route.fulfill(status=204))
                 with pytest.raises(PlaywrightError, match="ERR_ABORTED"):
                     await page.goto(address + "/next")
-            elif state != "ordered":
+            elif state != "ordered" and "new tab" not in state:
                 await page.goto(address + "/note")
                 await page.fill("textarea", "typed" if state == "typed" else "")
                 await page.evaluate("document.activeElement.blur()")

@@ -66,6 +66,7 @@ Answer card	L	TestRewriteNoCard	none
 Recording overlay and live text	L	TestSessionEscapeAndFailures	Overlay position within a display and full-screen Space behavior are checked by hand only
 Recording overlay and live text	L	TestOverlayHidesWhileInserting	none
 Recording overlay and live text	L	TestOverlayDisplayPrefersFocusedWindow	none
+Live preview: drag the scrollbar to read earlier lines	L	TestLiveLinesScrollbar	none
 Overlay colours: light by default, dark on Settings → Overlay style → Colours	L	TestOverlayColours	How the light and dark materials look over a real desktop is checked by hand only
 Shortcuts	L	TestStrictShortcuts	Real key events run only in the Mac script
 Shortcuts	L	TestTranscribeMouseButton	none
@@ -184,6 +185,8 @@ Opening once per major version	L	TestOpeningOff	none
 Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
 Settings and appearance	L	TestAppearanceFont	none
+Main window reading font	L	TestMainWindowReceivesReadingFont	none
+Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestMovedPages	none

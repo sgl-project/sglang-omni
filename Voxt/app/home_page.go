@@ -295,7 +295,8 @@ func homeMonth(c *ui.Context, state *homeViewState, actions homeActions) {
 		groupCard(c).Row().Wrap().GapX(px(t, 26)).GapY(px(t, 14)).Padding(px(t, 14), px(t, sp4)).AlignItems(ui.Center).Children(func() {
 			for i, stat := range state.Activity.Stats {
 				ui.Column(c.Key(i)).Gap(px(t, 2)).Shrink(0).Label(stat.Value + " " + stat.Label).Children(func() {
-					ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).FontFeatures("tnum").SingleLine()
+					// CJK fallback glyphs in a duration must share the Latin digits' line height.
+					ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).FontFeatures("tnum").SingleLine().LineHeight(1.4)
 					caption(c, stat.Label).SingleLine()
 				})
 			}

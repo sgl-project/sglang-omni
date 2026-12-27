@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import anthropic
 import httpx
+from gateway.child_process import is_credential
 from gateway.executor.checks import Unanswered
 from gateway.session.options import ASR_URL
 from playwright.async_api import Error as PlaywrightError
@@ -22,6 +23,9 @@ SYSTEM_DIALOG = re.compile(r"(macos|windows) is asking you", re.IGNORECASE)
 # Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
 LOG_PREFIX = "SGLive could not do a request: "
 SHORTEST_SECRET = 8
+# A validator can write the request itself after this word, and a server can quote a part of it.
+ECHOED_INPUT = re.compile(r"\binput(?:_value)?\b['\"]?\s*[=:]", re.IGNORECASE)
+QUOTE = re.compile(r"(?<!\w)(['\"`])(.*?)(?:\1(?!\w)|$)", re.DOTALL)
 
 
 def error_code(error: Exception) -> str:
@@ -120,20 +124,48 @@ def paused_sentence(reason: str, chinese: bool, *, change: bool = False) -> str:
         return f"Not heard, so the task waits. Say it again, or say stop. ({reason})"
 
 
-def failure_log_line(error: Exception) -> str:
-    """Why a request failed in one line, without the key, the secret path of the speech address and the user's words."""
-    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
-        text = " ".join(f"{type(error).__name__}: {error}".split())
-    else:
-        # Note (Jiaxin Deng): the text of these errors can quote the request, the model's reply or the screen.
-        place = traceback.extract_tb(error.__traceback__)[-1]
-        text = f"{type(error).__name__} in {Path(place.filename).name}:{place.lineno}"
-    for secret in (
-        os.environ.get("EXECUTOR_API_KEY", "").strip(),
-        urlsplit(ASR_URL).path.removesuffix("/v1"),
+def refusal(error: httpx.HTTPStatusError) -> str:
+    """What the server wrote about a request that it refused. Of its quotes, only names of the request's fields stay."""
+    try:
+        body = error.response.json()
+        reason = body.get("error") or body.get("message") or body.get("detail")
+        reason = reason.get("message") if isinstance(reason, dict) else reason
+    except (AttributeError, ValueError, httpx.ResponseNotRead):
+        return ""
+    if not isinstance(reason, str):
+        return ""
+    request = error.request
+    # The body of an upload cannot be read again, and it has no fields to name.
+    is_json = request.headers.get("Content-Type", "").startswith("application/json")
+    sent = request.content.decode(errors="replace") if is_json else ""
+
+    def field_name(quote: re.Match[str]) -> str:
+        return quote[0] if f'"{quote[2]}":' in sent else "[…]"
+
+    # Without the secrets before it is cut, which could leave a part of one.
+    return without_secrets(QUOTE.sub(field_name, ECHOED_INPUT.split(reason)[0]))[:200]
+
+
+def without_secrets(text: str) -> str:
+    keys = [value.strip() for name, value in os.environ.items() if is_credential(name)]
+    # The longest first, as one can be the start of another.
+    for secret in sorted(
+        [*keys, urlsplit(ASR_URL).path.removesuffix("/v1")], key=len, reverse=True
     ):
         if len(secret) >= SHORTEST_SECRET:
             text = text.replace(secret, "[hidden]")
         else:
             pass
-    return f"{LOG_PREFIX}{text[:500]}"
+    return text
+
+
+def failure_log_line(error: Exception) -> str:
+    """Why a request failed in one line, without the key, the secret path of the speech address and the user's words."""
+    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
+        reason = refusal(error) if isinstance(error, httpx.HTTPStatusError) else ""
+        text = " ".join(f"{type(error).__name__}: {reason} {error}".split())
+    else:
+        # Note (Jiaxin Deng): the text of these errors can quote the request, the model's reply or the screen.
+        place = traceback.extract_tb(error.__traceback__)[-1]
+        text = f"{type(error).__name__} in {Path(place.filename).name}:{place.lineno}"
+    return f"{LOG_PREFIX}{without_secrets(text)[:500]}"

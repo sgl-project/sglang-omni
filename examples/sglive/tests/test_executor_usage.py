@@ -26,7 +26,7 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
         )
         emit = AsyncMock()
         agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), emit, AsyncMock()
+            "http://127.0.0.1:30000/v1", "test", Tabs([page]), emit, AsyncMock()
         )
         agent.may_act.set()
         usage = {
