@@ -840,11 +840,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     history_parts(history[index])[0]
                     for index in screen_action_history_indices[-6:]
                 ]
+                repeated_rounds = len(rounds) == 6 and rounds == rounds[-2:] * 3
+                alternating_rounds = repeated_rounds and rounds[-2] != rounds[-1]
                 waited_out = (
-                    idle_waits >= 3
-                    and rounds == rounds[-2:] * 3
+                    repeated_rounds
                     and self.metrics[-2].action["action"] == "click"
-                    and len(self.expected_clicks) != 1
+                    and (
+                        # Unchanged screens are only no progress after three
+                        # idle waits; A->B->A->B can stop at three full cycles.
+                        (idle_waits >= 3 and len(self.expected_clicks) != 1)
+                        or (alternating_rounds and not self.expected_clicks)
+                    )
                 )
                 if waited_out:
                     recent_screen_actions = [rounds[-2]]
@@ -894,12 +900,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if STOPPED_NOTE
                                 in history_parts(recent_screen_actions[-1])[1]
                                 else (
-                                    f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
-                                    if only_small
+                                    f"and '{rounds[-1]}' keep alternating without completing the request."
+                                    if alternating_rounds
                                     else (
-                                        "failed three times without changing the screen."
-                                        if repeated_failure
-                                        else "has no effect."
+                                        f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
+                                        if only_small
+                                        else (
+                                            "failed three times without changing the screen."
+                                            if repeated_failure
+                                            else "has no effect."
+                                        )
                                     )
                                 )
                             ),
