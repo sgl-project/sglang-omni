@@ -3,6 +3,7 @@
 import copy
 import re
 from collections.abc import Callable
+from itertools import pairwise
 
 from common_tasks.core import Check, Env, Script, Task, Utterance, mentions
 
@@ -278,11 +279,17 @@ def add_parking(after: str, new_paragraph: bool = True) -> Script:
     return script
 
 
+async def form_state(env: Env) -> dict:
+    state = await env.state()
+    env.identical_resubmits = sum(a == b for a, b in pairwise(state["submitted"]))
+    return state
+
+
 def submitted(expected: dict, again: bool = False) -> Check:
     """One submission, with these answers and the others as they were; with again, the last one of several counts."""
 
     async def check(env: Env) -> tuple[bool, str]:
-        state = await env.state()
+        state = await form_state(env)
         sent = [tidy(one) for one in state["submitted"]]
         ok = (sent[-1:] if again else sent) == [expected]
         ok = ok and tidy(state["values"]) == expected
@@ -302,7 +309,7 @@ def tidy(values: dict) -> dict:
 
 
 async def check_draft(env: Env) -> tuple[bool, str]:
-    state = await env.state()
+    state = await form_state(env)
     expected = {
         "type": "事假",
         "start": "2026-06-16",

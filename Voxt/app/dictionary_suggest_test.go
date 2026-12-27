@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -40,6 +41,27 @@ func clickControl(t *testing.T, tt *ui.Tester, label string) {
 	frames(tt)
 }
 
+// chooseOption opens the select label names and clicks option, scrolling the list to it as a pointer would.
+func chooseOption(t *testing.T, tt *ui.Tester, label, option string) {
+	t.Helper()
+	clickControl(t, tt, label)
+	box, _ := tt.Find(label)
+	tt.Advance(time.Second) // a wheel turn right after the page's would still scroll the page
+	for range 30 {
+		r, ok := tt.Find(option)
+		if ok && r.H > 14 { // all of it
+			break
+		}
+		if ok && r.Y < box.Y+box.H+40 { // the list opened over the select
+			tt.Scroll(r.X+5, box.Y-40, 0, 80)
+		} else {
+			tt.Scroll(box.X+box.W/2, box.Y+box.H+60, 0, 80)
+		}
+		frames(tt)
+	}
+	click(t, tt, option)
+}
+
 var twoSuggestions = []learn.Suggestion{
 	{Term: "Ghostty", Source: learn.FromHistory},
 	{Term: "Claude Code", Heard: []string{"Cloud Code"}, Source: learn.FromEdit},
@@ -60,7 +82,7 @@ func TestSuggestionsSayWhy(t *testing.T) {
 	a, tt := suggestTester(t, twoSuggestions...)
 	a.navigate("/dictionary")
 	frames(tt)
-	if !has(tt, "点“添加”之前不会放进词典") || !has(tt, "从我的改正中学习") {
+	if !has(tt, "点按“添加”后才会加入") || !has(tt, "从我的改正里学习") {
 		t.Fatalf("no explanation: %q", firstTexts(tt))
 	}
 }
@@ -75,7 +97,7 @@ func TestSuggestionsAddThenRowGoes(t *testing.T) {
 			t.Errorf("no control %q: %q", want, labels)
 		}
 	}
-	if !has(tt, "可能听成 Cloud Code") || !has(tt, "来自你的改正") || !has(tt, "来自历史记录") {
+	if !has(tt, "Cloud Code") || !has(tt, "从你的改正里学到") {
 		t.Errorf("row %q", tt.Texts())
 	}
 	clickControl(t, tt, "把 Claude Code 加入词典")

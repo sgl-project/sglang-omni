@@ -247,7 +247,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
-        # note(ratish): the fine-tuned weights and the ONNX sessions live for
+        # note(ratish): the fine-tuned weights and the reference encoders live for
         # the whole process, so they are built before sglang reads free memory
         # for the KV pool.
         del checkpoint_dir, gpu_id, server_args
@@ -278,9 +278,7 @@ class FunCosyVoice3EngineBuilder(TtsEngineBuilder[CosyVoice3SGLangRequestData]):
             device=device,
             intra_op_threads=self.onnx_intra_op_threads,
         )
-        # note (ratish): ONNX Runtime keeps its arena outside torch at the peak it
-        # reached, so one reference at the cap makes it resident before either pool
-        # is sized from free memory.
+        # Warm the longest reference before sizing either pool from free memory.
         speech_tokenizer.extract_speech_token(
             np.zeros((1, MAX_REFERENCE_SAMPLES), dtype=np.float32)
         )

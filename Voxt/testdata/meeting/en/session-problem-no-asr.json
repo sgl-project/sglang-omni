@@ -33,13 +33,12 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "notice": {
       "text": "No speech model is installed.",
       "action": "models",
-      "action_label": "Open Speech models",
+      "action_label": "Open Models",
       "tone": "error"
     }
   },
@@ -47,7 +46,7 @@
     "overlay": {
       "position": "bottom",
       "opacity": 0.8,
-      "radius": 24,
+      "radius": 16,
       "margin": 96,
       "show_time": false,
       "live_lines": false

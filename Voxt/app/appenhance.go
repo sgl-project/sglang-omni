@@ -108,6 +108,7 @@ type appEnhanceState struct {
 	aeSaveSeq int
 	aeCache   appEnhancementModelCache
 	aeUI      appEnhancementLocalUI
+	aeDraft   *appRuleDraft // the rule in the sheet, nil while it is closed
 	aeCatalog appEnhancementCatalog
 	// treesSent is the app.configure last sent (its bundle ids), so the
 	// same list is not sent twice; "" after a helper (re)start.
@@ -261,7 +262,7 @@ func (a *app) frontChanged(front proto.App) {
 	}
 	a.lastOther = front
 	a.meetingTabFront(front) // meeting_detect.go
-	if a.currentPage() == "app-enhancement" {
+	if a.shownPath() == appRulesPath {
 		a.refreshPreview(false)
 	}
 }

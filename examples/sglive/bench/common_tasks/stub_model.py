@@ -17,7 +17,7 @@ HISTORY_LINES = 12
 
 
 class ModelServer(ThreadingHTTPServer):
-    """Answers a router call with look, and a step with the lines written for its words that come after the actions in its history."""
+    """Answers a router call with look, words said during a task with change, and a step with the lines written for its words that come after the actions in its history."""
 
     daemon_threads = True
 
@@ -39,12 +39,17 @@ class ModelServer(ThreadingHTTPServer):
     def next_lines(self, words: str, history: list[str]) -> str:
         """What is left of the reply that the history has reached. It raises if the history is not one of these words."""
         # The gateway adds its notes after three spaces, and does not name an action it skipped.
-        done = [line.split("   ")[0] for line in history]
-        done = [
-            line
-            for line in done
-            if line not in ("none", "wait") and not line.startswith("SKIPPED")
-        ]
+        done = []
+        held = None
+        for entry in history:
+            line, _, feedback = entry.partition("   ")
+            if line in ("none", "wait") or line.startswith("SKIPPED"):
+                continue
+            elif feedback.startswith("HELD ONCE:"):
+                held = line
+            else:
+                done.append(line)
+                held = None
         lines = [
             (line, number)
             for number, reply in enumerate(self.replies[words])
@@ -52,9 +57,15 @@ class ModelServer(ThreadingHTTPServer):
         ]
         for place in range(len(done), len(lines)):
             before = [line for line, _ in lines[place - len(done) : place]]
-            if before == done and (place == len(done) or len(history) == HISTORY_LINES):
-                if not history[-1].startswith("SKIPPED"):
+            if (
+                before == done
+                and (place == len(done) or len(history) == HISTORY_LINES)
+                and (held is None or lines[place][0] == held)
+            ):
+                if held is None and not history[-1].startswith("SKIPPED"):
                     time.sleep(self.pauses.get((words, place), 0))
+                else:
+                    pass
                 _, now = lines[place]
                 return "\n".join(
                     line for line, number in lines[place:] if number == now
@@ -85,8 +96,14 @@ class Handler(BaseHTTPRequestHandler):
         if isinstance(content, str):
             self.server.routed.append(content)
             time.sleep(ROUTE_S)
-            call = {"id": "1", "function": {"name": "look", "arguments": "{}"}}
-            message = {"message": {"tool_calls": [call]}, "finish_reason": "tool_calls"}
+            if "\nHeard now: " in content:
+                message = {"message": {"content": "change"}, "finish_reason": "stop"}
+            else:
+                call = {"id": "1", "function": {"name": "look", "arguments": "{}"}}
+                message = {
+                    "message": {"tool_calls": [call]},
+                    "finish_reason": "tool_calls",
+                }
             self.reply("application/json", json.dumps({"choices": [message]}).encode())
             return
         text = content[-1]["text"]
@@ -98,8 +115,8 @@ class Handler(BaseHTTPRequestHandler):
             1
         ].splitlines()
         lines = self.server.next_lines(words, history)
-        if lines == "HTTP 500":
-            self.reply("text/plain", b"broken", 500)
+        if lines in ("HTTP 400", "HTTP 500"):
+            self.reply("text/plain", b"broken", int(lines.split()[1]))
             return
         time.sleep(STEP_S)
         chunk = {"choices": [{"delta": {"content": lines}}], "usage": usage}

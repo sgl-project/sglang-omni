@@ -2,7 +2,7 @@ package main
 
 // What this Mac is (from AudioSmith): macOS version, chip, memory, cores,
 // for Settings → Diagnostics and bug reports. Read once, in the background
-// (sysctl and sw_vers on macOS; /proc on Linux, for development).
+// (sysctl and sw_vers on macOS; sysinfo_windows.go; /proc on Linux, for development).
 
 import (
 	"bufio"
@@ -71,7 +71,7 @@ var readSysInfo = func() sysInfo {
 			f.Close()
 		}
 	default:
-		s.OS = runtime.GOOS
+		readPlatformSysInfo(&s)
 	}
 	return s
 }

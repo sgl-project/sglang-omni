@@ -48,6 +48,7 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
         with (
             patched("executor", "STYLE", "line"),
             patched("executor", "DESKTOP", False),
+            patched("executor", "DRAFT_STEPS", False),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
             patched("executor", "looks_same", return_value=False),

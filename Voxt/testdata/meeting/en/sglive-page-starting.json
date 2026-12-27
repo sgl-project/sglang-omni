@@ -1,0 +1,19 @@
+{
+  "name": "sglive-page-starting",
+  "kind": "sglive-page",
+  "sglive_page": {
+    "status": "Starting…",
+    "can_close": true,
+    "key": {
+      "id": "sglive/0",
+      "label": "SGLive",
+      "text": "⌃⌥S"
+    },
+    "model": "OpenAI · gpt-4.1",
+    "examples": [
+      "“Open Safari and look up the weather in Paris.”",
+      "“Create a note with three ideas for dinner.”",
+      "“Open the newest PDF in my Downloads folder.”"
+    ]
+  }
+}

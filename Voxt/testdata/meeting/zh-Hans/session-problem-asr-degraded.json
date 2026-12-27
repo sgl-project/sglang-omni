@@ -33,11 +33,10 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "notice": {
-      "text": "完整识别超时，用了实时识别的文字。",
+      "text": "完整识别超时，用了实时识别的文字",
       "tone": "warning"
     }
   },
@@ -45,7 +44,7 @@
     "overlay": {
       "position": "bottom",
       "opacity": 0.8,
-      "radius": 24,
+      "radius": 16,
       "margin": 96,
       "show_time": false,
       "live_lines": false

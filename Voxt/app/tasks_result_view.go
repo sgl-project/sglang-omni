@@ -141,7 +141,7 @@ func taskResultButton(c *ui.Context, row taskResultRow, alpha float32, edge resu
 	if b.Hovered() {
 		alpha = min(1, alpha+.08)
 	}
-	edge.background(b, k.OverlayFace.Alpha(alpha))
+	edge.background(b, popAt(k, 1).Alpha(alpha))
 	titleY := float32(resultRowH / 2)
 	if row.detail != "" {
 		titleY -= 10
@@ -150,13 +150,13 @@ func taskResultButton(c *ui.Context, row taskResultRow, alpha float32, edge resu
 		ui.Row(c).Fill().AlignItems(ui.Center).Gap(10).Children(func() {
 			ui.Icon(c, icon.Bold).Size(18, 18).TextColor(color.Alpha(edge.ink(resultRowH / 2))).Shrink(0)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				truncText(c, title).FontSize(14).FontWeight(600).TextColor(ovText(c).Alpha(edge.ink(titleY)))
+				truncText(c, title).FontSize(14).FontWeight(600).TextColor(k.Text.Alpha(edge.ink(titleY)))
 				if row.detail != "" {
-					ui.Text(c, row.detail).SingleLine().Ellipsis("…").MinWidth(0).FontSize(13).TextColor(ovText2(c).Alpha(edge.ink(titleY + 20)))
+					ui.Text(c, row.detail).SingleLine().Ellipsis("…").MinWidth(0).FontSize(13).TextColor(tok(c.Theme()).Text2.Alpha(edge.ink(titleY + 20)))
 				}
 			})
 			if b.Hovered() {
-				ui.Icon(c, icons.SquareArrowRightUp.Linear).Size(15, 15).TextColor(ovText2(c).Alpha(edge.ink(resultRowH / 2))).Shrink(0)
+				ui.Icon(c, icons.SquareArrowRightUp.Linear).Size(15, 15).TextColor(tok(c.Theme()).Text2.Alpha(edge.ink(resultRowH / 2))).Shrink(0)
 			}
 		})
 	})

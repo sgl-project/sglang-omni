@@ -12,6 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
@@ -21,8 +22,12 @@ const sendThe = "send the form"
 
 // lookAndCall are the lines of a gateway that looks at the fake helper's window
 // (helpertest's screenControls) and then calls for a click on control.
-// Note (Jiaxin Deng): written by hand, because no gateway plans clicks for a client yet.
 func lookAndCall(t *testing.T, control int) []string {
+	t.Helper()
+	return lookAndAct(t, fmt.Sprintf(`{"action": "click", "view": "view-1", "control": %d, "element": "it"}`, control))
+}
+
+func lookAndAct(t *testing.T, arguments string) []string {
 	t.Helper()
 	slack := helpertest.Apps["com.tinyspeck.slackmacgap"]
 	output, err := json.Marshal(sglive.Look{View: "view-1", Window: fmt.Sprintf("window-%d", slack.PID), App: slack.Name, Title: "Form",
@@ -45,7 +50,7 @@ func lookAndCall(t *testing.T, control int) []string {
 		`< {"request": "r1", "type": "task", "route": "look"}`,
 		`< {"request": "r1", "type": "call", "call_id": "c1", "name": "look", "arguments": {}}`,
 		`> {"type":"call_result","call_id":"c1","output":` + string(output) + `,"image":` + string(image) + `}`,
-		fmt.Sprintf(`< {"request": "r1", "type": "call", "call_id": "c2", "name": "act", "arguments": {"action": "click", "view": "view-1", "control": %d, "element": "it"}}`, control),
+		`< {"request": "r1", "type": "call", "call_id": "c2", "name": "act", "arguments": ` + arguments + `}`,
 	}
 }
 
@@ -63,13 +68,20 @@ func TestSGLiveClicksHere(t *testing.T) {
 		ask     string // what the card asks for
 		yes     bool
 		output  string
+		page    string // of the button Start that the click presses too
+		icon    string // the button has no name
 	}{
-		"a checkbox":        {2, "", false, `{"result":"done"}`},
-		"Send, allowed":     {3, "click Send", true, `{"result":"done","confirmed":true}`},
-		"Send, not allowed": {3, "click Send", false, declined},
+		"a checkbox":        {control: 2, output: `{"result":"done"}`},
+		"Send, allowed":     {control: 3, ask: "click Send in Slack", yes: true, output: `{"result":"done","confirmed":true}`},
+		"Send, not allowed": {control: 3, ask: "click Send in Slack", output: declined},
+		"a checkout page": {control: 2, ask: "click Start in Slack (on a checkout page)", yes: true, output: `{"result":"done"}`,
+			page: "https://checkout.shop.test/start"}, // neither the card nor the gateway gets the address
+		"a button without a name": {control: 2, ask: "click it in Slack (SGLive's words for a button without a name, on a checkout page)", yes: true, output: `{"result":"done"}`,
+			page: "https://checkout.shop.test/start", icon: "1"},
+		"another page": {control: 2, output: `{"result":"done"}`, page: "https://www.shop.test/tickets"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lookAndCall(t, tc.control), cameTo(tc.output))), sendThe)
+			a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lookAndCall(t, tc.control), cameTo(tc.output))), sendThe, helpertest.Opt("screen-page", tc.page), helpertest.Opt("screen-icon", tc.icon))
 			if tc.ask != "" {
 				a.pump("the question", func() bool { return item.snap.State == harness.Asking })
 				card := sgliveCard(a, item)
@@ -116,24 +128,62 @@ func TestSGLiveAnswerThatBeginsATaskClicksHere(t *testing.T) {
 	}
 }
 
-// A helper that restarts has no watch and no look, so the click that waited is not
-// done, and the next step starts a new watch.
+// While the helper restarts, nobody sees the user's own input, so the task stops
+// as if there was some. The next request gets a new watch.
 func TestSGLiveWatchesAgain(t *testing.T) {
-	a, item := speakToSGLive(t, sglivetest.Serve(t, slices.Concat(lookAndCall(t, 3), cameTo(`{"result":"view_changed","message":"Another window is in front, or the window moved","confirmed":true}`))), sendThe)
-	a.pump("the question", func() bool { return item.snap.State == harness.Asking })
-	link := item.run.(*sgliveRun).link
-	a.host.sup.Restart()
-	a.pump("the loss of the watch", func() bool { return link.watch.spent.Load() })
-	a.pump("the new helper", func() bool { return a.hstatus.State == helper.Ready })
-	screen := &sgliveScreen{a: a.app, run: item.run.(*sgliveRun)}
-	watched := make(chan error, 1)
-	go func() { watched <- screen.Watch(t.Context()) }()
-	a.pump("the new watch", func() bool { return len(watched) == 1 })
-	if err := <-watched; err != nil || link.watch.spent.Load() {
-		t.Fatalf("the watch: %v", err)
+	again := []string{}
+	for _, line := range lookAndCall(t, 2)[2:] {
+		again = append(again, strings.NewReplacer(`"r1"`, `"r2"`, `"c1"`, `"c3"`, `"c2"`, `"c4"`).Replace(line))
 	}
-	a.replyTask(item.id, sgliveCard(a, item).Asks[0].ID, true)
-	a.pump("the end", func() bool { return !item.snap.State.Busy() })
+	lines := slices.Concat(lookAndCall(t, 3), []string{sglivetest.EitherOrder, `> {"type":"stop"}`,
+		`> {"type":"call_result","call_id":"c2","output":{"result":"refused","reason":"user_input","message":"The user took over the mouse or the keyboard."}}`,
+		`< {"type": "ended", "request": "r1"}`}, again, []string{`> {"type":"call_result","call_id":"c4","output":{"result":"done"}}`,
+		`< {"request": "r2", "type": "done", "status": "completed", "answer": "Over."}`, `< {"type": "ended", "request": "r2"}`})
+	a, item := speakToSGLive(t, sglivetest.Serve(t, lines), sendThe, "events-once") // else the new helper records again
+	a.pump("the question", func() bool { return item.snap.State == harness.Asking })
+	a.host.sup.Restart()
+	a.pump("the stop", func() bool { return item.snap.State == harness.Stopped })
+	a.pump("the new helper", func() bool { return a.hstatus.State == helper.Ready })
+	a.tasksUI.draft, a.tasks.to = sendThe, item.id // written, so it can go on in any app
+	a.sendTask()
+	a.pump("the end", func() bool { return item.snap.Result == "Over." })
+	if item.did.home.PID != 0 {
+		t.Errorf("written words begin in %+v", item.did.home)
+	}
+}
+
+// The helper can also say itself that its watch is gone.
+func TestSGLiveStopsWithoutAWatch(t *testing.T) {
+	r := sgliveRunning("a")
+	r.link.watch.live.Store(true)
+	for range 2 { // the second time there is no watch to lose
+		r.link.unwatched()
+		if state := r.Snapshot().State; state != harness.Stopped {
+			t.Fatalf("state %s", state)
+		}
+		r.snap.State = harness.Stopped
+	}
+	r = sgliveRunning("a")
+	if r.link.unwatched(); r.Snapshot().State != harness.Working {
+		t.Error("a task that did not look at the screen yet")
+	}
+}
+
+// The question names the app that the act is in, not the one the user spoke in.
+func TestSGLiveAsksAboutTheAppOfTheLook(t *testing.T) {
+	for app, want := range map[string]string{"Mail": "click Send in Mail", "": "click Send in Notes"} {
+		r := sgliveRunning("a")
+		screen := &sgliveScreen{run: r, request: "a", app: app, did: sgliveSaid(proto.App{PID: 5, Name: "Notes"}), target: proto.App{PID: 6, Name: "Slack"}}
+		yes := make(chan bool)
+		go func() { yes <- screen.Confirm(t.Context(), sglive.Question{What: "Send"}) }()
+		sgliveUntil(t, r, harness.Asking)
+		ask := r.Snapshot().Asks[0]
+		if ask.Step.Detail != want {
+			t.Errorf("the card asks %q, want %q", ask.Step.Detail, want)
+		}
+		r.press.answer <- false
+		<-yes
+	}
 }
 
 // A request that never reached the gateway holds no watch for the next one.
@@ -147,9 +197,15 @@ func TestSGLiveForgetsAFailedDial(t *testing.T) {
 // A dictation holds the clicks too, and typing in another page keeps Voxt in front.
 func TestSGLiveUserIsBusy(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.sess = session.Snapshot{State: session.Recording}
-	if !a.taskComposing() {
-		t.Error("a dictation does not count as the user's words")
+	for _, tc := range []struct{ here, task, want bool }{
+		{here: true, want: true}, {here: true, task: true, want: true},
+		{task: true, want: true}, {want: false}, // a gateway with a screen of its own
+	} {
+		a.sgliveTypes = func() bool { return tc.here }
+		a.sess = session.Snapshot{State: session.Recording, Task: tc.task}
+		if a.taskComposing() != tc.want {
+			t.Errorf("%+v: %v", tc, !tc.want)
+		}
 	}
 	a.sess = session.Snapshot{}
 	a.router.Push(tasksPath)
@@ -225,5 +281,29 @@ func TestSGLivePressed(t *testing.T) {
 		if got := pressed(tc.got, tc.err); got.Result != tc.want || strings.Contains(got.Message, "gone") {
 			t.Errorf("%s: %+v, want %s", name, got, tc.want)
 		}
+	}
+}
+
+// The card names the app. A long label keeps the word that makes it risky, and a
+// long name of an app does not hide it.
+func TestSGLiveAskNamesTheApp(t *testing.T) {
+	long := strings.Repeat("a", 39) + " Notes"
+	for _, tc := range []struct {
+		about     sglive.Question
+		app, want string
+	}{
+		{sglive.Question{What: "Send"}, "Mail", "click Send in Mail"},
+		{sglive.Question{What: "Delete"}, "", "click Delete"},
+		{sglive.Question{What: strings.Repeat("b", 100) + "… Delete"}, long, "click " + strings.Repeat("b", 100) + "… Delete in " + long[:40] + "…"},
+		{sglive.Question{Checkout: true, Unnamed: true}, "Safari", "click a button without a name in Safari (on a checkout page)"},
+	} {
+		if got := sgliveAsk(tc.about, tc.app); got != tc.want {
+			t.Errorf("%q, want %q", got, tc.want)
+		}
+	}
+	i18n.SetLocale("zh-Hans")
+	t.Cleanup(func() { i18n.SetLocale("en") })
+	if got := sgliveAsk(sglive.Question{What: "Send"}, "Mail"); got != "在“Mail”中点击“Send”" {
+		t.Errorf("in Chinese: %q", got)
 	}
 }

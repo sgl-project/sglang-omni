@@ -151,6 +151,28 @@ func TestBuildDefaults(t *testing.T) {
 	}
 }
 
+// TestBuildSGLive: its shortcut is a tap while it is on, and no other feature
+// loses its keys to it.
+func TestBuildSGLive(t *testing.T) {
+	f := settings.Defaults().Features
+	before := Build(f, Features).Bindings
+	f.SGLive.Shortcut = settings.Hotkey{Keys: "Control+Option+S"}
+	if got := Build(f, Features).Bindings; len(got) != len(before) || HotkeysOf(f, SGLive) != nil {
+		t.Errorf("off: %+v", got)
+	}
+	f.SGLive.On = true
+	got := Build(f, Features).Bindings
+	if len(got) != len(before)+1 || !slices.ContainsFunc(got, func(b proto.HotkeyBinding) bool { return b.ID == SGLive && b.Behavior == proto.BehaviorTap }) || len(HotkeysOf(f, SGLive)) != 1 {
+		t.Errorf("on: %+v", got)
+	}
+	f.SGLive.Shortcut = f.Transcribe.Hotkeys[0]
+	for _, b := range Build(f, Features).Bindings {
+		if b.ID == SGLive {
+			t.Errorf("it took the keys of Transcribe: %+v", b)
+		}
+	}
+}
+
 // TestBuildLeavesOutAHiddenNotes: hiding Notes in Settings → General
 // stops its shortcut, as hiding Translate stops Translate's (#4224).
 func TestBuildLeavesOutAHiddenNotes(t *testing.T) {
@@ -468,7 +490,7 @@ func TestRoute(t *testing.T) {
 		{"session slot down does nothing", ev(Session2, proto.PhaseDown), Idle, "", Decision{}},
 		{"unknown binding", ev("try/x", proto.PhaseTrigger), Idle, "", Decision{}},
 	} {
-		if got := Route(tc.e, tc.phase, tc.hold, "", false); got != tc.want {
+		if got := Route(tc.e, tc.phase, tc.hold, "", Switching{}, false); got != tc.want {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
@@ -494,7 +516,7 @@ func TestRouteFinish(t *testing.T) {
 			{Busy, true, Decision{}},
 		} {
 			e := proto.HotkeyEventParams{Binding: "finish", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front}
-			if got := Route(e, tc.phase, "", "", tc.finish); got != tc.want {
+			if got := Route(e, tc.phase, "", "", Switching{}, tc.finish); got != tc.want {
 				t.Errorf("%s, %v, finish %v: %+v, want %+v", front.Name, tc.phase, tc.finish, got, tc.want)
 			}
 		}
@@ -532,31 +554,31 @@ func TestRouteStrict(t *testing.T) {
 					} else if start.hold != "" && tc.e.Phase == proto.PhaseUp {
 						tc.defaultTo = Decision{} // only the hold's own release stops
 					}
-					if got := Route(tc.e, Recording, start.hold, own, false); got != tc.strict {
+					if got := Route(tc.e, Recording, start.hold, own, Switching{Current: own, Start: own}, false); got != tc.strict {
 						t.Errorf("strict, %s started by %s, %+v: %+v, want %+v", own, start.name, tc.e, got, tc.strict)
 					}
-					if got := Route(tc.e, Recording, start.hold, "", false); got != tc.defaultTo {
+					if got := Route(tc.e, Recording, start.hold, "", Switching{}, false); got != tc.defaultTo {
 						t.Errorf("default, %s started by %s, %+v: %+v, want %+v", own, start.name, tc.e, got, tc.defaultTo)
 					}
 				}
 			}
 		}
 		for _, strict := range []string{own, ""} {
-			if got := Route(ev(proto.HotkeyCancel, proto.PhaseTrigger), Recording, "", strict, false); got != (Decision{Action: Cancel}) {
+			if got := Route(ev(proto.HotkeyCancel, proto.PhaseTrigger), Recording, "", strict, Switching{Current: strict, Start: strict}, false); got != (Decision{Action: Cancel}) {
 				t.Errorf("%q: cancel %+v", strict, got)
 			}
-			if got := Route(ev(PasteLast, proto.PhaseTrigger), Recording, "", strict, true); got != (Decision{Action: Stop}) {
+			if got := Route(ev(PasteLast, proto.PhaseTrigger), Recording, "", strict, Switching{Current: strict, Start: strict}, true); got != (Decision{Action: Stop}) {
 				t.Errorf("%q: paste last while recording with the finish %+v", strict, got)
 			}
-			if got := Route(ev(own+"/0", proto.PhaseTrigger), Idle, "", strict, false); got != (Decision{Action: Start, Feature: own}) {
+			if got := Route(ev(own+"/0", proto.PhaseTrigger), Idle, "", strict, Switching{Current: strict, Start: strict}, false); got != (Decision{Action: Start, Feature: own}) {
 				t.Errorf("%q: idle tap %+v", strict, got)
 			}
 		}
 	}
-	if got := Route(ev("transcribe/0", proto.PhaseTrigger), Recording, "", Note, false); got != (Decision{}) {
+	if got := Route(ev("transcribe/0", proto.PhaseTrigger), Recording, "", Note, Switching{}, false); got != (Decision{}) {
 		t.Errorf("strict note session, transcribe tap: %+v", got)
 	}
-	if got := Route(ev(Note, proto.PhaseTrigger), Recording, "", Note, false); got != stop {
+	if got := Route(ev(Note, proto.PhaseTrigger), Recording, "", Note, Switching{}, false); got != stop {
 		t.Errorf("strict note session, note tap: %+v", got)
 	}
 }
@@ -643,16 +665,34 @@ func TestBuildFinishBeatsCancelOnReturn(t *testing.T) {
 // Busy.
 func TestRoutePasteLastRoute(t *testing.T) {
 	e := proto.HotkeyEventParams{Binding: PasteLast, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap}
-	if got := Route(e, Recording, "", "", true); got != (Decision{Action: Stop}) {
+	if got := Route(e, Recording, "", "", Switching{}, true); got != (Decision{Action: Stop}) {
 		t.Errorf("recording with the finish: %+v", got)
 	}
-	if got := Route(e, Recording, "", "", false); got != (Decision{}) {
+	if got := Route(e, Recording, "", "", Switching{}, false); got != (Decision{}) {
 		t.Errorf("recording without the finish: %+v", got)
 	}
-	if got := Route(e, Idle, "", "", false); got != (Decision{Action: Paste}) {
+	if got := Route(e, Idle, "", "", Switching{}, false); got != (Decision{Action: Paste}) {
 		t.Errorf("idle: %+v", got)
 	}
-	if got := Route(e, Busy, "", "", false); got != (Decision{}) {
+	if got := Route(e, Busy, "", "", Switching{}, false); got != (Decision{}) {
 		t.Errorf("busy: %+v", got)
+	}
+}
+
+// TestCheckSGLive: SGLive's shortcut clashes with the others like any tap,
+// and only while SGLive is on.
+func TestCheckSGLive(t *testing.T) {
+	f := settings.Features{Task: settings.Hotkey{Keys: "Option+J"}, TasksOn: true}
+	f.SGLive = settings.SGLive{On: true, Shortcut: settings.Hotkey{Keys: "Option+J"}}
+	if p := Check(f); len(p) != 1 || p[0].Feature != SGLive || p[0].Code != ProblemConflict || p[0].Other != Task {
+		t.Fatalf("%+v", p)
+	}
+	f.Task.Keys, f.SessionsOn, f.Sessions[0] = "", true, f.SGLive.Shortcut
+	if p := Check(f); len(p) != 1 || p[0].Feature != SGLive || p[0].Other != Session1 {
+		t.Fatalf("a session's keys: %+v", p)
+	}
+	f.SGLive.On = false
+	if p := Check(f); len(p) != 0 {
+		t.Fatalf("SGLive is off: %+v", p)
 	}
 }

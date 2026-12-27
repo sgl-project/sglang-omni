@@ -538,7 +538,8 @@ jobs:
             install ffmpeg sox
           uv venv --python 3.12
           python3 -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["override-dependencies"]))' > "$RUNNER_TEMP/omni-overrides.txt"
-          uv pip install --overrides "$RUNNER_TEMP/omni-overrides.txt" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/ \
+          # note (ratish): a torch index in tool.uv.sources wins over UV_TORCH_BACKEND and would bring the CUDA build.
+          uv pip install --no-sources --overrides "$RUNNER_TEMP/omni-overrides.txt" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/ \
             -e '.[audar-tts,fishaudio,fun-cosyvoice3,minicpm-o,haru,gpt-sovits,gpt-sovits-convert]'
           uv pip install --no-deps qwen-tts==0.1.1
           bash .github/scripts/install_ci_cosyvoice.sh .venv
@@ -610,3 +611,39 @@ jobs:
       - uses: ./.github/actions/omni-cleanup-host
         with:
           ci-home: ${{ env.OMNI_CI_HOME }}
+
+  stale-branch-hint:
+    name: Stale branch rebase hint
+    needs: [preflight, unit-test-cpu, pr-test, asr-ci, tts-ci, mps-ci, qwen3-omni-ci, duplex-ci]
+    if: >-
+      always() && !cancelled() &&
+      github.event_name == 'pull_request_target' &&
+      needs.preflight.outputs.approved == 'true' &&
+      (needs.unit-test-cpu.result == 'failure' ||
+       needs.pr-test.result == 'failure' ||
+       needs.asr-ci.result == 'failure' ||
+       needs.tts-ci.result == 'failure' ||
+       needs.mps-ci.result == 'failure' ||
+       needs.qwen3-omni-ci.result == 'failure' ||
+       needs.duplex-ci.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout trusted hint script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts/check_stale_branch_hint.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check whether failed tests changed on base branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+        run: python3 .github/scripts/check_stale_branch_hint.py

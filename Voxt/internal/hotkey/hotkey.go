@@ -295,6 +295,9 @@ const (
 	Note = "note"
 	// Task is Features.Task's: its text waits on the Tasks page.
 	Task = "task"
+	// SGLive is Features.SGLive.Shortcut's: it opens SGLive's bar, then turns
+	// its microphone on and off.
+	SGLive = "sglive"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
@@ -440,6 +443,9 @@ func Build(f settings.Features, enabled []string) Plan {
 			add(ID(Meeting, i), h, Behavior(h.Trigger))
 		}
 	}
+	if f.SGLive.On && f.SGLive.Shortcut.Keys != "" { // last: every other feature keeps its keys
+		add(SGLive, f.SGLive.Shortcut, proto.BehaviorTap)
+	}
 	if slices.Contains(enabled, FinishID) {
 		c, _ := Parse("Return")
 		b := binding(FinishID, c, proto.BehaviorTap)
@@ -505,46 +511,50 @@ func (p Plan) Configure(active bool) proto.HotkeyConfigureParams {
 	return proto.HotkeyConfigureParams{Bindings: bs, SwallowFn: p.UsesFn(), Active: active, Cancel: p.Cancel}
 }
 
-// CardCopy and CardInsert are the binding IDs of the answer card's
-// single-letter keys (#4127): c copies the answer, r inserts it. They
-// go out as bindings only while the card shows, so the letters reach
-// the app in front at any other time, as the cancel shortcut's key does.
-const (
-	CardCopy   = "card.copy"
-	CardInsert = "card.insert"
-)
+// ModeNext is the binding ID of the key that switches a recording to the
+// next feature (Transcribe, Translate, Rewrite, around): Tab, bound only
+// while a session that can switch records or recognises, so Tab reaches
+// the app in front at any other time. Its id carries the session's
+// generation, as the card's keys do.
+const ModeNext = "mode.next"
 
-// CardBindings are the card's keys as the helper's event tap takes
-// them: bare c and r, swallowed while bound. Their ids carry the card's
-// generation, and a bare cancel key keeps priority over the same card key.
-func CardBindings(generation uint64, cancel *proto.HotkeyBinding) []proto.HotkeyBinding {
-	bindings := []proto.HotkeyBinding{
-		binding(CardCopy, Chord{Key: "C", Code: keyCodes["C"], Mods: map[string]string{}}, proto.BehaviorTap),
-		binding(CardInsert, Chord{Key: "R", Code: keyCodes["R"], Mods: map[string]string{}}, proto.BehaviorTap),
+// ModeBindings are the switching key as the helper's event tap takes it:
+// bare Tab, swallowed while bound. A bare cancel key on Tab keeps it.
+func ModeBindings(generation uint64, cancel *proto.HotkeyBinding) []proto.HotkeyBinding {
+	b := binding(ModeNext, Chord{Key: "Tab", Code: keyCodes["Tab"], Mods: map[string]string{}}, proto.BehaviorTap)
+	if cancel != nil && len(cancel.Modifiers) == 0 && cancel.Key != nil && *cancel.Key == *b.Key {
+		return nil
 	}
-	out := make([]proto.HotkeyBinding, 0, len(bindings))
-	for _, b := range bindings {
-		if cancel != nil && len(cancel.Modifiers) == 0 && cancel.Key != nil && *cancel.Key == *b.Key {
-			continue
-		}
-		b.ID = fmt.Sprintf("%s/%d", b.ID, generation)
-		out = append(out, b)
-	}
-	return out
+	b.ID = fmt.Sprintf("%s/%d", ModeNext, generation)
+	return []proto.HotkeyBinding{b}
 }
 
-// CardAction reads a generation-qualified card binding id.
-func CardAction(id string) (action string, generation uint64, ok bool) {
-	for _, action := range []string{CardCopy, CardInsert} {
-		rest, found := strings.CutPrefix(id, action+"/")
-		if !found {
-			continue
-		}
-		generation, err := strconv.ParseUint(rest, 10, 64)
-		if err != nil || generation == 0 {
-			return "", 0, false
-		}
-		return action, generation, true
+// ModeAction reads a generation-qualified switching binding id.
+func ModeAction(id string) (generation uint64, ok bool) {
+	rest, found := strings.CutPrefix(id, ModeNext+"/")
+	if !found {
+		return 0, false
 	}
-	return "", 0, false
+	generation, err := strconv.ParseUint(rest, 10, 64)
+	if err != nil || generation == 0 {
+		return 0, false
+	}
+	return generation, true
+}
+
+// NextFeature is the feature after current in the switching order
+// (Transcribe, Translate, Rewrite, around), skipping the hidden ones;
+// "" when no other is shown.
+func NextFeature(current string, shown func(feature string) bool) string {
+	at := slices.Index(Features, current)
+	if at < 0 {
+		return ""
+	}
+	for step := 1; step < len(Features); step++ {
+		next := Features[(at+step)%len(Features)]
+		if shown == nil || shown(next) {
+			return next
+		}
+	}
+	return ""
 }

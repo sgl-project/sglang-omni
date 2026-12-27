@@ -7,14 +7,20 @@ import time
 import AppKit
 import Quartz
 from gateway.bar.state import (
+    GLASS_OPACITY,
+    STEP_HEIGHT,
+    STEP_WIDTH,
     BarView,
     CursorMotion,
+    Rectangle,
     appkit_display_point,
+    beside_pointer,
     cursor_panel_geometry,
 )
 
 POLL_SECONDS = 1 / 60
 CURSOR_SIZE = 44
+STEP_PADDING = 14
 PRESS_SECONDS = 0.12
 DOUBLE_PRESS_GAP_SECONDS = 0.035
 
@@ -70,9 +76,33 @@ class AgentPointerView(AppKit.NSView):
         path.stroke()
 
 
+def click_through_panel(
+    size: tuple[float, float], collection_behavior: int
+) -> PointerPanel:
+    # Both windows belong to the bar's process, so the desktop capture excludes them together.
+    panel = PointerPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        ((0, 0), size),
+        AppKit.NSWindowStyleMaskBorderless | AppKit.NSWindowStyleMaskNonactivatingPanel,
+        AppKit.NSBackingStoreBuffered,
+        False,
+    )
+    # By this name the pointer lock and the input monitor know that clicks go through.
+    panel.setTitle_("SGLive Agent Pointer")
+    panel.setLevel_(AppKit.NSStatusWindowLevel + 1)
+    panel.setCollectionBehavior_(collection_behavior)
+    panel.setIgnoresMouseEvents_(True)
+    panel.setHidesOnDeactivate_(False)
+    panel.setOpaque_(False)
+    panel.setBackgroundColor_(AppKit.NSColor.clearColor())
+    panel.setHasShadow_(False)
+    panel.contentView().setAccessibilityElement_(False)
+    return panel
+
+
 def marker_location(
-    point: tuple[float, float]
-) -> tuple[tuple[float, float], tuple[float, float, float, float]] | None:
+    point: tuple[float, float], is_usable: bool = False
+) -> tuple[tuple[float, float], Rectangle] | None:
+    """The point as AppKit has it, and the display it is on, or only the usable part of that."""
     for screen in AppKit.NSScreen.screens():
         display = Quartz.CGDisplayBounds(
             int(screen.deviceDescription()["NSScreenNumber"])
@@ -94,32 +124,96 @@ def marker_location(
             ),
             display_frame,
         )
-        if center is not None:
+        if center is not None and is_usable:
+            usable = screen.visibleFrame()
+            return center, (
+                usable.origin.x,
+                usable.origin.y,
+                usable.size.width,
+                usable.size.height,
+            )
+        elif center is not None:
             return center, display_frame
+        else:
+            pass
     return None
+
+
+class StepLine:
+    """The current step in one line beside the agent's pointer."""
+
+    def __init__(self, collection_behavior: int) -> None:
+        self.panel = click_through_panel((STEP_WIDTH, STEP_HEIGHT), collection_behavior)
+        background = self.panel.contentView()
+        background.setWantsLayer_(True)
+        background.layer().setCornerRadius_(STEP_HEIGHT / 2)
+        background.layer().setBackgroundColor_(
+            Quartz.CGColorCreateSRGB(28 / 255, 28 / 255, 30 / 255, GLASS_OPACITY)
+        )
+        self.label = AppKit.NSTextField.labelWithString_("")
+        self.label.setAccessibilityElement_(False)
+        self.label.setFont_(AppKit.NSFont.systemFontOfSize_(13.5))
+        self.label.setTextColor_(AppKit.NSColor.whiteColor())
+        self.label.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
+        background.addSubview_(self.label)
+        self.text = ""
+        self.size: tuple[float, float] = STEP_WIDTH, STEP_HEIGHT
+        self.placed: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+    def show(
+        self,
+        text: str,
+        point: tuple[float, float] | None,
+        capsule: Rectangle,
+        others: tuple[Rectangle, ...],
+    ) -> None:
+        """Without a text or a place for it the line is hidden."""
+        location = marker_location(point, True) if text and point is not None else None
+        if location is None:
+            if self.placed is not None:
+                self.placed = None
+                self.panel.orderOut_(None)
+            else:
+                pass
+            return
+        else:
+            pass
+        if text != self.text:
+            self.text = text
+            self.label.setStringValue_(text)
+            self.label.sizeToFit()
+            label = self.label.frame().size
+            width = min(label.width, STEP_WIDTH - 2 * STEP_PADDING)
+            self.label.setFrame_(
+                (
+                    (STEP_PADDING, (STEP_HEIGHT - label.height) / 2),
+                    (width, label.height),
+                )
+            )
+            self.size = width + 2 * STEP_PADDING, STEP_HEIGHT
+        else:
+            pass
+        origin = beside_pointer(location[0], self.size, location[1], capsule, others)
+        frame = origin, self.size
+        if frame != self.placed:
+            was_shown = self.placed is not None
+            self.placed = frame
+            self.panel.setFrame_display_(frame, True)
+            if not was_shown:
+                self.panel.orderFrontRegardless()
+            else:
+                pass
+        else:
+            pass
 
 
 class AgentPointerOverlay:
     """Show an independent cursor that never blocks an executor action."""
 
     def __init__(self, collection_behavior: int) -> None:
-        # Both windows belong to the bar's process, so the desktop capture excludes them together.
-        self.panel = PointerPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            ((0, 0), (CURSOR_SIZE, CURSOR_SIZE)),
-            AppKit.NSWindowStyleMaskBorderless
-            | AppKit.NSWindowStyleMaskNonactivatingPanel,
-            AppKit.NSBackingStoreBuffered,
-            False,
+        self.panel = click_through_panel(
+            (CURSOR_SIZE, CURSOR_SIZE), collection_behavior
         )
-        self.panel.setTitle_("SGLive Agent Pointer")
-        self.panel.setLevel_(AppKit.NSStatusWindowLevel + 1)
-        self.panel.setCollectionBehavior_(collection_behavior)
-        self.panel.setIgnoresMouseEvents_(True)
-        self.panel.setHidesOnDeactivate_(False)
-        self.panel.setOpaque_(False)
-        self.panel.setBackgroundColor_(AppKit.NSColor.clearColor())
-        self.panel.setHasShadow_(False)
-        self.panel.contentView().setAccessibilityElement_(False)
         self.cursor = AgentPointerView.alloc().initWithFrame_(
             ((0, 0), (CURSOR_SIZE, CURSOR_SIZE))
         )

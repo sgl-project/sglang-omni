@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -28,7 +30,7 @@ var (
 
 type settingsFixtureInput struct {
 	section        string
-	sglive, ask    bool // tasks go to an SGLive gateway, and turning them on asks
+	sglive         *sgliveFixture
 	preferences    settings.Settings
 	permissions    permissionsStateInput
 	audio          settingsAudioStateInput
@@ -51,15 +53,17 @@ type shortcutPromptFixtureInput struct {
 func settingsFixtureScenarios() []meetingFixtureScenario {
 	var scenarios []meetingFixtureScenario
 	for _, section := range buildSettingsSections(i18n.NewTranslator("en")) {
+		if section.id == "sglive" {
+			continue // sgliveFixtureScenarios has it
+		}
 		scenario := newSettingsFixtureScenario(settingsNormalFixtureName(section.id), section.id)
 		switch section.id {
-		case "general":
+		case "general", "languages":
 			scenario.settings.preferences.General.MainLanguage = "en"
 			scenario.settings.preferences.General.OtherLanguages = []string{"ja", "fr"}
-			scenario.settings.preferences.Features.Hidden = []string{settings.HideTranslate}
 		case "overlay":
 			scenario.settings.preferences.Overlay.LiveLines = false
-		case "privacy":
+		case "privacy", "storage":
 			scenario.settings.privacy.Privacy.KeepAudio = true
 			scenario.settings.privacy.Privacy.SendWindow = true
 			scenario.settings.privacy.Privacy.SendClipboardImage = true
@@ -67,7 +71,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 		scenarios = append(scenarios, scenario)
 	}
 
-	scenarios = append(scenarios, newSettingsFixtureScenario("settings-general-empty-languages", "general"))
+	scenarios = append(scenarios, newSettingsFixtureScenario("settings-general-empty-languages", "languages"))
 	for _, name := range []string{"settings-loading", "settings-empty", "settings-error", "settings-audio-no-helper"} {
 		scenario := newSettingsFixtureScenario(name, "audio")
 		scenario.settings.audio.Audio.Devices = nil
@@ -157,23 +161,13 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	shortcutProblems.settings.shortcuts.Features = settingsFixtureProblemFeatures()
 	shortcutProblems.settings.shortcuts.AccessibilityInstalled = false
 	scenarios = append(scenarios, shortcutProblems)
-
-	familyConflict := newSettingsFixtureScenario("settings-shortcuts-family-conflict", "shortcuts")
-	familyConflict.settings.shortcuts.FamilyConflicts = []shortcuts.Conflict{settingsFixtureConflict()}
-	scenarios = append(scenarios, familyConflict)
-
-	sglive := newSettingsFixtureScenario("settings-experimental-sglive", "experimental")
-	sglive.settings.sglive = true
-	sgliveAsk := newSettingsFixtureScenario("settings-experimental-sglive-question", "experimental")
-	sgliveAsk.settings.sglive, sgliveAsk.settings.ask = true, true
-	scenarios = append(scenarios, sglive, sgliveAsk)
+	scenarios = append(scenarios, sgliveFixtureScenarios()...)
 
 	offlinePrivacy := newSettingsFixtureScenario("settings-privacy-offline-disabled", "privacy")
 	offlinePrivacy.settings.privacy.Privacy = settings.Privacy{}
-	offlinePrivacy.settings.privacy.HasUpdateFeed = false
 	offlinePrivacy.settings.historyAccess = historyAccessStateInput{}
 	scenarios = append(scenarios, offlinePrivacy)
-	clearHistory := newSettingsFixtureScenario("settings-privacy-clear-confirmation", "privacy")
+	clearHistory := newSettingsFixtureScenario("settings-privacy-clear-confirmation", "storage")
 	clearHistory.settings.privacy.ClearHistoryAsk = true
 	scenarios = append(scenarios, clearHistory)
 
@@ -237,21 +231,20 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scenarios = append(scenarios, checkOnly)
 
 	scenarios = append(scenarios, newMeetingSettingsFixtureScenario("meeting-settings-normal"))
-	liveSpeakers := newMeetingSettingsFixtureScenario("meeting-settings-live-speakers")
-	liveSpeakers.meetingSettings.Meeting.LiveSpeakers = true
-	moss := local.Model{ID: "asr.moss", Name: "MOSS-Transcribe-Diarize", Kind: local.ASR}
-	liveSpeakers.meetingSettings.ReadyASR = append(liveSpeakers.meetingSettings.ReadyASR, moss)
-	liveSpeakers.meetingSettings.ShownASR = append(liveSpeakers.meetingSettings.ShownASR, moss)
-	scenarios = append(scenarios, liveSpeakers)
-	speakerDownload := newMeetingSettingsFixtureScenario("meeting-speakers-downloading")
-	speakerDownload.meetingSettings.SpeakerReady = false
-	speakerDownload.meetingSettings.SpeakerDownloading = true
-	speakerDownload.meetingSettings.SpeakerProgress = 42
-	scenarios = append(scenarios, speakerDownload)
-	speakerFailure := newMeetingSettingsFixtureScenario("meeting-speakers-download-failed")
-	speakerFailure.meetingSettings.SpeakerReady = false
-	speakerFailure.meetingSettings.SpeakerFailed = true
-	scenarios = append(scenarios, speakerFailure)
+	for _, speaker := range []struct {
+		name   string
+		status models.Status
+	}{
+		{"meeting-settings-live-speakers", models.Status{Installed: true}},
+		{"meeting-speakers-missing", models.Status{}},
+		{"meeting-speakers-downloading", models.Status{Downloading: true, Done: 42, Total: 100}},
+		{"meeting-speakers-download-failed", models.Status{Err: errors.New("fixture speaker download failed")}},
+	} {
+		speakers := newMeetingSettingsFixtureScenario(speaker.name)
+		speakers.meetingSettings.Meeting.LiveSpeakers = true
+		speakers.meetingSettings.ANE.Status = map[string]models.Status{models.SpeakerDiarization: speaker.status}
+		scenarios = append(scenarios, speakers)
+	}
 	customCorrection := newMeetingSettingsFixtureScenario("meeting-settings-custom-style")
 	customCorrection.meetingSettings.Meeting.CorrectionStyle = "Keep the conversation's tone. 保留英文产品名。"
 	customCorrection.meetingSettings.CorrectionText = customCorrection.meetingSettings.Meeting.CorrectionStyle
@@ -260,35 +253,26 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 		name: "meeting-settings-no-models", kind: "meeting-settings",
 		meetingSettings: settingsMeetingStateInput{Meeting: settings.Meeting{Lang: "en"}, CorrectionText: meeting.DefaultCorrectionStyle},
 	})
-	for _, mode := range []string{"subtitles", "recording"} {
-		scenario := newMeetingSettingsFixtureScenario("meeting-settings-capture-" + mode)
-		scenario.meetingSettings.Meeting.Mode = mode
-		scenarios = append(scenarios, scenario)
-	}
 	scenarios = append(scenarios, meetingFixtureScenario{
 		name: "shortcut-prompt-conflict", kind: "shortcut-prompt",
 		shortcutPrompt: shortcutPromptFixtureInput{features: settings.Defaults().Features, conflict: settingsFixtureConflict()},
 	})
 	scenarios = append(scenarios,
 		meetingFixtureScenario{
-			name: "key-recorder-window-recording", kind: "key-recorder",
-			keyRecorder: keyRecorderViewState{RawKeys: "Control+Option+Space", Custom: true, Focused: true},
+			name: "key-recorder-set", kind: "key-recorder",
+			keyRecorder: keyButtonViewState{ID: "note/0", Label: "Notes", Text: "Right ⌘"},
 		},
 		meetingFixtureScenario{
-			name: "key-recorder-helper-recording", kind: "key-recorder",
-			keyRecorder: keyRecorderViewState{HelperRecordsKeys: true, RawKeys: "RightOption+Space", Custom: true, Focused: true},
+			name: "key-recorder-window", kind: "key-recorder",
+			keyRecorder: keyButtonViewState{ID: "note/0", Label: "Notes", Text: "Type shortcut…", Listening: true, Window: true},
 		},
 		meetingFixtureScenario{
-			name: "key-recorder-typed-valid", kind: "key-recorder",
-			keyRecorder: keyRecorderViewState{RawKeys: "ctrl+opt+K", Custom: true, Typing: true, Focused: true},
+			name: "key-recorder-helper", kind: "key-recorder",
+			keyRecorder: keyButtonViewState{ID: "note/0", Label: "Notes", Text: "Type shortcut…", Listening: true},
 		},
 		meetingFixtureScenario{
-			name: "key-recorder-typed-invalid", kind: "key-recorder",
-			keyRecorder: keyRecorderViewState{RawKeys: "ctrl+opt+K+J", Custom: true, Typing: true, Edited: true, Focused: true},
-		},
-		meetingFixtureScenario{
-			name: "key-recorder-permission-denied", kind: "key-recorder",
-			keyRecorder: keyRecorderViewState{HelperRecordsKeys: true, RawKeys: "Fn+F5", Custom: true, RecordDenied: true, Focused: true},
+			name: "key-recorder-refused", kind: "key-recorder",
+			keyRecorder: keyButtonViewState{ID: "note/0", Label: "Notes", Text: "Used by Transcribe", Listening: true, Refused: true, Press: 1, Still: true},
 		},
 	)
 	return scenarios
@@ -318,11 +302,12 @@ func newSettingsFixtureScenario(name, section string) meetingFixtureScenario {
 		}
 	case "privacy":
 		scenario.settings.privacy = settingsPrivacyStateInput{
-			Privacy: scenario.settings.preferences.Privacy, HasUpdateFeed: true,
+			Privacy: scenario.settings.preferences.Privacy,
 		}
 		scenario.settings.historyAccess = historyAccessFixtureInput()
 	case "storage":
 		scenario.settings.storage = settingsFixtureStorageInput()
+		scenario.settings.privacy = settingsPrivacyStateInput{Privacy: scenario.settings.preferences.Privacy}
 	case "about":
 		scenario.settings.about = settingsFixtureAboutInput()
 	}
@@ -425,7 +410,6 @@ func newMeetingSettingsFixtureScenario(name string) meetingFixtureScenario {
 	return meetingFixtureScenario{
 		name: name, kind: "meeting-settings",
 		meetingSettings: settingsMeetingStateInput{
-			SpeakerReady: true,
 			Meeting: settings.Meeting{
 				Feature: settings.Feature{ASR: "fixture-speech-two", LLM: "fixture-language-two"},
 				Lang:    "en", HideFromSharing: true,

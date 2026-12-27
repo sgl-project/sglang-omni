@@ -97,7 +97,7 @@ func sessionFixtureMenu(a *app, kind, locale string) *sessionMenuViewState {
 	local := a.answer.ui
 	defer func() { a.answer.ui = local }()
 	a.answer.ui.langOpen = true
-	a.answer.ui.thinkMenu = kind == sessionMenuCardThinking
+	a.answer.ui.thinkMenu = kind == sessionMenuCardThinking || kind == sessionMenuPillThinking
 	a.answer.ui.pillMenu = kind == sessionMenuPillThinking
 	input, provider := a.sessionMenuProjectionInput()
 	if kind != sessionMenuLanguage {

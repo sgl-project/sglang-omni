@@ -20,6 +20,11 @@ func HotkeysOf(f settings.Features, feature string) []settings.Hotkey {
 			return nil
 		}
 		return setHotkey(f.Task)
+	case SGLive:
+		if !f.SGLive.On {
+			return nil
+		}
+		return setHotkey(f.SGLive.Shortcut)
 	case Meeting:
 		return f.Meeting.Hotkeys
 	}

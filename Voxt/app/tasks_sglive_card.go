@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
@@ -15,12 +16,15 @@ import (
 
 // take moves the task on by one event of its requests. It needs link.mu.
 func (r *sgliveRun) take(e sglive.Event) {
-	if e.Type == "user_text" && r.turn.Begins(e) {
+	if r.turn.Begins(e) {
 		// Note (Jiaxin Deng): Try again sends these words, and without the new ones it would do the replaced task.
-		r.snap.Words = append(slices.Clip(r.snap.Words), e.Text)
-		if r.snap.State != harness.Stopping { // it can begin after the user pressed Stop
-			screen := r.replied
-			screen.run, screen.request = r, e.Request
+		screen := r.replied
+		screen.run, screen.request = r, e.Request
+		screen.did, screen.own = &sgliveDid{}, false
+		r.snap.Words = append(slices.Clip(r.snap.Words), screen.said...)
+		r.sent[e.Request], r.blocked = &screen, ""
+		// A stop can end the request before the gateway says anything else of it.
+		if e.Type == "user_text" && r.snap.State != harness.Stopping { // it can begin after the user pressed Stop
 			r.link.hand.Begin(e.Request, &screen)
 		}
 	}
@@ -54,7 +58,11 @@ func (r *sgliveRun) take(e sglive.Event) {
 	case end == nil || end.Type == "declined":
 		r.finish(harness.Stopped)
 	case end.Type == "error":
-		r.fail(sgliveReason(*end), errors.New(end.Message))
+		reason := sgliveReason(*end)
+		if r.blocked != "" && reason != reasonSGLiveModel {
+			reason = r.blocked
+		}
+		r.fail(reason, errors.New(end.Message))
 	case end.Type == "ignored":
 		r.snap.Result = refusal(*end)
 		r.finish(harness.Waiting)
@@ -62,6 +70,17 @@ func (r *sgliveRun) take(e sglive.Event) {
 		r.snap.Result = end.Answer
 		r.finish(harness.Waiting)
 	}
+}
+
+// blocks notes what kept Voxt from looking or typing the last time, which the
+// card says in words of its own.
+func (r *sgliveRun) blocks(reason harness.Reason) {
+	if r == nil {
+		return // a test without a request
+	}
+	r.link.mu.Lock()
+	r.blocked = reason
+	r.link.mu.Unlock()
 }
 
 // showAsk puts what the gateway waits for on the card. It needs link.mu.
@@ -92,6 +111,31 @@ func (r *sgliveRun) showAsk() {
 		ask.Questions = []harness.Question{{ID: id, Text: open.Text}}
 	}
 	r.snap.State, r.snap.Asks = harness.Asking, []harness.Ask{ask}
+}
+
+// sgliveAsk is what the user allows, in app. about.What keeps its risky words
+// already (sglive.askText).
+func sgliveAsk(about sglive.Question, app string) string {
+	const most = 40
+	app = strings.Join(strings.Fields(app), " ")
+	if letters := []rune(app); len(letters) > most {
+		app = string(letters[:most]) + "…"
+	}
+	what, unnamed := about.What, about.Unnamed
+	if unnamed && what == "" {
+		what, unnamed = i18n.T("a button without a name"), false
+	}
+	ask := i18n.T("click %s", what)
+	if app != "" {
+		ask = i18n.T("click %s in %s", what, app)
+	}
+	switch {
+	case unnamed:
+		ask = i18n.T("%s (SGLive's words for a button without a name, on a checkout page)", ask)
+	case about.Checkout:
+		ask = i18n.T("%s (on a checkout page)", ask)
+	}
+	return ask
 }
 
 func sgliveDialReason(err error) harness.Reason {
@@ -127,6 +171,10 @@ func sgliveProblem(translator *i18n.Translator, reason harness.Reason) string {
 		return translator.T("SGLive could not reach its model. Check that the model server is running.")
 	case reasonSGLiveScreen:
 		return translator.T("SGLive could not read or use the screen.")
+	case reasonSGLiveMoved:
+		return translator.T("Another app or a system dialog is in front, so SGLive did nothing. Go back to the app where you spoke, then try again.")
+	case reasonSGLivePrompt:
+		return translator.T("macOS is asking you something in a system dialog, which only you may answer, so SGLive stopped. Answer it, then try again.")
 	}
 	return translator.T("SGLive could not do this request.")
 }
