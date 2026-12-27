@@ -863,6 +863,8 @@ class SessionRuntime:
                     self.mark_activity()
                     self.input_ready.set()
                     continue
+                elif unit.eos:
+                    self.pending_frames.clear()
                 else:
                     pass
                 is_input_terminal = unit.eos

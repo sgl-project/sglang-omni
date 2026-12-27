@@ -876,7 +876,7 @@ async def test_native_frames_dispatch_before_receipt_and_pad_only_at_eos(
 
 @pytest.mark.asyncio
 async def test_natural_tail_receives_image_at_audio_unit_boundary() -> None:
-    """An image in the empty terminal unit must reach natural finish after full audio."""
+    """Natural finish needs the terminal image, but the session kept later frames until close."""
     image = b"\xff\xd8frame"
     adapter = GatedNaturalTailAdapter()
     adapter.release_tail.set()
@@ -890,6 +890,7 @@ async def test_natural_tail_receives_image_at_audio_unit_boundary() -> None:
         await runtime.append(b"\1" * UNIT_BYTES, 0, None, "client_append")
         await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
         await runtime.append_image(image, NATIVE_UNIT_MS, "client_image")
+        await runtime.append_image(b"\xff\xd8later", 2 * NATIVE_UNIT_MS, "later_image")
         await runtime.end("client_end")
         adapter.release.set()
         await asyncio.wait_for(adapter.tail_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
@@ -898,6 +899,8 @@ async def test_natural_tail_receives_image_at_audio_unit_boundary() -> None:
         assert adapter.tail_input_unit is not None
         assert adapter.tail_input_unit.real_samples == 0
         assert adapter.tail_input_unit.images == (image,)
+        assert runtime.state == "OPEN"
+        assert not runtime.pending_frames
 
 
 @pytest.mark.asyncio
