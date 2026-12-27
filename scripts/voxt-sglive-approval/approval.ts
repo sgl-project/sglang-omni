@@ -11,6 +11,17 @@ const pullRequestQuery = `
       pullRequest(number: $number) {
         state isDraft baseRefName headRefOid changedFiles reviewDecision
         author { login ... on User { databaseId } }
+        commits(first: 100) {
+          totalCount
+          nodes {
+            commit {
+              authors(first: 100) {
+                totalCount
+                nodes { user { databaseId } }
+              }
+            }
+          }
+        }
         autoMergeRequest { enabledAt }
         mergeQueueEntry { id }
       }
@@ -24,6 +35,17 @@ interface PullRequest {
   headRefOid: string;
   changedFiles: number;
   author: { login: string; databaseId?: number } | null;
+  commits: {
+    totalCount: number;
+    nodes: Array<{
+      commit: {
+        authors: {
+          totalCount: number;
+          nodes: Array<{ user: { databaseId?: number } | null }>;
+        };
+      };
+    }>;
+  };
   reviewDecision: "CHANGES_REQUESTED" | "APPROVED" | "REVIEW_REQUIRED" | null;
   autoMergeRequest: { enabledAt: string } | null;
   mergeQueueEntry: { id: string } | null;
@@ -87,8 +109,7 @@ export function parseMention(
     policy.team !== workspace.teamId || event.user === workspace.botUserId ||
     message.team_id !== workspace.teamId || !/^Ev[A-Za-z0-9]+$/.test(message.event_id) ||
     event.channel !== policy.channel || event.type !== "app_mention" ||
-    event.edited || (event.subtype !== undefined && event.subtype !== "bot_message") ||
-    !Number.isFinite(ageSeconds) || ageSeconds < -30 || ageSeconds > maxEventAgeSeconds
+    event.edited || (event.subtype !== undefined && event.subtype !== "bot_message")
   ) {
     return null;
   } else if (
@@ -97,6 +118,7 @@ export function parseMention(
   ) {
     return { action: "pause", eventId: message.event_id };
   } else if (
+    !Number.isFinite(ageSeconds) || ageSeconds < -30 || ageSeconds > maxEventAgeSeconds ||
     !command || command[1] !== workspace.botUserId || !reviewer ||
     !event.bot_id || !event.app_id || event.bot_id !== reviewer.botId || event.app_id !== reviewer.appId ||
     !Number.isSafeInteger(reviewer.githubOwnerId) || reviewer.githubOwnerId <= 0
@@ -111,11 +133,19 @@ export function parseMention(
 }
 
 function eligible(target: PullRequest, approval: Approval): boolean {
+  const completeCommitAuthors = target.commits.totalCount === target.commits.nodes.length &&
+    target.commits.nodes.length > 0 && target.commits.nodes.every(({ commit }) =>
+      commit.authors.totalCount === commit.authors.nodes.length &&
+      commit.authors.nodes.length > 0 && commit.authors.nodes.every(({ user }) =>
+        !!user?.databaseId && user.databaseId !== approval.reviewerId
+      )
+    );
   return target.state === "OPEN" && !target.isDraft && target.baseRefName === "main" &&
     target.autoMergeRequest === null && target.mergeQueueEntry === null &&
     target.reviewDecision === "REVIEW_REQUIRED" && target.changedFiles > 0 &&
     !!target.author?.databaseId && target.author.databaseId !== approval.reviewerId &&
-    /^[0-9a-f]{40}$/.test(target.headRefOid) && target.headRefOid.startsWith(approval.commitPrefix);
+    completeCommitAuthors && /^[0-9a-f]{40}$/.test(target.headRefOid) &&
+    target.headRefOid.startsWith(approval.commitPrefix);
 }
 
 export class ApprovalService {

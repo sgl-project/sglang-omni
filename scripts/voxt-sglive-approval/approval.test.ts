@@ -22,8 +22,12 @@ const command = { action: "approve" as const, number: 42, reviewerId: 81, commit
 const sha = command.commitPrefix.padEnd(40, "b");
 const target = {
   state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: sha, changedFiles: 1,
-  author: { login: "contributor", databaseId: 21 }, reviewDecision: "REVIEW_REQUIRED",
-  autoMergeRequest: null, mergeQueueEntry: null,
+  author: { login: "contributor", databaseId: 21 },
+  commits: {
+    totalCount: 1,
+    nodes: [{ commit: { authors: { totalCount: 1, nodes: [{ user: { databaseId: 21 } }] } } }],
+  },
+  reviewDecision: "REVIEW_REQUIRED", autoMergeRequest: null, mergeQueueEntry: null,
 };
 
 test("only fresh, explicit commands from the configured workspace, channel and reviewer count", () => {
@@ -76,8 +80,25 @@ function scenario(live = true) {
 
 test("self-review, stale SHA, drafts, other bases, changes requested and auto-merge all fail closed", async () => {
   for (const change of [
-    { author: { login: "renamed", databaseId: command.reviewerId } }, { headRefOid: "c".repeat(40) },
-    { isDraft: true }, { baseRefName: "release" }, { state: "CLOSED" },
+    { author: { login: "renamed", databaseId: command.reviewerId } },
+    {
+      commits: {
+        totalCount: 1,
+        nodes: [{
+          commit: {
+            authors: { totalCount: 1, nodes: [{ user: { databaseId: command.reviewerId } }] },
+          },
+        }],
+      },
+    },
+    { commits: { totalCount: 2, nodes: target.commits.nodes } },
+    {
+      commits: {
+        totalCount: 1,
+        nodes: [{ commit: { authors: { totalCount: 1, nodes: [{ user: null }] } } }],
+      },
+    },
+    { headRefOid: "c".repeat(40) }, { isDraft: true }, { baseRefName: "release" }, { state: "CLOSED" },
     { reviewDecision: "CHANGES_REQUESTED" }, { reviewDecision: "APPROVED" },
     { autoMergeRequest: { enabledAt: "now" } }, { mergeQueueEntry: { id: "queue" } },
   ]) {
@@ -147,6 +168,10 @@ test("only human operators can pause and subsequent bot commands cannot resume a
   };
   const pause = parseMention({ ...mention, event }, workspace, policy);
   assert.ok(pause && pause.action === "pause");
+  assert.deepEqual(
+    parseMention({ ...mention, event: { ...event, ts: "1" } }, workspace, policy),
+    pause,
+  );
   assert.equal(parseMention({ ...mention, event: { ...event, user: "U5" } }, workspace, policy), null);
   assert.equal(parseMention({ ...mention, event: { ...event, bot_id: "B1" } }, workspace, policy), null);
   assert.equal(parseMention({ ...mention, event: { ...event, text: mention.event.text } }, workspace, policy), null);
