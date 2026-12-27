@@ -290,6 +290,12 @@ def try_resolve_arch_from_raw_config(
         and {"stlm_llm", "stlm_ckpt", "cosyvoice3", "mapper"} <= components.keys()
     ):
         return "IndexEchoS2ST"
+    elif (
+        raw.get("model") == "ace-music-v1-flash"
+        and isinstance(components, dict)
+        and {"lm", "dit", "decoder"} <= components.keys()
+    ):
+        return "AceMusicFlashForConditionalGeneration"
     elif mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
         return _CONFIG_MODEL_TYPE_TO_ARCH[mt]
     else:

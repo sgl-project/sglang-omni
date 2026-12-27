@@ -220,6 +220,7 @@ Community & Resources
    cookbook/companies/zyphra.md
    cookbook/companies/amphion.md
    cookbook/companies/other.md
+   cookbook/ace_music_flash.md
 
 .. toctree::
    :hidden:
