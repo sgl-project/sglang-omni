@@ -281,6 +281,29 @@ def test_batch_failure_isolates_bad_input(
     assert encoder.stats()["failed"] == 1
 
 
+def test_timed_out_reference_is_not_encoded_on_shutdown(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """Shutdown used to run a queued reference whose caller had already timed out."""
+    active = audio_source(tmp_path / "active.wav")
+    expired = audio_source(tmp_path / "expired.wav", amplitude=0.5)
+    codec = RecordingEncoder()
+    codec.release = threading.Event()
+    encoder = make_encoder(request, codec, batch_size=1)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(encoder.encode, active)
+        try:
+            assert codec.entered.wait(timeout=5)
+            encoder.timeout_s = 0
+            with pytest.raises(concurrent.futures.TimeoutError):
+                encoder.encode(expired)
+        finally:
+            codec.release.set()
+        assert torch.all(result.result(timeout=5) == 250)
+    encoder.close()
+    assert len(codec.calls) == 1
+
+
 def test_reference_duration_limit(
     request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:

@@ -192,7 +192,7 @@ class MossReferenceEncoder(
                 raise RuntimeError("MOSS-TTS reference encoder is closed")
             else:
                 self.batch_queue.put((item, future))
-        return future.result(timeout=self.timeout_s)
+        return self.wait_for_batch_result(future)
 
     def encode(self, source: str | os.PathLike[str]) -> torch.Tensor:
         with self.lock:

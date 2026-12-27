@@ -239,7 +239,16 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             pass
         future: concurrent.futures.Future[ArtifactT] = concurrent.futures.Future()
         self.batch_queue.put((item, future))
-        return future.result(timeout=self.timeout_s)
+        return self.wait_for_batch_result(future)
+
+    def wait_for_batch_result(
+        self, future: concurrent.futures.Future[ArtifactT]
+    ) -> ArtifactT:
+        try:
+            return future.result(timeout=self.timeout_s)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            raise
 
     def drain_batch(
         self,
@@ -251,6 +260,7 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         else:
             pass
         batch = [first]
+        stopping = False
         deadline = time.monotonic() + self.max_batch_wait_s
         while len(batch) < self.max_batch_size:
             try:
@@ -266,11 +276,15 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                 except _queue_mod.Empty:
                     break
             if entry is None:
-                return (batch, True)
+                stopping = True
+                break
             else:
                 pass
             batch.append(entry)
-        return (batch, False)
+        # note (shichangs): A caller can time out during coalescing. Claim each live row only when the batch is ready.
+        return [
+            entry for entry in batch if entry[1].set_running_or_notify_cancel()
+        ], stopping
 
     def batch_worker(self) -> None:
         while True:
@@ -320,7 +334,7 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             else:
                 pass
             _, future = entry
-            if not future.cancelled():
+            if future.set_running_or_notify_cancel():
                 future.set_exception(
                     RuntimeError("reference encode service is shutting down")
                 )

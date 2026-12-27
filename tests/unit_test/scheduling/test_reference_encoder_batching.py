@@ -130,6 +130,31 @@ def test_same_key_followers_merge_before_batching() -> None:
         service.close()
 
 
+def test_timed_out_references_are_skipped_before_batch_encoding() -> None:
+    """Queued references used to reach the encoder after their callers timed out."""
+    hook = BatchHook()
+    hook.gate = threading.Event()
+    service = make_service(hook, max_batch_size=2, max_batch_wait_ms=0)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            active = pool.submit(service.get_or_encode, "active")
+            try:
+                assert hook.batch_entered.wait(timeout=5)
+                service.timeout_s = 0
+                for reference in ("retry", "uncacheable"):
+                    with pytest.raises(concurrent.futures.TimeoutError):
+                        service.get_or_encode(reference)
+            finally:
+                hook.gate.set()
+            assert torch.equal(active.result(timeout=5), hook.encode("active"))
+
+        service.timeout_s = 5
+        assert torch.equal(service.get_or_encode("retry"), hook.encode("retry"))
+        assert hook.batch_sizes == [1, 1]
+    finally:
+        service.close()
+
+
 def test_batch_failure_retries_per_item() -> None:
     hook = BatchHook()
     hook.fail_batch = True
