@@ -45,6 +45,8 @@ class Tabs:
     pages: list[Page]
     index: int = 0
     generation: int = field(default=0, init=False)
+    # A reload can keep both the tab and its URL.
+    document_revision: int = field(default=0, init=False)
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)
     # Windows that have not loaded yet, so they cannot be shown.
@@ -168,6 +170,8 @@ class Tabs:
 
     def navigated(self, frame: Frame) -> None:
         """Only a committed navigation replaces the form result that a reload would send again."""
+        if frame.parent_frame is None and frame.page is self.page:
+            self.document_revision += 1
         request = self.navigations.get(frame)
         if request is None or urldefrag(request.url).url != urldefrag(frame.url).url:
             return

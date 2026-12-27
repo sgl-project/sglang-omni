@@ -318,6 +318,47 @@ def test_changed_frame_gets_a_fresh_reply(
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
+def test_click_receipt_disappears_before_the_next_step() -> None:
+    run = Run([FIRST, "done stale", FIRST, FIRST, FIRST, "done too late"])
+    normal = ["Save"]
+    receipt = ["Save", "Temporary failure"]
+    run.agent.read_page_lines = AsyncMock(
+        side_effect=itertools.chain([normal, receipt], itertools.repeat(normal))
+    )
+
+    def flash_once(*args: int) -> None:
+        if run.clicks == 1:
+            run.shades = itertools.chain([90], itertools.repeat(200))
+
+    run.page.mouse.click.side_effect = flash_once
+    assert asyncio.run(run.answer()) is None
+    first, draft, latest = [body["messages"][-1]["content"] for body in run.bodies[:3]]
+    assert latest[0] == first[0] != draft[0]
+    text = latest[1]["text"]
+    assert "no longer shown: NEW ON THE PAGE: Temporary failure" in text
+    assert "NO EFFECT:" not in text
+    assert [e["action_id"] for e in run.events("action_feedback")] == [2, 3]
+    assert run.clicks == 3 and run.events("done")[-1]["status"] == "stuck"
+
+
+@pytest.mark.parametrize("second", [None, ["Save", "Other"]])
+def test_an_unreadable_or_changing_preview_gives_no_receipt(
+    second: list[str] | None,
+) -> None:
+    run = Run([FIRST, "done fresh"], draft="done stale")
+    run.agent.read_page_lines = AsyncMock(
+        side_effect=[["Save"], ["Save", "First"], second, ["Save"]]
+    )
+
+    def flash(*args: int) -> None:
+        run.shades = itertools.chain([90], itertools.repeat(200))
+
+    run.page.mouse.click.side_effect = flash
+    assert asyncio.run(run.answer()) == "fresh"
+    text = run.bodies[-1]["messages"][-1]["content"][1]["text"]
+    assert "NO EFFECT:" in text and "First" not in text
+
+
 @pytest.mark.parametrize(
     "case",
     [

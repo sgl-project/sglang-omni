@@ -269,6 +269,12 @@ def sequence_feedback(
     return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
 
 
+NO_EFFECT_NOTE = "NO EFFECT: the screen did not change"
+BRIEF_NOTE = (
+    "The screen changed briefly after the click and now looks as before. "
+    "Check the result before repeating the click   "
+    "Briefly visible after the click, no longer shown: "
+)
 WAITED_NOTE = (
     "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
     "says that it is running. Wait again, or make a different move"
@@ -330,7 +336,7 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     else:
-        return "NO EFFECT: the screen did not change"
+        return NO_EFFECT_NOTE
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
