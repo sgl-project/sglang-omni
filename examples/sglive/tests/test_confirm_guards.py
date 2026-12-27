@@ -288,6 +288,11 @@ def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -
         ("Send (⌘Enter)", ""),
         ("Send reply", ""),
         ("Submit review", ""),
+        ("Submit your application", ""),
+        ("Submit enrollment form", ""),
+        ("Submit registration", "提交报名表"),
+        ("確認送出申請", ""),
+        ("提交注册", ""),
         ("发送邮件", ""),
         ("发送消息", ""),
     ],
@@ -328,6 +333,12 @@ def test_a_send_that_was_not_asked_about_is_noted(
         "Sender",
         "发送记录",
         "Submissions",
+        "Submit application status",
+        "Submit registration history",
+        "Registration history",
+        "提交申请记录",
+        "报名记录",
+        "Save registration",
     ],
 )
 def test_a_subject_or_a_draft_is_no_send(name: str) -> None:
@@ -1882,10 +1893,19 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
     )
 
 
-@pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
+@pytest.mark.parametrize(
+    "label,second",
+    [
+        ("Send", "click 620 500 Send"),
+        ("Send", "enter"),
+        ("Send", "key Space"),
+        ("提交申请", "click 620 500 提交申请"),
+        ("Submit registration", "enter"),
+    ],
+)
 @pytest.mark.parametrize("first", ["click", "ask click"])
-def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
-    replies = [f"{first} 380 500 Send\n", second, "done"]
+def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, label, second):
+    replies = [f"{first} 380 500 {label}\n", second, "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -1908,7 +1928,7 @@ def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
         assert asked == ([False, True] if first == "ask click" else [True])
 
     run_on_page(
-        '<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">Send</button>'
+        f'<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">{label}</button>'
         "<script>window.sends=0</script>",
         check,
     )
