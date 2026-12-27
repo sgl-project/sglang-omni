@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -11,10 +12,15 @@ func (host *meetingDemoHost) modelsViewState() *modelsViewState {
 	state.Network.Open = host.modelsUI.netOpen
 	if state.Assignment != nil {
 		assignment := *state.Assignment
-		assignment.Checked = host.modelsUI.assign.selected
+		assignment.Checked = [4]bool{host.modelsUI.assign.selected[0], host.modelsUI.assign.selected[1], host.modelsUI.assign.selected[2], host.modelsUI.assign.selected[3]}
+		assignment.SGLiveChecked = host.modelsUI.assign.selected[4]
 		assignment.CanApply = false
 		for index, row := range assignment.Rows {
-			assignment.CanApply = assignment.CanApply || assignment.Checked[index] && !row.Disabled
+			checked := assignment.Checked[index]
+			if row.Key == hotkey.SGLive {
+				checked = assignment.SGLiveChecked
+			}
+			assignment.CanApply = assignment.CanApply || checked && !row.Disabled
 		}
 		state.Assignment = &assignment
 	}

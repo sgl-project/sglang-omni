@@ -57,9 +57,12 @@ type modelAssignmentViewState struct {
 	Caption  string                        `json:"caption"`
 	Notices  []string                      `json:"notices,omitempty"`
 	Rows     []modelAssignmentRowViewState `json:"rows"`
-	Checked  [5]bool                       `json:"checked"`
-	Apply    string                        `json:"apply"`
-	CanApply bool                          `json:"can_apply"`
+	Checked  [4]bool                       `json:"checked"`
+	// SGLiveChecked is omitted for speech-model dialogs, preserving their
+	// original JSON and screenshots.
+	SGLiveChecked bool   `json:"sglive_checked,omitempty"`
+	Apply         string `json:"apply"`
+	CanApply      bool   `json:"can_apply"`
 }
 
 type modelAssignmentStateInput struct {
@@ -81,7 +84,7 @@ func buildModelAssignmentViewState(translator *i18n.Translator, input modelAssig
 		// candidate instead would change the model without saying so.
 		Subtitle: input.ID,
 		Caption:  translator.T("Only checked features change their model. Other settings and feature switches stay unchanged."),
-		Checked:  input.Selected,
+		Checked:  [4]bool{input.Selected[0], input.Selected[1], input.Selected[2], input.Selected[3]}, SGLiveChecked: input.Selected[4],
 	}
 	if available {
 		state.Subtitle = model.Name
