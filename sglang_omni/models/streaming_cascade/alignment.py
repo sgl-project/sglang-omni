@@ -27,7 +27,6 @@ from sglang_omni.models.streaming_cascade.base import (
     StreamComponent,
     blank_screen_blocks,
     control_chunk,
-    iterate,
     probe_models,
     stop_running,
     with_language,
@@ -262,7 +261,7 @@ class Alignment(StreamComponent):
     ) -> None:
         sentences: asyncio.Queue[SentenceAudio | HeardAudio | None] = asyncio.Queue()
         worker = (
-            asyncio.ensure_future(self.align_sentences(iterate(sentences), emit))
+            asyncio.ensure_future(self.align_sentences(sentences, emit))
             if self.keeps_audio()
             else None
         )
@@ -387,9 +386,11 @@ class Alignment(StreamComponent):
                 sentences.put_nowait(heard)
 
     async def align_sentences(
-        self, sentences: AsyncIterator[SentenceAudio | HeardAudio], emit: ChunkEmitter
+        self,
+        sentences: asyncio.Queue[SentenceAudio | HeardAudio | None],
+        emit: ChunkEmitter,
     ) -> None:
-        async for sentence in sentences:
+        while (sentence := await sentences.get()) is not None:
             if isinstance(sentence, HeardAudio):
                 text_end = await self.hear(sentence)
                 if text_end > 0:
@@ -409,6 +410,8 @@ class Alignment(StreamComponent):
                     pass
                 for text_end, audio_ms in boundaries:
                     progress(emit, sentence.turn, text_end, audio_ms, aligned=True)
+            # note (shichangs): Even a short cut can keep a whole sentence's audio alive while the worker waits.
+            del sentence
 
     async def hear(self, heard: HeardAudio) -> int:
         """How many characters of the sentence's text its audio up to the cut says, by the transcript's strict prefix; 0 when a word end at or after the cut covers the sentence, or when the service fails or the first words differ."""

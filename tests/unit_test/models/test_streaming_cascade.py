@@ -10,6 +10,7 @@ import re
 import threading
 import time
 import wave
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -28,7 +29,10 @@ from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.session_audio import StageGroup
 from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
-from sglang_omni.models.streaming_cascade.alignment import AlignmentConfig
+from sglang_omni.models.streaming_cascade.alignment import (
+    AlignmentConfig,
+    SentenceAudio,
+)
 from sglang_omni.models.streaming_cascade.alignment import (
     progress as alignment_progress,
 )
@@ -3551,6 +3555,37 @@ async def forced_aligner(handler, **options) -> object:
     await node.client.aclose()
     node.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     return node
+
+
+@pytest.mark.asyncio
+async def test_the_forced_aligner_releases_sentence_audio_before_the_next_sentence():
+    """The idle worker kept the last sentence's audio until another sentence arrived, even with no transcription service to use it."""
+    node = await forced_aligner(worker_reply)
+    align = node.align
+    aligned = asyncio.Event()
+    samples: list[weakref.ReferenceType[np.ndarray]] = []
+
+    async def observe(sentence: SentenceAudio) -> list[tuple[int, float]]:
+        samples.append(weakref.ref(sentence.samples))
+        boundaries = await align(sentence)
+        aligned.set()
+        return boundaries
+
+    async def check_idle() -> None:
+        await asyncio.wait_for(aligned.wait(), timeout=10)
+        assert samples[0]() is None
+
+    node.align = observe
+    outputs = await drain(
+        node,
+        [
+            text_chunk("One two.", 1),
+            speech(),
+            control_chunk(REPLY_PROGRESS, turn=1, text_end=8, audio_ms=CHUNK_MS),
+            check_idle,
+        ],
+    )
+    assert spoken_progress(outputs) == [(8, CHUNK_MS), (3, CHUNK_MS / 2), (8, CHUNK_MS)]
 
 
 @pytest.mark.asyncio
