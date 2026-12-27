@@ -40,6 +40,9 @@ func SetKeys(f *settings.Features, feature string, index int, keys string) {
 	case SGLive:
 		one(&f.SGLive.Shortcut)
 		return
+	case SGLiveStop:
+		one(&f.SGLive.StopShortcut)
+		return
 	case PasteLast:
 		one(&f.PasteLast)
 		return
@@ -85,6 +88,9 @@ func SetTrigger(f *settings.Features, feature string, index int, trigger string)
 // index-th, "" for none. A key is one feature's, however it is pressed.
 func TakenBy(f settings.Features, feature string, index int, c Chord) string {
 	for _, other := range bound {
+		if feature == SGLiveStop && other == SGLive {
+			continue // a stop shortcut may be the open-SGLive shortcut
+		}
 		for i, h := range HotkeysOf(f, other) {
 			if other == feature && i == index {
 				continue

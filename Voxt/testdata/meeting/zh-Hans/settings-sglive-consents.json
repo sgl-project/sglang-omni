@@ -171,6 +171,12 @@
         "text": "未设置"
       },
       "problems": null,
+      "stop_key": {
+        "id": "sglive-stop",
+        "label": "停止",
+        "text": "Esc"
+      },
+      "stop_problems": null,
       "status": "SGLive 未打开",
       "next": "请先阅读并允许 SGLive 发送的内容"
     }

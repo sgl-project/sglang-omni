@@ -116,6 +116,12 @@
         "text": "Not set"
       },
       "problems": null,
+      "stop_key": {
+        "id": "sglive-stop",
+        "label": "Stop",
+        "text": "Esc"
+      },
+      "stop_problems": null,
       "status": "SGLive is closed.",
       "next": "First choose a model."
     }

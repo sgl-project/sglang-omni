@@ -11,6 +11,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+const sgliveStopID = hotkey.SGLiveStop
+
 // settingsSGLiveViewState is Settings → SGLive. While it is off, only On counts.
 type settingsSGLiveViewState struct {
 	On      bool                        `json:"on"`
@@ -28,7 +30,10 @@ type settingsSGLiveViewState struct {
 
 	Key      keyButtonViewState `json:"key"`
 	KeysNote string             `json:"keys_note,omitempty"`
-	Problems []string           `json:"problems"` // of the shortcut
+	Problems []string           `json:"problems"` // of the open shortcut
+
+	StopKey      keyButtonViewState `json:"stop_key"`
+	StopProblems []string           `json:"stop_problems"`
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
@@ -80,6 +85,12 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 		}
 	}
 	state.Key = buildKeyButtonViewState(translator, in.Recording, hotkey.ID(hotkey.SGLive, 0), "SGLive", keys)
+	stop := translator.T("Not set")
+	if stop = uitext.HotkeyTextFor(translator, settings.SGLiveStopShortcut(s)); stop == "" {
+		stop = translator.T("Not set")
+	}
+	state.StopKey = buildKeyButtonViewState(translator, in.Recording, sgliveStopID, translator.T("Stop"), stop)
+	state.StopProblems = sgliveStopProblems(translator, in.Features)
 	shown := s.Model
 	if in.Check != nil && in.Check.running {
 		shown = in.Check.model
@@ -110,6 +121,30 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	buildSGLiveStatus(translator, in, &state)
 	state.Permission = buildSGLivePermission(translator, in.View)
 	return state
+}
+
+// sgliveStopProblems checks the gateway-only stop shortcut against every
+// other shortcut. The open shortcut is left out: sharing it is intentional.
+func sgliveStopProblems(translator *i18n.Translator, features settings.Features) []string {
+	probe := features
+	probe.SGLive.On = true
+	probe.Cancel = settings.Hotkey{}          // Voxt's cancel and the gateway's stop may both be Escape
+	probe.SGLive.Shortcut = settings.Hotkey{} // sharing the open shortcut is allowed
+	probe.SGLive.StopShortcut = settings.Hotkey{}
+	probe.SGLive.Shortcut = settings.Hotkey{Keys: settings.SGLiveStopShortcut(features.SGLive), Trigger: settings.TriggerTap}
+	var out []string
+	for _, p := range hotkey.Check(probe) {
+		switch {
+		case p.Feature == hotkey.SGLive && p.Index == 0:
+			if p.Code == hotkey.ProblemBareKey {
+				continue // the stop shortcut is taken only while the gateway runs
+			}
+			out = append(out, uitext.HotkeyProblemTextFor(translator, p))
+		case p.Code == hotkey.ProblemConflict && p.Other == hotkey.SGLive:
+			out = append(out, translator.T("%s has the same keys and trigger, so only one of them works.", uitext.FeatureTitleFor(translator, p.Feature)))
+		}
+	}
+	return out
 }
 
 func buildSGLiveScreenConsent(translator *i18n.Translator, model settings.TaskModel, allowed bool) *sgliveConsentViewState {

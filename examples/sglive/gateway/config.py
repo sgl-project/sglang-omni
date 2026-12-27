@@ -177,6 +177,11 @@ class Settings(BaseModel):
         "screen",
         "desktop without a web page; --desktop turns it on unless another setting needs the page",
     )
+    stop_shortcut: str = option(
+        "Escape",
+        "screen",
+        "the key or modifier combination that stops the running task",
+    )
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
     )

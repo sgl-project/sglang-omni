@@ -119,8 +119,12 @@ func (r *Run) SetMic(on bool) { r.send(map[string]bool{"mic": on}) }
 // SetHold keeps all sound from SGLive while Voxt records for itself.
 func (r *Run) SetHold(on bool) { r.send(map[string]bool{"hold": on}) }
 
-// StopTask stops what SGLive does, as Esc does.
+// StopTask stops what SGLive does, as the configured stop shortcut does.
 func (r *Run) StopTask() { r.send(map[string]bool{"stop": true}) }
+
+// PressOpenShortcut presses the open-SGLive shortcut again. The gateway stops
+// a running task, or toggles the microphone when no task is running.
+func (r *Run) PressOpenShortcut() { r.send(map[string]string{"shortcut": "open"}) }
 
 // said takes a line of the gateway's output.
 func (r *Run) said(line []byte, g Gateway) {

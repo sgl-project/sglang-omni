@@ -165,6 +165,12 @@
         "text": "⌃⌥S"
       },
       "problems": null,
+      "stop_key": {
+        "id": "sglive-stop",
+        "label": "停止",
+        "text": "Esc"
+      },
+      "stop_problems": null,
       "status": "正在启动…",
       "starting": true,
       "can_close": true

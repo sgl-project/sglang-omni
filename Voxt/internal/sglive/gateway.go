@@ -29,9 +29,10 @@ const (
 
 // Gateway is SGLive in the app, a program that Voxt starts and stops.
 type Gateway struct {
-	Program   string
-	LogDir    string        // for SGLive's session logs; "": where it likes
-	ReadyWait time.Duration // 0: gatewayReadyWait
+	Program      string
+	LogDir       string        // for SGLive's session logs; "": where it likes
+	StopShortcut string        // "": Escape
+	ReadyWait    time.Duration // 0: gatewayReadyWait
 	// Started and Ended run before the gateway can act and after its process
 	// is gone, Mic when the microphone goes on or off or did not, Typing when the user
 	// starts or ends typing in the bar, and Log takes what Voxt's log says of it. Each
@@ -115,6 +116,8 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	if g.LogDir != "" {
 		args = append(args, "--session-log-dir", g.LogDir)
 	}
+	stop := cmp.Or(strings.TrimSpace(g.StopShortcut), "Escape")
+	args = append(args, "--stop-shortcut", stop)
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {
 		return nil, fmt.Errorf("sglive: start SGLive: %w", err)
