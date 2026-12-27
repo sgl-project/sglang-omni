@@ -171,6 +171,11 @@ test('commands can use temporary files and Git without reading personal data', {
   const result = run('set -e; f=$(mktemp); echo ok > "$f"; cat "$f"; git init -q; git status --short >/dev/null');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'ok\n');
+  // Winter and summer, so that the rule is checked and not only today's offset.
+  const dates = 'date -r 1767268800 "+%F %T %z"; date -r 1782907200 "+%F %T %z"';
+  const outside = spawnSync('/bin/sh', ['-c', dates], { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+  assert.equal(run(dates).stdout, outside.stdout);
+  assert.equal(run('TZ=Asia/Tokyo date -r 1767268800 +%z').stdout, '+0900\n');
   assert.notEqual(run('mv "$1" ./moved').status, 0);
   assert.equal(readFileSync(other, 'utf8'), 'outside');
 });

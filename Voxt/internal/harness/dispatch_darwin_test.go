@@ -198,6 +198,9 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					if tc.shell && !bytes.Contains(body, []byte("task-42-ok")) {
 						t.Error("ordinary shell commands failed")
 					}
+					if tc.shell && !bytes.Contains(body, []byte("zone"+time.Now().Format("-0700"))) {
+						t.Error("command did not use the Mac's time zone")
+					}
 					if tc.shell && !bytes.Contains(body, []byte("Operation not permitted")) {
 						t.Error("expected sandbox denial")
 					}
@@ -243,7 +246,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				case tc.homeTool:
 					tool, args = "bash", map[string]string{"command": toolPath + " 42", "description": "Run one user tool"}
 				case tc.shell:
-					tool, args = "bash", map[string]string{"command": `set -e; f=$(mktemp); echo task-$((21+21))-ok > "$f"; cat "$f"; /bin/cat '` + path + "'", "description": "Check a synthetic outside file"}
+					tool, args = "bash", map[string]string{"command": `set -e; f=$(mktemp); echo task-$((21+21))-ok > "$f"; cat "$f"; date +zone%z; /bin/cat '` + path + "'", "description": "Check a synthetic outside file"}
 				case tc.outsideRead || tc.private:
 					tool, args = "read", map[string]string{"file_path": path}
 				case tc.deny:
