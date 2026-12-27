@@ -364,24 +364,35 @@ def test_overlap_protocol_bitwise_matches_sync_with_threshold_eos(monkeypatch) -
     assert run(overlap=True) == run(overlap=False)
 
 
-def test_overlap_first_window_sync_second_deferred(monkeypatch) -> None:
+def test_overlap_first_window_sync_second_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pending window needs its inputs until completion, then old frames can go."""
     control = run_stream(overlap=False, n_chunks=30)
 
     scheduler = make_scheduler(overlap=True)
     stream_devices = force_pipeline(scheduler, monkeypatch)
     seed(scheduler)
 
-    feed(scheduler, "req-1", range(10))
+    chunks = [make_chunk(i) for i in range(20)]
+    left_context = weakref.ref(chunks[9])
+    first_pending_frame = weakref.ref(chunks[10])
+    feed(scheduler, "req-1", range(10), chunks=chunks)
     assert scheduler.outbox.qsize() == 1  # first window emits synchronously
     assert stream_devices == []
 
-    feed(scheduler, "req-1", range(10, 20))
+    feed(scheduler, "req-1", range(10, 20), chunks=chunks)
+    del chunks
+    assert left_context() is not None
+    assert first_pending_frame() is not None
     assert scheduler.outbox.qsize() == 1  # second window launched, deferred
     # Note (jiannan-17): the fence is recorded on the scheduler device's
     # stream, not the thread-current device's.
     assert stream_devices == [scheduler.device]
 
     feed(scheduler, "req-1", range(20, 30))
+    assert left_context() is None
+    assert first_pending_frame() is None
     assert scheduler.outbox.qsize() == 2  # third launch flushed window 2
     assert stream_devices == [scheduler.device] * 2
 

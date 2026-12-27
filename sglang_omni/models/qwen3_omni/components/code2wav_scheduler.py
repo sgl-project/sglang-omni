@@ -226,6 +226,12 @@ class Code2WavStreamState:
     codec_slot: int | None = None
     is_stateless: bool = False
     _critical_ingest_profile: IngestProfile | None = None
+    released_frames: int = 0
+
+    @property
+    def next_frame_index(self) -> int:
+        """Index of the first undecoded frame in the retained list."""
+        return self.emitted - self.released_frames
 
 
 class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
@@ -596,7 +602,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
             self.scan_unchecked(state)
         else:
             pass
-        start, end = (state.emitted, len(state.chunks))
+        start, end = state.next_frame_index, len(state.chunks)
         if start >= end:
             self.release_codec_slot(state)
             return None
@@ -642,7 +648,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
             )
         else:
             pass
-        state.emitted = end
+        state.emitted += end - start
         state.ready_since = None
         return self.keep_audio(request_id, state, audio)
 
@@ -704,7 +710,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
                 )
             else:
                 pass
-            start = state.emitted
+            start = state.next_frame_index
             context = self.context_frames(state)
             self.wait_codes_ready(state)
             rows.append(
@@ -758,6 +764,18 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
                     pass
             else:
                 waveforms = [self.keep_audio(request_id, state, host_rows[row].copy())]
+            # note (shichangs): A pending copy still owns the entire window read on the decode stream.
+            pending_frames = new_frames if state.pending is not None else 0
+            release_frames = (
+                state.next_frame_index - self.context_frames(state) - pending_frames
+            )
+            # note (shichangs): Avoid shifting a large backlog on every window.
+            if release_frames > 0 and release_frames >= self.ready(state):
+                del state.chunks[:release_frames]
+                state.released_frames += release_frames
+                state.checked = max(0, state.checked - release_frames)
+            else:
+                pass
             for waveform in waveforms:
                 if waveform is not None:
                     self.mark_stream_emitted(request_id)
@@ -1049,7 +1067,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
             return True
 
     def ready(self, state: Code2WavStreamState) -> int:
-        return len(state.chunks) - state.emitted
+        return len(state.chunks) - state.next_frame_index
 
     def context_frames(self, state: Code2WavStreamState) -> int:
         """Decoded frames a window re-reads: none from a codec state slot, else the left

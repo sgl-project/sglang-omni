@@ -5,6 +5,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -189,6 +190,27 @@ def test_first_windows_go_ahead_of_later_windows_that_waited_longer(
     scheduler.run_ready_step()
     assert model.calls[-1] == (1, 2, left_context_size + CHUNK_FRAMES)
     assert not scheduler.has_ready_work()
+
+
+def test_old_code_batches_are_released_while_the_stream_is_open() -> None:
+    """A long stream kept every input batch after the last window that needed it."""
+    scheduler = make_scheduler()
+    open_request(scheduler, "a")
+    first_batch = frames(1, 2)
+    first_storage = weakref.ref(first_batch.untyped_storage())
+    deliver_code2wav_chunk(scheduler, "a", item(first_batch))
+    del first_batch
+    assert first_storage() is not None
+
+    deliver_code2wav_chunk(scheduler, "a", item(frames(3, 4, 5)))
+    assert first_storage() is None
+    assert stream_audio(scheduler)["a"] == [[33, 34, 35, 36], [101, 102, 103, 104]]
+    tail = scheduler.on_stream_done("a")
+    assert tail is not None
+    assert np.frombuffer(tail[0].data["audio_waveform"], dtype=np.float32).tolist() == [
+        101,
+        102,
+    ]
 
 
 def test_windows_of_different_lengths_never_share_a_replay() -> None:
