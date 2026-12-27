@@ -4054,7 +4054,7 @@ def test_unreadable_clipboard_types_unicode_without_touching_clipboard(
     monkeypatch.setattr(ax, "focus", lambda pid: 1)
     typed: list[str] = []
 
-    def type_characters(text: str, check=None) -> None:
+    async def type_characters(text: str, check=None) -> None:
         typed.append(text)
         if check is not None:
             check()
@@ -4071,6 +4071,29 @@ def test_unreadable_clipboard_types_unicode_without_touching_clipboard(
     assert "key" not in events
     board.clearContents.assert_not_called()
     board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_stops_before_the_seventeenth_character_when_focus_changes(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtong's repro: a second field in the same window must not receive the rest."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+
+    def posted_keys() -> int:
+        return sum(event in ("key", "release") for event in events)
+
+    monkeypatch.setattr(ax, "focus", lambda pid: 1 if posted_keys() < 32 else 2)
+    with pytest.raises(PlaywrightError, match="focus changed while typing"):
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert posted_keys() == 32
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")

@@ -459,8 +459,8 @@ def test_a_shortcut_from_another_thread_is_refused(keyboard: Keyboard) -> None:
 
 def test_typing_refuses_a_newline_before_posting_any_key(keyboard: Keyboard) -> None:
     """A chat Return must not send half a dictated message during clipboard fallback."""
-    with pytest.raises(PlaywrightError, match="剪贴板.*换行"):
-        macos_input.type_characters("半句话\n不要发送")
+    with pytest.raises(PlaywrightError, match="clipboard.*newline"):
+        asyncio.run(macos_input.type_characters("半句话\n不要发送"))
     assert not keyboard.events
 
 
@@ -476,7 +476,7 @@ def test_typing_counts_surrogate_pairs_as_utf16(
         set_unicode(event, length, text)
 
     monkeypatch.setattr(Q, "CGEventKeyboardSetUnicodeString", capture_length)
-    macos_input.type_characters("😀")
+    asyncio.run(macos_input.type_characters("😀"))
     assert lengths == [2, 2]
 
 
@@ -490,9 +490,35 @@ def test_typing_checks_between_chunks(keyboard: Keyboard) -> None:
             raise PlaywrightError("stop")
 
     with pytest.raises(PlaywrightError, match="stop"):
-        macos_input.type_characters("a" * 33, check)
-    assert checks == [32, 64]
-    assert len(keyboard.events) == 64
+        asyncio.run(macos_input.type_characters("a" * 33, check))
+    assert checks == [0, 32]
+    assert len(keyboard.events) == 32
+
+
+def test_typing_yields_to_a_stop_queued_after_the_first_character(
+    keyboard: Keyboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real key loop must let a queued Stop run instead of typing all 128 characters."""
+    post = macos_input.post
+
+    async def run() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+
+        def stop() -> None:
+            task.cancel()
+
+        def post_and_queue_stop(event) -> None:
+            post(event)
+            if len(keyboard.events) == 1:
+                asyncio.get_running_loop().call_soon(stop)
+
+        monkeypatch.setattr(macos_input, "post", post_and_queue_stop)
+        with pytest.raises(asyncio.CancelledError):
+            await macos_input.type_characters("a" * 128)
+        assert 0 < len(keyboard.events) < 256
+
+    asyncio.run(run())
 
 
 def test_the_layout_in_use_has_the_letters_that_appkit_reads() -> None:

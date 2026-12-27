@@ -195,13 +195,15 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
             post(event)
 
 
-def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
-    """Type in small chunks, checking the target between them, whatever the layout."""
+async def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
+    """Type in small chunks, yielding so a queued Stop can run between them."""
     if "\n" in text or "\r" in text:
         raise PlaywrightError(
-            "剪贴板无法备份，因此拒绝输入换行"
+            "The clipboard could not be backed up, so typing newlines is refused"
         )
     for start in range(0, len(text), 16):
+        if check is not None:
+            check()
         for character in text[start : start + 16]:
             for down in (True, False):
                 event = Q.CGEventCreateKeyboardEvent(None, 0, down)
@@ -209,6 +211,7 @@ def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
                 length = len(character.encode("utf-16-le")) // 2
                 Q.CGEventKeyboardSetUnicodeString(event, length, character)
                 post(event)
+        await asyncio.sleep(0)
         if check is not None:
             check()
 

@@ -884,6 +884,10 @@ class DesktopPage:
         def check_typing() -> None:
             check_input()
             self.check(target)
+            if ax.focus(target.pid) != element:
+                raise PlaywrightError(
+                    "Text focus changed while typing; action cancelled"
+                )
 
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
@@ -933,7 +937,7 @@ class DesktopPage:
         ):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
             self.check(target)
-            type_characters(text, check_typing)
+            await type_characters(text, check_typing)
             return element != approved_focus
         else:
             pass
@@ -965,7 +969,7 @@ class DesktopPage:
                 # The original clipboard is untouched because it was unreadable
                 # or could not be backed up. Unicode key events avoid both a
                 # false permission failure and an empty clipboard after paste.
-                type_characters(text, check_typing)
+                await type_characters(text, check_typing)
                 await ax.wait_for_paste(element, before)
             elif not paste.owns_clipboard():
                 raise PlaywrightError(
