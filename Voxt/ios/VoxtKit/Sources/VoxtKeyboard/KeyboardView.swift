@@ -32,6 +32,7 @@ public struct KeyboardView: View {
     @State private var inviteBreath = false
     @GestureState private var orbPressing = false
     @State private var dragBase: DictationFeature = .transcribe
+    @State private var isLivePreviewPinnedToBottom = true
 
     /// How far the finger slides before the side changes.
     static let sideDistance: CGFloat = 36
@@ -594,13 +595,32 @@ public struct KeyboardView: View {
             }
 
             if !model.liveTranscript.isEmpty {
-                Text(LiveTranscriptWindow.tailDisplay(model.liveTranscript, maxChars: 160))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 26)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(LiveTranscriptWindow.tailDisplay(model.liveTranscript, maxChars: 160))
+                                .font(.system(size: 13, weight: .medium))
+                                .lineSpacing(2)
+                                .foregroundStyle(theme.colors.textPrimary.color)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Color.clear
+                                .frame(height: 1)
+                                .id("keyboard.live-preview.bottom")
+                                .onAppear { isLivePreviewPinnedToBottom = true }
+                                .onDisappear { isLivePreviewPinnedToBottom = false }
+                        }
+                        .padding(.horizontal, 12)
+                    }
+                    .frame(minHeight: 26, maxHeight: 72)
+                    .onChange(of: model.liveTranscript) { _, _ in
+                        if isLivePreviewPinnedToBottom {
+                            proxy.scrollTo("keyboard.live-preview.bottom", anchor: .bottom)
+                        }
+                    }
+                }
             } else if model.noisyEnvironmentNudge {
                 Button {
                     VoxtHaptics.mediumImpact()

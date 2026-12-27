@@ -159,6 +159,47 @@ import AppKit
         try writeSnapshot(capsulePreview, name: "siri-wave-dark.png", dark: true)
     }
 
+    @Test @MainActor func keyboardLivePreviewWrapsFourLinesInsideScrollableBoundedHeight() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("kb-live-preview-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        func makeKeyboard(transcript: String, name: String) throws -> KeyboardView {
+            let directory = tmp.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let channel = DictationChannel(directory: directory, name: "test.voxt.keyboard.\(name)")
+            try channel.publish(DictationState(phase: .recording, aliveUntil: Date().addingTimeInterval(60), partial: transcript))
+            let model = KeyboardModel(channel: channel, input: PreviewTextInput(), openApp: { _ in })
+            model.refresh()
+            #expect(model.liveTranscript == transcript)
+            return KeyboardView(model: model, showsNextKeyboard: false, nextKeyboard: {}, returnKeyTitle: "Send", returnKeyProminent: true)
+        }
+
+        let transcript = (1...6).map { "Transcript line \($0) with enough words to wrap at the keyboard width." }.joined(separator: "\n")
+        let longHosting = NSHostingView(rootView: try makeKeyboard(transcript: transcript, name: "long").frame(width: 390).voxtThemed())
+        let longHeight = longHosting.fittingSize.height
+        longHosting.frame = CGRect(x: 0, y: 0, width: 390, height: longHeight)
+        longHosting.layoutSubtreeIfNeeded()
+
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            view.subviews.flatMap { subview -> [NSScrollView] in
+                let current = (subview as? NSScrollView).map { [$0] } ?? []
+                return current + scrollViews(in: subview)
+            }
+        }
+
+        #expect(scrollViews(in: longHosting).first != nil, "The multiline live transcript must be inside a scroll view")
+
+        let singleHeight = NSHostingView(rootView: try makeKeyboard(transcript: "One line", name: "single").frame(width: 390).voxtThemed()).fittingSize.height
+        let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        let lineHeight = font.ascender - font.descender + font.leading
+        #expect(longHeight > singleHeight + lineHeight, "A transcript spanning several lines must grow beyond the one-line preview")
+
+        let extendedTranscript = transcript + "\n" + (7...20).map { "Transcript line \($0) with more words." }.joined(separator: "\n")
+        let extendedHeight = NSHostingView(rootView: try makeKeyboard(transcript: extendedTranscript, name: "extended").frame(width: 390).voxtThemed()).fittingSize.height
+        #expect(extendedHeight == longHeight, "The keyboard height must stop growing once the preview reaches its cap")
+    }
+
     @Test @MainActor func resultCardStaysCompactWithoutLetterWrappingAcrossPhoneWidths() async {
         let harness = Harness(speech: "哈哈哈")
         harness.core.answer = ProcessResult(text: "哈哈哈", latencyMillis: 1)
