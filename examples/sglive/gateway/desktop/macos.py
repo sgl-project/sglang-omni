@@ -882,9 +882,10 @@ class DesktopPage:
         pending_insert = None
 
         previous_count = None
+        first_check = True
 
         async def check_typing() -> None:
-            nonlocal previous_count
+            nonlocal previous_count, first_check
             check_input()
             self.check(target)
             ax.check_input(element, for_typing=True)
@@ -892,15 +893,17 @@ class DesktopPage:
                 raise PlaywrightError(
                     "Text focus changed while typing; action cancelled"
                 )
-            if previous_count is None:
+            if previous_count is None or first_check:
                 previous_count = ax.attribute(element, "AXNumberOfCharacters")
+                first_check = False
                 return
-            deadline = time.monotonic() + 0.25
+            deadline = time.monotonic() + 1.0
             while True:
                 count = ax.attribute(element, "AXNumberOfCharacters")
                 if count is None:
                     return
-                if count > previous_count:
+                # Selecting the old text can make the first chunk shrink it.
+                if count != previous_count:
                     previous_count = count
                     return
                 if time.monotonic() >= deadline:
