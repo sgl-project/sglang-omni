@@ -1794,6 +1794,7 @@ python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span cla
 </table>
 </div>
 <p>One card serves one conversation at a time in real time; the remaining 0.6 s falls in the first second of a reply, while the first three chunks arrive. For concurrent conversations use two cards. The vocoder decodes eagerly, as for Qwen3-TTS on XPU: with <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.async_decode</span> <span class="pre">true</span></code> its graphs capture, but the first reply never completes.</p>
+<p>Sophon-Realtime v2 (29B) needs five cards; its launch and measurements are in the <a class="reference internal" href="../cookbook/sophon_realtime_v2.html#intel-xpu"><span class="std std-ref">v2 cookbook</span></a>.</p>
 </section>
 <section id="nemotron-voicechat-speech-to-speech-two-xpus">
 <h3>Nemotron VoiceChat (speech-to-speech, two XPUs)<a class="headerlink" href="#nemotron-voicechat-speech-to-speech-two-xpus" title="Link to this heading">#</a></h3>
