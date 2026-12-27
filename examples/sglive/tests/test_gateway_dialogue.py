@@ -205,6 +205,39 @@ def test_an_unanswered_question_keeps_the_original_route(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "words",
+    [
+        "SGLive, type how many days are in a year",
+        "SGLive, please write down is Paris in France?",
+        "小助手，输入一年有多少天",
+        "小助手，輸入2.5乘4是多少？",
+        "小助手，把一天有几个小时打出来",
+    ],
+)
+def test_a_question_to_type_keeps_its_place_in_the_queue(
+    monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            route.return_value = {"action": "other"}
+            choice = {"finish_reason": "stop", "message": {"content": "ANSWER: 365"}}
+            post = AsyncMock(
+                return_value=httpx.Response(
+                    200,
+                    request=httpx.Request("POST", "https://example.test/"),
+                    json={"choices": [choice]},
+                )
+            )
+            monkeypatch.setattr(gateway.http, "post", post)
+            await submit_reply(gateway, "voice", words)
+            post.assert_not_awaited()
+            assert list(gateway.waiting) == [words]
+            assert gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("new_input", ["confirm", "question", "stop"])
 def test_a_late_answer_cannot_take_over_an_interruption(
     monkeypatch: pytest.MonkeyPatch, new_input: str
@@ -1798,5 +1831,58 @@ def test_grant_phrase_answers_only_the_current_confirmation(monkeypatch, words):
                 assert not check.done()
                 await submit_reply(gateway, "voice", phrase)
                 assert await asyncio.wait_for(check, 1) is want
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words,approved",
+    [
+        ("我确认一切。", True),
+        ("好的，后面我都确认", True),
+        ("不用再问我了", True),
+        ("I approve everything.", True),
+        ("Don't ask me again", True),
+        ("都确认。", False),
+        ("Approve all.", False),
+        ("Yes to all.", False),
+        ("后面都确认。", False),
+        ("都不用我确认。", False),
+        ("我都确认，但是先别发", False),
+        ("我都确认？", False),
+        ("“我确认一切”", False),
+        ("Don't ask me again?", False),
+        ("不要都确认", False),
+    ],
+)
+def test_one_answer_can_approve_the_rest_of_the_task(monkeypatch, words, approved):
+    async def run():
+        async with dialogue(monkeypatch) as gateway:
+            gateway.start_connecting = Mock()
+            gateway.executor.approves_all = False
+            check = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "extra": True})
+            )
+            await asyncio.sleep(0)
+            await submit_reply(gateway, "voice", words)
+            assert await asyncio.wait_for(check, 1) is approved
+            assert gateway.executor.approves_all is approved
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words", ["我确认一切", "后面我都确认。", "Don't ask me again"]
+)
+def test_approving_everything_does_not_answer_for_a_payment(monkeypatch, words):
+    async def run():
+        async with dialogue(monkeypatch) as gateway:
+            gateway.start_connecting = Mock()
+            gateway.executor.approves_all = False
+            check = asyncio.create_task(gateway.ask_confirm({"action": "click"}))
+            await asyncio.sleep(0)
+            await submit_reply(gateway, "voice", words)
+            assert not await asyncio.wait_for(check, 1)
+            assert not gateway.executor.approves_all
 
     asyncio.run(run())

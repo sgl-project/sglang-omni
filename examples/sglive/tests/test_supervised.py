@@ -358,7 +358,10 @@ def test_a_request_shape_replaces_the_sglang_fields(
     plain = request()
     assert ("chat_template_kwargs" in plain) == (reasoning is None)
     assert plain["stream_options"]["continuous_usage_stats"]
-    assert with_call_id(plain, "call")["rid"] == "call"
+    own = "http://127.0.0.1:30000/v1"
+    assert with_call_id(plain, "call", own)["rid"] == "call"
+    # A custom service of Voxt has no shape and can be a hosted API, which rejects the field.
+    assert with_call_id(plain, "call", "https://api.example.com/v1") == plain
     shape = config.RequestShape(
         max_tokens_field="max_completion_tokens",
         extra_body={"stream_options": {"extra": 1}, "temperature": None, "top_p": 0.5},
@@ -375,7 +378,7 @@ def test_a_request_shape_replaces_the_sglang_fields(
         "stream_options": {"include_usage": True, "extra": 1},
         "top_p": 0.5,
     }
-    assert "rid" not in with_call_id(request(), "call")
+    assert "rid" not in with_call_id(request(), "call", own)
 
 
 def test_a_public_sglang_server_can_still_turn_thinking_off(
@@ -452,7 +455,8 @@ def test_kimi_k3_thinks_at_low_effort_where_voxt_turns_thinking_off(
         body = with_reasoning(line_body(model, "image", "text"), reasoning, LOCAL_URL)
         assert body.get("reasoning_effort") == effort
         assert body.get("thinking") == ({"type": sent} if sent else None)
-        assert body["max_tokens"] == LINE_MAX_TOKENS + bool(effort) * REASONING_TOKENS
+        thinks = model != "kimi-k2.6"
+        assert body["max_tokens"] == LINE_MAX_TOKENS + thinks * REASONING_TOKENS
 
 
 def test_an_effort_set_in_voxt_wins_for_kimi_k3(

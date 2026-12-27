@@ -52,6 +52,11 @@ type settingsDialogCacheKey struct {
 // fn must only set fields, as it runs on both. No two shortcuts keep the
 // same keys (hotkey.Settle).
 func (a *app) updateSettings(change func(*settings.Settings)) {
+	a.async(a.savingSettings(change))
+}
+
+// savingSettings applies the edit now and returns the work to do off the UI thread.
+func (a *app) savingSettings(change func(*settings.Settings)) func() {
 	fn := func(s *settings.Settings) {
 		change(s)
 		hotkey.Settle(&s.Features)
@@ -60,11 +65,11 @@ func (a *app) updateSettings(change func(*settings.Settings)) {
 	a.featureRevision++
 	fn(&a.prefs)
 	st := a.settings
-	a.async(func() {
+	return func() {
 		if err := st.Update(context.Background(), fn); err != nil {
 			a.post(func() { a.toast(i18n.T("Could not save the settings: %v", err)) })
 		}
-	})
+	}
 }
 
 // settingsChanged applies saved settings to the app.
@@ -137,12 +142,12 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if !reflect.DeepEqual(old.AppEnhancement, new.AppEnhancement) {
 		a.syncTrees() // appenhance.go
 	}
+	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !reflect.DeepEqual(old.Features, new.Features) {
 		a.syncHotkeys()          // session_hotkeys.go
 		a.buildTrayMenu()        // the shortcuts it shows
 		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
-	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
 	}
@@ -272,6 +277,15 @@ func (a *app) shownPath() string {
 	return a.router.Path()
 }
 
+func (a *app) settingsModelsViewState() *settingsModelsViewState {
+	state := &settingsModelsViewState{
+		Models: a.modelsPageModel(), BackBar: a.onboardingBackViewState(a.shownPath()),
+		RemoteCards: a.remoteCardsModel(local.ASR), Services: a.remoteCardsModel(local.LLM),
+	}
+	state.Fallback = a.fallbackModel()
+	return state
+}
+
 func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
@@ -287,12 +301,12 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = strings.TrimPrefix(state.Path, "/")
 		section := a.generalSettingsModel()
 		state.General = &section
-	case "models":
-		a.lastSettings = "models"
-		state.Models = &settingsModelsViewState{
-			Models: a.modelsPageModel(), BackBar: a.onboardingBackViewState(modelsPath), RemoteCards: a.remoteCardsModel(local.ASR), Services: a.remoteCardsModel(local.LLM),
+	case "models", "language-models":
+		a.lastSettings = strings.TrimPrefix(state.Path, "/")
+		state.Models = a.settingsModelsViewState()
+		if a.lastSettings == "language-models" && a.router.Path() == tasksPath {
+			state.Models.TaskModelHint = i18n.T("Task models must support the OpenAI Chat Completions API, streaming and tool calls.")
 		}
-		state.Models.Fallback = a.fallbackModel()
 	case "transcribe", "translate", "rewrite":
 		a.lastSettings = strings.TrimPrefix(state.Path, "/")
 		section := a.featurePageModel(a.lastSettings)
@@ -331,13 +345,6 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		a.lastSettings = "experiments"
 		section := a.experimentalSettingsModel()
 		state.Experiments = &section
-	case "language-models":
-		a.lastSettings = "language-models"
-		section := a.remotePageModel()
-		if a.router.Path() == tasksPath {
-			section.TaskModelHint = i18n.T("Task models must support the OpenAI Chat Completions API, streaming and tool calls.")
-		}
-		state.Remote = &section
 	case "permissions":
 		a.lastSettings = "permissions"
 		section := a.permissionsModel()

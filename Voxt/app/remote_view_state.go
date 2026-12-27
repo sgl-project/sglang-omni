@@ -134,9 +134,16 @@ func buildRemotePageViewState(translator *i18n.Translator, input remotePageState
 
 func buildRemoteCardsViewState(translator *i18n.Translator, input remoteCardsStateInput) remoteCardsViewState {
 	state := remoteCardsViewState{Kind: string(input.Kind)}
+	nameCounts := map[string]int{}
+	for _, serviceInput := range input.Services {
+		nameCounts[customServiceName(serviceInput.Service.kind, serviceInput.Setup)]++
+	}
 	var mine, here, online []remoteProviderCardState
 	for _, serviceInput := range input.Services {
 		card := buildRemoteProviderCardState(translator, serviceInput)
+		if name := customServiceName(serviceInput.Service.kind, serviceInput.Setup); name != "" {
+			card.Name = customServiceNameWithDuplicates(serviceInput.Service.kind, serviceInput.Setup, nameCounts[name] > 1)
+		}
 		switch {
 		case serviceInput.Configured:
 			mine = append(mine, card)
@@ -185,6 +192,10 @@ func buildRemoteProviderCardState(translator *i18n.Translator, input remoteServi
 		Configured: input.Configured, Missing: input.Missing, Status: remoteStatusSuccess, StatusText: translator.T("Ready"),
 	}
 	card.Model = setupModel(sv.kind, input.Setup)
+	if name := customServiceName(sv.kind, input.Setup); name != "" {
+		card.Name = name
+		card.Model = uitext.PresetName(sv.id)
+	}
 	if card.Model == "" {
 		card.Model = translator.T("Model not chosen")
 	}

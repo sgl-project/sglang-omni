@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import httpx
 from gateway.config import settings
 from gateway.executor.requests import (
+    action_choices,
     executor_headers,
     model_call,
     request_key,
@@ -50,7 +51,8 @@ def carries_text(line: str) -> bool:
         except json.JSONDecodeError:
             return False
     return not data.get("error") and any(
-        (choice.get("delta") or {}).get("content") for choice in data.get("choices", [])
+        (choice.get("delta") or {}).get("content")
+        for choice in action_choices(data.get("choices", []))
     )
 
 
@@ -68,7 +70,7 @@ def finished(lines: list[str]) -> bool:
     reasons = [
         choice.get("finish_reason")
         for data in chunks
-        for choice in data.get("choices", [])
+        for choice in action_choices(data.get("choices", []))
     ]
     return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
 
@@ -233,7 +235,7 @@ class FramePrefill:
                     "POST",
                     f"{self.base_url}/chat/completions",
                     json=(
-                        with_call_id(body, call_id)
+                        with_call_id(body, call_id, self.base_url)
                         if call_id is not None
                         else {**body, "max_tokens": 1}
                     ),

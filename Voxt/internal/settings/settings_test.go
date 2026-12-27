@@ -96,6 +96,7 @@ func TestStore(t *testing.T) {
 		s.General.Language = "zh-Hans"
 		s.Appearance.HomeStatsRange = "90d"
 		s.Appearance.Scale = 1.12
+		s.Features.SGLive.LargeBar = true
 		s.Appearance.Theme = "sepia"
 		s.Appearance.Palette = " #B25280 "
 		s.Appearance.WindowTransparency = 25
@@ -131,7 +132,7 @@ func TestStore(t *testing.T) {
 	}
 	// Reopened from the documents.
 	again, err := Open(ctx, d, nil)
-	if err != nil || !reflect.DeepEqual(again.Get(), s.Get()) {
+	if err != nil || !again.Get().Features.SGLive.LargeBar || !reflect.DeepEqual(again.Get(), s.Get()) {
 		t.Fatalf("reopened %+v %v", again.Get(), err)
 	}
 	// A failed save changes nothing.

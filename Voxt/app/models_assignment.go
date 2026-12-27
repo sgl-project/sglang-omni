@@ -17,7 +17,22 @@ import (
 
 // assignmentFeatures are the features the dialog offers, in its order;
 // modelAssignmentLocalUI.selected indexes them.
-var assignmentFeatures = [4]string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite, hotkey.Meeting}
+var assignmentFeatures = [5]string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite, hotkey.Meeting, hotkey.SGLive}
+
+// SGLive chooses a language model, not a speech model: the speech-model
+// dialog keeps its original four rows.
+func assignmentFeatureOffered(kind local.Kind, feature string) bool {
+	return feature != hotkey.SGLive || kind == local.LLM
+}
+
+func (a *app) sgliveAssignmentSupported(id string) bool {
+	for _, model := range a.pictureModels() {
+		if model.Provider == id {
+			return true
+		}
+	}
+	return false
+}
 
 // modelAssignmentLocalUI is the dialog's open state and its checks
 // (local widget state, never saved).
@@ -25,7 +40,7 @@ type modelAssignmentLocalUI struct {
 	open     bool
 	kind     local.Kind
 	id       string
-	selected [4]bool
+	selected [5]bool
 }
 
 // check is a feature row's check, for the dialog's checkbox.
@@ -52,8 +67,11 @@ type modelAssignmentViewState struct {
 	Notices  []string                      `json:"notices,omitempty"`
 	Rows     []modelAssignmentRowViewState `json:"rows"`
 	Checked  [4]bool                       `json:"checked"`
-	Apply    string                        `json:"apply"`
-	CanApply bool                          `json:"can_apply"`
+	// SGLiveChecked is omitted for speech-model dialogs, preserving their
+	// original JSON and screenshots.
+	SGLiveChecked bool   `json:"sglive_checked,omitempty"`
+	Apply         string `json:"apply"`
+	CanApply      bool   `json:"can_apply"`
 }
 
 type modelAssignmentStateInput struct {
@@ -61,8 +79,10 @@ type modelAssignmentStateInput struct {
 	ID        string
 	Installed []local.Model
 	Settings  settings.Settings
-	Selected  [4]bool
+	Selected  [5]bool
 	Remote    bool
+	// SGLiveSupported is false when pictureModels has no model for this service.
+	SGLiveSupported bool
 	// Unready names the chosen models that cannot be used now, by id.
 	Unready map[string]string
 }
@@ -75,7 +95,7 @@ func buildModelAssignmentViewState(translator *i18n.Translator, input modelAssig
 		// candidate instead would change the model without saying so.
 		Subtitle: input.ID,
 		Caption:  translator.T("Only checked features change their model. Other settings and feature switches stay unchanged."),
-		Checked:  input.Selected,
+		Checked:  [4]bool{input.Selected[0], input.Selected[1], input.Selected[2], input.Selected[3]}, SGLiveChecked: input.Selected[4],
 	}
 	if available {
 		state.Subtitle = model.Name
@@ -86,6 +106,9 @@ func buildModelAssignmentViewState(translator *i18n.Translator, input modelAssig
 		state.Notices = append(state.Notices, translator.T("Recordings from the selected features will be sent to this speech service."))
 	}
 	for index, feature := range assignmentFeatures {
+		if !assignmentFeatureOffered(input.Kind, feature) {
+			continue
+		}
 		row := assignmentRowViewState(translator, input, model, available, feature)
 		state.CanApply = state.CanApply || input.Selected[index] && !row.Disabled
 		state.Rows = append(state.Rows, row)
@@ -99,10 +122,11 @@ func assignmentRowViewState(translator *i18n.Translator, input modelAssignmentSt
 		Key: feature, Title: title,
 		Label: translator.T("Apply model to %s", title),
 	}
-	row.Disabled = !available || !model.For(feature)
+	sgliveUnsupported := feature == hotkey.SGLive && input.Kind == local.LLM && !input.SGLiveSupported
+	row.Disabled = !available || !model.For(feature) || sgliveUnsupported
 	row.Current = translator.T("Current: %s", assignmentCurrentLabel(translator, input, feature))
 	switch {
-	case available && !model.For(feature):
+	case available && (!model.For(feature) || sgliveUnsupported):
 		row.Note = translator.T("This model does not support this feature.")
 	case feature == hotkey.Transcribe && input.Kind == local.LLM && !input.Settings.Features.Transcribe.Enhance:
 		row.Note = translator.T("Clean-up is off. This model will be used when you turn it on.")
@@ -128,6 +152,9 @@ func assignmentCurrentLabel(translator *i18n.Translator, input modelAssignmentSt
 }
 
 func assignmentModelID(s *settings.Settings, kind local.Kind, feature string) string {
+	if feature == hotkey.SGLive && kind == local.LLM {
+		return s.Features.SGLive.Model.Provider
+	}
 	if kind == local.ASR {
 		return featurePart(s, feature).ASR
 	}
@@ -152,9 +179,10 @@ func (a *app) openModelAssignment(kind, id string) {
 	}
 	assign := &a.modelsLocalUI.assign
 	assign.open, assign.kind, assign.id = true, modelKind, id
+	sgliveSupported := a.sgliveAssignmentSupported(id)
 	explicit := false
 	for index, feature := range assignmentFeatures {
-		assign.selected[index] = model.For(feature) && assignmentModelID(&a.prefs, modelKind, feature) == id
+		assign.selected[index] = assignmentFeatureOffered(modelKind, feature) && (feature != hotkey.SGLive || sgliveSupported) && model.For(feature) && assignmentModelID(&a.prefs, modelKind, feature) == id
 		explicit = explicit || assign.selected[index]
 	}
 	if explicit {
@@ -162,7 +190,7 @@ func (a *app) openModelAssignment(kind, id string) {
 	}
 	// Nothing named this model: offer every feature it serves.
 	for index, feature := range assignmentFeatures {
-		assign.selected[index] = model.For(feature)
+		assign.selected[index] = assignmentFeatureOffered(modelKind, feature) && (feature != hotkey.SGLive || sgliveSupported) && model.For(feature)
 	}
 }
 
@@ -176,8 +204,9 @@ func (a *app) applyModelAssignment() {
 		return
 	}
 	var features []string
+	sgliveSupported := a.sgliveAssignmentSupported(assign.id)
 	for index, feature := range assignmentFeatures {
-		if assign.selected[index] && model.For(feature) {
+		if assignmentFeatureOffered(assign.kind, feature) && (feature != hotkey.SGLive || sgliveSupported) && assign.selected[index] && model.For(feature) {
 			features = append(features, feature)
 		}
 	}
@@ -187,9 +216,41 @@ func (a *app) applyModelAssignment() {
 	id := assign.id
 	a.updateSettings(func(s *settings.Settings) {
 		for _, feature := range features {
-			setFeatureModel(s, modelKind, feature, id)
+			if feature != hotkey.SGLive {
+				setFeatureModel(s, modelKind, feature, id)
+			}
 		}
 	})
+	if slices.Contains(features, hotkey.SGLive) {
+		otherApplied := len(features) > 1
+		if name := a.applySGLiveModel(id); name != "" {
+			a.toast(i18n.T("Checking whether %s can see pictures…", name))
+		} else if otherApplied {
+			a.toast(i18n.T("Model applied to selected features."))
+		}
+		assign.open = false
+		return
+	}
 	assign.open = false
 	a.toast(i18n.T("Model applied to selected features."))
+}
+
+// applySGLiveModel starts the same picture check as the SGLive settings
+// page. The model is written only by that check after it succeeds, never
+// directly by Apply. The service id maps to its configured model, keeping
+// the current model when that service already supplies it.
+func (a *app) applySGLiveModel(id string) string {
+	code, name := "", ""
+	for _, model := range a.pictureModels() {
+		if model.Provider != id {
+			continue
+		}
+		if code == "" || model.Model == a.prefs.Features.SGLive.Model.Model {
+			code, name = pictureModelCode(model), model.Model
+		}
+	}
+	if code != "" {
+		a.setSGLiveModel(code)
+	}
+	return name
 }

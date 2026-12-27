@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import anthropic
 import httpx
 import pytest
@@ -11,6 +13,7 @@ from gateway.desktop.system_prompts import (
 )
 from gateway.executor.checks import Unanswered
 from gateway.session import failures
+from gateway.session.gateway import ModelClient
 from playwright.async_api import Error as PlaywrightError
 
 REQUEST = httpx.Request("POST", "http://model.example/v1/chat/completions")
@@ -100,3 +103,65 @@ def test_the_log_line_does_not_quote_the_user(error_type: type[Exception]) -> No
         f"{failures.LOG_PREFIX}{error_type.__name__} in test_failures.py:"
     )
     assert "Anna" not in line
+
+
+@pytest.mark.parametrize(
+    "body,reason",
+    [
+        ({"error": {"message": "Unknown field: rid"}}, "(rid) "),
+        ({"message": "1 error: rid, input_value='call Anna'"}, "(rid) "),
+        ({"message": "Invalid messages[0].content: call Anna"}, "(messages) "),
+        ({"detail": "Bad rid in messages, call Anna"}, "(rid, messages) "),
+        ({"detail": "Invalid message: call Anna"}, ""),
+        (
+            {"error": {"message": "call Anna", "type": "bad_request", "code": 400}},
+            "(bad_request) ",
+        ),
+        ({"type": "call Anna", "code": KEY, "message": "rid"}, "([hidden], rid) "),
+        (["no reason"], ""),
+    ],
+)
+def test_the_log_line_says_why_the_server_refused_a_stream(
+    monkeypatch: pytest.MonkeyPatch, body: object, reason: str
+) -> None:
+    monkeypatch.setenv("EXECUTOR_API_KEY", KEY)
+
+    async def run() -> None:
+        answer = httpx.MockTransport(lambda request: httpx.Response(400, json=body))
+        async with ModelClient(transport=answer) as client:
+            async with client.stream(
+                "POST", "http://model/v1", json={"rid": "1", "messages": ["call Anna"]}
+            ) as reply:
+                reply.raise_for_status()
+
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        asyncio.run(run())
+    line = failures.failure_log_line(caught.value)
+    assert line.startswith(
+        f"{failures.LOG_PREFIX}HTTPStatusError: {reason}Client error '400 Bad Request'"
+    )
+    assert "Anna" not in line and KEY[:8] not in line
+
+
+def test_the_log_line_of_a_refused_upload_hides_every_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recognizer gets the speech as an upload, whose body httpx cannot read again."""
+    monkeypatch.setenv("VISION_API_KEY", KEY)
+    reason = {"error": {"message": f"Bad key {KEY} for call Anna", "code": KEY}}
+
+    class Refusal(httpx.AsyncBaseTransport):
+        """Leaves the body of the request unread, which httpx.MockTransport does not."""
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json=reason)
+
+    async def run() -> None:
+        async with ModelClient(transport=Refusal()) as client:
+            reply = await client.post("http://model/v1", files={"file": b"speech"})
+            reply.raise_for_status()
+
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        asyncio.run(run())
+    line = failures.failure_log_line(caught.value)
+    assert "HTTPStatusError: ([hidden]) Client error '400 Bad Request'" in line
