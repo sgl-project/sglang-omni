@@ -165,6 +165,7 @@
         "text": "⌃⌥S"
       },
       "problems": null,
+      "steps": 25,
       "status": "SGLive 未打开",
       "problem": "Fixture: Screen Recording is missing.",
       "can_open": true,

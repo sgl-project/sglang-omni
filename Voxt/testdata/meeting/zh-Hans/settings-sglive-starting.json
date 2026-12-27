@@ -165,6 +165,7 @@
         "text": "⌃⌥S"
       },
       "problems": null,
+      "steps": 25,
       "status": "正在启动…",
       "starting": true,
       "can_close": true

@@ -147,6 +147,7 @@ func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskB
 func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
 func (host *meetingDemoHost) setSGLiveOn(on bool)        { host.record("setSGLiveOn %t", on) }
 func (host *meetingDemoHost) setSGLiveModel(code string) { host.record("setSGLiveModel %q", code) }
+func (host *meetingDemoHost) setSGLiveSteps(steps int)   { host.record("setSGLiveSteps %d", steps) }
 func (host *meetingDemoHost) retryPictureCheck()         { host.record("retryPictureCheck") }
 func (host *meetingDemoHost) allowSGLiveScreen()         { host.record("allowSGLiveScreen") }
 func (host *meetingDemoHost) allowSGLiveHearing()        { host.record("allowSGLiveHearing") }
