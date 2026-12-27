@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Pieces of Voxt's Swift model ports that other native models reproduce: the
-// Slaney mel filter bank at any FFT size, Swift's whitespace trimming, the
-// Swift port's compiled activations, and its SentencePiece decoding.
+// Slaney mel filter bank at any FFT size, Swift's whitespace trimming and the
+// Swift port's SentencePiece decoding.
 #pragma once
 
 #include <filesystem>
@@ -14,9 +14,6 @@ namespace swift_port {
 // Swift's trimmingCharacters(in: .whitespaces) on valid UTF-8, or with
 // newlines, (in: .whitespacesAndNewlines).
 std::string TrimWhitespace(const std::string &text, bool newlines);
-
-// x * sigmoid(x) and max(x, 0), compiled shapeless as the Swift port compiles
-// them.
 
 // The pieces of a SentencePiece model file, read as the Swift port's
 // SentencePieceTokenizer reads them.

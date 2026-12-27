@@ -2,9 +2,9 @@
 #include "sensevoice/sensevoice_model.h"
 
 #include <algorithm>
-#include <stdexcept>
 #include <string>
 
+#include "common/generation.h"
 #include "common/wav.h"
 
 namespace sensevoice {
@@ -38,9 +38,10 @@ std::vector<int> SenseVoiceModel::Predict(const std::vector<float> &samples,
   const int rows = std::max(kLeastRows, speech_rows);
   const int most_rows = program_->settings().at("max_rows");
   if (rows > most_rows) {
-    throw std::invalid_argument("the audio is longer than the " +
-                                std::to_string(most_rows * kRowFrames / 100) +
-                                " s that this program takes at once");
+    throw omni_common::UnsupportedRequest(
+        "the audio is longer than the " +
+        std::to_string(most_rows * kRowFrames / 100) +
+        " s that this program takes at once");
   } else {
   }
   const size_t padded_count =

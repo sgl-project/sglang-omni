@@ -138,7 +138,7 @@ Qwen3ASRTranscriber::TranscribeChunk(const std::vector<float> &samples,
                                      const TranscriptionOptions &options,
                                      const std::atomic<bool> &cancel) const {
   if (options.repetition_penalty != 1.0f) {
-    throw std::invalid_argument(
+    throw omni_common::UnsupportedRequest(
         "the exported programs have no repetition_penalty");
   } else if (cancel.load()) {
     throw omni_common::GenerationCancelled();

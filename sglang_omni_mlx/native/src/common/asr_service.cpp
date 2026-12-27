@@ -85,13 +85,12 @@ Json DoneEvent(const TranscriptionResult &result,
   return event;
 }
 
-const Json &FailureEvent() {
-  static const Json event = {{"type", "error"},
-                             {"error",
-                              {{"type", "server_error"},
-                               {"code", "transcription_failed"},
-                               {"message", "Transcription failed."}}}};
-  return event;
+Json FailureEvent(const std::string &message) {
+  return {{"type", "error"},
+          {"error",
+           {{"type", "server_error"},
+            {"code", "transcription_failed"},
+            {"message", message}}}};
 }
 
 bool WriteSse(mg_connection *connection, const std::string &payload) {
@@ -148,6 +147,8 @@ int HandleTranscriptions(mg_connection *connection, void *data) {
       Json body = {{"text", result.text}};
       AddSegments(body, result);
       return WriteJson(connection, 200, body);
+    } catch (const omni_common::UnsupportedRequest &error) {
+      return BadRequest(connection, error.what());
     } catch (...) {
       return WriteJson(connection, 500, {{"detail", "Transcription failed."}});
     }
@@ -173,9 +174,11 @@ int HandleTranscriptions(mg_connection *connection, void *data) {
     WriteSse(connection, DoneEvent(result, include_generation_metadata).dump());
   } catch (const omni_common::GenerationCancelled &) {
     return 200;
+  } catch (const omni_common::UnsupportedRequest &error) {
+    WriteSse(connection, FailureEvent(error.what()).dump());
   } catch (const std::exception &error) {
     std::cerr << "transcription failed: " << typeid(error).name() << "\n";
-    WriteSse(connection, FailureEvent().dump());
+    WriteSse(connection, FailureEvent("Transcription failed.").dump());
   }
   WriteSse(connection, "[DONE]");
   return 200;

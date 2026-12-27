@@ -7,8 +7,8 @@
 #include <complex>
 #include <cstring>
 #include <numbers>
-#include <stdexcept>
 
+#include "common/generation.h"
 #include "pocketfft_hdronly.h"
 
 namespace omni_executorch {
@@ -115,7 +115,7 @@ LogMel::LogMel(int mel_bins, int max_frames)
 int LogMel::Update(const float *samples, size_t sample_count,
                    size_t padded_count, int frame_count) {
   if (frame_count > max_frames_) {
-    throw std::invalid_argument("the recording is too long");
+    throw omni_common::UnsupportedRequest("the recording is too long");
   } else {
   }
   const size_t same = CommonSampleCount(samples, sample_count, samples_.data(),

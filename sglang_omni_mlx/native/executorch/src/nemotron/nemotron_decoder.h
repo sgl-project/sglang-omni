@@ -41,6 +41,9 @@ private:
   void DecodeChunks(int frame_count, bool is_one_chunk, int mel_frame_count,
                     const std::atomic<bool> &cancel);
 
+  // The first sample that the next chunk is computed from.
+  size_t FirstSample() const;
+
   const NemotronModel &model_;
   const int prompt_index_;
   const int chunk_frames_;

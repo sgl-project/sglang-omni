@@ -42,7 +42,8 @@ private:
   std::condition_variable decode_done_;
   NemotronOptions options_;
   // Note (Dayuxiaoshui): shared with the worker's job, which may still be
-  // running when the client leaves and the session is destroyed.
+  // running when the client leaves and the session is destroyed. None after
+  // the last result: exported programs have only a few to give.
   std::shared_ptr<NemotronStream> stream_;
   std::vector<float> pending_samples_;
   int64_t received_samples_ = 0;

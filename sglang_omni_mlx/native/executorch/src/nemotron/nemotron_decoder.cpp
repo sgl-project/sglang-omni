@@ -49,6 +49,14 @@ void NemotronDecoder::Append(const std::vector<float> &samples,
              ? 0
              : 1 + (sample_count - kHalfWindowSamples) / kMelFrameSamples,
          false, cancel);
+  const size_t used = FirstSample() - dropped_count_;
+  samples_.erase(samples_.begin(), samples_.begin() + used);
+  dropped_count_ += used;
+}
+
+size_t NemotronDecoder::FirstSample() const {
+  return static_cast<size_t>(std::max(0, decoded_frames_ - kEarlierFrames)) *
+         kMelFrames * kMelFrameSamples;
 }
 
 void NemotronDecoder::Finish(const std::atomic<bool> &cancel) {
@@ -98,16 +106,16 @@ void NemotronDecoder::DecodeChunks(int frame_count, bool is_one_chunk,
                      : frame_count) +
        kEarlierFrames) *
       kMelFrames;
-  const size_t start =
-      static_cast<size_t>(first_mel_frame) * kMelFrameSamples - dropped_count_;
-  samples_.erase(samples_.begin(), samples_.begin() + start);
-  dropped_count_ += start;
   const size_t input_samples =
       kSamplesBefore +
       static_cast<size_t>(input_mel_frames - 1) * kMelFrameSamples +
       kHalfWindowSamples;
+  const size_t start = FirstSample() - dropped_count_;
+  const std::vector<float> samples(
+      samples_.begin() + start,
+      samples_.begin() + std::min(samples_.size(), start + input_samples));
   program.Run(is_one_chunk ? "encode_chunk" : "encode_chunks",
-              omni_executorch::Padded(samples_, 0, input_samples),
+              omni_executorch::Padded(samples, 0, input_samples),
               {{std::min(input_mel_frames, mel_frame_count - first_mel_frame)},
                {earlier_frames},
                {frame_count},

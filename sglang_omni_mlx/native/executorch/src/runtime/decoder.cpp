@@ -4,10 +4,10 @@
 #include <algorithm>
 #include <numeric>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
+#include "common/generation.h"
 #include "runtime/guesses.h"
 
 namespace omni_executorch {
@@ -288,7 +288,7 @@ DecodeStatistics Decoder::Decode(const Prompt &prompt,
   // note (XXXXRT): a round writes the last token and the draft's.
   const int room = cache_length_ - prompt_length - kDraftTokens - 1;
   if (room < 1) {
-    throw std::invalid_argument(
+    throw omni_common::UnsupportedRequest(
         "the audio and its prompt take " + std::to_string(prompt_length) +
         " tokens, more than the " + std::to_string(cache_length_) +
         " these programs were exported for");

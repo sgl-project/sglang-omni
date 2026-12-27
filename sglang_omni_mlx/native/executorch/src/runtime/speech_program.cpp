@@ -4,8 +4,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <stdexcept>
 
+#include "common/generation.h"
 #include "common/text.h"
 #include "common/wav.h"
 
@@ -83,7 +83,7 @@ omni_common::ChunkTokens SpeechProgram::DecodeText(
     int encoded_rows, const omni_common::ChunkDecodeOptions &options,
     int max_new_tokens, int end_of_text_id, const std::atomic<bool> &cancel) {
   if (options.temperature > 0.0f) {
-    throw std::invalid_argument(
+    throw omni_common::UnsupportedRequest(
         "exported programs always take the most likely token, so temperature "
         "must be 0");
   } else {
@@ -155,9 +155,10 @@ NemoInput NemoInputOf(const std::vector<float> &samples, int most_rows) {
   const int rows =
       std::max(kLeastRows, RoundUp(frame_count, kRowFrames) / kRowFrames);
   if (rows > most_rows) {
-    throw std::invalid_argument("the audio is longer than the " +
-                                std::to_string(most_rows * kRowFrames / 100) +
-                                " s that these programs take at once");
+    throw omni_common::UnsupportedRequest(
+        "the audio is longer than the " +
+        std::to_string(most_rows * kRowFrames / 100) +
+        " s that these programs take at once");
   } else {
   }
   const size_t sample_count =
