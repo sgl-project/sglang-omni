@@ -632,7 +632,9 @@ class Zonos3ModelRunner(ModelRunner[Zonos3RequestData]):
                 # note (zhaochenyang20): A step launched before the host read the stop still carries this request; its row is past the end.
                 next_token_ids.append(STOP_TOKEN_ID)
             else:
-                generation_step = len(request_data.generated_rows)
+                generation_step = request_data.streamed_frame_count + len(
+                    request_data.generated_rows
+                )
                 request_data.generated_rows.append(row_views[row_index])
                 ended_codebooks = [
                     codebook

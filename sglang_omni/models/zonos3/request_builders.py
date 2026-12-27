@@ -111,13 +111,21 @@ def result_metadata(
 
 @dataclass
 class Zonos3RequestData(SGLangARRequestData):
-    """generated_rows holds every sampled delayed row [codebooks] on the CPU; end_of_audio_row is the first spoken frame that ended."""
+    """Keep streamed codes and only the delayed rows still needed for later frames. End of audio is an absolute frame index."""
 
     generation_input: Zonos3GenerationInput | None = None
     generated_rows: list[torch.Tensor] = field(default_factory=list)
     end_of_audio_row: int | None = None
     streamed_frame_count: int = 0
     next_stream_frame_count: int | None = None
+    streamed_codes: list[torch.Tensor] = field(default_factory=list)
+
+    @property
+    def pending_end_of_audio_row(self) -> int | None:
+        if self.end_of_audio_row is None:
+            return None
+        else:
+            return self.end_of_audio_row - self.streamed_frame_count
 
 
 class Zonos3RequestBuilder:
@@ -230,10 +238,15 @@ class Zonos3ResultAdapter:
             generated_rows = torch.stack(request_data.generated_rows)
         else:
             generated_rows = torch.empty((0, self.codebook_count), dtype=torch.int64)
+        codes = undelay_rows(
+            generated_rows, request_data.pending_end_of_audio_row, self.codebook_size
+        )
+        if request_data.streamed_codes:
+            codes = torch.cat([*request_data.streamed_codes, codes], dim=1)
+        else:
+            pass
         payload.data = Zonos3GenerationResult(
-            codes=undelay_rows(
-                generated_rows, request_data.end_of_audio_row, self.codebook_size
-            ),
+            codes=codes,
             prompt_row_count=generation_input.prompt_rows.shape[0],
             finish_reason=request_data.finish_reason,
         )
@@ -293,13 +306,13 @@ class Zonos3StreamOutputBuilder:
             ) + BOUNDARY_HOLDBACK_FRAMES
         else:
             pass
-        streamed_frame_count = request_data.streamed_frame_count
-        frame_count = complete_frame_count(
+        new_frame_count = complete_frame_count(
             len(request_data.generated_rows),
-            request_data.end_of_audio_row,
+            request_data.pending_end_of_audio_row,
             self.codebook_count,
         )
-        if frame_count <= streamed_frame_count:
+        frame_count = request_data.streamed_frame_count + new_frame_count
+        if new_frame_count == 0:
             return []
         elif frame_count < request_data.next_stream_frame_count and not is_final:
             return []
@@ -309,9 +322,11 @@ class Zonos3StreamOutputBuilder:
             request_data.next_stream_frame_count += self.vocoder_steady_chunk_frames
         # Rows from the first new frame through the last codebook of the last complete frame.
         new_rows = request_data.generated_rows[
-            streamed_frame_count : frame_count + self.codebook_count - 1
+            : new_frame_count + self.codebook_count - 1
         ]
         codes = undelay_rows(torch.stack(new_rows), None, self.codebook_size)
+        request_data.streamed_codes.append(codes)
+        del request_data.generated_rows[:new_frame_count]
         request_data.streamed_frame_count = frame_count
         return [
             OutgoingMessage(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import weakref
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -31,11 +32,71 @@ from sglang_omni.models.zonos3.components.istft_head import (
 )
 from sglang_omni.models.zonos3.model_runner import Zonos3ModelRunner
 from sglang_omni.models.zonos3.prompt import ReferenceAudio, external_waveform
+from sglang_omni.models.zonos3.request_builders import (
+    CONTINUE_TOKEN_ID,
+    STOP_TOKEN_ID,
+    Zonos3RequestData,
+    Zonos3ResultAdapter,
+    Zonos3StreamOutputBuilder,
+)
+from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.types import RequestOutput, SchedulerRequest
 from sglang_omni.utils.audio import resample_kernel
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 KEPT_SAMPLES = 4 * EXTERNAL_SAMPLES_PER_FRAME
+
+
+def test_streamed_frames_release_delayed_batches() -> None:
+    """A long stream kept other requests' delayed rows after sending complete frames."""
+    runner = object.__new__(Zonos3ModelRunner)
+    runner.codebook_count = 3
+    runner.end_of_audio_id = 64
+    stream = Zonos3StreamOutputBuilder(
+        codebook_count=3,
+        codebook_size=64,
+        vocoder_initial_chunk_frames=2,
+        vocoder_steady_chunk_frames=4,
+    )
+    adapter = Zonos3ResultAdapter(codebook_count=3, codebook_size=64)
+    data = Zonos3RequestData(
+        req=SimpleNamespace(finished=lambda: False, is_retracted=False),
+        generation_input=SimpleNamespace(prompt_rows=torch.zeros(1, 4)),
+        stage_payload=StagePayload(
+            request_id="live",
+            request=OmniRequest(inputs="test", params={"stream": True}),
+            data={},
+        ),
+    )
+    neighbor = Zonos3RequestData(req=SimpleNamespace(finished=lambda: True))
+    requests = [
+        SchedulerRequest(request_id="live", data=data),
+        SchedulerRequest(request_id="done", data=neighbor),
+    ]
+    result = SimpleNamespace()
+    messages = []
+    batches = []
+    for step in range(8):
+        rows = torch.arange(6).reshape(2, 3) + 3 * step
+        if step == 6:
+            rows[0, 1] = runner.end_of_audio_id
+        else:
+            pass
+        batches.append(weakref.ref(rows.untyped_storage()))
+        runner.record_frames(rows, result, requests)
+        token = result.next_token_ids[0].item()
+        assert token == (STOP_TOKEN_ID if step == 7 else CONTINUE_TOKEN_ID)
+        messages.extend(stream("live", data, RequestOutput("live", token)))
+
+    expected = torch.tensor([[0, 3, 6, 9, 12], [4, 7, 10, 13, 16], [8, 11, 14, 17, 20]])
+    [first] = messages
+    assert torch.equal(first.data, expected[:, :3])
+    assert all(batch() is None for batch in batches[:3])
+    assert torch.equal(adapter(data).data.codes, expected)
+    [tail] = stream.flush("live", data)
+    assert torch.equal(tail.data, expected[:, 3:])
+    assert torch.equal(adapter(data).data.codes, expected)
 
 
 @pytest.mark.accelerator
