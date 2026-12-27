@@ -209,6 +209,55 @@ def test_a_negative_check_does_not_confirm_the_guess(
     )
 
 
+@pytest.mark.parametrize("prefix", ["", "progress Checking.\n"])
+def test_a_check_can_put_the_dash_only_on_the_heading(
+    monkeypatch: pytest.MonkeyPatch,
+    prefix: str,
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer is None
+        assert events[-1]["status"] == "stuck"
+        assert "Missing: Approve all 5 pull requests." in events[-1]["answer"]
+
+    run_script(
+        monkeypatch,
+        [
+            "done All approved.",
+            prefix + "- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER\n"
+            "Approve all 5 pull requests | 1 of 5 approved | no\n"
+            "done The request is not finished.",
+        ],
+        check,
+        PAGE,
+        events=events,
+    )
+
+
+def test_a_negative_check_can_follow_the_answer() -> None:
+    assert model.list_rows(
+        "done I could not complete the order.\n- two mugs | No website loaded | No"
+    ) == ["- two mugs | No website loaded | No"]
+
+
+def test_a_table_value_is_not_a_verdict() -> None:
+    assert not model.list_rows(
+        "- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER\n"
+        "invoice amount | Paid $640.00 | $640.00\n"
+        "done The invoice was $640.00."
+    )
+
+
+def test_answer_text_is_not_a_check_row() -> None:
+    assert model.list_rows(
+        "- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER\n"
+        "- read the table | three columns | yes\n"
+        "done Option | Enabled | Selected\n"
+        "Dark mode | yes | no"
+    ) == ["- read the table | three columns | yes"]
+
+
 def test_the_dialog_of_the_page_is_left_open_and_the_user_is_told(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

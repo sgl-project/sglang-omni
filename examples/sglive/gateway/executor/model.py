@@ -150,13 +150,29 @@ def wait_after(error: Exception, lost_replies: int) -> float | None:
 
 def list_rows(reply: str) -> list[str]:
     """The lines of a check in a reply, one for each part of the request."""
-    return [
-        row.strip()
-        for row in reply.splitlines()
-        if row.lstrip().startswith("-")
-        and "|" in row
-        and row.rpartition("|")[2].strip().lower() != "answer"
-    ]
+    rows = []
+    heading = False
+    for line in reply.splitlines():
+        row = line.strip()
+        if is_command(row):
+            heading = False
+            continue
+        if "|" not in row:
+            continue
+        verdict = row.rpartition("|")[2].strip().lower()
+        if verdict == "answer":
+            heading = True
+            continue
+        # Qwen sometimes puts the dash only on the heading. A value like $640 in the last column is not a verdict.
+        if row.startswith("-") or (
+            heading
+            and row.count("|") >= 2
+            and re.match(r"(?:answer:\s*)?(?:yes|no|not given)\b", verdict)
+        ):
+            rows.append(row)
+        else:
+            pass
+    return rows
 
 
 def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
