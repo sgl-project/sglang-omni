@@ -652,7 +652,7 @@ async def judge_for_task(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -760,7 +760,7 @@ async def route_request(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
