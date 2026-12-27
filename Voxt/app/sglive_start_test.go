@@ -1,6 +1,9 @@
 package main
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +106,59 @@ func TestSGLiveStartFeedbackBilingual(t *testing.T) {
 			b.press()
 			if b.notice == nil || b.notice.text != want {
 				t.Fatalf("%s: notice %+v, want %q", locale, b.notice, want)
+			}
+			b.closeSGLive()
+			b.quit()
+		})
+	}
+}
+
+// TestSGLiveStartOverlayScreenshots renders the real bar overlay, rather than a
+// settings-page fixture, so the startup notice itself can be checked visually.
+func TestSGLiveStartOverlayScreenshots(t *testing.T) {
+	previous := i18n.Locale()
+	t.Cleanup(func() { i18n.SetLocale(previous) })
+	output := os.Getenv("VOXTNEW_START_SHOTS")
+	for _, test := range []struct {
+		locale string
+		want   string
+	}{
+		{locale: "en", want: "SGLive is starting…"},
+		{locale: "zh-Hans", want: "SGLive 正在启动…"},
+	} {
+		t.Run(test.locale, func(t *testing.T) {
+			b := newBarApp(t, "")
+			i18n.SetLocale(test.locale)
+			b.press()
+			b.pump("the start", func() bool { return b.sgliveNow().Phase == sgliveStarting })
+			if b.overlayModeNow() != ovNotice {
+				t.Fatalf("starting notice is not on the overlay: %s", b.overlayModeNow())
+			}
+
+			tester := hudTester(b.overlayView, b.ov.frame.Width, b.ov.frame.Height)
+			tester.SetLocale(test.locale)
+			tester.SetFontSmoothing(hudSmoothing)
+			frames(tester)
+			if !tester.HasText(test.want) {
+				t.Fatalf("overlay does not show %q; texts %q", test.want, tester.Texts())
+			}
+			if output != "" {
+				if err := os.MkdirAll(output, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(output, test.locale+"-sglive-starting-overlay.png")
+				file, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				encodeErr := png.Encode(file, tester.Image())
+				closeErr := file.Close()
+				if encodeErr != nil {
+					t.Fatal(encodeErr)
+				}
+				if closeErr != nil {
+					t.Fatal(closeErr)
+				}
 			}
 			b.closeSGLive()
 			b.quit()
