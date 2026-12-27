@@ -358,7 +358,7 @@ func (s *Session) begin(text, backupDir, mode string) {
 	}
 	// Only a fresh user request can lift a refusal, never an automatic retry.
 	if enabled := backupDir != ""; enabled || s.p.versions {
-		reply, err := s.p.plugin(2*time.Second, "versions", s.Snapshot().ID, strconv.FormatBool(enabled))
+		reply, err := s.p.plugin(2*time.Second, "versions", s.p.id, strconv.FormatBool(enabled))
 		if err != nil || !reply.OK {
 			s.giveUp()
 			s.fail(&turnError{ReasonBackup, "could not configure file backups"})
@@ -403,7 +403,7 @@ func (s *Session) stop(by time.Time, owned map[int]bool, scanErr error, finish f
 		var got status
 		err := error(context.DeadlineExceeded)
 		if left := time.Until(by); left > 0 {
-			got, err = p.plugin(left, "cancel", now.ID, "")
+			got, err = p.plugin(left, "cancel", p.id, "")
 		}
 		cleanedEarly := finish()
 		if err != nil || !got.OK {

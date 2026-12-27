@@ -96,7 +96,8 @@ const (
 )
 
 // Snapshot describes the work since the Session was last at rest.
-// ID, HasVersions, Agents and Tokens span the whole conversation.
+// ID, HasVersions, Agents and Tokens span the whole conversation. ID is
+// "" until dsh took its first request: before that it can resume nothing.
 type Snapshot struct {
 	State  State
 	Reason Reason
@@ -106,7 +107,9 @@ type Snapshot struct {
 	HasVersions bool
 	Backup      *foldersnap.Archive `json:"-"`
 
-	Agents []string // the IDs of its subagents' conversations, and of theirs
+	// Agents are the IDs of its subagents' conversations, and of theirs, and
+	// of one that never got to be this task's.
+	Agents []string
 	Words  []string // what the user said, the first words first
 	Said   []Said   // what dsh said, in order
 	// Result holds the final answer of a completed turn.

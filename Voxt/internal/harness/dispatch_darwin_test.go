@@ -41,6 +41,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		{name: "tool-deny", homeTool: true, deny: true, tokens: 110, calls: 2},
 		{name: "tool-open", homeTool: true, unrestricted: true, tokens: 110, calls: 2},
 		{name: "allow", tokens: 110, calls: 2},
+		{name: "warm-died", tokens: 110, calls: 2},
 		{name: "deny", tokens: 110, deny: true, calls: 2},
 		{name: "large-write", tokens: 120000, calls: 2},
 		{name: "final-at-limit", tokens: 100000, calls: 1},
@@ -259,6 +260,16 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"},
 			})
 			defer s.Close()
+			if tc.name == "warm-died" {
+				s.Start()
+				s.wait(func() {})
+				if s.p == nil {
+					t.Fatal("did not warm up")
+				}
+				p := s.p
+				_ = p.cmd.Process.Kill()
+				<-p.exited
+			}
 			prompt := tc.prompt
 			if prompt == "" {
 				prompt = "Update the test document."
@@ -343,7 +354,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				t.Errorf("got %d requests, want %d", got, tc.calls)
 			}
 			want := marker
-			if tc.name == "allow" || strings.HasPrefix(tc.name, "large-") {
+			if tc.name == "allow" || tc.name == "warm-died" || strings.HasPrefix(tc.name, "large-") {
 				want = "updated"
 				if now.TurnTokens != tc.calls*tc.tokens {
 					t.Errorf("reported usage: %d", now.TurnTokens)
