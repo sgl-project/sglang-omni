@@ -892,6 +892,9 @@ def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
 
         def positions():
             stop = capsule.subviews()[-1].frame()
+            assert not AppKit.NSIntersectsRect(
+                capsule.convertRect_toView_(stop, session.content), close.frame()
+            )
             x, y = session.origin()
             y += capsule.frame().origin.y
             return (
