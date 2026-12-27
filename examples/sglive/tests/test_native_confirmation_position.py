@@ -1385,3 +1385,57 @@ def test_the_reader_keeps_the_place_while_the_native_box_is_resized(
         box.show(text)
         assert box.content.first_shown_character() <= start
         assert box.content.first_shown_character() > start - 80
+
+
+@pytest.mark.parametrize("chinese", [True, False])
+def test_listening_and_stopped_share_the_same_compact_frame(
+    monkeypatch: pytest.MonkeyPatch, chinese: bool
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar(chinese=chinese)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "mic_state", "active": True})
+        capsule = session.content.subviews()[1]
+        compact = capsule.frame()
+        assert compact.size == (96, 32)
+        session.event({"type": "speech_started"})
+        assert capsule.frame().size == (244, 40)
+        assert AppKit.NSMidY(capsule.frame()) == AppKit.NSMidY(compact)
+        session.event({"type": "stopped", "reason": "bar"})
+        assert capsule.frame() == compact
+        session.controls.begin_editing()
+        assert capsule.frame().size.width >= BOX_WIDTH
+        session.controls.cancel_editing()
+        assert capsule.frame() == compact
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize("left", [0, 660, 1300])
+def test_drag_to_top_keeps_the_docked_edge_while_speaking(
+    monkeypatch: pytest.MonkeyPatch, left: int
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    monkeypatch.setattr(
+        bar_macos.AppKit, "NSEvent", Mock(pressedMouseButtons=lambda: 0)
+    )
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "mic_state", "active": True})
+        session.panel.drag_start = session.origin()
+        session.move((left, 830))
+        session.tick()
+        for event in ({"type": "speech_started"}, {"type": "stopped", "reason": "bar"}):
+            session.event(event)
+            assert AppKit.NSMaxY(session.frame) == 900 - bar_macos.MARGIN
+            if left == 0:
+                assert session.origin()[0] == bar_macos.MARGIN
+            elif left == 660:
+                assert AppKit.NSMidX(session.frame) == 720
+            else:
+                assert AppKit.NSMaxX(session.frame) == 1440 - bar_macos.MARGIN
+
+    session.run(scenario)
