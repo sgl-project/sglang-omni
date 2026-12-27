@@ -580,6 +580,16 @@ def test_the_model_looks_again_after_a_click_that_was_not_done(
     assert status in [event.get("status") for event in events]
 
 
+def test_a_partial_control_number_cannot_click_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A malformed control number used to click the button named by its integer prefix."""
+    voxt = Voxt({"result": "done", "change": "seen"})
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, "click #3.5", "done ok"))
+    assert not voxt.acts
+    assert "failed" in [event.get("status") for event in events]
+
+
 def test_counted_clicks_count_although_no_change_was_seen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
