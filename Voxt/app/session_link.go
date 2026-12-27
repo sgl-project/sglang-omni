@@ -130,7 +130,7 @@ type sessionState struct {
 	// switches (session_switch.go).
 	hotkeyModeIdentity   string
 	hotkeyModeGeneration uint64
-	carbon               []string
+	carbon               []hotkey.Carbon
 	// hotkeyGen numbers the hotkey.configure requests sent (1 on the
 	// first). The helper applies only a newer one and reports it on the
 	// events it decides under it; hotkeyFired drops the rest.
@@ -486,8 +486,8 @@ func (a *app) closeSessions() {
 		a.mgr.Close()
 	}
 	if a.hasMenu {
-		for _, acc := range a.carbon {
-			mygo.GlobalShortcut.Unregister(acc)
+		for _, c := range a.carbon {
+			mygo.GlobalShortcut.Unregister(c.Accelerator)
 		}
 	}
 	a.carbon = nil
