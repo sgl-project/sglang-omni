@@ -280,7 +280,7 @@ sgl-omni serve --config examples/configs/qwen3_asr_ascend910.yaml --port 8000
 
 The example defaults to Qwen3-ASR-1.7B. To use 0.6B, add `--model-path Qwen/Qwen3-ASR-0.6B`. For a local checkpoint, pass its path with `--model-path` and the model identifier used in transcription requests with `--model-name`.
 
-This example keeps encoder graphs enabled and uses breakable prefill and full decode graphs. It sets `SGLANG_ENABLE_METADATA_GLUE_GRAPH` to `0` so that decode updates the KV page table as sequences grow. An existing environment variable takes precedence over the YAML setting. If your shell sets this variable to `1`, unset it before launching the server.
+The example keeps encoder graphs enabled and uses breakable prefill and full decode graphs. On Ascend, the Qwen3-ASR engine disables metadata glue graph replay even when `SGLANG_ENABLE_METADATA_GLUE_GRAPH=1` is set. Replay can miss new KV cache pages as a sequence grows and [produce incorrect transcripts](https://github.com/sgl-project/sglang-omni/issues/6444). The [proposed SGLang fix](https://github.com/sgl-project/sglang/pull/62127) refreshes the page table at each replay.
 
 This configuration was tested with Qwen3-ASR-1.7B on Ascend 910B4. If you see [truncated outputs previously reported on Ascend910_9362](https://github.com/sgl-project/sglang-omni/pull/3199#discussion_r4510634009), set `disable_cuda_graph: true` and both `cuda_graph_backend_decode` and `cuda_graph_backend_prefill` to `disabled` under `stages.asr.engine` to run the language model eagerly.
 

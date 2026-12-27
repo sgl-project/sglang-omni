@@ -321,7 +321,8 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
                     pass
             else:
                 envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.set(False)
-        elif current_platform.is_xpu():
+        elif current_platform.is_xpu() or current_platform.is_npu():
+            # note (Wes): Ascend replay can miss new KV pages when capture fixes the page count on the host.
             envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.set(False)
         else:
             pass

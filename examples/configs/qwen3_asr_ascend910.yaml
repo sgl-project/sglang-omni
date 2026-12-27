@@ -3,8 +3,6 @@ model_path: Qwen/Qwen3-ASR-1.7B
 
 stages:
   asr:
-    env:
-      SGLANG_ENABLE_METADATA_GLUE_GRAPH: "0"
     engine:
       disable_cuda_graph: false
       cuda_graph_backend_decode: full

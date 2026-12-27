@@ -32,6 +32,7 @@ from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.npu import NPUOmniPlatform
 from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
@@ -1466,18 +1467,21 @@ def test_qwen3_asr_graph_fill_fast_path_default_is_cuda_only(
 
 
 @pytest.mark.parametrize(
-    "is_xpu, device, expected_enabled",
-    [(True, "xpu", False), (False, "cuda", True)],
-    ids=["xpu_turns_it_off", "other_non_cuda_platform_keeps_it"],
+    ("platform_type", "expected_enabled"),
+    [
+        (XPUOmniPlatform, False),
+        (NPUOmniPlatform, False),
+        (ROCMOmniPlatform, True),
+    ],
 )
-def test_qwen3_asr_metadata_graph_is_off_only_on_xpu(
-    monkeypatch: pytest.MonkeyPatch, is_xpu: bool, device: str, expected_enabled: bool
+def test_qwen3_asr_non_cuda_metadata_graph(
+    monkeypatch: pytest.MonkeyPatch,
+    platform_type: type[OmniPlatform],
+    expected_enabled: bool,
 ) -> None:
-    """The stage default enables the glue graph everywhere and it records through
-    torch.cuda. On XPU that raises at the first replay, so XPU has to end up with it
-    off; ROCm reaches torch.cuda through HIP and keeps the path it already had."""
-    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_cuda", lambda: False)
-    monkeypatch.setattr(qwen3_asr_builder.current_platform, "is_xpu", lambda: is_xpu)
+    """Metadata replay fails on XPU and can corrupt transcripts across KV pages on NPU."""
+    platform = platform_type()
+    monkeypatch.setattr(qwen3_asr_builder, "current_platform", platform)
     monkeypatch.setenv("SGLANG_ENABLE_METADATA_GLUE_GRAPH", "1")
     monkeypatch.setattr(
         qwen3_asr_builder.metadata_glue,
@@ -1489,7 +1493,7 @@ def test_qwen3_asr_metadata_graph_is_off_only_on_xpu(
     builder.setup_model(
         model_worker=SimpleNamespace(model_runner=SimpleNamespace()),
         checkpoint_dir="dummy",
-        device=device,
+        device=platform.device_type,
         gpu_id=0,
         server_args=None,
     )
