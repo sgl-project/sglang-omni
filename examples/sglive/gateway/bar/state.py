@@ -587,6 +587,7 @@ class Bar:
         self.phase = Phase.IDLE
         self.confirmation_action = ""
         self.assistant_text = ""
+        self.side_answer = ""
         self.assistant_kind: Literal["progress", "question"] | None = None
         self.question_id: int | None = None
         self.assistant_revision = 0
@@ -652,7 +653,10 @@ class Bar:
         if kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
             question_id = event.get("id")
-            if (
+            side = message_kind == "progress" and event.get("side_answer") is True
+            if side and (not self.task or self.phase is Phase.STOPPED):
+                return self.view()
+            elif (
                 self.phase is not Phase.CONFIRMING
                 and isinstance(text, str)
                 and text.strip()
@@ -665,13 +669,25 @@ class Bar:
                     )
                 )
             ):
-                self.open_box()
+                # A side answer and the task result may arrive in either order.
+                if side and self.is_task_over():
+                    self.box_task = self.task
+                    self.is_box_over = True
+                else:
+                    self.open_box()
                 if message_kind == "progress" and not event.get("requested"):
                     row = one_line(text)
                     name = ROW_NAME.match(row)
                     self.rows[name[1] if name else row] = row
                 else:
-                    self.assistant_text = text.encode("utf-8", "ignore").decode()
+                    reply = text.encode("utf-8", "ignore").decode()
+                    self.side_answer = reply if side else ""
+                    if not side:
+                        self.assistant_text = reply
+                    elif not self.is_box_over:
+                        self.assistant_text = ""
+                    else:
+                        pass
                     self.assistant_kind = message_kind
                     self.question_id = (
                         question_id if message_kind == "question" else None
@@ -942,7 +958,13 @@ class Bar:
             else:
                 pass
             was_box_over = self.is_box_over
-            self.is_box_over = bool(self.rows or self.assistant_text)
+            if kind != "done":
+                self.side_answer = ""
+            else:
+                pass
+            self.is_box_over = bool(
+                self.rows or self.assistant_text or self.side_answer
+            )
             answer = (
                 event.get("answer")
                 if kind == "done" and event.get("status", "completed") == "completed"
@@ -990,7 +1012,9 @@ class Bar:
             phase=phase,
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
-            assistant_text=self.assistant_text,
+            assistant_text="\n\n".join(
+                filter(None, (self.side_answer, self.assistant_text))
+            ),
             assistant_kind=self.assistant_kind,
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,

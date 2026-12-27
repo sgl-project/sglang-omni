@@ -135,7 +135,8 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     elif event_type == "assistant_message":
         kind, message = event.get("kind"), event.get("text")
         text = message.strip() if isinstance(message, str) else ""
-        if not text or kind not in ("question", "progress"):
+        # The task can ask for confirmation next. A spoken side answer like "yes" could be heard as consent.
+        if event.get("side_answer") or not text or kind not in ("question", "progress"):
             return None
         else:
             return kind, text

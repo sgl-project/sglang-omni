@@ -579,6 +579,72 @@ async def ask_router(
     return response.raise_for_status().json()
 
 
+DIRECT_QUESTION = re.compile(
+    r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
+    r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)\s*[,，:：!！、.。]?\s*"
+    r"((?:(?:who|what|when|where|why|which|how|can you tell me)\b|什么|谁|哪|多少|几|怎么|如何|"
+    r"(?:请问|[零一二两三四五六七八九十百千万0-9])(?=.*(?:什么|谁|哪|多少|几|怎么|如何)))"
+    r"[^,，、;；:：。.!！?？“”\"「」\n]*[。.!！?？]?)\s*$",
+    re.IGNORECASE,
+)
+QUESTION_PROMPT = (
+    "Classify the whole utterance before answering. Output PASS if it is more than one question, "
+    "addresses another person or asks you to do anything, including what to say or how to format an "
+    "answer. Output PASS if an answer could depend on a particular person, task, screen, place or "
+    "current facts. Otherwise, for a single self-contained arithmetic or general knowledge question, "
+    "output ANSWER: followed by just the value, name or short fact in the question's language. Never "
+    "report an action or speak as the assistant. If uncertain output PASS."
+)
+
+
+async def answer_side_question(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    question: str,
+    reasoning: str | None,
+) -> str | None:
+    """Answer from the question alone. This request gets no tools, screen or task history."""
+    body = {
+        "model": model,
+        "max_tokens": 80,
+        "temperature": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": QUESTION_PROMPT},
+            {"role": "user", "content": question},
+        ],
+    }
+    try:
+        reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            match = re.fullmatch(r"ANSWER:[ \t]*([^\r\n<>{}]{1,192})", content.strip())
+            answer = match[1].strip() if match else ""
+            # A requested phrase echoed back could look like a report that the task stopped or succeeded.
+            phrase = answer.rstrip("。.!！").casefold()
+            if (
+                not answer
+                or answer.upper() == "PASS"
+                or answer.endswith(("?", "？"))
+                or (not phrase.isdecimal() and phrase in question.casefold())
+            ):
+                return None
+            else:
+                return answer
+        case _:
+            return None
+
+
 WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
 
 TASK_WORDS = ("change", "stop", "progress", "other", "ignore")
