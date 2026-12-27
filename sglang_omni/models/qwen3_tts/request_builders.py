@@ -944,11 +944,16 @@ def qwen3_tts_uploaded_voice_cache_key(state: Qwen3TTSState) -> SpeakerCacheKey 
     else:
         pass
     mode = "xvec" if state.x_vector_only_mode else "icl"
+    # note (shichangs): Independent upload stores can assign the same name and timestamp to different recordings.
+    if isinstance(state.ref_audio, str) and state.ref_audio.startswith("data:audio/"):
+        artifact_kind = f"voice_clone_prompt:{_hash_bytes(state.ref_audio.encode())}"
+    else:
+        artifact_kind = "voice_clone_prompt"
     return SpeakerCacheKey(
         model_type=f"qwen3_tts_{mode}",
         voice_name=state.uploaded_voice_name,
         voice_version=int(state.uploaded_voice_created_at),
-        artifact_kind="voice_clone_prompt",
+        artifact_kind=artifact_kind,
     )
 
 

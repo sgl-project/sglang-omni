@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import Literal
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 import torch
 from sglang.kernels.fused_op import get_fused_op_backend, set_fused_op_backend
@@ -1870,6 +1871,55 @@ def test_qwen3_tts_uploaded_voice_clone_prompt_uses_shared_cache(
 
     assert calls == 3
     qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+
+
+def test_qwen3_tts_uploaded_voice_cache_distinguishes_recordings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two stores uploading the same voice name in one second reused the first recording's speaker embedding."""
+    cache = get_speaker_artifact_cache()
+    cache.clear()
+    model = EmbeddingPromptModel()
+    wrapper = EmbeddingPromptWrapper()
+    first = "data:audio/wav;base64,AAAA"
+    second = "data:audio/wav;base64,AQEB"
+    decoded: list[str] = []
+
+    def normalize(recordings: list[str]) -> list[tuple[npt.NDArray[np.float32], int]]:
+        (recording,) = recordings
+        decoded.append(recording)
+        value = 0.25 if recording == first else 0.5
+        return [(np.full(32, value, dtype=np.float32), 24000)]
+
+    monkeypatch.setattr(wrapper, "_normalize_audio_inputs", normalize)
+    monkeypatch.setattr(
+        model,
+        "extract_speaker_embedding",
+        lambda *, audio, sr: torch.from_numpy(audio[:4]),
+    )
+    for recording in (first, second, first):
+        qwen3_request_builders.prepare_qwen3_tts_request(
+            make_payload(
+                inputs="target",
+                tts_params={
+                    "ref_audio": recording,
+                    "ref_text": "reference",
+                    "uploaded_voice_name": "guide",
+                    "uploaded_voice_created_at": 7,
+                },
+            ),
+            model=model,
+            wrapper=wrapper,
+            prompt_constants=placeholder_prompt_constants(),
+            prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
+        )
+    cache.clear_voice("guide")
+    qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+    embeddings = [
+        prompt["ref_spk_embedding"][0] for prompt in model.voice_clone_prompts
+    ]
+    assert [embedding[0].item() for embedding in embeddings] == [0.25, 0.5, 0.25]
+    assert decoded == [first, second]
 
 
 def test_qwen3_tts_adhoc_voice_clone_prompt_uses_reference_service(
