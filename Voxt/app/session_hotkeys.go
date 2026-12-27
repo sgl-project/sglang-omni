@@ -113,6 +113,9 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Binding == proto.HotkeyCancel {
 		a.stopSGLiveTask() // whatever else it does here
 	}
+	if a.sgliveStopPressed(e) { // also while a shortcut is recorded, or under an older configuration
+		return
+	}
 	if a.keyRec.ID != "" {
 		return // sent before the helper heard of the pause
 	}
@@ -127,7 +130,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if e.Binding == hotkey.SGLive {
+	if _, _, ok := hotkey.ParseSGLiveOpen(e.Binding); ok {
 		if e.Phase == proto.PhaseTrigger {
 			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
 		}
@@ -354,6 +357,9 @@ func (a *app) hotkeyPlan() hotkey.Plan {
 	if a.returnFinishes() {
 		shown = append(shown, hotkey.FinishID)
 	}
+	if a.bar.view.Phase == sgliveOpen { // else its keys are the other apps'
+		shown = append(shown, hotkey.SGLiveStop)
+	}
 	return hotkey.Build(a.prefs.Features, shown)
 }
 
@@ -365,10 +371,12 @@ func (a *app) syncHotkeys() {
 	cardGeneration := a.cardHotkeyGeneration()
 	modeGeneration := a.modeHotkeyGeneration()
 	a.syncCarbon(plan)
+	a.tellSGLiveStopKeys()
 	if !a.helperReady() {
-		a.hotkeysSent = ""
+		a.hotkeysSent, a.bar.watchedStop = "", ""
 		return
 	}
+	watchedStop := a.sgliveWatchedStop(plan)
 	params := plan.Configure(a.sess.State.Live() || a.answer.open || a.bgID != "")
 	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
@@ -422,7 +430,8 @@ func (a *app) syncHotkeys() {
 			return
 		}
 		was := a.hotkeys.Installed
-		a.hotkeys = st
+		a.hotkeys, a.bar.watchedStop = st, watchedStop
+		a.tellSGLiveStopKeys()
 		if st.Installed != was {
 			a.syncCarbon(a.hotkeyPlan())
 		}
@@ -439,34 +448,29 @@ func (a *app) syncCarbon(plan hotkey.Plan) {
 	if !a.hasMenu {
 		return
 	}
-	var want []string
-	byAcc := map[string]string{}
+	var want []hotkey.Carbon
 	if !a.hotkeys.Installed {
-		for _, c := range plan.Carbon {
-			want = append(want, c.Accelerator)
-			byAcc[c.Accelerator] = c.ID
-		}
+		want = plan.Carbon
 	}
-	if strings.Join(want, "\n") == strings.Join(a.carbon, "\n") {
+	if slices.Equal(want, a.carbon) {
 		return
 	}
-	for _, acc := range a.carbon {
-		mygo.GlobalShortcut.Unregister(acc)
+	for _, c := range a.carbon {
+		mygo.GlobalShortcut.Unregister(c.Accelerator)
 	}
 	a.carbon = nil
-	for _, acc := range want {
-		id := byAcc[acc]
-		err := mygo.GlobalShortcut.Register(acc, func() {
+	for _, c := range want {
+		err := mygo.GlobalShortcut.Register(c.Accelerator, func() {
 			a.post(func() {
 				front := a.front
-				a.hotkeyFired(proto.HotkeyEventParams{Binding: id, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+				a.hotkeyFired(proto.HotkeyEventParams{Binding: c.ID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
 			})
 		})
 		if err != nil {
-			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: sessionSource, Message: "shortcut " + acc + ": " + err.Error()})
+			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: sessionSource, Message: "shortcut " + c.Accelerator + ": " + err.Error()})
 			continue
 		}
-		a.carbon = append(a.carbon, acc)
+		a.carbon = append(a.carbon, c)
 	}
 }
 

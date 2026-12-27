@@ -13,6 +13,7 @@ import tkinter
 from ctypes import wintypes
 from dataclasses import replace
 
+from gateway.bar.colors import COLORS
 from gateway.bar.image import (
     BUTTON_LEFT,
     STATUS_LEFT,
@@ -20,6 +21,8 @@ from gateway.bar.image import (
     BoxLayout,
     Control,
     box_layout,
+    capsule_height,
+    command_lines,
     control_at,
     draw_base,
     draw_step,
@@ -28,12 +31,13 @@ from gateway.bar.image import (
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
+    BOX_MIN_WIDTH,
     BOX_WIDTH,
+    CAPTION_GAP,
     CARD_HEIGHT,
     GAP,
-    GLASS,
     SCREEN_MARGIN,
-    TEXT,
+    TEXT_SIZE,
     WIDTH,
     BarView,
     BoxDrag,
@@ -41,10 +45,14 @@ from gateway.bar.state import (
     Rectangle,
     ReplyTimer,
     beside_pointer,
+    box_content,
     box_edges,
     button_command,
     clear_height,
+    clear_of,
+    held_view,
     inside_screen,
+    is_at_caption,
     is_inside,
     reply_view,
     start_reading,
@@ -60,8 +68,8 @@ CLICK_THROUGH = 0x00000020
 BAR_STYLE = 0x00080000 | CLICK_THROUGH | 0x08000000 | 0x00000080
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 DRAG_THRESHOLD_POINTS = 4
-# As high as the task and the step together, which it covers.
-FIELD_HEIGHT = 38
+# From the text field to the upper and the lower edge of the capsule, whose text it covers.
+FIELD_MARGIN = 5
 WHEEL_DELTA, WHEEL_LINES = 120, 3
 SPI_GETWORKAREA = 0x0030
 PER_MONITOR_AWARE = 2
@@ -220,21 +228,24 @@ class PictureWindow:
         window.update_idletasks()
         self.handle = user32.GetAncestor(window.winfo_id(), GA_ROOT)
         self.is_shown = is_shown
-        if not is_shown:
-            # Note (Jiaxin Deng): nothing is connected yet. Hidden only after it is layered, the window refuses every picture.
-            user32.ShowWindow(self.handle, SW_HIDE)
-        else:
-            pass
         user32.SetWindowLongW(
             self.handle,
             GWL_EXSTYLE,
             user32.GetWindowLongW(self.handle, GWL_EXSTYLE) | BAR_STYLE,
         )
+        # On Windows 10, SetWindowDisplayAffinity fails once a layered window is hidden or already updated via
+        # UpdateLayeredWindow, while hiding before the first UpdateLayeredWindow causes later updates to fail.
+        # Set capture exclusion first, seed a 1x1 transparent layered surface when starting hidden, and then hide.
         self.is_excluded = is_hidden_from_capture(self.handle)
         self.memory = gdi32.CreateCompatibleDC(None)
         self.pixels = ctypes.c_void_p()
         self.bitmap = self.original_bitmap = None
         self.size: tuple[int, int] | None = None
+        if not is_shown:
+            self.show(Image.new("RGBA", (1, 1), (0, 0, 0, 0)), 0, 0)
+            user32.ShowWindow(self.handle, SW_HIDE)
+        else:
+            pass
 
     def show(self, picture: Image.Image, left: int, top: int) -> None:
         width, height = picture.size
@@ -310,7 +321,7 @@ class TextBox:
     ) -> None:
         self.scale = scale
         self.fonts = fonts
-        self.minimum_width = width
+        self.minimum_width = min(width, BOX_MIN_WIDTH) if is_free else width
         self.is_free = is_free
         self.size: tuple[float, float] = width, BOX_HEIGHT
         self.room: tuple[float, float] = self.size
@@ -401,10 +412,10 @@ class TextField:
         # A negative size is in pixels, so it follows the scaling of the bar and not that of Tk.
         self.entry = tkinter.Entry(
             self.window,
-            font=("Microsoft YaHei UI", -round(13.5 * scale)),
-            background=GLASS,
-            foreground=TEXT,
-            insertbackground=TEXT,
+            font=("Microsoft YaHei UI", -round(TEXT_SIZE * scale)),
+            background=COLORS.face,
+            foreground=COLORS.text,
+            insertbackground=COLORS.text,
             borderwidth=0,
             highlightthickness=0,
         )
@@ -414,6 +425,7 @@ class TextField:
         self.is_open = False
         self.question_id: int | None = None
         self.return_to: int | None = None
+        self.escape_stops = True
         self.entry.bind("<Return>", lambda event: self.close(submit=True))
         self.entry.bind("<Escape>", lambda event: self.stop())
         self.entry.bind("<FocusOut>", lambda event: self.close(submit=False))
@@ -433,7 +445,10 @@ class TextField:
         self.entry.focus_force()
 
     def stop(self) -> None:
-        send_command("stop")
+        if self.escape_stops:
+            send_command("stop")
+        else:
+            pass
         self.close(submit=False)
 
     def close(self, submit: bool) -> None:
@@ -486,7 +501,7 @@ def main() -> None:
     top = work_area.bottom - height - round(MARGIN * scale)
     fonts = BarFonts(
         label=load_font(LABEL_FONTS, round(11 * scale)),
-        body=load_font(BODY_FONTS, round(13.5 * scale)),
+        body=load_font(BODY_FONTS, round(TEXT_SIZE * scale)),
     )
     root = tkinter.Tk()
     panel = PictureWindow(
@@ -536,6 +551,8 @@ def main() -> None:
 
     phase = Phase.IDLE
     base: Image.Image | None = None
+    # The last view, and the one that is drawn while the user holds a caption.
+    received: BarView | None = None
     current: BarView | None = None
     max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
     screen = points(
@@ -547,18 +564,32 @@ def main() -> None:
     pressed_at: tuple[int, int] | None = None
     drag_from: tuple[int, int] | None = None
     box = TextBox(scale, fonts, WIDTH)
-    box.room = screen[2], max_height / scale - GAP - BAR_HEIGHT
     reply = TextBox(scale, fonts, BOX_WIDTH, is_free=True)
     reply_left = reply_top = 0
     reply_picture: Image.Image | None = None
+    # The task of the caption, the point it is beside, and whether the user has put it somewhere else.
+    caption_id = -1
+    caption_point: tuple[float, float] | None = None
+    is_caption_held = False
+    # The height of the capsule in points, which a long request adds to.
+    capsule_points: float = BAR_HEIGHT
+    step_text = ""
+    step_picture: Image.Image | None = None
+    step_place: tuple[object, ...] | None = None
     # The reply whose cross the last press was on.
     pressed_cross: int | None = None
     drawn_capsule = 0.0
     reply_timer = ReplyTimer(sys.argv)
 
     def redraw() -> None:
-        nonlocal base, width, drawn_capsule
-        view = box.lay_out(current) if has_controls else current
+        nonlocal base, width, drawn_capsule, capsule_points
+        if has_controls:
+            request = command_lines(current, scale, fonts, max_height)
+            capsule_points = capsule_height(request, scale, fonts)
+            box.room = screen[2], max_height / scale - GAP - capsule_points
+            view = box.lay_out(current)
+        else:
+            view = current
         width = box.layout.width if box.layout is not None else capsule_width
         place()
         drawn_capsule = (capsule_left - left) / scale
@@ -578,10 +609,8 @@ def main() -> None:
         show(draw_wave(base, phase, time.monotonic(), scale, drawn_capsule))
 
     def capsule_frame() -> Rectangle:
-        capsule_height = round(BAR_HEIGHT * scale)
-        return points(
-            capsule_left, top + height - capsule_height, capsule_width, capsule_height
-        )
+        pixels = round(capsule_points * scale)
+        return points(capsule_left, top + height - pixels, capsule_width, pixels)
 
     def bar_frame() -> Rectangle:
         return points(left, top, width, height)
@@ -593,7 +622,7 @@ def main() -> None:
         nonlocal reply_picture
         # Note (Jiaxin Deng): the capsule is drawn too and cut off, so that both boxes have one drawing.
         reply_picture = draw_base(
-            reply_view(current),
+            replace(reply_view(current), command=""),
             scale,
             fonts,
             controls=True,
@@ -602,41 +631,86 @@ def main() -> None:
         ).crop((0, 0, reply.layout.width, round(reply.layout.height)))
         reply_panel.show(reply_picture, reply_left, reply_top)
 
-    def open_reply(view: BarView) -> None:
-        nonlocal reply_left, reply_top
-        reply.room = (
-            screen[2] - 2 * SCREEN_MARGIN,
-            clear_height(screen, capsule_frame()),
-        )
-        reply.lay_out(view)
-        reply_left, reply_top = (
-            round(value * scale)
-            for value in beside_pointer(
+    def can_follow() -> bool:
+        """Whether the caption goes along with the pointer of the agent, which it does not while the user has it or is at it."""
+        if reply.drag is not None:
+            return False
+        elif caption_id != current.box_id:
+            return True
+        elif is_caption_held:
+            return False
+        else:
+            return not is_at_caption(
+                points(*root.winfo_pointerxy()),
+                reply_frame(),
                 points(*current.reply_point),
-                points(reply.layout.width, reply.layout.height),
+            )
+
+    def show_caption(view: BarView) -> None:
+        nonlocal reply_left, reply_top, caption_id, caption_point, is_caption_held
+        follows = can_follow()
+        if caption_id != view.box_id:
+            # Another task takes nothing out of the hand of the user.
+            caption_id, is_caption_held = view.box_id, reply.drag is not None
+        else:
+            pass
+        if follows:
+            caption_point = current.reply_point
+            reply.room = (
+                screen[2] - 2 * SCREEN_MARGIN,
+                clear_height(screen, capsule_frame()),
+            )
+        else:
+            pass
+        reply.lay_out(view)
+        size = points(reply.layout.width, round(reply.layout.height))
+        if follows:
+            place = beside_pointer(
+                points(*caption_point),
+                size,
                 screen,
                 capsule_frame(),
                 (bar_frame(),),
                 is_y_down=True,
+                gap=CAPTION_GAP,
             )
-        )
+        else:
+            place = inside_screen(points(reply_left, reply_top), size, screen)
+            if reply.drag is None:
+                place = clear_of((*place, *size), screen, bar_frame())
+            else:
+                pass
+        reply_left, reply_top = (round(value * scale) for value in place)
         redraw_reply()
         reply_panel.set_visible(True)
 
     def show_step() -> None:
-        picture = draw_step(current.step, scale, fonts)
+        nonlocal step_text, step_picture, step_place
+        if current.step != step_text:
+            step_text, step_place = current.step, None
+            step_picture = draw_step(step_text, scale, fonts)
+        else:
+            pass
+        point = current.cursor_point if current.has_acted else root.winfo_pointerxy()
         others = (
             (bar_frame(), reply_frame()) if reply_panel.is_shown else (bar_frame(),)
         )
-        place_left, place_top = beside_pointer(
-            points(*current.cursor_point),
-            points(*picture.size),
-            screen,
-            capsule_frame(),
-            others,
-            is_y_down=True,
-        )
-        step_panel.show(picture, round(place_left * scale), round(place_top * scale))
+        wanted = point, capsule_frame(), others
+        if wanted != step_place:
+            step_place = wanted
+            place_left, place_top = beside_pointer(
+                points(*point),
+                points(*step_picture.size),
+                screen,
+                capsule_frame(),
+                others,
+                is_y_down=True,
+            )
+            step_panel.show(
+                step_picture, round(place_left * scale), round(place_top * scale)
+            )
+        else:
+            pass
         step_panel.set_visible(True)
 
     def scroll(event: tkinter.Event) -> None:
@@ -688,10 +762,11 @@ def main() -> None:
             pass
 
     def drag_reply(event: tkinter.Event) -> None:
-        nonlocal reply_left, reply_top
+        nonlocal reply_left, reply_top, is_caption_held
         if reply.drag is None:
             return
         else:
+            is_caption_held = True
             pointer = points(event.x_root, event.y_root)
         if reply.drag.edges != (0, 0):
             reply.size = reply.drag.size_at(pointer)
@@ -717,7 +792,7 @@ def main() -> None:
             and pressed_cross == reply.shown_revision
             and is_on_cross(event)
         ):
-            reply_panel.set_visible(False)
+            close_caption()
         else:
             pass
 
@@ -791,6 +866,7 @@ def main() -> None:
                     view,
                     width=picture_width,
                     capsule_left=drawn_capsule,
+                    capsule_height=capsule_points,
                 )
             )
         else:
@@ -798,8 +874,7 @@ def main() -> None:
 
     def click(control: Control | None) -> None:
         if control is Control.DISMISS:
-            box.closed_revision = current.assistant_revision
-            redraw()
+            close_caption()
         elif control is Control.CLOSE:
             field.close(submit=False)
             send_command("end")
@@ -810,8 +885,8 @@ def main() -> None:
             else:
                 pass
         elif control is Control.COMPOSE and not field.is_open:
-            field_height = round(FIELD_HEIGHT * scale)
-            field_top = top + height - round((BAR_HEIGHT + FIELD_HEIGHT) / 2 * scale)
+            field_height = round((capsule_points - 2 * FIELD_MARGIN) * scale)
+            field_top = top + height - field_height - round(FIELD_MARGIN * scale)
             field_left = capsule_left + round(STATUS_LEFT * scale)
             field_width = round((BUTTON_LEFT - 8 - STATUS_LEFT) * scale)
             field.open(
@@ -855,16 +930,31 @@ def main() -> None:
     for moment in ("<Map>", "<FocusIn>"):
         root.bind(moment, lambda event: hand_back())
 
-    def show_beside_pointer() -> None:
+    def close_caption() -> None:
+        """Closes what the user should read, wherever it is now, until there is something new."""
+        box.closed_revision = reply.closed_revision = current.assistant_revision
+        reply_panel.set_visible(False)
+        redraw()
+
+    def show_beside_pointer(is_new: bool) -> None:
         view = reply_view(current)
-        if view is None:
+        is_closed = (
+            current.assistant_revision == reply.closed_revision
+            and current.question_id is None
+        )
+        if view is None or box_content(view) is None or is_closed:
             reply.drag = None
             reply_panel.set_visible(False)
-        elif view.assistant_revision != reply.shown_revision:
-            reply.drag = None
-            open_reply(view)
+        elif is_new or (current.reply_point != caption_point and can_follow()):
+            show_caption(view)
+        elif reply.drag is None:
+            # The capsule has grown or moved under a caption that stays.
+            frame = reply_frame()
+            if clear_of(frame, screen, bar_frame()) != frame[:2]:
+                show_caption(view)
+            else:
+                pass
         else:
-            # It stays where the user has it, or closed.
             pass
         if current.step:
             show_step()
@@ -885,14 +975,12 @@ def main() -> None:
         if box.closed_revision != current.assistant_revision and reply_timer.is_over(
             current, time.monotonic(), is_reading
         ):
-            box.closed_revision = current.assistant_revision
-            reply_panel.set_visible(False)
-            redraw()
+            close_caption()
         else:
             pass
 
     def refresh() -> None:
-        nonlocal phase, current, pressed_at
+        nonlocal phase, received, current, pressed_at
         hand_back()
         latest = None
         ack_ids = []
@@ -910,7 +998,7 @@ def main() -> None:
             else:
                 pass
         if latest is not None:
-            current, phase = latest, latest.phase
+            received, phase = latest, latest.phase
         else:
             pass
         if latest is not None and has_controls:
@@ -919,6 +1007,7 @@ def main() -> None:
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})
             panel.set_visible(latest.connected)
+            field.escape_stops = not latest.stop_keys
             if not latest.interactive:
                 # A click of the agent must not land in the text field either.
                 field.close(submit=False)
@@ -931,18 +1020,26 @@ def main() -> None:
                 pass
         else:
             pass
+        is_new = latest is not None
+        if received is not None:
+            view = held_view(
+                received,
+                pressed_at is not None and box.layout is not None,
+                caption_point if reply.drag is not None else None,
+            )
+            is_new = is_new or view.reply_point != current.reply_point
+            current = view if is_new else current
+        else:
+            pass
         # An idle wave stands still, so the window is left alone until the view changes.
-        if latest is not None:
+        if is_new:
             redraw()
-            if has_controls:
-                show_beside_pointer()
-            else:
-                pass
         elif base is not None and phase is not Phase.IDLE:
             show_wave()
         else:
             pass
         if has_controls and current is not None:
+            show_beside_pointer(is_new)
             close_old_reply()
         else:
             pass

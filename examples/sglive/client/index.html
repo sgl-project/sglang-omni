@@ -215,7 +215,7 @@ const TEXTS = {
     failed: "发生错误",
     failedBecause: (reason) => `发生错误：${reason}`,
     tryAgain: "请重试。",
-    noCommand: "模型没有给出有效的下一步操作，任务未完成。",
+    noCommand: "模型没有给出可用的操作，任务未完成。请再说一遍，或换一个模型。",
     stuck: "操作没有产生预期的变化，任务暂时无法继续。",
     actions: "操作进度",
     noActions: "任务开始后，这里会依次显示每个操作。",
@@ -341,7 +341,7 @@ const TEXTS = {
     failed: "Error",
     failedBecause: (reason) => `Error: ${reason}`,
     tryAgain: "Please try again.",
-    noCommand: "The model gave no valid next action, so the task was not completed.",
+    noCommand: "The model gave no usable step, so the task was not completed. Say it again, or choose another model.",
     stuck: "The action did not change the screen as expected, so the task cannot continue for now.",
     actions: "Actions",
     noActions: "Once a task starts, each action is listed here.",
@@ -537,7 +537,7 @@ function describe(action = {}) {
 }
 function friendlyMessage(message) {
   const value = String(message || "");
-  if (value === "The model wrote no command for this request.") return texts.noCommand;
+  if (value === "The model gave no usable step. Say it again, or choose another model.") return texts.noCommand;
   if (value.startsWith("Stuck:")) return texts.stuck;
   return value;
 }
@@ -1012,14 +1012,14 @@ ws.onmessage = (message) => {
   }
   if (e.type === "done") {
     const answer = friendlyMessage(e.answer);
-    const inferredStatus = String(e.answer || "").startsWith("Stuck:") ? "stuck" : e.answer === "The model wrote no command for this request." ? "failed" : "completed";
+    const inferredStatus = String(e.answer || "").startsWith("Stuck:") ? "stuck" : e.answer === "The model gave no usable step. Say it again, or choose another model." ? "failed" : "completed";
     const status = e.status || inferredStatus;
     if (taskRoute !== "dictation") {
       const previousResult = $("taskResult").shownText;
       finishTask(status, status === "completed" ? completedLabel() : () => status === "stuck" ? texts.taskStuck : texts.taskFailed, answer ? () => friendlyMessage(e.answer) : previousResult);
     }
     if (answer) caption(() => friendlyMessage(e.answer), status === "completed" ? "front" : "err");
-    const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model wrote no command for this request.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
+    const failureAnswer = String(e.answer || "").startsWith("Stuck:") || ["The model gave no usable step. Say it again, or choose another model.", "The action limit was reached before the task was completed.", "The model stopped without completing the task."].includes(e.answer);
     if (status === "completed" && answer && !failureAnswer) showSubtitle(answer, "final");
     else clearSubtitle();
   }

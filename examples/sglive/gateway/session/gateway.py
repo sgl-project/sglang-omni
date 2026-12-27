@@ -165,6 +165,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.pending_change: TaskChange | None = None
         self.held_change: TaskChange | None = None
         self.pending_confirm: asyncio.Future | None = None
+        self.confirm_is_extra = False
         # Words during a task that no model could read: the task waits, because they may have been a stop.
         self.is_unheard = False
         self.paused_change = False
@@ -244,6 +245,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             "interrupt_to_stop_ms": [],
             "asr_ms": [],
             "route_ms": [],
+            "polish_ms": [],
             "model_ms": [],
             "prompt_tokens": [],
             "cached_tokens": [],
@@ -428,6 +430,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         elif event.get("requested") and (
             self.pending is not asyncio.current_task()
             or self.held_progress is not self.current_progress()
+        ):
+            return
+        elif (
+            event["type"] == "confirm_request"
+            and self.pending_confirm is not None
+            and self.pending_confirm.done()
         ):
             return
         else:

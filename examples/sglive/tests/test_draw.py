@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -395,6 +396,32 @@ def test_the_commands_are_offered_only_where_they_are_needed(
         assert (executor_prompts.DRAW_LINE_HELP in prompt) == draw
         assert (executor_prompts.MOUSE_HOLD_HELP in prompt) == hold
         assert (prompt == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
+
+    on_page(check)
+
+
+def test_holding_keys_during_a_click() -> None:
+    """A request to hold Control and Shift led to a long press or a separate key press."""
+
+    async def check(page, gateway) -> None:
+        await page.set_content(
+            """<button onclick="keys.push([event.ctrlKey || event.metaKey, event.shiftKey])">Budget</button>
+            <script>window.keys = []</script>"""
+        )
+        agent = gateway.executor
+        body = await agent.step_request(
+            "Hold Control and Shift and click Budget", [], b""
+        )
+        prompt = body["messages"][0]["content"]
+        example = re.search(r"click \w+\+\w+ X Y NAME", prompt)
+        assert example and "hold X Y MS NAME" in prompt
+        await agent.execute(
+            parse_action(example[0].replace("X Y NAME", "25 20 Budget"))
+        )
+        await agent.execute(parse_action("click 25 20 Budget"))
+        assert await page.evaluate("keys") == [[True, True], [False, False]]
+        plain = await agent.step_request("Click Budget", [], b"")
+        assert example[0] not in plain["messages"][0]["content"]
 
     on_page(check)
 

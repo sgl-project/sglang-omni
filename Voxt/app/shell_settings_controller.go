@@ -52,6 +52,11 @@ type settingsDialogCacheKey struct {
 // fn must only set fields, as it runs on both. No two shortcuts keep the
 // same keys (hotkey.Settle).
 func (a *app) updateSettings(change func(*settings.Settings)) {
+	a.async(a.savingSettings(change))
+}
+
+// savingSettings applies the edit now and returns the work to do off the UI thread.
+func (a *app) savingSettings(change func(*settings.Settings)) func() {
 	fn := func(s *settings.Settings) {
 		change(s)
 		hotkey.Settle(&s.Features)
@@ -60,11 +65,11 @@ func (a *app) updateSettings(change func(*settings.Settings)) {
 	a.featureRevision++
 	fn(&a.prefs)
 	st := a.settings
-	a.async(func() {
+	return func() {
 		if err := st.Update(context.Background(), fn); err != nil {
 			a.post(func() { a.toast(i18n.T("Could not save the settings: %v", err)) })
 		}
-	})
+	}
 }
 
 // settingsChanged applies saved settings to the app.
@@ -137,12 +142,12 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if !reflect.DeepEqual(old.AppEnhancement, new.AppEnhancement) {
 		a.syncTrees() // appenhance.go
 	}
+	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !reflect.DeepEqual(old.Features, new.Features) {
 		a.syncHotkeys()          // session_hotkeys.go
 		a.buildTrayMenu()        // the shortcuts it shows
 		a.meetingDetectChanged() // meeting_detect.go: Detect meetings, the hidden Meetings
 	}
-	a.sgliveSettingsChanged(old, new) // settings_sglive_controller.go
 	if !slices.Equal(old.Audio.Devices, new.Audio.Devices) {
 		a.buildTrayMenu() // the microphone it checks
 	}
