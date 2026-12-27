@@ -96,7 +96,7 @@ class BarView:
     confirming: bool = False
     confirmation_action: str = ""
     assistant_text: str = ""
-    assistant_kind: Literal["progress", "question"] | None = None
+    assistant_kind: Literal["progress", "question", "mic_check"] | None = None
     question_id: int | None = None
     assistant_revision: int = 0
     # What went wrong. It is no reply of the assistant.
@@ -654,7 +654,7 @@ class Bar:
         self.is_task_notice = False
         # An answer about the progress is out of date with the next action.
         self.is_snapshot = False
-        self.assistant_kind: Literal["progress", "question"] | None = None
+        self.assistant_kind: Literal["progress", "question", "mic_check"] | None = None
         self.question_id: int | None = None
         self.assistant_revision = 0
         self.task = self.command = self.pending_command = ""
@@ -742,6 +742,8 @@ class Bar:
         unclear = "结果待确认：" if chinese else "Result unclear: "
         press_count = 0
         was_running = self.is_running()
+        # A key action waiting for permission also has a task and a Stop button.
+        working = self.is_looking or was_running
         if kind in (
             "task",
             "done",
@@ -765,7 +767,10 @@ class Bar:
                 and isinstance(text, str)
                 and text.strip()
                 and (
-                    (message_kind == "progress" and self.question_id is None)
+                    (
+                        message_kind in ("progress", "mic_check")
+                        and self.question_id is None
+                    )
                     or (
                         message_kind == "question"
                         and type(question_id) is int
@@ -773,6 +778,11 @@ class Bar:
                     )
                 )
             ):
+                if message_kind == "mic_check" and not working:
+                    self.is_hearing = False
+                    self.phase, self.status = Phase.IDLE, text
+                    self.outcome = text
+                    return self.view()
                 # A side answer and the task result may arrive in either order.
                 if side and self.is_task_over():
                     self.box_task = self.task
@@ -928,7 +938,7 @@ class Bar:
                 label
                 and self.phase is not Phase.CONFIRMING
                 and self.question_id is None
-                and (not self.is_looking or phase in ("observing", "verifying"))
+                and (not working or phase in ("observing", "verifying"))
             ):
                 # An unfinished utterance can be discarded without starting a request.
                 if (
@@ -1125,6 +1135,10 @@ class Bar:
             )
             self.status = event["message"]
             self.report(was_running)
+        if self.assistant_kind == "mic_check" and self.is_task_over():
+            self.assistant_text, self.assistant_kind = "", None
+        else:
+            pass
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
         if self.phase is not Phase.CONFIRMING:
             self.confirmation_action = ""

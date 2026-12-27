@@ -57,6 +57,7 @@ from gateway.session.phrases import (
     APPROVES_ALL,
     DICTATION_MENTION,
     DICTATION_OFF,
+    MIC_CHECK,
     QUESTION_FILLER,
     RESUME_PREVIOUS_TASK,
     YES_WORDS,
@@ -1108,7 +1109,48 @@ class Routing:
                 self.clear_consumed_speech()
                 await self.broadcast({"type": "ignored", "text": text})
                 return
-            if progress is None:
+            if (
+                not from_text
+                and not is_offered
+                and not from_offer
+                and not self.paused_change
+                and self.held_change is None
+                and recovery is None
+                and (check := MIC_CHECK.fullmatch(in_simplified(text)))
+                # “听到了吗” can be a follow-up to someone else. It needs a name even while idle.
+                and (
+                    check["name"]
+                    or (
+                        not check["followup"]
+                        and (self.task is None or self.task.done())
+                    )
+                )
+            ):
+                # Only acknowledge the final words. A longer utterance can still be a request.
+                await final.wait()
+                if self.pending is not asyncio.current_task():
+                    return
+                else:
+                    self.pending_audio = b""
+                await self.commit_transcript(text, partial or progress is not None)
+                if (
+                    self.pending is asyncio.current_task()
+                    and self.is_same_conversation()
+                    and self.pending_confirm is None
+                    and self.pending_question is None
+                ):
+                    await self.broadcast(
+                        {
+                            "type": "assistant_message",
+                            "kind": "mic_check",
+                            "requested": True,
+                            "text": "听到了。" if check["chinese"] else "I heard you.",
+                        }
+                    )
+                else:
+                    pass
+                return
+            elif progress is None:
                 await self.broadcast({"type": "phase", "phase": "routing"})
             else:
                 pass
