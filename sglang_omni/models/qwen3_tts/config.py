@@ -56,6 +56,7 @@ class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
     followup_cuda_graph: bool
     async_decode: bool
     mixed_prefill_decode: bool
+    shares_vocoder_process: bool
     prefill_coalesce_requests: int
     prefill_coalesce_wait_ms: float
     max_in_flight: int | None
@@ -148,6 +149,12 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
         # loads its own prompt frontend and ships prepared tensors in the payload.
         if stage_name == "preprocessing" and self.preprocessing_in_own_process():
             kwargs["load_frontend"] = True
+        else:
+            pass
+        if stage_name == "tts_engine":
+            kwargs["shares_vocoder_process"] = stage_process_name(
+                self.stage_named(stage_name)
+            ) == stage_process_name(self.stage_named("vocoder"))
         else:
             pass
         if stage_name == "vocoder":

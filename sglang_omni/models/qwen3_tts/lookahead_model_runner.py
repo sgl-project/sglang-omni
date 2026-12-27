@@ -22,7 +22,10 @@ from sglang_omni.models.qwen3_tts.model_runner import (
     QWEN3_TTS_MIN_NEW_FRAMES,
     Qwen3TTSModelRunner,
 )
-from sglang_omni.models.qwen3_tts.request_builders import Qwen3TTSSGLangRequestData
+from sglang_omni.models.qwen3_tts.request_builders import (
+    Qwen3TTSSGLangRequestData,
+    is_streaming_codes,
+)
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import (
     RequestOutput,
@@ -42,6 +45,7 @@ class Qwen3TTSLookaheadModelRunner(Qwen3TTSModelRunner):
         leading_silence_mask_frames: int,
         silence_codec_ids: torch.Tensor,
         frame_state: TalkerFrameState,
+        streams_first_frames_at_launch: bool,
     ) -> None:
         super().__init__(
             tp_worker,
@@ -50,6 +54,7 @@ class Qwen3TTSLookaheadModelRunner(Qwen3TTSModelRunner):
             silence_codec_ids=silence_codec_ids,
         )
         self.frame_state = frame_state
+        self.streams_first_frames_at_launch = streams_first_frames_at_launch
         request_pool_rows = tp_worker.model_runner.req_to_token_pool.req_to_token
         assert request_pool_rows.shape[0] <= frame_state.pool_row_count
         # The next forward reads the feedback rows and the host the staged frames, so the device's token rail carries no code.
@@ -104,6 +109,10 @@ class Qwen3TTSLookaheadModelRunner(Qwen3TTSModelRunner):
             if data.ref_code is None:
                 pass
             else:
+                if self.launches_first_frame(data) and data.launched_ref_code is None:
+                    data.launched_ref_code = data.ref_code
+                else:
+                    pass
                 # The reference joins the frames on the host; this copy completes before the step's own.
                 data.ref_code = data.ref_code.to("cpu", non_blocking=True)
             first_position = len(data.req.origin_input_ids) - 1
@@ -155,6 +164,54 @@ class Qwen3TTSLookaheadModelRunner(Qwen3TTSModelRunner):
         attach_omni_prefill_inputs(
             forward_batch, OmniPrefillInputs(input_embeds=input_embeds)
         )
+
+    def launches_first_frame(self, data: Qwen3TTSSGLangRequestData) -> bool:
+        return (
+            self.streams_first_frames_at_launch
+            and is_streaming_codes(data)
+            and not data.stream_ref_sent
+            and not data.output_codes
+        )
+
+    def post_prefill(
+        self,
+        result: GenerationBatchResult,
+        forward_batch: ForwardBatch | None,
+        schedule_batch: ScheduleBatch | None,
+        requests: list[SchedulerRequest],
+    ) -> None:
+        """Give each new stream its first frame on the GPU, so the vocoder queues its decode while this step still runs."""
+        super().post_prefill(result, forward_batch, schedule_batch, requests)
+        assert schedule_batch is not None
+        new_request_count = len(requests) - len(schedule_batch.decoding_reqs or ())
+        starting_rows = [
+            row_index
+            for row_index, scheduler_request in enumerate(requests[:new_request_count])
+            if self.launches_first_frame(scheduler_request.data)
+            and scheduler_request.data.req is not schedule_batch.chunked_req
+        ]
+        if starting_rows:
+            # The next step reuses the codes' buffer. No request ends within QWEN3_TTS_MIN_NEW_FRAMES, so the host need not read a first frame before it streams.
+            frames = self.model.output_codes[:new_request_count].clone()
+            frames_ready = torch.get_device_module(frames.device).Event()
+            frames_ready.record()
+            for row_index in starting_rows:
+                data = requests[row_index].data
+                data.latest_stream_code_chunk = frames[row_index]
+                data.codes_ready_event = frames_ready
+                data.is_first_frame_launched = True
+        else:
+            pass
+
+    def requests_streaming_at_launch(
+        self, scheduler_output: SchedulerOutput
+    ) -> list[SchedulerRequest]:
+        return [
+            scheduler_request
+            for scheduler_request in scheduler_output.requests
+            if scheduler_request.data.is_first_frame_launched
+            and not scheduler_request.data.stream_ref_sent
+        ]
 
     def restore_decode_inputs(
         self, data: Qwen3TTSSGLangRequestData, frame_codes: torch.Tensor
@@ -269,4 +326,9 @@ class Qwen3TTSLookaheadModelRunner(Qwen3TTSModelRunner):
                     pass
                 else:
                     data.output_codes.append(frame_codes)
-                    data.latest_stream_code_chunk = frame_codes
+                    if data.is_first_frame_launched and len(data.output_codes) == 1:
+                        # The launch streamed it, also when a retraction makes the request sample it again.
+                        pass
+                    else:
+                        data.latest_stream_code_chunk = frame_codes
+                        data.codes_ready_event = None

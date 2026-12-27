@@ -222,6 +222,8 @@ class Qwen3TTSSGLangRequestData(SGLangARRequestData):
     output_codes: list[torch.Tensor] = field(default_factory=list)
     latest_stream_code_chunk: torch.Tensor | None = None
     codes_ready_event: torch.Event | None = None
+    is_first_frame_launched: bool = False
+    launched_ref_code: torch.Tensor | None = None
     stream_ref_sent: bool = False
     stream_codec_output: bool = False
     suppress_bootstrap_silence: bool = False
@@ -433,6 +435,15 @@ def hand_off_to_default_stream(codes: torch.Tensor) -> None:
         codes.record_stream(default_stream)
     else:
         pass
+
+
+def is_streaming_codes(data: Qwen3TTSSGLangRequestData) -> bool:
+    params = data.stage_payload.request.params
+    return (
+        data.stream_codec_output
+        and isinstance(params, dict)
+        and bool(params.get("stream"))
+    )
 
 
 def pop_prepared_qwen3_tts_request(
@@ -2223,21 +2234,12 @@ def make_qwen3_tts_scheduler_adapters(
     ) -> list[OutgoingMessage]:
         nonlocal handed_off_event
         del req_output
-        params = data.stage_payload.request.params
-        if (
-            not data.stream_codec_output
-            or not isinstance(params, dict)
-            or not params.get("stream")
-        ):
-            return []
-        else:
-            pass
-
         codes = data.latest_stream_code_chunk
-        if codes is None:
+        if codes is None or not is_streaming_codes(data):
             return []
         else:
             pass
+        params = data.stage_payload.request.params
         data.latest_stream_code_chunk = None
         if codes.ndim == 1:
             codes = codes.unsqueeze(0)
@@ -2254,7 +2256,12 @@ def make_qwen3_tts_scheduler_adapters(
             "num_quantizers": int(codes.shape[-1]),
         }
         if not data.stream_ref_sent:
-            ref_code = data.ref_code
+            ref_code = (
+                data.ref_code
+                if data.launched_ref_code is None
+                else data.launched_ref_code
+            )
+            data.launched_ref_code = None
             ref_code_len = 0
             if ref_code is not None and ref_code.numel() > 0:
                 ref_code = ref_code.to(device=codes.device, dtype=torch.long)
@@ -2291,6 +2298,14 @@ def make_qwen3_tts_scheduler_adapters(
             else:
                 pass
             data.stream_ref_sent = True
+        elif data.is_first_frame_launched and len(data.output_codes) == 2:
+            # The vocoder joins a stream's frames on the host, where the first one has now arrived too.
+            first_chunk = data.output_codes[0].unsqueeze(0)
+            if data.ref_code is not None and data.ref_code.numel() > 0:
+                first_chunk = torch.cat((data.ref_code, first_chunk))
+            else:
+                pass
+            metadata["first_chunk_on_host"] = first_chunk.to(dtype=torch.long)
         else:
             pass
 

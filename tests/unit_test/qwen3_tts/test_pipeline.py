@@ -3359,7 +3359,7 @@ def test_qwen3_tts_config_starts_a_declining_platform_decoding_synchronously(
         "codec_state_slots": max_in_flight,
         "shares_engine_speech_tokenizer": True,
     }
-    assert config.stage_factory_kwargs("tts_engine") == {}
+    assert config.stage_factory_kwargs("tts_engine") == {"shares_vocoder_process": True}
 
 
 def test_qwen3_tts_config_leaves_a_measured_platform_alone(
@@ -3379,7 +3379,7 @@ def test_qwen3_tts_config_leaves_a_measured_platform_alone(
         "codec_state_slots": max_in_flight,
         "shares_engine_speech_tokenizer": True,
     }
-    assert config.stage_factory_kwargs("tts_engine") == {}
+    assert config.stage_factory_kwargs("tts_engine") == {"shares_vocoder_process": True}
 
 
 def test_qwen3_tts_vocoder_factory_leaves_the_decode_policy_to_its_caller(
@@ -5862,6 +5862,36 @@ def test_qwen3_tts_ingest_keeps_the_newest_chunk_event() -> None:
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_qwen3_tts_ingest_joins_frames_after_a_first_chunk_on_the_gpu() -> None:
+    """A stream decodes its first chunk from the GPU and joins the later frames on the host."""
+    scheduler = Qwen3TTSStreamingVocoderScheduler(
+        FakeQwen3TTSSpeechTokenizer(), device="cuda"
+    )
+    state = scheduler.create_stream_state("request")
+    first_chunk = torch.tensor([[1, 2], [3, 4]])
+    for codes, metadata in (
+        (first_chunk.cuda(), {"num_quantizers": 2, "ref_code_len": 1}),
+        (
+            torch.tensor([[5, 6]]),
+            {"num_quantizers": 2, "first_chunk_on_host": first_chunk},
+        ),
+    ):
+        scheduler.latch_stream_contract("request", state, metadata, origin="metadata")
+        scheduler.ingest("request", state, codes)
+        plan = scheduler.build_decode_plan(state, is_final=True)
+        assert plan is not None
+        assert plan.decoder_input.device == codes.device
+
+    assert plan.decoder_input.tolist() == [[[1, 3, 5], [2, 4, 6]]]
+    joined = scheduler.join_decoder_inputs(
+        [plan.decoder_input, plan.decoder_input.cuda()]
+    )
+    assert joined.is_cuda
+    assert joined[0].tolist() == joined[1].tolist()
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_qwen3_tts_ingest_records_readiness_for_a_device_chunk_without_an_event() -> (
     None
 ):
@@ -7210,6 +7240,46 @@ def test_qwen3_tts_stream_output_prepends_reference_once(device_type: str) -> No
     assert "ref_code_len" not in second[0].metadata
     if device_type != "cpu":
         assert second[0].metadata["codes_ready_event"] is data.codes_ready_event
+
+
+def test_qwen3_tts_stream_output_replaces_a_launched_first_chunk_on_the_host() -> None:
+    """The first chunk leaves on the GPU before the host has it; the second brings its host copy, once."""
+    payload = make_payload(inputs="target", params={"stream": True})
+    _, _, stream_output_builder = (
+        qwen3_request_builders.make_qwen3_tts_scheduler_adapters(
+            model=None, wrapper=None, samples_on_device=True
+        )
+    )
+    launched_reference = torch.tensor([[10, 11], [12, 13]])
+    data = Qwen3TTSSGLangRequestData(
+        ref_code=torch.zeros_like(launched_reference),
+        launched_ref_code=launched_reference,
+        latest_stream_code_chunk=torch.tensor([1, 2]),
+        is_first_frame_launched=True,
+        stream_codec_output=True,
+        stage_payload=payload,
+    )
+
+    first = stream_output_builder(payload.request_id, data, None)
+
+    assert first[0].data.tolist() == [[10, 11], [12, 13], [1, 2]]
+    assert data.launched_ref_code is None
+
+    data.ref_code = launched_reference.clone()
+    chunks = []
+    for frame in ([1, 2], [3, 4], [5, 6]):
+        data.output_codes.append(torch.tensor(frame))
+        if len(data.output_codes) > 1:
+            data.latest_stream_code_chunk = data.output_codes[-1]
+        chunks += stream_output_builder(payload.request_id, data, None)
+
+    assert [chunk.data.tolist() for chunk in chunks] == [[[3, 4]], [[5, 6]]]
+    assert chunks[0].metadata["first_chunk_on_host"].tolist() == [
+        [10, 11],
+        [12, 13],
+        [1, 2],
+    ]
+    assert "first_chunk_on_host" not in chunks[1].metadata
 
 
 def test_qwen3_tts_stream_output_marks_bootstrap_silence_suppression() -> None:
@@ -11458,7 +11528,7 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
         split.stages[index] = stage.model_copy(update=update)
     assert split.preprocessing_in_own_process() is True
     assert split.stage_factory_kwargs("preprocessing") == {"load_frontend": True}
-    assert split.stage_factory_kwargs("tts_engine") == {}
+    assert split.stage_factory_kwargs("tts_engine") == {"shares_vocoder_process": True}
     # The edge this change unpins: compiling it used to raise because
     # process_local_edges pinned preprocessing to the engine process.
     topology = build_compiled_process_topology(split)

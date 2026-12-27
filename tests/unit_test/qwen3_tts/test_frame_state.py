@@ -19,6 +19,7 @@ from sglang_omni.models.qwen3_tts.frame_state import (
 from sglang_omni.models.qwen3_tts.lookahead_model_runner import (
     Qwen3TTSLookaheadModelRunner,
 )
+from sglang_omni.models.qwen3_tts.request_builders import Qwen3TTSSGLangRequestData
 
 pytestmark = [
     pytest.mark.accelerator,
@@ -323,3 +324,56 @@ def test_mixed_prefill_feeds_running_rows_their_next_input() -> None:
     input_embeds = get_omni_prefill_inputs(forward_batch).input_embeds
     assert input_embeds[:, 0].tolist() == [1.0, 1.0, 1.0, 3.0]
     assert frame_state.positions[[2, 5]].tolist() == [3, 77]
+
+
+def test_a_new_stream_launches_its_first_frame_once() -> None:
+    """A retraction before the host read the frame samples it again, but the stream already has it."""
+    runner = object.__new__(Qwen3TTSLookaheadModelRunner)
+    runner.streams_first_frames_at_launch = True
+    codes = torch.tensor([[1, 2], [3, 4]], device="cuda")
+    runner.collect_codes = lambda *step: None
+    runner.model = SimpleNamespace(output_codes=codes)
+    runner.frame_state = SimpleNamespace(eos_id=EOS_ID)
+    runner.req_is_retracted = lambda request: False
+    new_request, running_request = (
+        SimpleNamespace(
+            request_id=request_id,
+            data=Qwen3TTSSGLangRequestData(
+                req=SimpleNamespace(finished=lambda: False),
+                stream_codec_output=True,
+                output_codes=output_codes,
+                stream_ref_sent=bool(output_codes),
+                stage_payload=SimpleNamespace(
+                    request=SimpleNamespace(params={"stream": True})
+                ),
+            ),
+        )
+        for request_id, output_codes in (("new", []), ("running", [torch.ones(2)]))
+    )
+    requests = [new_request, running_request]
+    batch = SimpleNamespace(decoding_reqs=[running_request], chunked_req=None)
+
+    runner.post_prefill(None, None, batch, requests)
+    codes.zero_()
+
+    data = new_request.data
+    assert runner.requests_streaming_at_launch(SimpleNamespace(requests=requests)) == [
+        new_request
+    ]
+    assert data.latest_stream_code_chunk.tolist() == [1, 2]
+    data.latest_stream_code_chunk = None
+    data.stream_ref_sent = True
+    outputs = {
+        request.request_id: SimpleNamespace(data=int(token_id))
+        for request, token_id in zip(requests, (1, 3))
+    }
+    result = SimpleNamespace(_host_token_ids=torch.tensor([[1, 2], [3, 4]]))
+    step = SimpleNamespace(requests=requests, chunked_request=None)
+
+    runner.post_process_outputs(result, step, outputs)
+    assert data.latest_stream_code_chunk is None
+    assert running_request.data.latest_stream_code_chunk.tolist() == [3, 4]
+
+    runner.post_process_outputs(result, step, outputs)
+    assert data.latest_stream_code_chunk.tolist() == [1, 2]
+    assert data.codes_ready_event is None

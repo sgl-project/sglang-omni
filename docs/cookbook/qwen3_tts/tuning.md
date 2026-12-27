@@ -83,7 +83,7 @@ A prefill also carries the running requests' next step, so admitting a request d
 | `--tts_engine.factory.async_decode` | Launch a step before reading the previous one | `true`; NVIDIA GPUs with one engine rank |
 | `--tts_engine.factory.mixed_prefill_decode` | Let a prefill carry the running requests | `true`; needs `async_decode` |
 
-The first frame of a request is read after the scheduler has launched the step that follows it, so under load the first audio of a stream can come later than without the lookahead, while its later audio and its completion come sooner. Set both to `false` to get the step-by-step engine.
+When the vocoder runs in the engine's process, a stream's first frame reaches it on the GPU as soon as its prefill is launched, and the vocoder queues its decode behind it. In a process of its own the vocoder gets the first frame once the engine has read it. Set both to `false` to get the step-by-step engine.
 
 A running request that joins a prefill is computed in the prefill graph, which rounds differently from the decode graph, so with a fixed `seed` its audio depends on which requests arrive meanwhile. With `mixed_prefill_decode` set to `false`, 256 seeded 1.7B CustomVoice requests kept their length at 4 concurrent requests, and 97% of them did at 16; with mixed prefills 64% and 25% did. The quality does not change: over 87,040 unseeded clips each at 64 concurrent requests, 0.29% did not match their text with and without the lookahead and mixed prefills.
 

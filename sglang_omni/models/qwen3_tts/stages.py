@@ -411,6 +411,7 @@ def create_sglang_tts_engine_executor(
     attn_implementation: str | None = None,
     async_decode: bool = True,
     mixed_prefill_decode: bool = True,
+    shares_vocoder_process: bool = False,
     prefill_coalesce_requests: int = 0,
     prefill_coalesce_wait_ms: float = 60.0,
     server_args_overrides: Mapping[str, object] | None = None,
@@ -425,6 +426,7 @@ def create_sglang_tts_engine_executor(
         attn_implementation=attn_implementation,
         async_decode=async_decode,
         mixed_prefill_decode=mixed_prefill_decode,
+        shares_vocoder_process=shares_vocoder_process,
         prefill_coalesce_requests=prefill_coalesce_requests,
         prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,
         reference_encoder_cuda_graph_bucket_frames=(

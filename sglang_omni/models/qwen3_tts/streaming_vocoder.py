@@ -164,6 +164,7 @@ class Qwen3TTSStreamState:
     code_chunks: list[torch.Tensor] = field(default_factory=list)
     codes_ready: torch.Event | None = None
     pending_codes_ready: torch.Event | None = None
+    pending_first_chunk: torch.Tensor | None = None
     total_frames: int = 0
     pruned_frames: int = 0
     ref_frames: int = 0
@@ -1603,6 +1604,7 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
         metadata: Mapping[str, object] = source
         state.pending_codes_ready = metadata.get("codes_ready_event")
+        state.pending_first_chunk = metadata.get("first_chunk_on_host")
         if "num_quantizers" not in metadata and state.num_quantizers is None:
             raise RuntimeError(
                 f"Qwen3-TTS stream chunk for {request_id!r} is missing num_quantizers"
@@ -1725,6 +1727,12 @@ class Qwen3TTSStreamingVocoderScheduler(
             state.pending_ref_frames = 0
         else:
             pass
+        if state.pending_first_chunk is not None and state.pruned_frames == 0:
+            # The talker launched the first chunk as its own GPU tensor; the later ones are on the host.
+            state.code_chunks[0] = state.pending_first_chunk
+        else:
+            pass
+        state.pending_first_chunk = None
         state.code_chunks.append(codes)
         codes_ready = state.pending_codes_ready
         state.pending_codes_ready = None
@@ -2134,6 +2142,16 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
         return self.device_module.stream(self.decode_stream)
 
+    def join_decoder_inputs(self, decoder_inputs: list[torch.Tensor]) -> torch.Tensor:
+        """Batch the plans' codes, on the GPU as soon as one of them is a first chunk the talker launched there."""
+        if len({codes.device.type for codes in decoder_inputs}) > 1:
+            decoder_inputs = [
+                codes.to(self.device, non_blocking=True) for codes in decoder_inputs
+            ]
+        else:
+            pass
+        return torch.cat(decoder_inputs, dim=0)
+
     def screen_out_of_range_codes(self, decoder_input: torch.Tensor) -> torch.Tensor:
         bad_rows = (
             ((decoder_input < 0) | (decoder_input >= _QWEN3_TTS_CODEBOOK_SIZE))
@@ -2199,17 +2217,18 @@ class Qwen3TTSStreamingVocoderScheduler(
             and incremental.runner.mode == "tail"
         ):
             width = max(plan.fresh_frames for plan in plans)
-            decoder_input = torch.cat(
+            decoder_input = self.join_decoder_inputs(
                 [
                     torch.nn.functional.pad(
                         plan.decoder_input, (0, width - plan.fresh_frames)
                     )
                     for plan in plans
-                ],
-                dim=0,
+                ]
             )
         else:
-            decoder_input = torch.cat([plan.decoder_input for plan in plans], dim=0)
+            decoder_input = self.join_decoder_inputs(
+                [plan.decoder_input for plan in plans]
+            )
         bad_rows = self.screen_out_of_range_codes(decoder_input)
         with torch.inference_mode():
             if stream is None:

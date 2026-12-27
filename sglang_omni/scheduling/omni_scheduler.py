@@ -3995,7 +3995,26 @@ class OmniScheduler(Generic[RequestDataT]):
         except Exception:
             batch.drop_inflight_step()
             raise
+        if batch.forward_mode.is_extend():
+            self.emit_launched_stream_output(sched_output)
+        else:
+            pass
         return sched_output, pending_step
+
+    def emit_launched_stream_output(self, sched_output: SchedulerOutput) -> None:
+        requests = self.model_runner.requests_streaming_at_launch(sched_output)
+        if requests:
+            self.emit_stream_output(
+                SchedulerOutput(requests=requests, batch_data=sched_output.batch_data),
+                ModelRunnerOutput(
+                    outputs={
+                        request.request_id: RequestOutput(request_id=request.request_id)
+                        for request in requests
+                    }
+                ),
+            )
+        else:
+            pass
 
     def run_batch_resolve(self, batch, sched_output, pending_step, skip_rids=()):
         """Async: resolve the given launched step (wait event, host collect),
