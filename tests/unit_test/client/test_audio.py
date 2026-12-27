@@ -325,6 +325,39 @@ def test_output_resampling_rejects_empty_result() -> None:
 
 
 @pytest.mark.parametrize(
+    ("shape", "speed", "output_sample_rate"),
+    [((2, 0), 1.0, None), ((0, 2), 2.0, 16000)],
+)
+def test_empty_stereo_has_two_channels_and_no_samples(
+    shape: tuple[int, int], speed: float, output_sample_rate: int | None
+) -> None:
+    """An empty stereo clip produced a zero-channel WAV or two spurious PCM samples."""
+    waveform = np.empty(shape, dtype=np.float32)
+    encoded = encode_audio(
+        waveform,
+        response_format="wav",
+        speed=speed,
+        output_sample_rate=output_sample_rate,
+    )
+    with wave.open(io.BytesIO(encoded.audio_bytes)) as clip:
+        assert clip.getnchannels() == 2
+        assert clip.getnframes() == 0
+        assert clip.getframerate() == (
+            output_sample_rate or client_audio.DEFAULT_SAMPLE_RATE
+        )
+    assert encoded.duration_seconds == 0
+
+    pcm = encode_audio(
+        waveform,
+        response_format="pcm",
+        speed=speed,
+        output_sample_rate=output_sample_rate,
+    )
+    assert pcm.audio_bytes == b""
+    assert pcm.duration_seconds == 0
+
+
+@pytest.mark.parametrize(
     ("sample_count", "channels", "speed", "output_sample_rate"),
     [
         (0, 1, 1.0, None),

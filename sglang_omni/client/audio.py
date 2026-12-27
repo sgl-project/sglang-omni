@@ -388,7 +388,9 @@ def select_audio_delta(
     """Return the un-emitted audio delta from a streaming audio chunk."""
 
     audio = to_numpy(audio_data)
-    if audio.ndim > 1:
+    if audio.size == 0:
+        audio = audio.reshape(-1)
+    elif audio.ndim > 1:
         audio = audio.squeeze()
     else:
         pass
@@ -467,7 +469,10 @@ def encode_audio(
     else:
         pass
     if arr.ndim > 1:
-        if arr.shape[0] > arr.shape[-1]:
+        if arr.size == 0:
+            # note (shichangs): An empty waveform's zero-length axis counts samples, even when it precedes the channels.
+            arr = arr.reshape(max(arr.shape), 0)
+        elif arr.shape[0] > arr.shape[-1]:
             arr = arr.T
         else:
             pass

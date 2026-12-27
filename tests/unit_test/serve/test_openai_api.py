@@ -2013,6 +2013,20 @@ def test_speech_stream_keeps_pcm16_samples_and_only_appends_the_terminal_tail() 
     assert stream.finish() is None
 
 
+def test_empty_stereo_chunk_preserves_the_terminal_audio_tail() -> None:
+    """An empty stereo chunk advanced the stream by two samples and skipped real terminal audio."""
+    stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
+    prefix = struct.pack("<hh", 100, 200)
+    tail = struct.pack("<hh", 300, 400)
+    assert stream.push(GenerateChunk(request_id="r", audio_data=prefix)) == prefix
+    empty = GenerateChunk(request_id="r", audio_data=np.empty((2, 0), dtype=np.float32))
+    assert stream.push(empty) is None
+    terminal = GenerateChunk(
+        request_id="r", audio_data=prefix + tail, finish_reason="stop"
+    )
+    assert stream.push(terminal) == tail
+
+
 def test_speech_stream_rejects_an_incomplete_pcm16_sample() -> None:
     stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
     with pytest.raises(ValueError, match="Incomplete PCM16"):
