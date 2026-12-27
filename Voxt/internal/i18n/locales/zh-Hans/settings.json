@@ -343,6 +343,8 @@
   "Ask only about money and permanent deletion": "只在花钱和永久删除前问我",
   "SGLive then no longer asks when it is not sure, such as before a message or on a screen that it cannot read. It can also miss a payment or a deletion. Permissions and passwords stay with you. A change closes SGLive.": "打开后，SGLive 拿不准时也不再问，例如发消息之前，或读不到屏幕内容时。付款和删除也可能漏问。系统权限和密码始终由你处理。更改后 SGLive 会关闭。",
   "SGLive can click and type in your apps, and sends and submits without asking. It asks before it pays, orders, transfers money or deletes for good, but it can miss one.": "SGLive 可以在你的 App 里点击和输入，发送和提交时不会问你。付款、下单、转账和永久删除之前它会先问你，但也可能漏问。",
+  "Larger floating bar": "大号悬浮条",
+  "Use larger text, buttons and captions the next time you open SGLive.": "下次打开 SGLive 时放大文字、按钮和字幕",
   "Polish what you say to SGLive": "先整理对 SGLive 说的话",
   "The model for text clean-up takes fillers and false starts out of a spoken request, so a task can start a moment later. Stop does not wait. A request with text to type, search for or send stays as you say it. A change closes SGLive.": "先用整理文字的模型去掉口头语和说错重说的部分，任务可能晚一点开始。喊停不用等。要输入、搜索或发送文字时，仍按你的原话。更改后 SGLive 会关闭。",
   "No model for text clean-up is ready, so SGLive acts on your words as you say them.": "没有可用的整理文字模型，SGLive 会直接按你的原话执行",

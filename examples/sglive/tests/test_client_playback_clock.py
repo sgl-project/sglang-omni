@@ -983,7 +983,7 @@ const progress = () => emit({type: "assistant_message", kind: "progress", text: 
 for (const event of [
   {type: "done", status: "failed", answer: "RuntimeError: private backend failure"},
   {type: "done", status: "stuck", answer: "Internal dispatch diagnostics"},
-  {type: "done", answer: "The model wrote no command for this request."},
+  {type: "done", answer: "The model gave no usable step. Say it again, or choose another model."},
   {type: "done", answer: "Stuck: failed screen comparison"},
   {type: "done", answer: "The action limit was reached before the task was completed."},
   {type: "done", answer: "The model stopped without completing the task."},
@@ -995,7 +995,7 @@ for (const event of [
   assert.equal(getElement("subtitleText").textContent, "");
 }
 begin(); progress();
-emit({type: "done", status: "completed", answer: "The model wrote no command for this request."});
+emit({type: "done", status: "completed", answer: "The model gave no usable step. Say it again, or choose another model."});
 assert.equal(getElement("subtitle").hidden, true);
 begin(); progress();
 emit({type: "error", terminal: false, message: "TimeoutError: internal ASR details"});

@@ -125,6 +125,10 @@ func (a *app) sgliveSettingsChanged(old, new settings.Settings) {
 	}
 }
 
+func (a *app) setSGLiveLargeBar(on bool) {
+	a.updateSGLive(func(s *settings.SGLive) { s.LargeBar = on })
+}
+
 func (a *app) setSGLiveSteps(steps int) {
 	a.updateSGLive(func(s *settings.SGLive) { s.MaxSteps = steps })
 }

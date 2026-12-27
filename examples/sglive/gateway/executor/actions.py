@@ -257,10 +257,14 @@ def parse_action(line: str) -> dict:
     else:
         pass
     if kind in ("click", "double") and rest.startswith("#"):
-        return {
-            "action": {"click": "click", "double": "double_click"}[kind],
-            "id": int(re.match(r"#(\d+)", rest).group(1)),
-        }
+        control = re.fullmatch(r"#(\d+)(?:[.。]|\s+.*)?", rest)
+        if control is None:
+            raise ValueError(f"invalid control number: {rest!r}")
+        else:
+            return {
+                "action": {"click": "click", "double": "double_click"}[kind],
+                "id": int(control[1]),
+            }
     elif kind in ("click", "double"):
         x, y, name = split_point(rest)
         return {

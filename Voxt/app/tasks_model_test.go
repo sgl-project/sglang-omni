@@ -288,8 +288,10 @@ func TestTaskModelSwitchFromDraft(t *testing.T) {
 	if !has(tt, setupName(local.LLM, first)) || !has(tt, setupName(local.LLM, second)) || !has(tt, "Add another model…") {
 		t.Fatalf("missing models: %q", tt.Texts())
 	}
-	click(t, tt, setupName(local.LLM, second))
-	if a.prefs.Features.TaskModel.Provider != second.ID || a.tasksPageModel(a.now()).ModelLabel != setupName(local.LLM, second) || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
+	secondModel, _ := taskModelOf(second)
+	secondLabel := a.taskModelDisplayLabel(secondModel)
+	click(t, tt, secondLabel)
+	if a.prefs.Features.TaskModel.Provider != second.ID || a.tasksPageModel(a.now()).ModelLabel != secondLabel || a.tasksUI.draft != "read notes" || len(*runs) != 0 {
 		t.Fatal("same-named models must preserve the selected service and draft")
 	}
 	clickControl(t, tt, "Choose task model")

@@ -404,7 +404,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 			remoteServiceRow(c, service, actions)
 		}
 		if len(services) > 1 {
-			title, value := i18n.T("If one fails"), i18n.T("Never switches")
+			title, value := i18n.T("Backup models"), i18n.T("Never switches")
 			if order := state.Fallback.Order; len(order) > 1 {
 				names := make([]string, len(order))
 				for i, row := range order {
@@ -412,7 +412,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 				}
 				value = strings.Join(names, i18n.T(", "))
 			}
-			navRow(c, "models-order", title, i18n.T("Try the next, in your order. Each one asked gets the same text"), value, func() { local.orderOpen = !local.orderOpen })
+			navRow(c, "models-order", title, i18n.T("Try the next model when one fails, in your order. Each model receives the same text."), value, func() { local.orderOpen = !local.orderOpen })
 			if local.orderOpen && settingsTextMatches(settingsSearchQuery, title) {
 				groupBlock(c, func() { llmOrderList(c, state.Fallback, actions, &local.order) })
 			}
