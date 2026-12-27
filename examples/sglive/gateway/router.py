@@ -101,6 +101,26 @@ MESSAGE_THANKS_RULE = (
 # Note (Jiaxin Deng): httpx limits only the silence between two pieces, so a server that kept sending a little held a request forever.
 ROUTE_LIMIT_S = 60
 
+# Always part of the prompt, also before the first request, so that the warm-up and every request share one prefix.
+LOOK_BACK_RULE = (
+    "\nlook_back of look: yes for words that leave something out that only the session holds: they point back "
+    "(the same again, that one, also for her, 再来一个, 跟刚才一样, 那周六呢), correct or continue an earlier request, "
+    "name something without saying what it is, or use a value without giving it, because it was said, set or found "
+    "before (as loud as the TV, the number I gave you, my brother's birthday, 跟车库一样的密码). The agent that sees the "
+    "screen gets the earlier requests only with yes; without them it would have to guess. no when the words give "
+    "every value themselves, or ask for what the page shows. When unsure, yes."
+)
+# One tool with an answer, as Qwen4-35B often wrote a second tool of this name as an argument of look.
+LOOK_TOOL = tool(
+    "look",
+    "Hand the request to the agent that sees the screen",
+    {
+        "look_back": {
+            "type": "string",
+            "description": "yes when the words need the earlier requests of the session, otherwise no",
+        }
+    },
+)
 SYSTEM_VOLUME_TOOL = tool(
     "system_volume",
     "Change the default output volume or mute state only for the whole computer. "
@@ -338,7 +358,7 @@ DICTATE_PREFIX = POLITE + r"(?:再|接着|继续)?"
 # note (XinhhD): What follows 输入框 (input field) or 输入法 (input method) distinguishes them from typing 框架 or 法语.
 INPUT_FIELD_OR_METHOD = re.compile(
     DICTATE_PREFIX
-    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|怎么|如何))"
+    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|是|有|怎么|如何))"
 )
 DICTATE = re.compile(
     DICTATE_PREFIX
@@ -362,8 +382,9 @@ TYPE_THEN_ACT = re.compile(
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
     re.IGNORECASE | re.DOTALL,
 )
+ENGLISH_TYPE_PREFIX = r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+"
 ENGLISH_TYPE_THEN_ACT = re.compile(
-    r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
+    ENGLISH_TYPE_PREFIX + r"\S.*(?:,|\band|\bthen)\s+"
     r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
     rf"|(?:press|hit)\s+{SHORTCUT}(?:\s+to\s+(?:save|send|submit|close)(?:\s+(?:it|this|the\s+(?:file|document|window|note|message)))?)?"
     r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
@@ -681,6 +702,14 @@ async def answer_side_question(
     reasoning: str | None,
 ) -> str | None:
     """Answer from the question alone. This request gets no tools, screen or task history."""
+    # Answering “type how many days are in a year” would also discard the queued request.
+    text = in_simplified(question)
+    if (
+        re.match(ENGLISH_TYPE_PREFIX, text, re.IGNORECASE | re.ASCII)
+        or (DICTATE.match(text) and not INPUT_FIELD_OR_METHOD.match(text))
+        or re.fullmatch(POLITE + r"把.+打出来[。.!！?？]?", text)
+    ):
+        return None
     body = {
         "model": model,
         "max_tokens": 80,
@@ -844,6 +873,7 @@ async def route_request(
     *,
     allow_stop: bool = False,
 ) -> dict:
+    """A look has alone=True when the router found that the words need no earlier request."""
     dictating = is_same_window and is_dictating(log)
     if (
         not is_dictation_mode
@@ -865,7 +895,11 @@ async def route_request(
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
-        prompt = router_prompt(DESKTOP, MACOS or CLIENT)
+        prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
+        tools = [
+            LOOK_TOOL if entry["function"]["name"] == "look" else entry
+            for entry in tools
+        ]
         if allow_stop:
             prompt += STOP_TASK_RULE
             tools = [*tools, STOP_TASK_TOOL]
@@ -1063,5 +1097,10 @@ async def route_request(
             "action": "press_key",
             "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
         }
+    elif route["action"] == "look" and route.get("look_back") in ("no", "false"):
+        return {"action": "look", "alone": True}
+    elif route["action"] == "look":
+        # Without a clear no the task gets the session.
+        return {"action": "look"}
     else:
         return route

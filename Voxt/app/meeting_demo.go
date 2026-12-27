@@ -259,7 +259,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 		if state.Assignment != nil {
 			host.modelsUI.assign = modelAssignmentLocalUI{
 				open: state.Assignment.Open, kind: remoteKind(state.Assignment.Kind), id: state.Assignment.ID,
-				selected: state.Assignment.Checked,
+				selected: [5]bool{state.Assignment.Checked[0], state.Assignment.Checked[1], state.Assignment.Checked[2], state.Assignment.Checked[3], state.Assignment.SGLiveChecked},
 			}
 		}
 	}

@@ -1086,6 +1086,7 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
     class StubTabs:
         page = StubPage()
         index = 0
+        dialogs = ()
 
         def follow(self) -> None:
             return None

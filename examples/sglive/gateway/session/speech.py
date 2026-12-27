@@ -286,7 +286,7 @@ class Speech:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
         while self.speech and self.clients and screen.sent < LISTEN_PREFILL_SENDS:
             if not screen.inflight:
-                head = self.look_head()
+                head = self.look_head([] if self.may_stand_alone() else None)
                 help_task = asyncio.create_task(screen.camera.offers(head))
                 try:
                     # A single read-only capture. Step zero checks the live page again.
@@ -298,7 +298,7 @@ class Speech:
                     help_task.cancel()
                     await asyncio.gather(help_task, return_exceptions=True)
                 if shot and self.speech and self.clients and self.screen is screen:
-                    screen.head = self.look_head()
+                    screen.head = self.look_head([] if self.may_stand_alone() else None)
                     for body in await screen.bodies(
                         shot, help_lines=help_lines if head == screen.head else None
                     ):

@@ -11,7 +11,7 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 - **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
 - **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
 - **Language.** The bar is in Chinese if the first language of macOS is Chinese, and otherwise in English. You can speak either to it.
-- **Look.** The bar opens in the theme, the accent color and the reading font of Settings → Appearance, like the other overlays. A change shows the next time it opens.
+- **Look.** The bar opens in the theme, the accent color and the reading font of Settings → Appearance, like the other overlays. Turn on **Larger floating bar** in Settings → SGLive to enlarge the text, buttons and captions. Changes take effect the next time SGLive opens.
 
 ## Try it in the app
 

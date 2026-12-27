@@ -70,7 +70,10 @@ def test_invalid_pcm_never_reaches_playback(headers: dict[str, str]) -> None:
         {"type": "done", "status": "failed", "answer": "Internal error"},
         {"type": "done", "status": "stuck", "answer": "Retry limit"},
         {"type": "done", "answer": "  Stuck: no effect"},
-        {"type": "done", "answer": "The model wrote no command for this request."},
+        {
+            "type": "done",
+            "answer": "The model gave no usable step. Say it again, or choose another model.",
+        },
         {
             "type": "done",
             "answer": "The action limit was reached before the task was completed.",

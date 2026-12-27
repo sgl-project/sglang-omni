@@ -70,6 +70,11 @@ BROWSER_KEYS: dict[str, str] = {
 }
 # Select all, copy, paste, cut and undo. A model writes them with Control, which does none of them in a page on a Mac.
 MAC_EDIT_KEYS = frozenset("acvxz")
+# What Shift makes of each key of the US keyboard that Playwright presses.
+SHIFTED_KEYS = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz`1234567890-=[]\\;',./",
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?',
+)
 # The keys of the browser's own Back, Forward and Reload. The page does not see them, so a press alone does nothing.
 PAGE_KEYS = {
     **dict.fromkeys(("alt+arrowleft", "meta+[", "browserback"), "go_back"),
@@ -366,6 +371,12 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
             return move
     else:
         pass
+    *held, key = shortcut.split("+")
+    if not DESKTOP and "Shift" in held and len(key) == 1:
+        # Playwright presses one character as it is written, so Shift+g reached the page as g with Shift held, which no keyboard sends: a shortcut on G did not run and a field got g.
+        shortcut = "+".join((*held, key.translate(SHIFTED_KEYS)))
+    else:
+        pass
     try:
         await page.keyboard.press(shortcut)
     except PlaywrightError:
@@ -475,6 +486,8 @@ class BrowserActions:
         region: NormalizedRegion | None,
         probe_at: float,
         deadline: float,
+        *,
+        preview_sample: ScreenSample | None = None,
     ) -> ScreenSample | None:
         await asyncio.sleep(max(0, probe_at - time.monotonic()))
         remaining = deadline - time.monotonic()
@@ -484,6 +497,8 @@ class BrowserActions:
                     sample = await capture.capture(deadline)
             except TimeoutError:
                 sample = None
+            if sample is not None:
+                sample.inherit_features_from(preview_sample)
             if (
                 sample is not None
                 and ordinary_settle_ready(origin, sample, region)
@@ -1020,8 +1035,26 @@ class BrowserActions:
                 )
             else:
                 pass
-            wanted = action["option"].lower()
-            match = next((label for label in labels if label.lower() == wanted), None)
+            # A label can hold a space that the model cannot write: with two no-break spaces before "Laptops" in a
+            # tree of options, select Laptops failed, and the listed '\xa0\xa0Laptops' could not be copied either.
+            plain = [" ".join(label.split()) for label in labels]
+            written = " ".join(action["option"].split())
+            # The label as it is written comes first: with the options Mb and MB, select MB chose Mb.
+            match = next(
+                (label for label, shown in zip(labels, plain) if shown == written), None
+            )
+            wanted = written.lower()
+            if match is None:
+                match = next(
+                    (
+                        label
+                        for label, shown in zip(labels, plain)
+                        if shown.lower() == wanted
+                    ),
+                    None,
+                )
+            else:
+                pass
             if match is None:
                 # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
                 # that failed select until the run timed out.
@@ -1041,8 +1074,8 @@ class BrowserActions:
                     (
                         label
                         for option in [bare, *filter(None, named)]
-                        for label in labels
-                        if label.lower().rstrip(".。") == option
+                        for label, shown in zip(labels, plain)
+                        if shown.lower().rstrip(".。") == option
                     ),
                     None,
                 )
@@ -1052,7 +1085,7 @@ class BrowserActions:
                 else:
                     pass
                 raise PlaywrightError(
-                    f"no option {action['option']!r}; the options are {labels}"
+                    f"no option {action['option']!r}; the options are {plain}"
                 )
             if greyed[1 + labels.index(match)]:
                 if picker_open:
@@ -1252,9 +1285,10 @@ class BrowserActions:
         repetitions: int,
         started: float,
         trailing_history: Sequence[str] = (),
-    ) -> bytes | None:
+    ) -> ScreenSample | None:
         """Send native previews on the settle schedule and return the last image."""
         shot = None
+        last_sample = None
         previous_key = None
         for at_s in self.prefill.frames_at_s if self.prefill else ():
             if at_s > SETTLE_S:
@@ -1268,15 +1302,17 @@ class BrowserActions:
                 and previous_shot.data != earlier == shot
                 and not self.tabs.is_loading()
             )
-            if self.prefill.waits_for_still_page and not has_answered:
-                continue
-            else:
-                pass
             sample = (
                 previous_shot.next_sample(shot)
                 if previous_shot is not None
                 else ScreenSample(shot)
             )
+            sample.inherit_features_from(last_sample)
+            last_sample = sample
+            if self.prefill.waits_for_still_page and not has_answered:
+                continue
+            else:
+                pass
             note = await self.screen_note(
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
             )
@@ -1315,7 +1351,7 @@ class BrowserActions:
                 break
             else:
                 pass
-        return shot
+        return last_sample
 
     async def settle(
         self,
@@ -1329,7 +1365,7 @@ class BrowserActions:
     ) -> bytes | None:
         """Waits SETTLE_S after an action, or less if the page has already answered."""
         started = time.monotonic()
-        shot = await self.prefill_previews(
+        sample = await self.prefill_previews(
             task,
             history,
             previous_shot,
@@ -1342,7 +1378,7 @@ class BrowserActions:
         if (
             self.prefill
             and not self.prefill.waits_for_still_page
-            and shot is not None
+            and sample is not None
             and previous_shot is not None
             and SETTLE_S > ANSWERED_AT_S
         ):
@@ -1350,7 +1386,7 @@ class BrowserActions:
             await asyncio.sleep(max(0, started + ANSWERED_AT_S - time.monotonic()))
             last = await self.screenshot()
             if (
-                previous_shot.data != last == shot
+                previous_shot.data != last == sample.data
                 and self.page is page
                 and not was_loading
                 and not self.tabs.is_loading()
