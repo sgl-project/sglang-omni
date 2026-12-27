@@ -357,6 +357,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
         successful_actions = 0
+        last_failure = ""
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1352,8 +1353,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # A previous request in this session may have sent
                             # the same reply. On this reset page, no action has
                             # run yet, so that claim is not evidence of success.
+                            failure_reason = (
+                                f"最后一次失败原因：{last_failure}。"
+                                if last_failure
+                                else ""
+                            )
                             history.append(
-                                "done   这次请求还没有执行过任何动作，看当前画面：用户要你发就去发，"
+                                f"done   这次请求还没有动作成功。{failure_reason}"
+                                "重新读取当前画面和控件编号：用户要你发就去发，"
                                 "已经发过或用户只是在问就照实回答"
                             )
                             communication_history_count += 1
@@ -1876,6 +1883,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]
+                            last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
                         if status == "succeeded" and action["action"] != "wait":

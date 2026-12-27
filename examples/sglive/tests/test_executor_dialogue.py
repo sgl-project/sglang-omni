@@ -203,11 +203,7 @@ def test_repeated_request_after_reset_cannot_reuse_a_previous_sent_claim(
         agent.screenshot = AsyncMock(return_value=image.getvalue())
         assert await agent.run(task) == answer
         assert agent.execute.await_count == 3
-        assert any(
-            "这次请求还没有执行过任何动作，看当前画面：用户要你发就去发，已经发过或用户只是在问就照实回答"
-            in prompt
-            for prompt in prompts
-        )
+        assert any("这次请求还没有动作成功" in prompt for prompt in prompts)
 
     asyncio.run(run())
 
@@ -223,19 +219,24 @@ def test_failed_attempt_does_not_make_a_sent_claim_valid(
         agent, prompts, closed = line_executor(
             monkeypatch,
             [
+                "click 500 600 #5\n",
                 "click 500 600 Reply\n",
                 f"done {answer}\n",
-                "click 500 600 Send\n",
-                f"done {answer}\n",
+                "done 这次请求还没有动作成功，所以没有发送。\n",
             ],
         )
-        agent.execute = AsyncMock(side_effect=[PlaywrightError("no Reply"), None, None])
+        agent.execute = AsyncMock(
+            side_effect=[
+                PlaywrightError("No control #5 exists"),
+                PlaywrightError("Action target changed before dispatch"),
+            ]
+        )
         agent.may_act.set()
-        assert await agent.run(task) == answer
+        assert await agent.run(task) == "这次请求还没有动作成功，所以没有发送。"
         assert agent.execute.await_count == 2
         assert any(
-            "这次请求还没有执行过任何动作，看当前画面：用户要你发就去发，已经发过或用户只是在问就照实回答"
-            in prompt
+            "这次请求还没有动作成功" in prompt
+            and "Action target changed before dispatch" in prompt
             for prompt in prompts
         )
 
@@ -278,11 +279,7 @@ def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
         agent.may_act.set()
         assert await agent.run("发出去了吗") == answer
         agent.execute.assert_not_awaited()
-        assert any(
-            "这次请求还没有执行过任何动作，看当前画面：用户要你发就去发，已经发过或用户只是在问就照实回答"
-            in prompt
-            for prompt in prompts
-        )
+        assert any("这次请求还没有动作成功" in prompt for prompt in prompts)
 
     asyncio.run(run())
 
