@@ -116,12 +116,15 @@ def test_each_m_is_a_stroke_and_corners_stay(monkeypatch: pytest.MonkeyPatch) ->
     [
         ("M 440 600 A 200 200 0 1 0 840 600", "leaves the screenshot"),
         ("I cannot draw this.", "no line to draw"),
+        ("<think>M 100 100 L 200 100</think>Cannot draw.", "no line to draw"),
+        ("<think>M 100 100 L 200 100", "no line to draw"),
         ("M 100 100", "no line to draw"),
     ],
 )
 def test_a_path_that_cannot_be_drawn_presses_nothing(
     monkeypatch: pytest.MonkeyPatch, path: str, message: str
 ) -> None:
+    """A trial stroke in a thinking block could reach the page without a final path."""
     requests = script(monkeypatch, "draw 500 450 a circle", path, "done")
 
     async def check(page, gateway) -> None:
