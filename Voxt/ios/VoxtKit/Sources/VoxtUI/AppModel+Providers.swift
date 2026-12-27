@@ -393,7 +393,7 @@ extension AppModel {
                 model: existingModel,
                 appID: updated.appID,
                 recognitionPrompt: existing?.recognitionPrompt ?? "",
-                speechTransportMode: existing?.speechTransportMode
+                speechTransport: existing?.speechTransport
             )
             settings.upsertSavedSpeechService(profile, activate: false)
             if settings.speech.preset == speechSlot {
@@ -408,21 +408,34 @@ extension AppModel {
         return firstError
     }
 
+    /// Queries Go core for the driver-supported transports for a remote speech setup.
+    public func speechTransports(preset: String, endpoint: String = "", model: String = "") async -> SpeechTransportsResult {
+        let canonical = SavedProviderProfile.canonicalPreset(for: preset)
+        guard !canonical.isEmpty else {
+            return SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
+        }
+        return (try? await core.speechTransports(SpeechTransportsRequest(
+            preset: canonical,
+            endpoint: endpoint.isEmpty ? nil : endpoint,
+            model: model.isEmpty ? nil : model
+        ))) ?? SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
+    }
+
     /// Saves a per-provider speech transport override (`nil` = `.automatic`) and syncs immediately.
-    public func setSpeechTransportMode(_ mode: SpeechTransportMode?, forSlotID slotID: String, preset: String, endpoint: String = "", appID: String = "") {
+    public func setSpeechTransport(_ transport: SpeechTransport?, forSlotID slotID: String, preset: String, endpoint: String = "", appID: String = "") {
         guard !isScopeLocked(.providers) else { return }
         let normalizedID = slotID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedID.isEmpty else { return }
-        let stored: SpeechTransportMode? = (mode == .automatic) ? nil : mode
+        let stored: SpeechTransport? = (transport == .automatic) ? nil : transport
         if let idx = settings.savedSpeechServices.firstIndex(where: { $0.id == normalizedID }) {
-            settings.savedSpeechServices[idx].speechTransportMode = stored
+            settings.savedSpeechServices[idx].speechTransport = stored
         } else {
             settings.savedSpeechServices.append(SavedProviderProfile(
                 id: normalizedID,
                 preset: preset,
                 endpoint: endpoint,
                 appID: appID,
-                speechTransportMode: stored
+                speechTransport: stored
             ))
         }
         saveNow()
@@ -1518,6 +1531,7 @@ extension AppModel {
         key: String?,
         appID: String?,
         accountID: String? = nil,
+        speechTransport: String? = nil,
         allowAutoSwitch: Bool = false,
         session: URLSession = .shared
     ) async throws -> (result: TestResult, switchedModel: String?) {
@@ -1544,7 +1558,8 @@ extension AppModel {
                     endpoint: effectiveEP,
                     model: effectiveModel,
                     key: effectiveKey,
-                    appID: effectiveAppID
+                    appID: effectiveAppID,
+                    speechTransport: speechTransport
                 )
             )
             return (res, nil)
@@ -1631,7 +1646,8 @@ extension AppModel {
                     endpoint: effectiveEP,
                     model: replacement,
                     key: effectiveKey,
-                    appID: effectiveAppID
+                    appID: effectiveAppID,
+                    speechTransport: speechTransport
                 )
             )
             if let acct, let speechSlot = speechSlotID(for: acct) {

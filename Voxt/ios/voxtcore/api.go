@@ -132,8 +132,8 @@ type SpeechRequest struct {
 	Prompt        string   `json:"prompt,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
-	// ResponseStream optionally overrides HTTP SSE streaming (`stream=true`).
-	ResponseStream *bool `json:"responseStream,omitempty"`
+	// SpeechTransport optionally overrides the transport ("" | "websocket" | "sse" | "batch").
+	SpeechTransport string `json:"speechTransport,omitempty"`
 }
 
 // SpeechProvider is a remote speech service setup for connection testing.
@@ -144,6 +144,21 @@ type SpeechProvider struct {
 	Key               string `json:"key,omitempty"`
 	AppID             string `json:"appID,omitempty"`
 	RecognitionPrompt string `json:"recognitionPrompt,omitempty"`
+	SpeechTransport   string `json:"speechTransport,omitempty"`
+}
+
+// SpeechTransportsRequest asks Go core for driver-supported transports.
+type SpeechTransportsRequest struct {
+	Preset   string `json:"preset"`
+	Endpoint string `json:"endpoint,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// SpeechTransportsResult returns the real driver-supported transports and defaults.
+type SpeechTransportsResult struct {
+	Supported    []string `json:"supported"`
+	DefaultLive  string   `json:"defaultLive"`
+	DefaultBatch string   `json:"defaultBatch"`
 }
 
 // SpeechPreset is a remote speech service the settings offer.

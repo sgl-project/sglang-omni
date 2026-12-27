@@ -45,7 +45,9 @@ type Client struct {
 	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
 	Basic bool
 	// ResponseStream sends `stream=true` and parses SSE events on HTTP multipart transcription.
-	ResponseStream   bool
+	ResponseStream bool
+	// DisableRealtime turns off Realtime WebSocket streaming even when supported.
+	DisableRealtime  bool
 	Sleep            func(time.Duration)
 	realtimeEndpoint string // test override for the Realtime WebSocket URL
 }
@@ -194,16 +196,6 @@ func (c *Client) transcribeWithFormat(ctx context.Context, req asr.FileRequest, 
 	for attempt := 1; ; attempt++ {
 		res, err = c.post(ctx, body, ctype, req, keyterms, keepDiarize, useStream)
 		e, _ := err.(*asr.Error)
-		if useStream && e != nil && isUnsupportedStreamError(e.Status, e.Code, e.Detail) {
-			noHTTPStream.Store(httpStreamCacheKey(c.endpoint, c.model), true)
-			useStream = false
-			body, ctype, keyterms, err = c.buildBody(audio, name, req, responseFormat, false)
-			if err != nil {
-				return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "request body", Err: err}
-			}
-			attempt--
-			continue
-		}
 		if err == nil || attempt >= 2 || e == nil || !e.Retryable || ctx.Err() != nil {
 			break
 		}
@@ -220,13 +212,7 @@ func (c *Client) transcribeWithFormat(ctx context.Context, req asr.FileRequest, 
 }
 
 func (c *Client) shouldUseHTTPStream() bool {
-	if !c.ResponseStream || IsChatCompletionsEndpoint(c.endpoint) || c.Basic {
-		return false
-	}
-	if _, rejected := noHTTPStream.Load(httpStreamCacheKey(c.endpoint, c.model)); rejected {
-		return false
-	}
-	return true
+	return c.ResponseStream && !c.Basic && !IsChatCompletionsEndpoint(c.endpoint) && !IsMiniMaxEndpoint(c.endpoint)
 }
 
 func (c *Client) buildBody(audio []byte, name string, req asr.FileRequest, responseFormat string, useStream bool) ([]byte, string, bool, error) {

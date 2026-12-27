@@ -182,6 +182,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 			Model:             a.Model,
 			AppID:             a.AppID,
 			RecognitionPrompt: a.RecognitionPrompt,
+			SpeechTransport:   a.SpeechTransport,
 		})
 		moveKey(&out.Keys, lib.Keys, speechAccount(a.ID), "asr."+a.ID)
 	}
@@ -198,6 +199,7 @@ func libraryOf(lib datadir.PortableLibrary) Library {
 			Model:             a.Model,
 			AppID:             a.AppID,
 			RecognitionPrompt: a.RecognitionPrompt,
+			SpeechTransport:   a.SpeechTransport,
 		}
 	} else {
 		out.Skipped = append(out.Skipped, SkippedLocalASR)
@@ -264,6 +266,7 @@ func portableOf(l Library) datadir.PortableLibrary {
 				Model:             s.Model,
 				AppID:             s.AppID,
 				RecognitionPrompt: s.RecognitionPrompt,
+				SpeechTransport:   s.SpeechTransport,
 			})
 		}
 	}
@@ -277,6 +280,7 @@ func portableOf(l Library) datadir.PortableLibrary {
 			Model:             s.Model,
 			AppID:             s.AppID,
 			RecognitionPrompt: s.RecognitionPrompt,
+			SpeechTransport:   s.SpeechTransport,
 		})
 		p.Transcribe.ASR, p.Translate.ASR, p.Rewrite.ASR = s.Preset, s.Preset, s.Preset
 	}

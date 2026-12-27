@@ -350,3 +350,105 @@ func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestSpeechTransportsAndResolution(t *testing.T) {
+	cases := []struct {
+		name string
+		p    settings.Provider
+		want []string
+	}{
+		{"openai gpt-4o-mini-transcribe", settings.Provider{ID: "openai", Model: "gpt-4o-mini-transcribe"}, []string{"websocket", "sse", "batch"}},
+		{"openai gpt-4o-transcribe", settings.Provider{ID: "openai", Model: "gpt-4o-transcribe"}, []string{"websocket", "sse", "batch"}},
+		{"openai whisper-1", settings.Provider{ID: "openai", Model: "whisper-1"}, []string{"websocket", "sse", "batch"}},
+		{"openai diarize", settings.Provider{ID: "openai", Model: "gpt-4o-transcribe-diarize"}, []string{"sse", "batch"}},
+		{"openai proxy host", settings.Provider{ID: "openai", Endpoint: "https://proxy.example.com/v1", Model: "gpt-4o-mini-transcribe"}, []string{"sse", "batch"}},
+		{"soniox", settings.Provider{ID: "soniox", Model: "stt-rt-v6"}, []string{"websocket", "batch"}},
+		{"moss", settings.Provider{ID: "moss", Model: "moss-transcribe-diarize-pro"}, []string{"sse", "batch"}},
+		{"mistral", settings.Provider{ID: "mistral", Model: "voxtral-mini-transcribe-3-0"}, []string{"sse", "batch"}},
+		{"groq", settings.Provider{ID: "groq", Model: "whisper-large-v3-turbo"}, []string{"sse", "batch"}},
+		{"siliconflow", settings.Provider{ID: "siliconflow", Model: "Qwen/Qwen3-ASR-1.7B"}, []string{"sse", "batch"}},
+		{"openrouter", settings.Provider{ID: "openrouter", Model: "openai/whisper-large-v3-turbo"}, []string{"sse", "batch"}},
+		{"stepfun", settings.Provider{ID: "stepfun", Model: "step-asr"}, []string{"sse", "batch"}},
+		{"fireworks", settings.Provider{ID: "fireworks", Model: "whisper-v3-turbo"}, []string{"sse", "batch"}},
+		{"custom multipart", settings.Provider{ID: "custom", Endpoint: "https://relay.example.com/v1", Model: "custom-stt"}, []string{"sse", "batch"}},
+		{"custom chat completions", settings.Provider{ID: "custom", Endpoint: "https://relay.example.com/v1/chat/completions", Model: "custom-audio"}, []string{"batch"}},
+		{"zhipu basic", settings.Provider{ID: "zhipu", Model: "glm-asr-2512"}, []string{"batch"}},
+		{"minimax", settings.Provider{ID: "minimax", Model: "asr-1.0"}, []string{"batch"}},
+		{"mimo", settings.Provider{ID: "mimo", Model: "mimo-v2.5-asr"}, []string{"batch"}},
+		{"aliyun qwen3-asr-flash", settings.Provider{ID: "aliyun", Model: "qwen3-asr-flash"}, []string{"batch"}},
+		{"doubao auc_turbo", settings.Provider{ID: "doubao", Model: "volc.bigasr.auc_turbo"}, []string{"batch"}},
+		{"gemini", settings.Provider{ID: "gemini", Model: "gemini-3.5-transcribe-live"}, []string{"websocket"}},
+		{"aliyun fun-asr-realtime", settings.Provider{ID: "aliyun", Model: "fun-asr-realtime"}, []string{"websocket"}},
+		{"doubao sauc", settings.Provider{ID: "doubao", Model: "volc.seedasr.sauc.duration"}, []string{"websocket"}},
+	}
+	for _, tc := range cases {
+		if got := SpeechTransports(tc.p); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: SpeechTransports = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	// Resolution: auto NEVER defaults to sse.
+	if got := ResolveSpeechTransport(settings.Provider{ID: "moss"}, true); got != SpeechTransportBatch {
+		t.Errorf("moss auto(live=true) = %q, want batch", got)
+	}
+	if got := ResolveSpeechTransport(settings.Provider{ID: "custom", Endpoint: "https://relay.example.com/v1", Model: "m"}, true); got != SpeechTransportBatch {
+		t.Errorf("custom auto(live=true) = %q, want batch", got)
+	}
+	if got := ResolveSpeechTransport(settings.Provider{ID: "openai", Model: "whisper-1"}, true); got != SpeechTransportWebSocket {
+		t.Errorf("openai whisper-1 auto(live=true) = %q, want websocket", got)
+	}
+	if got := ResolveSpeechTransport(settings.Provider{ID: "openai", Model: "whisper-1"}, false); got != SpeechTransportBatch {
+		t.Errorf("openai whisper-1 auto(live=false) = %q, want batch", got)
+	}
+	if got := ResolveSpeechTransport(settings.Provider{ID: "moss", SpeechTransport: "sse"}, false); got != SpeechTransportSSE {
+		t.Errorf("moss explicit sse = %q, want sse", got)
+	}
+	if got := ResolveSpeechTransport(settings.Provider{ID: "soniox", SpeechTransport: "batch"}, true); got != SpeechTransportBatch {
+		t.Errorf("soniox explicit batch = %q, want batch", got)
+	}
+	if got := ResolveSpeechTransport(settings.Provider{ID: "gemini", SpeechTransport: "batch"}, false); got != SpeechTransportWebSocket {
+		t.Errorf("gemini unsupported batch = %q, want websocket", got)
+	}
+	if got := NormalizeSpeechTransport("realtimeWebSocket"); got != SpeechTransportWebSocket {
+		t.Errorf("legacy realtimeWebSocket = %q", got)
+	}
+	if got := NormalizeSpeechTransport("httpStream"); got != SpeechTransportSSE {
+		t.Errorf("legacy httpStream = %q", got)
+	}
+	if got := NormalizeSpeechTransport("httpBatch"); got != SpeechTransportBatch {
+		t.Errorf("legacy httpBatch = %q", got)
+	}
+	if got := NormalizeSpeechTransport("automatic"); got != SpeechTransportAuto {
+		t.Errorf("legacy automatic = %q", got)
+	}
+
+	// NewASR honors SpeechTransport for Caps().Stream on OpenAI & Soniox.
+	oaiBatch, err := NewASR(settings.Provider{ID: "openai", Model: "gpt-4o-mini-transcribe", SpeechTransport: "batch"}, "sk-test", nil)
+	if err != nil {
+		t.Fatalf("NewASR openai batch: %v", err)
+	}
+	if oaiBatch.Caps().Stream {
+		t.Errorf("openai explicit batch must disable Caps().Stream")
+	}
+	oaiSSE, err := NewASR(settings.Provider{ID: "openai", Model: "gpt-4o-mini-transcribe", SpeechTransport: "sse"}, "sk-test", nil)
+	if err != nil {
+		t.Fatalf("NewASR openai sse: %v", err)
+	}
+	if oaiSSE.Caps().Stream {
+		t.Errorf("openai explicit sse must disable Caps().Stream")
+	}
+	sxBatch, err := NewASR(settings.Provider{ID: "soniox", SpeechTransport: "batch"}, "sk-test", nil)
+	if err != nil {
+		t.Fatalf("NewASR soniox batch: %v", err)
+	}
+	if sxBatch.Caps().Stream {
+		t.Errorf("soniox explicit batch must disable Caps().Stream")
+	}
+	sxAuto, err := NewASR(settings.Provider{ID: "soniox"}, "sk-test", nil)
+	if err != nil {
+		t.Fatalf("NewASR soniox auto: %v", err)
+	}
+	if !sxAuto.Caps().Stream {
+		t.Errorf("soniox auto must keep Caps().Stream=true")
+	}
+}

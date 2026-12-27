@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/codexauth"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -175,6 +174,16 @@ func providerSignedOutError(err error) *Error {
 	return &Error{Code: CodeConfig, Field: FieldSignIn, Message: providerSignedOutMessage(err)}
 }
 
+// SpeechTransports returns the real driver-supported transports and defaults for req.
+func SpeechTransports(req SpeechTransportsRequest) SpeechTransportsResult {
+	p := settings.Provider{ID: strings.TrimSpace(req.Preset), Endpoint: strings.TrimSpace(req.Endpoint), Model: strings.TrimSpace(req.Model)}
+	return SpeechTransportsResult{
+		Supported:    providers.SpeechTransports(p),
+		DefaultLive:  providers.ResolveSpeechTransport(p, true),
+		DefaultBatch: providers.ResolveSpeechTransport(p, false),
+	}
+}
+
 // TestSpeech checks a remote speech service with a second of silence.
 func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (TestResult, error) {
 	preset := strings.TrimSpace(p.Preset)
@@ -182,7 +191,7 @@ func TestSpeech(ctx context.Context, p SpeechProvider, client *http.Client) (Tes
 		return TestResult{}, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	res := providers.TestSpeech(ctx, settings.Provider{
-		ID: preset, Endpoint: p.Endpoint, Model: p.Model, AppID: p.AppID,
+		ID: preset, Endpoint: p.Endpoint, Model: p.Model, AppID: p.AppID, SpeechTransport: p.SpeechTransport,
 	}, p.Key, client)
 	return TestResult{LatencyMillis: res.Latency.Milliseconds()}, res.Err
 }
@@ -220,12 +229,11 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	var res asr.Result
 	if strings.EqualFold(filepath.Ext(req.Path), ".m4a") {
 		p, err := providers.NewASR(settings.Provider{
-			ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+			ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID, SpeechTransport: req.SpeechTransport,
 		}, req.Key, client)
 		if err != nil {
 			return SpeechResult{}, err
 		}
-		applySpeechStreamOverride(p, req.ResponseStream)
 		ft, ok := p.(asr.FileTranscriber)
 		if !ok || !p.Caps().File {
 			return SpeechResult{}, fmt.Errorf("voxtcore: preset %q does not accept compressed .m4a file upload", preset)
@@ -256,12 +264,11 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		feed := streamFeed(pcm, attempt)
 		var p asr.Provider
 		p, err = providers.NewASR(settings.Provider{
-			ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+			ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID, SpeechTransport: req.SpeechTransport,
 		}, req.Key, client)
 		if err != nil {
 			return SpeechResult{}, err
 		}
-		applySpeechStreamOverride(p, req.ResponseStream)
 		if len(req.LanguageHints) > 0 {
 			if ft, ok := p.(asr.FileTranscriber); ok && p.Caps().File {
 				res, err = ft.Transcribe(ctx, asr.FileRequest{
@@ -308,13 +315,4 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		return SpeechResult{}, err
 	}
 	return SpeechResult{Text: res.Text, Language: res.Lang, Model: res.Model, LatencyMillis: time.Since(start).Milliseconds()}, nil
-}
-
-func applySpeechStreamOverride(p asr.Provider, override *bool) {
-	if override == nil {
-		return
-	}
-	if client, ok := p.(*openai.Client); ok {
-		client.ResponseStream = *override
-	}
 }

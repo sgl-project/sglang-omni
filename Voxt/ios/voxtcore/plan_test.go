@@ -346,74 +346,79 @@ func TestResolveASRPlanRejectsEmptyPreset(t *testing.T) {
 	}
 }
 
-func TestResolveASRPlanResponseStreamAcrossProvidersAndOverride(t *testing.T) {
-	// 1. MOSS hosted preset enables HTTP SSE response streaming by default.
-	mossPlan, err := ResolveASRPlan(ASRPlanRequest{Preset: "moss"})
+func TestResolveASRPlanSpeechTransportAcrossProviders(t *testing.T) {
+	// 1. Default ("") NEVER enables HTTP SSE; MOSS, OpenAI proxy, and custom default to batch.
+	mossDefault, err := ResolveASRPlan(ASRPlanRequest{Preset: "moss"})
 	if err != nil {
-		t.Fatalf("moss plan: %v", err)
+		t.Fatalf("moss default plan: %v", err)
 	}
-	if !mossPlan.ResponseStream || mossPlan.FormFields["stream"] != "true" || !strings.Contains(mossPlan.Headers["Accept"], "text/event-stream") {
-		t.Fatalf("moss plan should enable HTTP SSE stream: %+v", mossPlan)
+	if mossDefault.ResponseStream || mossDefault.FormFields["stream"] != "" || mossDefault.ResolvedTransport != "batch" {
+		t.Fatalf("moss default should stay batch (no SSE): %+v", mossDefault)
+	}
+	if strings.Join(mossDefault.SupportedTransports, ",") != "sse,batch" {
+		t.Fatalf("moss supportedTransports = %v, want [sse batch]", mossDefault.SupportedTransports)
 	}
 
-	// 2. OpenAI gpt-4o-mini-transcribe enables HTTP SSE, whisper-1 stays non-stream.
-	oai4o, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "gpt-4o-mini-transcribe"})
+	// 2. Explicit "sse" enables HTTP SSE on MOSS and custom endpoints.
+	mossSSE, err := ResolveASRPlan(ASRPlanRequest{Preset: "moss", SpeechTransport: "sse"})
 	if err != nil {
-		t.Fatalf("openai 4o plan: %v", err)
+		t.Fatalf("moss sse plan: %v", err)
 	}
-	if !oai4o.ResponseStream || oai4o.FormFields["stream"] != "true" {
-		t.Fatalf("openai gpt-4o-mini-transcribe should enable responseStream: %+v", oai4o)
+	if !mossSSE.ResponseStream || mossSSE.FormFields["stream"] != "true" || !strings.Contains(mossSSE.Headers["Accept"], "text/event-stream") || mossSSE.ResolvedTransport != "sse" {
+		t.Fatalf("moss sse plan should enable HTTP SSE stream: %+v", mossSSE)
 	}
+	customSSE, err := ResolveASRPlan(ASRPlanRequest{
+		Preset:          "custom",
+		Endpoint:        "https://relay.example.com/v1",
+		Model:           "custom-stt-v2",
+		SpeechTransport: "sse",
+	})
+	if err != nil {
+		t.Fatalf("custom sse: %v", err)
+	}
+	if !customSSE.ResponseStream || customSSE.FormFields["stream"] != "true" {
+		t.Fatalf("custom sse override failed: %+v", customSSE)
+	}
+
+	// 3. OpenAI whisper-1 & gpt-4o-mini-transcribe expose all 3 transports; explicit batch disables RealtimeURL.
 	oaiWhisper, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "whisper-1"})
 	if err != nil {
 		t.Fatalf("openai whisper-1 plan: %v", err)
 	}
-	if oaiWhisper.ResponseStream || oaiWhisper.FormFields["stream"] != "" {
-		t.Fatalf("openai whisper-1 should not enable responseStream: %+v", oaiWhisper)
+	if strings.Join(oaiWhisper.SupportedTransports, ",") != "websocket,sse,batch" || oaiWhisper.RealtimeURL == "" || oaiWhisper.ResolvedTransport != "websocket" || oaiWhisper.ResponseStream {
+		t.Fatalf("openai whisper-1 default plan mismatch: %+v", oaiWhisper)
+	}
+	oaiBatch, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "gpt-4o-mini-transcribe", SpeechTransport: "batch"})
+	if err != nil {
+		t.Fatalf("openai batch plan: %v", err)
+	}
+	if oaiBatch.RealtimeURL != "" || oaiBatch.ResponseStream || oaiBatch.ResolvedTransport != "batch" {
+		t.Fatalf("openai batch plan should disable WS & SSE: %+v", oaiBatch)
+	}
+	liveFalse := false
+	oaiLiveOff, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "gpt-4o-mini-transcribe", LiveStreaming: &liveFalse})
+	if err != nil {
+		t.Fatalf("openai liveStreaming=false: %v", err)
+	}
+	if oaiLiveOff.RealtimeURL != "" || oaiLiveOff.ResolvedTransport != "batch" {
+		t.Fatalf("openai liveStreaming=false should resolve to batch: %+v", oaiLiveOff)
 	}
 
-	// 3. Mistral Voxtral enables HTTP SSE response streaming.
-	mistralPlan, err := ResolveASRPlan(ASRPlanRequest{Preset: "mistral", Model: "voxtral-mini-transcribe-3-0"})
+	// 4. Soniox explicit batch disables Stream.
+	sxBatch, err := ResolveASRPlan(ASRPlanRequest{Preset: "soniox", SpeechTransport: "batch"})
 	if err != nil {
-		t.Fatalf("mistral plan: %v", err)
+		t.Fatalf("soniox batch: %v", err)
 	}
-	if !mistralPlan.ResponseStream || mistralPlan.FormFields["stream"] != "true" {
-		t.Fatalf("mistral voxtral should enable responseStream: %+v", mistralPlan)
-	}
-
-	// 4. Explicit provider-declared override (from /v1/models capabilities) takes precedence.
-	trueVal := true
-	falseVal := false
-	customStream, err := ResolveASRPlan(ASRPlanRequest{
-		Preset:         "custom",
-		Endpoint:       "https://relay.example.com/v1",
-		Model:          "custom-stt-v2",
-		ResponseStream: &trueVal,
-	})
-	if err != nil {
-		t.Fatalf("custom override true: %v", err)
-	}
-	if !customStream.ResponseStream || customStream.FormFields["stream"] != "true" {
-		t.Fatalf("custom responseStream=true override failed: %+v", customStream)
-	}
-	mossDisabled, err := ResolveASRPlan(ASRPlanRequest{
-		Preset:         "moss",
-		ResponseStream: &falseVal,
-	})
-	if err != nil {
-		t.Fatalf("moss override false: %v", err)
-	}
-	if mossDisabled.ResponseStream || mossDisabled.FormFields["stream"] != "" {
-		t.Fatalf("moss responseStream=false override failed: %+v", mossDisabled)
+	if sxBatch.Stream || sxBatch.ResolvedTransport != "batch" || strings.Join(sxBatch.SupportedTransports, ",") != "websocket,batch" {
+		t.Fatalf("soniox batch mismatch: %+v", sxBatch)
 	}
 }
 
-func TestSpeechRequestCarriesResponseStreamOverride(t *testing.T) {
-	falseVal := false
+func TestSpeechRequestCarriesSpeechTransport(t *testing.T) {
 	req := SpeechRequest{
-		Path:           "/tmp/test.wav",
-		Preset:         "moss",
-		ResponseStream: &falseVal,
+		Path:            "/tmp/test.wav",
+		Preset:          "moss",
+		SpeechTransport: "sse",
 	}
 	raw, err := json.Marshal(req)
 	if err != nil {
@@ -423,7 +428,7 @@ func TestSpeechRequestCarriesResponseStreamOverride(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal SpeechRequest: %v", err)
 	}
-	if decoded.ResponseStream == nil || *decoded.ResponseStream != false {
-		t.Fatalf("expected decoded ResponseStream=false, got %+v", decoded.ResponseStream)
+	if decoded.SpeechTransport != "sse" {
+		t.Fatalf("expected decoded SpeechTransport=sse, got %q", decoded.SpeechTransport)
 	}
 }

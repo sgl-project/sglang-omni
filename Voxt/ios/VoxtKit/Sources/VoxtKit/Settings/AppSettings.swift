@@ -53,7 +53,7 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
     /// Opaque preservation of macOS per-provider recognitionPrompt for lossless `.voxtlibrary` round-trips.
     public var recognitionPrompt: String
     /// Optional per-provider speech transport override (`nil` = `.automatic`).
-    public var speechTransportMode: SpeechTransportMode?
+    public var speechTransport: SpeechTransport?
 
     public init(
         id: String,
@@ -63,7 +63,7 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         model: String = "",
         appID: String = "",
         recognitionPrompt: String = "",
-        speechTransportMode: SpeechTransportMode? = nil
+        speechTransport: SpeechTransport? = nil
     ) {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         self.id = normalizedID
@@ -77,11 +77,23 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = model
         self.appID = appID
         self.recognitionPrompt = recognitionPrompt
-        self.speechTransportMode = speechTransportMode
+        self.speechTransport = speechTransport
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, preset, label, endpoint, model, appID, recognitionPrompt, speechTransportMode
+        case id, preset, label, endpoint, model, appID, recognitionPrompt, speechTransport, speechTransportMode
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(preset, forKey: .preset)
+        try c.encode(label, forKey: .label)
+        try c.encode(endpoint, forKey: .endpoint)
+        try c.encode(model, forKey: .model)
+        try c.encode(appID, forKey: .appID)
+        try c.encode(recognitionPrompt, forKey: .recognitionPrompt)
+        try c.encodeIfPresent(speechTransport, forKey: .speechTransport)
     }
 
     public init(from decoder: Decoder) throws {
@@ -97,7 +109,13 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
         self.recognitionPrompt = try c.decodeIfPresent(String.self, forKey: .recognitionPrompt) ?? ""
-        self.speechTransportMode = try c.decodeIfPresent(SpeechTransportMode.self, forKey: .speechTransportMode)
+        if let decoded = try c.decodeIfPresent(SpeechTransport.self, forKey: .speechTransport) {
+            self.speechTransport = decoded == .automatic ? nil : decoded
+        } else if let legacy = try c.decodeIfPresent(SpeechTransport.self, forKey: .speechTransportMode) {
+            self.speechTransport = legacy == .automatic ? nil : legacy
+        } else {
+            self.speechTransport = nil
+        }
     }
 
     /// Returns true when `id` is `"custom"` or `"custom-N"` (N >= 2, canonical integer),
@@ -853,7 +871,8 @@ public extension AppSettings {
             endpoint: speech.endpoint,
             model: speech.model,
             appID: speech.appID,
-            recognitionPrompt: existing?.recognitionPrompt ?? ""
+            recognitionPrompt: existing?.recognitionPrompt ?? "",
+            speechTransport: existing?.speechTransport
         )
     }
 
@@ -894,8 +913,8 @@ public extension AppSettings {
             if updated.recognitionPrompt.isEmpty && !savedSpeechServices[idx].recognitionPrompt.isEmpty {
                 updated.recognitionPrompt = savedSpeechServices[idx].recognitionPrompt
             }
-            if updated.speechTransportMode == nil && savedSpeechServices[idx].speechTransportMode != nil {
-                updated.speechTransportMode = savedSpeechServices[idx].speechTransportMode
+            if updated.speechTransport == nil && savedSpeechServices[idx].speechTransport != nil {
+                updated.speechTransport = savedSpeechServices[idx].speechTransport
             }
             savedSpeechServices[idx] = updated
         } else {
@@ -906,21 +925,9 @@ public extension AppSettings {
         }
     }
 
-    /// Resolves the effective `SpeechTransportMode` for a speech slot using its saved
-    /// override and the global `developer.liveStreamingEnabled` toggle.
-    public func resolvedSpeechTransportMode(
-        forSlotID slotID: String,
-        preset: String,
-        endpoint: String,
-        model: String
-    ) -> SpeechTransportMode {
-        let supported = SpeechTransportMode.supportedModes(forPreset: preset, endpoint: endpoint, model: model)
-        let override = savedSpeechServices.first(where: { $0.id == slotID })?.speechTransportMode
-        return SpeechTransportMode.resolve(
-            supported: supported,
-            globalStreamingEnabled: developer.liveStreamingEnabled,
-            override: override
-        )
+    /// Returns the saved transport override for a speech slot (`.automatic` when unset).
+    public func savedSpeechTransport(forSlotID slotID: String) -> SpeechTransport {
+        savedSpeechServices.first(where: { $0.id == slotID })?.speechTransport ?? .automatic
     }
 
     /// Switches active speech service to an existing saved profile by `id` in one call,

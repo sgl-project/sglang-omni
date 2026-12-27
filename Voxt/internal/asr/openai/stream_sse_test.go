@@ -130,7 +130,7 @@ func TestHTTPStreamDeltaOnlyAndJSONFallbackAndErrorEvent(t *testing.T) {
 	}
 }
 
-func TestHTTPStreamUnsupportedParameterFallsBackAndCachesButNeverSwallowsAuth(t *testing.T) {
+func TestHTTPStreamFailsHonestlyWithoutRetryOrCache(t *testing.T) {
 	var streamCalls, nonStreamCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseMultipartForm(4 << 20)
@@ -142,14 +142,11 @@ func TestHTTPStreamUnsupportedParameterFallsBackAndCachesButNeverSwallowsAuth(t 
 		}
 		nonStreamCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"text":"fallback ok"}`)
+		fmt.Fprint(w, `{"text":"unexpected fallback"}`)
 	}))
 	defer srv.Close()
 
 	ep := srv.URL + "/v1/audio/transcriptions"
-	ClearHTTPStreamCacheForTests(ep, "custom-asr-1")
-	defer ClearHTTPStreamCacheForTests(ep, "custom-asr-1")
-
 	c, err := New(asr.Config{Endpoint: ep, Model: "custom-asr-1", Key: "k", HTTPClient: srv.Client()})
 	if err != nil {
 		t.Fatal(err)
@@ -157,21 +154,17 @@ func TestHTTPStreamUnsupportedParameterFallsBackAndCachesButNeverSwallowsAuth(t 
 	c.ResponseStream = true
 	c.Sleep = func(time.Duration) {}
 
-	// First call: tries stream=true -> 400 unsupported -> caches and retries without stream.
-	r1, err := c.Transcribe(context.Background(), asr.FileRequest{Audio: asr.Silence(time.Second)})
-	if err != nil || r1.Text != "fallback ok" {
-		t.Fatalf("first call = (%+v, %v)", r1, err)
+	if _, err := c.Transcribe(context.Background(), asr.FileRequest{Audio: asr.Silence(time.Second)}); err == nil || !strings.Contains(err.Error(), "stream") {
+		t.Fatalf("expected honest 400 error mentioning stream, got %v", err)
 	}
-	// Second call: skips stream=true immediately due to cache.
-	r2, err := c.Transcribe(context.Background(), asr.FileRequest{Audio: asr.Silence(time.Second)})
-	if err != nil || r2.Text != "fallback ok" {
-		t.Fatalf("second call = (%+v, %v)", r2, err)
+	if _, err := c.Transcribe(context.Background(), asr.FileRequest{Audio: asr.Silence(time.Second)}); err == nil {
+		t.Fatalf("second call must also fail honestly without caching")
 	}
-	if streamCalls.Load() != 1 || nonStreamCalls.Load() != 2 {
-		t.Fatalf("calls stream=%d nonStream=%d, want 1 and 2", streamCalls.Load(), nonStreamCalls.Load())
+	if streamCalls.Load() != 2 || nonStreamCalls.Load() != 0 {
+		t.Fatalf("calls stream=%d nonStream=%d, want 2 and 0", streamCalls.Load(), nonStreamCalls.Load())
 	}
 
-	// Auth error (401) must NEVER trigger fallback retry or cache entry.
+	// Auth error (401) must fail after 1 attempt.
 	var authAttempts atomic.Int32
 	srvAuth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authAttempts.Add(1)

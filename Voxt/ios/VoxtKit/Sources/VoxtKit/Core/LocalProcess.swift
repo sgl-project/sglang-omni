@@ -144,6 +144,7 @@ public struct LocalProcessCore: CoreService {
     public func testSpeech(_ provider: SpeechProvider) async throws -> TestResult { try await base.testSpeech(provider) }
     public func presets() async throws -> [Preset] { try await base.presets() }
     public func speechPresets() async throws -> [SpeechPreset] { try await base.speechPresets() }
+    public func speechTransports(_ request: SpeechTransportsRequest) async throws -> SpeechTransportsResult { try await base.speechTransports(request) }
     public func languages() async throws -> [Language] { try await base.languages() }
     public func cleanAudio(_ request: AudioCleanRequest) async throws -> AudioCleanResult { try await base.cleanAudio(request) }
     public func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult { try await base.streamStart(request) }

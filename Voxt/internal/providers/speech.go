@@ -33,12 +33,8 @@ type Speech struct {
 	Name string `json:"name"` // brand name, not translated
 	// Stream: it recognises while the user speaks (text shows as it
 	// comes: "Realtime"); else it gets the recording once it stops.
-	Stream bool `json:"stream,omitempty"`
-	// ResponseStream: the HTTP transcription endpoint supports SSE streaming (`stream=true`).
-	ResponseStream bool `json:"responseStream,omitempty"`
-	// ResponseStreamModels lists specific models on a preset that support HTTP SSE (`stream=true`).
-	ResponseStreamModels []string `json:"responseStreamModels,omitempty"`
-	Transport            string   `json:"transport,omitempty"`
+	Stream    bool   `json:"stream,omitempty"`
+	Transport string `json:"transport,omitempty"`
 	Endpoint  string   `json:"endpoint,omitempty"`     // the default URL
 	Model     string   `json:"defaultModel,omitempty"` // the default model
 	Models    []string `json:"models,omitempty"`       // the model menu's (any id may be typed)
@@ -107,21 +103,101 @@ func (s Speech) Streams(model string) bool {
 	return s.Stream && !slices.Contains(s.Uploads, model)
 }
 
-// SupportsResponseStream reports whether the service supports HTTP SSE streaming (`stream=true`) for model.
-func (s Speech) SupportsResponseStream(model string) bool {
-	if s.ResponseStream {
-		return true
+// Standard speech transport identifiers stored in settings.Provider.SpeechTransport.
+const (
+	SpeechTransportAuto      = ""
+	SpeechTransportWebSocket = "websocket"
+	SpeechTransportSSE       = "sse"
+	SpeechTransportBatch     = "batch"
+)
+
+// NormalizeSpeechTransport maps standard and legacy Build 150 transport names
+// to the canonical SpeechTransport* constants.
+func NormalizeSpeechTransport(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "", "automatic":
+		return SpeechTransportAuto
+	case SpeechTransportWebSocket, "realtimeWebSocket":
+		return SpeechTransportWebSocket
+	case SpeechTransportSSE, "httpStream":
+		return SpeechTransportSSE
+	case SpeechTransportBatch, "httpBatch":
+		return SpeechTransportBatch
+	default:
+		return strings.TrimSpace(raw)
 	}
-	m := strings.ToLower(strings.TrimSpace(model))
-	if m == "" {
-		m = strings.ToLower(strings.TrimSpace(s.Model))
+}
+
+// SpeechTransports returns the real driver-supported transports for p ordered
+// fastest-first, with zero hardcoded SSE model-name allowlists.
+func SpeechTransports(p settings.Provider) []string {
+	pr, ok := LookupSpeech(p.ID)
+	if !ok {
+		return []string{SpeechTransportBatch}
 	}
-	for _, candidate := range s.ResponseStreamModels {
-		if strings.ToLower(strings.TrimSpace(candidate)) == m {
-			return true
+	model := SpeechModel(p)
+	ep := strings.TrimSpace(p.Endpoint)
+	if ep == "" {
+		ep = pr.Endpoint
+	}
+	switch pr.ID {
+	case openai.ID:
+		resolvedEP := openai.EndpointForModel(ep, model)
+		if openai.IsChatCompletionsEndpoint(resolvedEP) {
+			return []string{SpeechTransportBatch}
 		}
+		var out []string
+		if !pr.Basic && openai.SupportsRealtime(resolvedEP, model) {
+			out = append(out, SpeechTransportWebSocket)
+		}
+		if !pr.Basic && !openai.IsMiniMaxEndpoint(resolvedEP) {
+			out = append(out, SpeechTransportSSE)
+		}
+		return append(out, SpeechTransportBatch)
+	case soniox.ID:
+		return []string{SpeechTransportWebSocket, SpeechTransportBatch}
+	case doubao.ID:
+		if pr.Streams(model) {
+			return []string{SpeechTransportWebSocket}
+		}
+		return []string{SpeechTransportBatch}
+	case aliyun.ID:
+		if aliyun.IsHTTPChatModel(model) {
+			return []string{SpeechTransportBatch}
+		}
+		return []string{SpeechTransportWebSocket}
+	case gemini.ID:
+		return []string{SpeechTransportWebSocket}
+	case mimo.ID:
+		return []string{SpeechTransportBatch}
+	default:
+		resolvedEP := openai.EndpointForModel(ep, model)
+		if !pr.Basic && !openai.IsMiniMaxEndpoint(resolvedEP) && !openai.IsChatCompletionsEndpoint(resolvedEP) {
+			return []string{SpeechTransportSSE, SpeechTransportBatch}
+		}
+		return []string{SpeechTransportBatch}
 	}
-	return false
+}
+
+// ResolveSpeechTransport resolves the effective transport for p. Automatic ("")
+// never guesses SSE: it picks websocket when supported and liveStreamingEnabled,
+// else batch, else the first supported transport.
+func ResolveSpeechTransport(p settings.Provider, liveStreamingEnabled bool) string {
+	supported := SpeechTransports(p)
+	if len(supported) == 0 {
+		return SpeechTransportBatch
+	}
+	override := NormalizeSpeechTransport(p.SpeechTransport)
+	if override != SpeechTransportAuto && slices.Contains(supported, override) {
+		return override
+	}
+	if liveStreamingEnabled && slices.Contains(supported, SpeechTransportWebSocket) {
+		return SpeechTransportWebSocket
+	}
+	if slices.Contains(supported, SpeechTransportBatch) {
+		return SpeechTransportBatch
+	}
+	return supported[0]
 }
 
 // EndpointOf is model's default URL.
@@ -231,11 +307,13 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		return nil, asr.Errorf(p.ID, asr.KindConfig, "unknown speech service %q", p.ID)
 	}
 	cfg := asr.Config{Endpoint: p.Endpoint, Model: SpeechModel(p), Key: key, AppID: p.AppID, HTTPClient: client}
+	mode := ResolveSpeechTransport(p, true)
 	switch pr.ID {
 	case openai.ID:
 		c, err := openai.New(cfg)
 		if err == nil {
-			c.ResponseStream = pr.SupportsResponseStream(cfg.Model) || openai.SupportsHTTPStream(cfg.Endpoint, cfg.Model)
+			c.DisableRealtime = (mode == SpeechTransportBatch || mode == SpeechTransportSSE)
+			c.ResponseStream = (mode == SpeechTransportSSE)
 		}
 		return c, err
 	case CustomASR:
@@ -247,7 +325,8 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		}
 		c, err := openai.New(cfg)
 		if err == nil {
-			c.ResponseStream = openai.SupportsHTTPStream(cfg.Endpoint, cfg.Model)
+			c.DisableRealtime = (mode == SpeechTransportBatch || mode == SpeechTransportSSE)
+			c.ResponseStream = (mode == SpeechTransportSSE)
 		}
 		return c, err
 	case FireworksASR, GroqASR, MiniMaxASR, MistralASR, MOSSASR, OpenRouterASR, SiliconFlowASR, StepFunASR, ZhipuASR:
@@ -257,7 +336,8 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		c, err := openai.New(cfg)
 		if err == nil {
 			c.Basic = pr.Basic
-			c.ResponseStream = pr.SupportsResponseStream(cfg.Model) || openai.SupportsHTTPStream(cfg.Endpoint, cfg.Model)
+			c.DisableRealtime = (mode == SpeechTransportBatch || mode == SpeechTransportSSE)
+			c.ResponseStream = (mode == SpeechTransportSSE)
 		}
 		return c, err
 	case doubao.ID:
@@ -272,7 +352,11 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		}
 		return aliyun.New(cfg)
 	case soniox.ID:
-		return soniox.New(cfg)
+		c, err := soniox.New(cfg)
+		if err == nil {
+			c.DisableRealtime = (mode == SpeechTransportBatch)
+		}
+		return c, err
 	case mimo.ID:
 		return mimo.New(cfg)
 	case gemini.ID:

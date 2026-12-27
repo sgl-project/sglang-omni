@@ -392,6 +392,7 @@ A provider is an object. Set the key on the page; an entry without one fails its
 | `endpoint` | string | the service's | API root (`https://…/v1`, or `http://localhost:…` for a server on this Mac); for a speech service its URL |
 | `model` | string | the service's | Model name |
 | `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |
+| `speechTransport` | string | `""` | `""` automatic (WebSocket when supported and live streaming is on, else batch), `websocket`, `sse` (HTTP multipart `stream=true`), or `batch` (remote speech services only) |
 | `appID` | string | `""` | Doubao's App ID (speech, older console) |
 | `recognitionPrompt` | string | `""` | A speech service's recognition hint, with `{{USER_MAIN_LANGUAGE}}`, `{{USER_OTHER_LANGUAGES}}`, `{{DICTIONARY_TERMS}}` |
 | `generation` | object | absent | A language model's request settings, below |

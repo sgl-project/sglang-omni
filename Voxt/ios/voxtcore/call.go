@@ -17,7 +17,8 @@ import (
 const (
 	MethodLanguages      = "languages"
 	MethodPresets        = "presets"
-	MethodSpeechPresets  = "speech.presets"
+	MethodSpeechPresets    = "speech.presets"
+	MethodSpeechTransports = "speech.transports"
 	MethodProcess        = "process"
 	MethodTestProvider   = "provider.test"
 	MethodTestSpeech     = "speech.test"
@@ -218,6 +219,12 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return Presets(), nil
 	case MethodSpeechPresets:
 		return SpeechPresets(), nil
+	case MethodSpeechTransports:
+		var req SpeechTransportsRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return SpeechTransports(req), nil
 	case MethodProcess:
 		var req ProcessRequest
 		if err := decode(params, &req); err != nil {

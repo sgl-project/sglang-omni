@@ -2215,14 +2215,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             || (!lowerModel.contains("/") && (lowerModel.hasPrefix("moss-transcribe-diarize-pro")
                 || lowerModel.hasPrefix("moss-transcribe-diarize-flash")
                 || lowerModel == "moss-transcribe-diarize"))
-        let resolvedMode = config.resolvedSpeechTransportMode
-        let wantsAutomaticPlanStream = (config.speechTransportMode == .automatic)
-            && config.liveStreamingEnabled
-            && ((plan?.responseStream == true) || (plan?.formFields?["stream"] == "true"))
-        let wantsStream = (resolvedMode == .httpStream) || wantsAutomaticPlanStream
-        let shouldAttemptStream = !isBasic
-            && wantsStream
-            && !UnsupportedHTTPStreamCache.shared.isUnsupported(endpoint: url.absoluteString, model: model)
+        let shouldAttemptStream: Bool = {
+            guard !isBasic else { return false }
+            if let plan {
+                return plan.responseStream || plan.formFields?["stream"] == "true"
+            }
+            return config.speechTransport == .sse
+        }()
 
         func buildMultipartRequest(useStream: Bool) -> URLRequest {
             let boundary = "VoxtBoundary-\(UUID().uuidString)"
@@ -2362,10 +2361,6 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         if errData.count >= 4096 { break }
                     }
                     let msg = String(data: errData, encoding: .utf8) ?? ""
-                    if OpenAITranscriptionSSEParser.isUnsupportedStreamParameterError(statusCode: status, body: msg) {
-                        UnsupportedHTTPStreamCache.shared.markUnsupported(endpoint: url.absoluteString, model: model)
-                        return try await performMultipartAttempt(useStream: false)
-                    }
                     if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
                         throw PipelineError.emptyTranscript
                     }

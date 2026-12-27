@@ -20,19 +20,13 @@ public enum ProviderModelDiscovery {
     public struct DiscoveredModelInfo: Codable, Equatable, Sendable {
         public let id: String
         public let capability: DiscoveredModelCapability
-        public let supportsHTTPStream: Bool?
-        public let supportsRealtimeWS: Bool?
 
         public init(
             id: String,
-            capability: DiscoveredModelCapability,
-            supportsHTTPStream: Bool? = nil,
-            supportsRealtimeWS: Bool? = nil
+            capability: DiscoveredModelCapability
         ) {
             self.id = id
             self.capability = capability
-            self.supportsHTTPStream = supportsHTTPStream
-            self.supportsRealtimeWS = supportsRealtimeWS
         }
     }
 
@@ -337,10 +331,6 @@ public enum ProviderModelDiscovery {
         struct Capabilities: Decodable {
             let transcribe: Bool?
             let audio_transcription: Bool?
-            let http_stream: Bool?
-            let streaming: Bool?
-            let realtime_ws: Bool?
-            let realtime: Bool?
         }
         struct ModelItem: Decodable {
             let id: String?
@@ -350,7 +340,6 @@ public enum ProviderModelDiscovery {
             let architecture: Architecture?
             let supportedGenerationMethods: [String]?
             let capabilities: Capabilities?
-            let supports_streaming: Bool?
         }
         struct Envelope: Decodable {
             let data: [ModelItem]?
@@ -437,13 +426,9 @@ public enum ProviderModelDiscovery {
                 let rawID = item.id ?? item.name ?? ""
                 let id = stripModelsPrefix(rawID)
                 guard !id.isEmpty, seen.insert(id).inserted else { continue }
-                let httpStream = item.capabilities?.http_stream ?? item.capabilities?.streaming ?? item.supports_streaming
-                let realtimeWS = item.capabilities?.realtime_ws ?? item.capabilities?.realtime
                 out.append(DiscoveredModelInfo(
                     id: id,
-                    capability: classify(item),
-                    supportsHTTPStream: httpStream,
-                    supportsRealtimeWS: realtimeWS
+                    capability: classify(item)
                 ))
                 if out.count >= maxDiscoveredModels { break }
             }

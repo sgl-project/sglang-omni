@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 
 /// A Voxt library file's settings as the core reads them (ios/voxtcore/
 /// library.go): the macOS app's Settings → Storage export, or this app's.
@@ -122,7 +123,8 @@ public extension AppSettings {
                 endpoint: speech.endpoint,
                 model: speech.model,
                 appID: speech.appID,
-                recognitionPrompt: activeSP.recognitionPrompt.isEmpty ? nil : activeSP.recognitionPrompt
+                recognitionPrompt: activeSP.recognitionPrompt.isEmpty ? nil : activeSP.recognitionPrompt,
+                speechTransport: activeSP.speechTransport?.wireValue
             )
             if !activeSP.id.isEmpty {
                 if let idx = exportedSpeech.firstIndex(where: { $0.id == activeSP.id }) {
@@ -139,7 +141,8 @@ public extension AppSettings {
                     endpoint: $0.endpoint,
                     model: $0.model,
                     appID: $0.appID,
-                    recognitionPrompt: $0.recognitionPrompt.isEmpty ? nil : $0.recognitionPrompt
+                    recognitionPrompt: $0.recognitionPrompt.isEmpty ? nil : $0.recognitionPrompt,
+                    speechTransport: $0.speechTransport?.wireValue
                 )
             }
         }
@@ -244,7 +247,11 @@ public extension AppSettings {
                     endpoint: endpoint,
                     model: s.model ?? "",
                     appID: s.appID ?? "",
-                    recognitionPrompt: s.recognitionPrompt ?? ""
+                    recognitionPrompt: s.recognitionPrompt ?? "",
+                    speechTransport: s.speechTransport.flatMap {
+                        let t = SpeechTransport.normalized($0)
+                        return t == .automatic ? nil : t
+                    }
                 ),
                 activate: false
             )
@@ -256,7 +263,11 @@ public extension AppSettings {
                 endpoint: endpoint,
                 model: s.model ?? "",
                 appID: s.appID ?? "",
-                recognitionPrompt: s.recognitionPrompt ?? ""
+                recognitionPrompt: s.recognitionPrompt ?? "",
+                speechTransport: s.speechTransport.flatMap {
+                    let t = SpeechTransport.normalized($0)
+                    return t == .automatic ? nil : t
+                }
             )
             let hasImportedSpeechKey = hasKey(KeyAccount.speech(s.preset))
             if hasImportedSpeechKey {

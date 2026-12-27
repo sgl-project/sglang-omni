@@ -1252,3 +1252,7 @@
 "Stream after stopping" = "Streaming après l'arrêt";
 "Single response after stopping" = "Réponse unique après l'arrêt";
 "Currently using %@" = "Actuellement : %@";
+
+"Change recognition mode?" = "Changer le mode de reconnaissance ?";
+"Change mode" = "Changer";
+"Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "La prise en charge réelle, la latence et la stabilité dépendent de votre fournisseur. Changer ce mode peut ne pas produire le résultat attendu et Voxt a un contrôle limité sur le serveur. Consultez la documentation ou le support de votre fournisseur en cas de problème.";

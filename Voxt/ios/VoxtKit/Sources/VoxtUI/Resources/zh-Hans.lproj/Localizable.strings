@@ -1252,3 +1252,7 @@
 "Stream after stopping" = "说完流式返回";
 "Single response after stopping" = "说完一次返回";
 "Currently using %@" = "当前使用 %@";
+
+"Change recognition mode?" = "更改识别方式？";
+"Change mode" = "确认更改";
+"Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "实际支持情况、延迟和稳定性取决于提供方。切换模式可能无法达到预期效果，客户端对服务端行为的控制有限，如遇问题请查阅提供方文档或联系其技术支持。";

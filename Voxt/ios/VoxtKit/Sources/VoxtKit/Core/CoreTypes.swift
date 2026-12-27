@@ -314,12 +314,12 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
     public var languageHints: [String]?
     public var prompt: String?
     public var terms: [Term]?
-    public var responseStream: Bool?
+    public var speechTransport: String?
 
     public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
                 key: String? = nil, appID: String? = nil, language: String? = nil,
                 languageHints: [String]? = nil, prompt: String? = nil,
-                terms: [Term]? = nil, responseStream: Bool? = nil) {
+                terms: [Term]? = nil, speechTransport: String? = nil) {
         self.path = path
         self.preset = preset
         self.endpoint = endpoint
@@ -330,7 +330,7 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
         self.languageHints = languageHints
         self.prompt = prompt
         self.terms = terms
-        self.responseStream = responseStream
+        self.speechTransport = speechTransport
     }
 }
 
@@ -342,6 +342,7 @@ public struct SpeechProvider: Codable, Equatable, Sendable {
     public var key: String?
     public var appID: String?
     public var recognitionPrompt: String?
+    public var speechTransport: String?
 
     public init(
         preset: String,
@@ -349,7 +350,8 @@ public struct SpeechProvider: Codable, Equatable, Sendable {
         model: String? = nil,
         key: String? = nil,
         appID: String? = nil,
-        recognitionPrompt: String? = nil
+        recognitionPrompt: String? = nil,
+        speechTransport: String? = nil
     ) {
         self.preset = preset
         self.endpoint = endpoint
@@ -357,6 +359,33 @@ public struct SpeechProvider: Codable, Equatable, Sendable {
         self.key = key
         self.appID = appID
         self.recognitionPrompt = recognitionPrompt
+        self.speechTransport = speechTransport
+    }
+}
+
+/// Request asking Go core for driver-supported transports for a remote speech setup.
+public struct SpeechTransportsRequest: Codable, Equatable, Sendable {
+    public var preset: String
+    public var endpoint: String?
+    public var model: String?
+
+    public init(preset: String, endpoint: String? = nil, model: String? = nil) {
+        self.preset = preset
+        self.endpoint = endpoint
+        self.model = model
+    }
+}
+
+/// Driver-supported speech transports and automatic defaults returned by Go core.
+public struct SpeechTransportsResult: Codable, Equatable, Sendable {
+    public var supported: [String]
+    public var defaultLive: String
+    public var defaultBatch: String
+
+    public init(supported: [String], defaultLive: String, defaultBatch: String) {
+        self.supported = supported
+        self.defaultLive = defaultLive
+        self.defaultBatch = defaultBatch
     }
 }
 
@@ -1312,6 +1341,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
     public var prompt: String?
     public var terms: [Term]?
     public var enableSpeakerDiarization: Bool?
+    public var speechTransport: String?
 
     public init(
         preset: String? = nil,
@@ -1323,7 +1353,8 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         languageHints: [String]? = nil,
         prompt: String? = nil,
         terms: [Term]? = nil,
-        enableSpeakerDiarization: Bool? = nil
+        enableSpeakerDiarization: Bool? = nil,
+        speechTransport: String? = nil
     ) {
         self.preset = preset
         self.endpoint = endpoint
@@ -1335,6 +1366,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         self.prompt = prompt
         self.terms = terms
         self.enableSpeakerDiarization = enableSpeakerDiarization
+        self.speechTransport = speechTransport
     }
 }
 

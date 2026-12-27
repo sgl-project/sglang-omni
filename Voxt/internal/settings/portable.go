@@ -230,6 +230,7 @@ func decodeProvidersTolerant(raw json.RawMessage) []Provider {
 			AppID             string `json:"appID"`
 			RecognitionPrompt string `json:"recognitionPrompt"`
 			APIFormat         string `json:"apiFormat"`
+			SpeechTransport   string `json:"speechTransport"`
 		}
 		if json.Unmarshal(item, &core) == nil && core.ID != "" {
 			out = append(out, Provider{
@@ -239,6 +240,7 @@ func decodeProvidersTolerant(raw json.RawMessage) []Provider {
 				AppID:             core.AppID,
 				RecognitionPrompt: core.RecognitionPrompt,
 				APIFormat:         core.APIFormat,
+				SpeechTransport:   core.SpeechTransport,
 			})
 		}
 	}

@@ -50,12 +50,13 @@ const (
 
 // Client is a configured Soniox real-time + async batch ASR client. Goroutine-safe.
 type Client struct {
-	endpoint     string
-	restEndpoint string
-	model        string
-	key          string
-	http         *http.Client
-	restClient   *http.Client
+	endpoint        string
+	restEndpoint    string
+	model           string
+	key             string
+	http            *http.Client
+	restClient      *http.Client
+	DisableRealtime bool
 }
 
 var _ asr.Streamer = (*Client)(nil)
@@ -95,7 +96,7 @@ func (c *Client) Model() string { return c.model }
 func (c *Client) Caps() asr.Caps {
 	return asr.Caps{
 		File:   true,
-		Stream: true,
+		Stream: !c.DisableRealtime,
 		Hints:  true,
 		Prompt: true,
 	}

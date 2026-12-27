@@ -103,8 +103,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         config: ExperimentalKeyboardMicConfig,
         apiKey: String
     ) -> (mode: ProtocolMode, url: URL, model: String)? {
-        guard config.resolvedSpeechTransportMode == .realtimeWebSocket,
-              !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
         if let plan = config.asrPlan {
@@ -128,6 +127,10 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
             default:
                 return nil
             }
+        }
+        guard config.speechTransport == .websocket
+                || (config.speechTransport == .automatic && config.liveStreamingEnabled) else {
+            return nil
         }
         let preset = config.speechPreset.lowercased()
         if preset == "soniox" {

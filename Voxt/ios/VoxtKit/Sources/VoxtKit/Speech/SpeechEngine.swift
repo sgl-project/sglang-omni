@@ -909,11 +909,11 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public var model: String
     public var key: String?
     public var appID: String
-    public var responseStream: Bool?
+    public var speechTransport: String?
     public var scratch: URL
 
     public init(core: CoreService, preset: String, endpoint: String, model: String, key: String?,
-                appID: String = "", responseStream: Bool? = nil,
+                appID: String = "", speechTransport: String? = nil,
                 scratch: URL = FileManager.default.temporaryDirectory) {
         self.core = core
         self.preset = preset
@@ -921,7 +921,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
         self.model = model
         self.key = key
         self.appID = appID
-        self.responseStream = responseStream
+        self.speechTransport = speechTransport
         self.scratch = scratch
     }
 
@@ -970,7 +970,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             languageHints: input.languageHints,
             prompt: input.prompt,
             terms: input.terms,
-            responseStream: responseStream
+            speechTransport: speechTransport
         ))
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
@@ -1006,7 +1006,8 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             languageHints: languageHints,
             prompt: prompt,
             terms: terms,
-            enableSpeakerDiarization: enableSpeakerDiarization ? true : nil
+            enableSpeakerDiarization: enableSpeakerDiarization ? true : nil,
+            speechTransport: speechTransport
         ))
         guard res.streaming, let streamID = res.streamID, !streamID.isEmpty else {
             return nil

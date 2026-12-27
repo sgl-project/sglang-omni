@@ -291,6 +291,7 @@ func (b *builder) provider(i Item, c *Change) string {
 	setMember(o, "endpoint", p.Endpoint)
 	setMember(o, "model", p.Model)
 	setMember(o, "apiFormat", p.APIFormat)
+	setMember(o, "speechTransport", p.SpeechTransport)
 	setMember(o, "recognitionPrompt", p.RecognitionPrompt)
 	// Preserve the local App ID, schema, advanced JSON and future fields.
 	gen := as[object](o["generation"])

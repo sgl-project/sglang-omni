@@ -29,61 +29,6 @@ const (
 // hotwords in the prompt.
 var noKeyterms sync.Map
 
-// noHTTPStream caches (endpoint, model) pairs that explicitly returned 400/422
-// rejecting the `stream` multipart parameter so subsequent calls skip straight
-// to non-streaming JSON without wasting a round trip.
-var noHTTPStream sync.Map
-
-func httpStreamCacheKey(endpoint, model string) string {
-	return strings.ToLower(strings.TrimRight(strings.TrimSpace(endpoint), "/")) + "|" + strings.ToLower(strings.TrimSpace(model))
-}
-
-// ClearHTTPStreamCacheForTests clears the cached stream-rejection marker for endpoint and model.
-func ClearHTTPStreamCacheForTests(endpoint, model string) {
-	noHTTPStream.Delete(httpStreamCacheKey(endpoint, model))
-}
-
-// SupportsHTTPStream reports whether endpoint/model is known to support OpenAI-compatible
-// HTTP SSE response streaming (`stream=true` on `/v1/audio/transcriptions`).
-func SupportsHTTPStream(endpoint, model string) bool {
-	if IsMOSSHostedTarget(endpoint, model) {
-		return true
-	}
-	m := strings.ToLower(strings.TrimSpace(model))
-	// Aggregator-namespaced models are only enabled when declared via metadata or explicit override.
-	if strings.Contains(m, "/") {
-		return false
-	}
-	if strings.HasPrefix(m, "gpt-4o-") && strings.Contains(m, "transcribe") {
-		return true
-	}
-	if strings.HasPrefix(m, "voxtral") {
-		return true
-	}
-	return false
-}
-
-// isUnsupportedStreamError reports whether an HTTP 400/422 response explicitly rejects the `stream` parameter.
-func isUnsupportedStreamError(status int, code, msg string) bool {
-	if status != 400 && status != 422 {
-		return false
-	}
-	combined := strings.ToLower(code + " " + msg)
-	if !strings.Contains(combined, "stream") {
-		return false
-	}
-	for _, needle := range []string{
-		"unsupported", "unknown", "unrecognized", "unexpected",
-		"not allowed", "not supported", "invalid parameter", "extra field",
-		"does not support",
-	} {
-		if strings.Contains(combined, needle) {
-			return true
-		}
-	}
-	return false
-}
-
 // Keyterms are the hints a MOSS server takes: the first keytermsMax, a
 // repeated or longer term or one with the model's markup ("<|") left out
 // (the server answers 400 for more or longer terms).

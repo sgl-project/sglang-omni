@@ -124,12 +124,11 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 		return SpeechResult{}, asr.Errorf("", asr.KindConfig, "speech service is required")
 	}
 	p, err := providers.NewASR(settings.Provider{
-		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
+		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID, SpeechTransport: req.SpeechTransport,
 	}, req.Key, client)
 	if err != nil {
 		return SpeechResult{}, err
 	}
-	applySpeechStreamOverride(p, req.ResponseStream)
 	diarizer, ok := p.(asr.Diarizer)
 	if !ok {
 		return SpeechResult{}, fmt.Errorf("voxtcore: preset %q does not support speaker diarization", preset)

@@ -805,7 +805,9 @@ struct ProviderAccountDetailView: View {
     @State private var selectedRegion: AIProviderRegion? = nil
     @State private var supportsSpeech = false
     @State private var supportsLanguage = true
-    @State private var speechTransportMode: SpeechTransportMode = .automatic
+    @State private var speechTransport: SpeechTransport = .automatic
+    @State private var pendingSpeechTransport: SpeechTransport? = nil
+    @State private var transportOptions = SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
     @State private var showAdvanced = false
     @State private var showManualPaste = false
     @State private var manualCallback = ""
@@ -1106,65 +1108,15 @@ struct ProviderAccountDetailView: View {
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                         }
-                        if model.settings.developer.enabled, supportedSpeechTransportModes.count >= 2 {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Picker(L("Recognition mode"), selection: $speechTransportMode) {
-                                    Text(L("Automatic")).tag(SpeechTransportMode.automatic)
-                                    ForEach(supportedSpeechTransportModes, id: \.self) { mode in
-                                        Text(speechTransportModeTitle(mode)).tag(mode)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                .accessibilityIdentifier("provider.detail.speechTransportMode")
-                                .onChange(of: speechTransportMode) { _, newValue in
-                                    guard !isHydrating, let slotID = speechTransportSlotID else { return }
-                                    let canonical = SavedProviderProfile.canonicalPreset(for: slotID)
-                                    model.setSpeechTransportMode(
-                                        newValue,
-                                        forSlotID: slotID,
-                                        preset: canonical,
-                                        endpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
-                                        appID: appID.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    )
-                                }
-                                if speechTransportMode == .automatic {
-                                    Text(String(format: L("Currently using %@"), speechTransportModeTitle(resolvedAutomaticTransportMode)))
-                                        .voxtText(.caption)
-                                        .foregroundStyle(theme.colors.textSecondary.color)
-                                }
-                            }
+                        if model.settings.developer.enabled, supportedSpeechTransports.count >= 2 {
+                            speechTransportPicker
                         }
                     } label: {
                         Text(L("Advanced"))
                             .accessibilityIdentifier("provider.detail.advanced")
                     }
-                } else if supportsSpeech, model.settings.developer.enabled, supportedSpeechTransportModes.count >= 2 {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Picker(L("Recognition mode"), selection: $speechTransportMode) {
-                            Text(L("Automatic")).tag(SpeechTransportMode.automatic)
-                            ForEach(supportedSpeechTransportModes, id: \.self) { mode in
-                                Text(speechTransportModeTitle(mode)).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .accessibilityIdentifier("provider.detail.speechTransportMode")
-                        .onChange(of: speechTransportMode) { _, newValue in
-                            guard !isHydrating, let slotID = speechTransportSlotID else { return }
-                            let canonical = SavedProviderProfile.canonicalPreset(for: slotID)
-                            model.setSpeechTransportMode(
-                                newValue,
-                                forSlotID: slotID,
-                                preset: canonical,
-                                endpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
-                                appID: appID.trimmingCharacters(in: .whitespacesAndNewlines)
-                            )
-                        }
-                        if speechTransportMode == .automatic {
-                            Text(String(format: L("Currently using %@"), speechTransportModeTitle(resolvedAutomaticTransportMode)))
-                                .voxtText(.caption)
-                                .foregroundStyle(theme.colors.textSecondary.color)
-                        }
-                    }
+                } else if supportsSpeech, model.settings.developer.enabled, supportedSpeechTransports.count >= 2 {
+                    speechTransportPicker
                 }
 
                 HStack(spacing: VoxtSpacing.sp2) {
@@ -1385,9 +1337,9 @@ struct ProviderAccountDetailView: View {
                     supportsSpeech = existing.supportsSpeech
                     supportsLanguage = existing.supportsLanguage
                     if let slotID = model.speechSlotID(for: existing) ?? (existing.providerID == "custom" && existing.supportsSpeech ? existing.id : nil) {
-                        speechTransportMode = model.settings.savedSpeechServices.first(where: { $0.id == slotID })?.speechTransportMode ?? .automatic
+                        speechTransport = model.settings.savedSpeechTransport(forSlotID: slotID)
                     } else {
-                        speechTransportMode = .automatic
+                        speechTransport = .automatic
                     }
                     apiKey = providersLocked ? "" : model.accountKey(for: existing)
                     if existing.providerID == "custom" {
@@ -1449,6 +1401,19 @@ struct ProviderAccountDetailView: View {
             }
             Button(L("Cancel"), role: .cancel) {}
         }
+        .task(id: speechTransportQueryKey) {
+            guard supportsSpeech, let slotID = speechTransportSlotID else {
+                transportOptions = SpeechTransportsResult(supported: [], defaultLive: "batch", defaultBatch: "batch")
+                return
+            }
+            let canonical = SavedProviderProfile.canonicalPreset(for: slotID)
+            let activeModel = liveAccount.map { model.resolvedTestSpeechModelID(for: $0) } ?? defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            transportOptions = await model.speechTransports(
+                preset: canonical,
+                endpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+                model: activeModel
+            )
+        }
         .alert(L("Save changes?"), isPresented: $showSaveAfterTestAlert) {
             Button(L("Save")) {
                 save()
@@ -1456,6 +1421,25 @@ struct ProviderAccountDetailView: View {
             Button(L("Not now"), role: .cancel) {}
         } message: {
             Text(L("Connection succeeded. Save these updated settings?"))
+        }
+        .alert(
+            L("Change recognition mode?"),
+            isPresented: Binding(
+                get: { pendingSpeechTransport != nil },
+                set: { if !$0 { pendingSpeechTransport = nil } }
+            )
+        ) {
+            Button(L("Change mode")) {
+                if let pending = pendingSpeechTransport {
+                    applySpeechTransport(pending)
+                }
+                pendingSpeechTransport = nil
+            }
+            Button(L("Cancel"), role: .cancel) {
+                pendingSpeechTransport = nil
+            }
+        } message: {
+            Text(L("Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur."))
         }
         .sheet(item: $postSavePickerSheet) { target in
             switch target {
@@ -1554,8 +1538,8 @@ struct ProviderAccountDetailView: View {
                     initialSavedModelID = cleanModel
                 }
                 if supportsSpeech, let slotID = model.speechSlotID(for: existing) ?? (isCustom ? existing.id : nil) {
-                    model.setSpeechTransportMode(
-                        speechTransportMode,
+                    model.setSpeechTransport(
+                        speechTransport,
                         forSlotID: slotID,
                         preset: SavedProviderProfile.canonicalPreset(for: slotID),
                         endpoint: existing.effectiveSpeechEndpoint,
@@ -1582,6 +1566,15 @@ struct ProviderAccountDetailView: View {
                 statusIsError = true
                 statusMessage = L("Couldn't save key (%d).", Int(err))
             } else {
+                if supportsSpeech, speechTransport != .automatic, let slotID = model.speechSlotID(for: created) {
+                    model.setSpeechTransport(
+                        speechTransport,
+                        forSlotID: slotID,
+                        preset: SavedProviderProfile.canonicalPreset(for: slotID),
+                        endpoint: created.effectiveSpeechEndpoint,
+                        appID: created.appID
+                    )
+                }
                 didSaveSuccessfully = true
                 statusIsError = false
                 statusMessage = postSaveStatusMessage(base: L("Saved to Keychain."), account: model.configuredProviderAccounts.first(where: { $0.id == created.id }) ?? created)
@@ -1605,6 +1598,15 @@ struct ProviderAccountDetailView: View {
                 if !cleanModel.isEmpty {
                     model.setCustomPrimaryModelID(cleanModel, for: created.id)
                     initialSavedModelID = cleanModel
+                }
+                if supportsSpeech, speechTransport != .automatic {
+                    model.setSpeechTransport(
+                        speechTransport,
+                        forSlotID: created.id,
+                        preset: SavedProviderProfile.canonicalPreset(for: created.id),
+                        endpoint: created.effectiveSpeechEndpoint,
+                        appID: created.appID
+                    )
                 }
                 didSaveSuccessfully = true
                 statusIsError = false
@@ -1856,31 +1858,78 @@ struct ProviderAccountDetailView: View {
         return entry?.speechPresetID
     }
 
-    private var supportedSpeechTransportModes: [SpeechTransportMode] {
-        guard let slotID = speechTransportSlotID else { return [] }
+    private var speechTransportQueryKey: String {
+        let slot = speechTransportSlotID ?? ""
+        let ep = speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeModel = liveAccount.map { model.resolvedTestSpeechModelID(for: $0) } ?? defaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(supportsSpeech)|\(slot)|\(ep)|\(activeModel)"
+    }
+
+    private var supportedSpeechTransports: [SpeechTransport] {
+        transportOptions.supported.compactMap { raw in
+            let parsed = SpeechTransport.normalized(raw)
+            return parsed == .automatic ? nil : parsed
+        }
+    }
+
+    private var resolvedAutomaticTransport: SpeechTransport {
+        let raw = model.settings.developer.liveStreamingEnabled ? transportOptions.defaultLive : transportOptions.defaultBatch
+        let parsed = SpeechTransport.normalized(raw)
+        return parsed == .automatic ? .batch : parsed
+    }
+
+    private var speechTransportBinding: Binding<SpeechTransport> {
+        Binding(
+            get: { speechTransport },
+            set: { newValue in
+                guard newValue != speechTransport else { return }
+                if newValue == .automatic {
+                    applySpeechTransport(.automatic)
+                } else {
+                    pendingSpeechTransport = newValue
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var speechTransportPicker: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker(L("Recognition mode"), selection: speechTransportBinding) {
+                Text(L("Automatic")).tag(SpeechTransport.automatic)
+                ForEach(supportedSpeechTransports, id: \.self) { mode in
+                    Text(speechTransportTitle(mode)).tag(mode)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("provider.detail.speechTransportMode")
+            if speechTransport == .automatic {
+                Text(String(format: L("Currently using %@"), speechTransportTitle(resolvedAutomaticTransport)))
+                    .voxtText(.caption)
+                    .foregroundStyle(theme.colors.textSecondary.color)
+            }
+        }
+    }
+
+    private func applySpeechTransport(_ newValue: SpeechTransport) {
+        speechTransport = newValue
+        guard !isHydrating, let slotID = speechTransportSlotID else { return }
         let canonical = SavedProviderProfile.canonicalPreset(for: slotID)
-        let activeModel = liveAccount.map { model.resolvedTestSpeechModelID(for: $0) } ?? ""
-        return SpeechTransportMode.supportedModes(
-            forPreset: canonical,
-            endpoint: speechEndpoint,
-            model: activeModel
+        model.setSpeechTransport(
+            newValue,
+            forSlotID: slotID,
+            preset: canonical,
+            endpoint: speechEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+            appID: appID.trimmingCharacters(in: .whitespacesAndNewlines)
         )
     }
 
-    private var resolvedAutomaticTransportMode: SpeechTransportMode {
-        SpeechTransportMode.resolve(
-            supported: supportedSpeechTransportModes,
-            globalStreamingEnabled: model.settings.developer.liveStreamingEnabled,
-            override: .automatic
-        )
-    }
-
-    private func speechTransportModeTitle(_ mode: SpeechTransportMode) -> String {
+    private func speechTransportTitle(_ mode: SpeechTransport) -> String {
         switch mode {
         case .automatic: return L("Automatic")
-        case .realtimeWebSocket: return L("Live while speaking")
-        case .httpStream: return L("Stream after stopping")
-        case .httpBatch: return L("Single response after stopping")
+        case .websocket: return L("Live while speaking")
+        case .sse: return L("Stream after stopping")
+        case .batch: return L("Single response after stopping")
         }
     }
 
@@ -1944,6 +1993,7 @@ struct ProviderAccountDetailView: View {
                     key: key.isEmpty ? nil : key,
                     appID: cleanAppID.isEmpty ? nil : cleanAppID,
                     accountID: account.id,
+                    speechTransport: speechTransport.wireValue,
                     allowAutoSwitch: false
                 )
                 speechOutcome = .success(outcome)
