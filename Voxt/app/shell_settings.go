@@ -193,6 +193,7 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 						body.Invisible().Height(0)
 						caption(c, i18n.T("Nothing in this section matches your search."))
 					}
+					settingsGlobalSearchResults(c, state, actions, local)
 				})
 			})
 		})
@@ -329,68 +330,82 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			continue
 		}
 		r.Title(s.Title)
-		switch s.ID {
-		case "languages":
-			languageSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
-		case "general":
-			generalSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
-		case "models", "language-models":
-			modelsSettingsSection(c, state.Models, actions, local.Models)
-		case "permissions":
-			permissionsSettings(c, *state.Permissions, actions)
-		case "audio":
-			audioSettings(c, *state.Audio, actions, &local.Form.settingsAudioLocalUI)
-		case "shortcuts":
-			shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
-		case "transcribe", "translate", "rewrite":
-			featureSettings(c, state.Feature, *state.Choice, state.Lab, state.Test, actions, local.Feature(s.ID), local.Lab, local.Test)
-		case "meetings":
-			meetingSettings(c, *state.Meeting, *state.Choice, actions, local.Meeting, func() { actions.navigate("/settings/shortcuts") })
-			labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
-		case labTasks:
-			settingGroup(c, "", func() {
-				if len(state.Tasks.Models) > 0 {
-					taskModelRow(c, state.Tasks, actions)
-				}
-				tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
-			})
-			labHear(c, state.Lab, actions, local.Lab, nil)
-		case "how-it-works":
-			labOverview(c, state.Lab, actions, local.Lab)
-		case "app-enhancement":
-			appEnhancementSection(c, state.AppRules, actions, local.AppRules)
-		case "experiments":
-			labExperiments(c, *state.Experiments, actions, &local.Form.settingsExperimentalLocalUI)
-		case "sglive":
-			sgliveSection(c, *state.SGLive, actions)
-		case "appearance":
-			appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
-			font := ""
-			if state.Overlay != nil {
-				overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)
-				font = state.Overlay.Font
-			}
-			textAndWindowSettings(c, *state.Appearance, font, actions, &local.Form.settingsAppearanceLocalUI)
-			sidebarSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
-		case "privacy":
-			privacySettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI, local.HistoryAccess)
-		case "storage":
-			if state.Storage.Transfer == nil || !state.Storage.Transfer.Expanded {
-				historyStorageSettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI)
-			}
-			storageSettings(c, *state.Storage, actions, local.Storage, func() {
-				clearHistoryRow(c, actions, &local.Form.settingsPrivacyLocalUI)
-			})
-		case "about":
-			updateSettingsSection(c, *state.Updates, state.About.Rows[0].Value, actions, local.Updates)
-			aboutDiagnostics(c, *state.About, actions, func() {
-				logsPreferences(c, actions, &local.Form.settingsPrivacyLocalUI)
-			})
-			aboutDetails(c)
-		}
+		settingsSectionContent(c, s.ID, state, actions, local)
 		return
 	}
 	ui.Text(c, i18n.T("There is no page at %s.", state.ShownPath)).TextColor(c.Theme().TextMuted)
+}
+
+// settingsSectionContent builds one section; global search builds the others
+// with the same rows, so its results cannot drift from the pages themselves.
+func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	switch id {
+	case "languages":
+		languageSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
+	case "general":
+		generalSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
+	case "models", "language-models":
+		modelsSettingsSection(c, state.Models, actions, local.Models)
+	case "permissions":
+		permissionsSettings(c, *state.Permissions, actions)
+	case "audio":
+		audioSettings(c, *state.Audio, actions, &local.Form.settingsAudioLocalUI)
+	case "shortcuts":
+		shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
+	case "transcribe", "translate", "rewrite":
+		feature, choice, test := state.Feature, state.Choice, state.Test
+		if saved := state.SearchSectionStates[id]; saved.Feature != nil {
+			feature, choice, test = saved.Feature, saved.Choice, saved.Test
+		}
+		featureSettings(c, feature, *choice, state.Lab, test, actions, local.Feature(id), local.Lab, local.Test)
+	case "meetings":
+		choice := state.Choice
+		if saved := state.SearchSectionStates[id]; saved.Choice != nil {
+			choice = saved.Choice
+		}
+		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting, func() { actions.navigate("/settings/shortcuts") })
+		labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
+	case labTasks:
+		settingGroup(c, "", func() {
+			if len(state.Tasks.Models) > 0 {
+				taskModelRow(c, state.Tasks, actions)
+			}
+			tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
+		})
+		labHear(c, state.Lab, actions, local.Lab, nil)
+	case "how-it-works":
+		labOverview(c, state.Lab, actions, local.Lab)
+	case "app-enhancement":
+		appEnhancementSection(c, state.AppRules, actions, local.AppRules)
+	case "experiments":
+		labExperiments(c, *state.Experiments, actions, &local.Form.settingsExperimentalLocalUI)
+	case "sglive":
+		sgliveSection(c, *state.SGLive, actions)
+	case "appearance":
+		appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
+		font := ""
+		if state.Overlay != nil {
+			overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)
+			font = state.Overlay.Font
+		}
+		textAndWindowSettings(c, *state.Appearance, font, actions, &local.Form.settingsAppearanceLocalUI)
+		sidebarSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
+	case "privacy":
+		privacySettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI, local.HistoryAccess)
+	case "storage":
+		if state.Storage.Transfer == nil || !state.Storage.Transfer.Expanded {
+			historyStorageSettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI)
+		}
+		storageSettings(c, *state.Storage, actions, local.Storage, func() {
+			clearHistoryRow(c, actions, &local.Form.settingsPrivacyLocalUI)
+		})
+	case "about":
+		updateSettingsSection(c, *state.Updates, state.About.Rows[0].Value, actions, local.Updates)
+		aboutDiagnostics(c, *state.About, actions, func() {
+			logsPreferences(c, actions, &local.Form.settingsPrivacyLocalUI)
+		})
+		aboutDetails(c)
+	}
 }
 
 // settingsSheets are the section's own dialogs, over all of Settings.

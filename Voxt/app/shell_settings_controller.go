@@ -45,6 +45,7 @@ type settingsDialogCacheKey struct {
 	open            bool
 	path, shownPath string
 	locale          string
+	search          string
 }
 
 // updateSettings changes the settings: at once in the snapshot, and in
@@ -284,7 +285,7 @@ func (a *app) settingsModelsViewState() *settingsModelsViewState {
 }
 
 func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
-	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale()}
+	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale(), search: a.settingsForm.search}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
 		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(a.prefs.Features), key.open, key.path, key.shownPath)
 		a.dialogCache.key, a.dialogCache.valid = key, true
@@ -293,24 +294,47 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	if !state.Open {
 		return state
 	}
-	switch strings.TrimPrefix(state.Path, "/") {
+	current := strings.TrimPrefix(state.Path, "/")
+	if strings.TrimSpace(a.settingsForm.search) != "" {
+		state.SearchSectionStates = map[string]settingsDialogSearchSectionState{}
+		for _, section := range state.Sections {
+			if section.ID == current {
+				continue
+			}
+			a.settingsDialogSectionModel(&state, section.ID, now)
+			switch section.ID {
+			case "transcribe", "translate", "rewrite":
+				state.SearchSectionStates[section.ID] = settingsDialogSearchSectionState{Feature: state.Feature, Choice: state.Choice, Test: state.Test}
+			case "meetings":
+				state.SearchSectionStates[section.ID] = settingsDialogSearchSectionState{Choice: state.Choice}
+			}
+		}
+	}
+	a.settingsDialogSectionModel(&state, current, now)
+	return state
+}
+
+// settingsDialogSectionModel builds one section's state. Global search calls it
+// for the other sections first, so the current section determines lastSettings.
+func (a *app) settingsDialogSectionModel(state *settingsDialogViewState, id string, now time.Time) {
+	switch id {
 	case "general", "languages":
-		a.lastSettings = strings.TrimPrefix(state.Path, "/")
+		a.lastSettings = id
 		section := a.generalSettingsModel()
 		state.General = &section
 	case "models", "language-models":
-		a.lastSettings = strings.TrimPrefix(state.Path, "/")
+		a.lastSettings = id
 		state.Models = a.settingsModelsViewState()
-		if a.lastSettings == "language-models" && a.router.Path() == tasksPath {
+		if id == "language-models" && a.router.Path() == tasksPath {
 			state.Models.TaskModelHint = i18n.T("Task models must support the OpenAI Chat Completions API, streaming and tool calls.")
 		}
 	case "transcribe", "translate", "rewrite":
-		a.lastSettings = strings.TrimPrefix(state.Path, "/")
-		section := a.featurePageModel(a.lastSettings)
-		choice := a.featureModelChoice(a.lastSettings)
-		section.KeyNotice = a.keyNotice(a.lastSettings)
+		a.lastSettings = id
+		section := a.featurePageModel(id)
+		choice := a.featureModelChoice(id)
+		section.KeyNotice = a.keyNotice(id)
 		state.Feature, state.Choice = &section, &choice
-		state.Lab, state.Test = a.labModel(), a.labTestModel(a.lastSettings)
+		state.Lab, state.Test = a.labModel(), a.labTestModel(id)
 	case "meetings":
 		a.lastSettings = "meetings"
 		section := a.meetingSettingsModel()
@@ -381,5 +405,4 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		updates := a.updatesSettingsModel(now)
 		state.Updates = &updates
 	}
-	return state
 }
