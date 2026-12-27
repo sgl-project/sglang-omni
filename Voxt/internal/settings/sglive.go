@@ -26,6 +26,7 @@ type SGLive struct {
 	ToldRecognizer string `json:"toldRecognizer,omitempty"`
 	// ToldRecognizerAddress is the address that ToldRecognizer had then.
 	ToldRecognizerAddress string `json:"toldRecognizerAddress,omitempty"`
+	LargeBar              bool   `json:"largeBar,omitempty"`
 	// MaxSteps is one of SGLiveSteps. 0: DefaultSGLiveSteps.
 	MaxSteps int `json:"maxSteps,omitempty"`
 	// ApproveAll: it asks only before what costs money or cannot be undone.

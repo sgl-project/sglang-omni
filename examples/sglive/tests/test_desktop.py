@@ -3959,6 +3959,306 @@ def test_paste_keeps_the_clipboard_contents_checked_before_dispatch(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_skips_unreadable_format_and_restores_readable_contents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One unreadable declared format must not abort Chinese input or lose readable data."""
+    string_type = AppKit.NSPasteboardTypeString
+    readable_text = "copied by user"
+    readable = AppKit.NSData.dataWithBytes_length_(
+        readable_text.encode(), len(readable_text.encode())
+    )
+    original = Mock()
+    original.types.return_value = [string_type, "com.example.unreadable"]
+    original.dataForType_.side_effect = lambda kind: (
+        readable if kind == string_type else None
+    )
+
+    board = Mock()
+    board.pasteboardItems.return_value = [original]
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = True
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好"):
+        pass
+
+    writes = board.writeObjects_.call_args_list
+    assert len(writes) == 2
+    assert writes[0].args[0][0].stringForType_(string_type) == "你好"
+    restored = writes[1].args[0]
+    assert len(restored) == 1
+    assert restored[0].stringForType_(string_type) == readable_text
+    assert "com.example.unreadable" not in restored[0].types()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+@pytest.mark.parametrize("declared_without_item", [False, True])
+def test_paste_with_no_readable_format_uses_unicode_and_keeps_clipboard(
+    monkeypatch: pytest.MonkeyPatch, declared_without_item: bool
+) -> None:
+    original = Mock()
+    original.types.return_value = ["com.example.unreadable"]
+    original.dataForType_.return_value = None
+    board = Mock()
+    board.pasteboardItems.return_value = [] if declared_without_item else [original]
+    board.types.return_value = ["com.example.unreadable"]
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好") as paste:
+        assert paste.use_unicode is True
+
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_set_data_false_uses_unicode_without_clearing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A readable format that cannot be saved makes clipboard replacement unsafe."""
+    original = Mock()
+    original.types.return_value = ["com.example.good", "com.example.bad"]
+    original.dataForType_.side_effect = lambda kind: object()
+    saved = Mock()
+    saved.types.return_value = ["com.example.good"]
+    saved.setData_forType_.side_effect = lambda data, kind: kind == "com.example.good"
+    monkeypatch.setattr(
+        ax.AppKit,
+        "NSPasteboardItem",
+        Mock(new=Mock(return_value=saved)),
+    )
+    board = Mock()
+    board.pasteboardItems.return_value = [original]
+    board.types.return_value = ["com.example.good", "com.example.bad"]
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = True
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好") as paste:
+        assert paste.use_unicode is True
+
+    assert [call.args[1] for call in saved.setData_forType_.call_args_list] == [
+        "com.example.good",
+        "com.example.bad",
+    ]
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_write_error_does_not_suggest_permissions_or_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = []
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = False
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with pytest.raises(PlaywrightError) as caught:
+        with ax.Paste("你好"):
+            pass
+
+    message = str(caught.value)
+    assert "not a clipboard permission problem" in message
+    assert "do not retry" in message
+    assert "do not ask the user to enable permissions" in message
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_unreadable_clipboard_types_unicode_without_touching_clipboard(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    typed: list[str] = []
+
+    async def type_characters(text: str, check=None) -> None:
+        typed.append(text)
+        if check is not None:
+            await check()
+
+    monkeypatch.setattr(macos, "type_characters", type_characters)
+
+    async def wait_for_paste(element, before) -> None:
+        return None
+
+    monkeypatch.setattr(ax, "wait_for_paste", wait_for_paste)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你好"}))
+
+    assert typed == ["你好"]
+    assert "key" not in events
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_stops_before_the_seventeenth_character_when_focus_changes(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtong's repro: a second field in the same window must not receive the rest."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+
+    def posted_keys() -> int:
+        return sum(event in ("key", "release") for event in events)
+
+    monkeypatch.setattr(ax, "focus", lambda pid: 1 if posted_keys() < 32 else 2)
+    with pytest.raises(PlaywrightError, match="focus changed while typing"):
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert posted_keys() == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_rechecks_secure_input_between_chunks(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Secure Input can open while the same field keeps its focus."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_check = ax.check_input
+
+    def posted_keys() -> int:
+        return sum(event in ("key", "release") for event in events)
+
+    def check_input(element, *args, **kwargs):
+        if posted_keys() >= 32:
+            raise PlaywrightError("Secure Input is enabled")
+        return original_check(element, *args, **kwargs)
+
+    monkeypatch.setattr(ax, "check_input", check_input)
+    with pytest.raises(PlaywrightError, match="Secure Input"):
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert posted_keys() == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+@pytest.mark.parametrize("count", [16, None])
+def test_typing_checks_character_growth_when_the_field_reports_it(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    count: int | None,
+) -> None:
+    """Chrome can lag its focus report; a readable count must still advance."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+
+    def attribute(element, name):
+        if name == "AXNumberOfCharacters":
+            return count
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+
+    def posted_keys() -> int:
+        return sum(event in ("key", "release") for event in events)
+
+    if count is None:
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+        assert posted_keys() == 64
+    else:
+        with pytest.raises(PlaywrightError, match="Text did not change"):
+            asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+        assert posted_keys() == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_allows_the_first_chunk_to_replace_selected_text(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Selecting the old text makes the first chunk shrink the field, not fail."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+    counts = iter([5, 3])
+
+    def attribute(element, name):
+        if name == "AXNumberOfCharacters":
+            return next(counts)
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert sum(event in ("key", "release") for event in events) == 64
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_allows_replacing_a_sixteen_character_selection(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtong's 16-character selection has no count growth but new content."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+    values = iter(["old-old-old-old-old-old", "new-new-new-new-new-new"])
+
+    def attribute(element, name):
+        if name == "AXNumberOfCharacters":
+            return 16
+        if name == "AXValue":
+            return next(values)
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert sum(event in ("key", "release") for event in events) == 64
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
 def test_clipboard_managers_are_told_to_skip_pasted_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -9306,3 +9606,22 @@ def test_a_warning_split_by_a_link_or_a_bold_word_is_still_read(
     monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", copy)
     shown = ax.surrounding_text(page)
     assert executor_actions.opens_only("Continue", shown) is needless
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("kind", ["click", "double_click"])
+def test_safari_does_not_queue_a_click_on_a_hung_page(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    page, target, events = quartz_page
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "com.apple.Safari")
+    hit = Mock(side_effect=[(ax.AX.kAXErrorCannotComplete, None), (0, 1)])
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyElementAtPosition", hit)
+    action = {"action": kind, "x": 150, "y": 150}
+    with pytest.raises(PlaywrightError, match="Safari"):
+        asyncio.run(page.act(target, action))
+    assert "down" not in events
+    asyncio.run(page.act(target, action))
+    assert events.count("down") == (2 if kind == "double_click" else 1)

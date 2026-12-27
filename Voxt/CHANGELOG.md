@@ -22,6 +22,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive: ask only about money and permanent deletion**: Settings → SGLive has a switch for it, off by default. SGLive then no longer asks when it is not sure, such as before a message.
 - **SGLive: polish what you say**: Settings → SGLive has a switch for it, off by default. The model for text clean-up then takes fillers and false starts out of a spoken request before SGLive plans it. Stop does not wait for that, and a request with text to type stays as you say it.
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default stays 25.
+- **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
@@ -56,6 +57,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
 - SGLive now clears its permission reminder when you grant access or close the bar, even if you pressed the shortcut again while waiting.
 - **Scroll back in the live preview**: the preview starts with one line of space and expands smoothly to eight lines by default. The status above the transcript is centered after you stop recording. Hover over longer text to see and drag the scrollbar. New words wait below while you read earlier lines.
@@ -124,6 +126,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：只在花钱和永久删除前问你**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 拿不准时也不再问，例如发消息之前。
 - **SGLive：先整理你说的话**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 规划之前先用整理文字的模型去掉口头语和说错重说的部分。喊停不用等，要输入文字时按你的原话。
 - **SGLive：设置一次任务最多几步**：在“设置 → SGLive → 一次任务最多几步”里选 10、25、50 或 100 步，默认仍是 25 步。
+- 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive 的停止快捷键可以自己设**：在“设置 → SGLive → 停止”里换掉 Esc，也可以和打开 SGLive 的快捷键相同：有任务时按下就停止，没有任务时开关麦克风。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 

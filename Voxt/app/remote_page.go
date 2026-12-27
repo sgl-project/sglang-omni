@@ -86,18 +86,6 @@ func remoteKeyColor(c *ui.Context, status string) ui.Color {
 	return colors.Text2
 }
 
-// remoteServiceRow is a service the user set up: its model, how it is doing, and its settings behind a click.
-func remoteServiceRow(c *ui.Context, service remoteProviderCardState, actions remoteCardsActions) {
-	value, dot := service.StatusText, remoteDotColor(c, service.Status)
-	if service.Test != nil && service.Test.Text != "" {
-		value = service.Test.Text
-	}
-	if !settingsSearchShows(service.Name, service.Model) {
-		return
-	}
-	navRowMark(c, "service-"+service.Account, service.Name, service.Model, value, &dot, func() { actions.openRemoteProvider(service.Kind, service.ID) })
-}
-
 // remoteProviderCard is one service's display and its open/test intents.
 func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions remoteCardsActions, width float32) {
 	t := c.Theme()

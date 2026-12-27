@@ -13,6 +13,7 @@ import anthropic
 import httpx
 from gateway.child_process import is_credential
 from gateway.executor.checks import Unanswered
+from gateway.executor.requests import LOG_PREFIX
 from gateway.session.options import ASR_URL
 from playwright.async_api import Error as PlaywrightError
 
@@ -21,8 +22,6 @@ UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
 # The words of the desktop backends when the user took a permission away, and for a dialog that only the user may answer.
 LOST_PERMISSION = re.compile(r"lost desktop control permission", re.IGNORECASE)
 SYSTEM_DIALOG = re.compile(r"(macos|windows) is asking you", re.IGNORECASE)
-# Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
-LOG_PREFIX = "SGLive could not do a request: "
 SHORTEST_SECRET = 8
 # The type or code of an error is one word, such as "invalid_request_error".
 ERROR_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,59}")

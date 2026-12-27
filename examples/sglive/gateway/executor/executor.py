@@ -213,6 +213,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
     may_act: ActionPermission = field(default_factory=ActionPermission)
+    untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
+        default=None, init=False
+    )
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
@@ -364,6 +367,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
+        # A run that was cancelled between two looks leaves these.
+        self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         history: list[str] = []
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
@@ -407,7 +412,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             skipped_step, skips = None, 0
             lost_replies = 0
             terminal_eligible = False
-            for step in range(MAX_STEPS + 1):
+            steps_left = list(range(MAX_STEPS, -1, -1))
+            while steps_left:
+                step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
@@ -460,8 +467,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.page, self.tabs.generation, self.may_act.generation
                         )
                         frame_scope.enter_context(capture.track())
+                        preview_sample = None
                         if self.prefill:
-                            await self.prefill_previews(
+                            preview_sample = await self.prefill_previews(
                                 task,
                                 screen_history,
                                 previous_shot,
@@ -477,7 +485,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_region,
                             settle_until - browser.SETTLE_S + browser.ANSWERED_AT_S,
                             deadline,
+                            preview_sample=preview_sample,
                         )
+                        preview_sample = None
                         if released is not None:
                             pending_frame = capture, released
                             ordinary_deadline = deadline
@@ -616,6 +626,28 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         observed_at = monotonic() if wait_pace is not None else None
                         shot = await self.screenshot()
+                # What judging this look changes, for a new look at the same step.
+                before_look = (
+                    history.copy(),
+                    outcome,
+                    previous_shot,
+                    self.table,
+                    self.page_lines,
+                    self.load_stopped,
+                    self.tabs.dialogs,
+                    idle_waits,
+                    idle_scrolls_since,
+                    held_for_note,
+                    noted_page,
+                    label,
+                    looked_at_metric,
+                    repetitions,
+                    last_fence,
+                    last_context,
+                    review,
+                    review_enabled,
+                )
+                noted_result = None
                 if MACOS or CLIENT:
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
                     if controls != self.table:
@@ -663,6 +695,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
+                if pending is not None:
+                    sample.inherit_features_from(pending[1])
                 if DUMP_DIR:
                     changed = (
                         f"screen changed by {screen_change(sample, previous_shot):.2f}, under 0.5 counts as unchanged"
@@ -740,6 +774,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         None,
                     )
                     if result_message is not None:
+                        noted_result = result_message, result_message["content"]
                         result_message["content"] += "\n" + feedback
                     else:
                         outcome += f"\nScreen feedback for {screen_action}: {feedback}"
@@ -1658,7 +1693,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         )
                         action_origin = (
-                            ScreenSample(dispatch_screenshots[-1])
+                            ScreenSample(
+                                dispatch_screenshots[-1]
+                            ).inherit_features_from(sample)
                             if dispatch_screenshots
                             else None
                         )
@@ -2127,6 +2164,35 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         ):
                             break
+                if self.bad_replies and not self.stopped.is_set():
+                    # Note (Jiaxin Deng): what was typed may show only now, and a model told of no effect types it again.
+                    # So the last action is judged anew, which counts neither a step nor an idle action.
+                    (
+                        history[:],
+                        outcome,
+                        previous_shot,
+                        self.table,
+                        self.page_lines,
+                        self.load_stopped,
+                        dialogs,
+                        idle_waits,
+                        idle_scrolls_since,
+                        held_for_note,
+                        noted_page,
+                        label,
+                        looked_at_metric,
+                        repetitions,
+                        last_fence,
+                        last_context,
+                        review,
+                        review_enabled,
+                    ) = before_look
+                    if self.tabs.dialogs is not dialogs:
+                        self.tabs.dialogs = dialogs + self.tabs.dialogs
+                    if noted_result is not None:
+                        noted_result[0]["content"] = noted_result[1]
+                    steps_left.append(step)
+                    continue
                 if terminal_only:
                     if self.stopped.is_set():
                         return None
@@ -2219,7 +2285,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "failed",
-                            "answer": "The model wrote no command for this request.",
+                            "answer": "The model gave no usable step. Say it again, or choose another model.",
                         }
                     )
                     return None

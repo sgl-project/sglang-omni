@@ -70,6 +70,11 @@ BROWSER_KEYS: dict[str, str] = {
 }
 # Select all, copy, paste, cut and undo. A model writes them with Control, which does none of them in a page on a Mac.
 MAC_EDIT_KEYS = frozenset("acvxz")
+# What Shift makes of each key of the US keyboard that Playwright presses.
+SHIFTED_KEYS = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz`1234567890-=[]\\;',./",
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?',
+)
 # The keys of the browser's own Back, Forward and Reload. The page does not see them, so a press alone does nothing.
 PAGE_KEYS = {
     **dict.fromkeys(("alt+arrowleft", "meta+[", "browserback"), "go_back"),
@@ -114,6 +119,20 @@ FOCUS_JS = (
 NOT_TYPED = "nothing was typed"
 # Note (Jiaxin Deng): a dialog often moves the focus to its field only when it has faded in, 0.3 s after the click.
 REACTION_S = 0.6
+# How long a number field stays read-only for a scroll when the page does not hear the wheel.
+WHEEL_WAIT_MS = 300
+# Whether the wheel would step the focused field: Chromium does that to a number field under the pointer and leaves the page where it is.
+TAKES_WHEEL_JS = "e=>e.matches('input[type=number]:hover:read-write')"
+# Makes it read-only, which the wheel leaves alone, and listens for the wheel in its window.
+HOLD_NUMBER_JS = """e=>{
+  e.readOnly=true;
+  return {heard:new Promise(done=>addEventListener('wheel',()=>setTimeout(done,0),{capture:true,once:true,passive:true}))};
+}"""
+# Writable again once the page has had the wheel: made writable at once, the field was still stepped.
+RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
+  await Promise.race([wheel.heard,new Promise(done=>setTimeout(done,ms))]);
+  e.readOnly=false;
+}"""
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
@@ -352,6 +371,12 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
             return move
     else:
         pass
+    *held, key = shortcut.split("+")
+    if not DESKTOP and "Shift" in held and len(key) == 1:
+        # Playwright presses one character as it is written, so Shift+g reached the page as g with Shift held, which no keyboard sends: a shortcut on G did not run and a field got g.
+        shortcut = "+".join((*held, key.translate(SHIFTED_KEYS)))
+    else:
+        pass
     try:
         await page.keyboard.press(shortcut)
     except PlaywrightError:
@@ -461,6 +486,8 @@ class BrowserActions:
         region: NormalizedRegion | None,
         probe_at: float,
         deadline: float,
+        *,
+        preview_sample: ScreenSample | None = None,
     ) -> ScreenSample | None:
         await asyncio.sleep(max(0, probe_at - time.monotonic()))
         remaining = deadline - time.monotonic()
@@ -470,6 +497,8 @@ class BrowserActions:
                     sample = await capture.capture(deadline)
             except TimeoutError:
                 sample = None
+            if sample is not None:
+                sample.inherit_features_from(preview_sample)
             if (
                 sample is not None
                 and ordinary_settle_ready(origin, sample, region)
@@ -541,6 +570,16 @@ class BrowserActions:
             pass
         return await self.page.screenshot(type="jpeg", quality=70)
 
+    def check_typing(self, page: Page, generation: int) -> None:
+        if (
+            self.stopped.is_set()
+            or generation != self.may_act.generation
+            or page is not self.page
+        ):
+            raise PlaywrightError("Typing interrupted while checking the field")
+        else:
+            pass
+
     async def check_text_length(self, text: str, *, append: bool) -> None:
         """Check the native limit before selecting or typing, including for each new part."""
         generation = self.may_act.generation
@@ -552,14 +591,7 @@ class BrowserActions:
                 "?[field.localName,field.maxLength,field.value.length]:[]"
             )
         )
-        if (
-            self.stopped.is_set()
-            or generation != self.may_act.generation
-            or page is not self.page
-        ):
-            raise PlaywrightError("Typing interrupted while checking the field")
-        else:
-            pass
+        self.check_typing(page, generation)
         # note (Songyi Li): Chromium turns line breaks in an input into spaces and drops trailing ones.
         match limits:
             case ["input", maximum, used]:
@@ -875,7 +907,13 @@ class BrowserActions:
             async with self.button_down():
                 await asyncio.sleep(action["ms"] / 1000)
         elif kind in ("type", "append"):
-            focused = None if DESKTOP else await self.answered(self.innermost())
+            if DESKTOP:
+                focused = None
+            else:
+                page = self.page
+                generation = self.may_act.generation
+                focused = await self.answered(self.innermost())
+                self.check_typing(page, generation)
             if not DESKTOP and await fill_time_field(
                 self.page, action["text"], focused
             ):
@@ -904,8 +942,20 @@ class BrowserActions:
                 pass
             inserted = action.pop("inserted", False)
             if not DESKTOP:
+                # Note (shichangs): a dialog may have moved focus from its opener to the editor during the wait.
+                focused = await self.answered(self.innermost())
+                self.check_typing(page, generation)
                 await self.check_text_length(action["text"], append=kind == "append")
-                await self.page.keyboard.press("ControlOrMeta+a")
+                self.check_typing(page, generation)
+                await page.keyboard.press("ControlOrMeta+a")
+                if focused is not None and not await self.answered(
+                    focused.evaluate(
+                        "e=>e.isConnected&&e.ownerDocument.hasFocus()&&e.getRootNode().activeElement===e"
+                    )
+                ):
+                    raise PlaywrightError("Keyboard focus changed while selecting text")
+                else:
+                    self.check_typing(page, generation)
             else:
                 pass
             if kind == "append" and DESKTOP:
@@ -916,12 +966,11 @@ class BrowserActions:
                 await self.page.keyboard.press("Control+End")
             elif kind == "append":
                 # note (XinhhD): ArrowRight collapses a selection to the start of right-to-left text.
-                field = await self.answered(self.innermost())
-                if field is None:
+                if focused is None:
                     positioned = False
                 else:
                     positioned = await self.answered(
-                        field.evaluate(
+                        focused.evaluate(
                             "e=>{if(e.isContentEditable){"
                             "const selection=e.getRootNode().getSelection?.();"
                             "if(!selection||selection.isCollapsed)return false;"
@@ -986,8 +1035,26 @@ class BrowserActions:
                 )
             else:
                 pass
-            wanted = action["option"].lower()
-            match = next((label for label in labels if label.lower() == wanted), None)
+            # A label can hold a space that the model cannot write: with two no-break spaces before "Laptops" in a
+            # tree of options, select Laptops failed, and the listed '\xa0\xa0Laptops' could not be copied either.
+            plain = [" ".join(label.split()) for label in labels]
+            written = " ".join(action["option"].split())
+            # The label as it is written comes first: with the options Mb and MB, select MB chose Mb.
+            match = next(
+                (label for label, shown in zip(labels, plain) if shown == written), None
+            )
+            wanted = written.lower()
+            if match is None:
+                match = next(
+                    (
+                        label
+                        for label, shown in zip(labels, plain)
+                        if shown.lower() == wanted
+                    ),
+                    None,
+                )
+            else:
+                pass
             if match is None:
                 # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
                 # that failed select until the run timed out.
@@ -1007,8 +1074,8 @@ class BrowserActions:
                     (
                         label
                         for option in [bare, *filter(None, named)]
-                        for label in labels
-                        if label.lower().rstrip(".。") == option
+                        for label, shown in zip(labels, plain)
+                        if shown.lower().rstrip(".。") == option
                     ),
                     None,
                 )
@@ -1018,7 +1085,7 @@ class BrowserActions:
                 else:
                     pass
                 raise PlaywrightError(
-                    f"no option {action['option']!r}; the options are {labels}"
+                    f"no option {action['option']!r}; the options are {plain}"
                 )
             if greyed[1 + labels.index(match)]:
                 if picker_open:
@@ -1042,7 +1109,8 @@ class BrowserActions:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
                     raise PlaywrightError("Scroll outside the captured display")
                 self.page.mouse.move(*self.pixel(action))
-            await self.page.mouse.wheel(0, action["dy"])
+            async with self.number_field_held():
+                await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
@@ -1072,6 +1140,39 @@ class BrowserActions:
         check_hold_time(ms)
         async with self.keys_down(keys):
             await asyncio.sleep(ms / 1000)
+
+    @asynccontextmanager
+    async def number_field_held(self) -> AsyncIterator[None]:
+        """Keeps a scroll from changing a number: after click, type 3 and scroll 500 the field held 2 and the page had not moved.
+
+        The field keeps the focus, so the page hears nothing and a type or Enter after the scroll still reaches it.
+        """
+        field = wheel = None
+        if not DESKTOP:
+            # A page that cannot be read is scrolled as before.
+            with suppress(PlaywrightError):
+                focused = await self.answered(self.innermost())
+                if focused is not None and await self.answered(
+                    focused.evaluate(TAKES_WHEEL_JS)
+                ):
+                    wheel = await self.answered(focused.evaluate_handle(HOLD_NUMBER_JS))
+                    self.handles.append(wheel)
+                    field = focused
+                else:
+                    pass
+        else:
+            pass
+        try:
+            yield
+        finally:
+            if field is not None:
+                # A page busy in a script makes it writable when it answers.
+                with suppress(PlaywrightError):
+                    await self.answered(
+                        field.evaluate(RELEASE_NUMBER_JS, [wheel, WHEEL_WAIT_MS])
+                    )
+            else:
+                pass
 
     @asynccontextmanager
     async def keys_down(self, keys: list[str]) -> AsyncIterator[None]:
@@ -1184,9 +1285,10 @@ class BrowserActions:
         repetitions: int,
         started: float,
         trailing_history: Sequence[str] = (),
-    ) -> bytes | None:
+    ) -> ScreenSample | None:
         """Send native previews on the settle schedule and return the last image."""
         shot = None
+        last_sample = None
         previous_key = None
         for at_s in self.prefill.frames_at_s if self.prefill else ():
             if at_s > SETTLE_S:
@@ -1200,15 +1302,17 @@ class BrowserActions:
                 and previous_shot.data != earlier == shot
                 and not self.tabs.is_loading()
             )
-            if self.prefill.waits_for_still_page and not has_answered:
-                continue
-            else:
-                pass
             sample = (
                 previous_shot.next_sample(shot)
                 if previous_shot is not None
                 else ScreenSample(shot)
             )
+            sample.inherit_features_from(last_sample)
+            last_sample = sample
+            if self.prefill.waits_for_still_page and not has_answered:
+                continue
+            else:
+                pass
             note = await self.screen_note(
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
             )
@@ -1247,7 +1351,7 @@ class BrowserActions:
                 break
             else:
                 pass
-        return shot
+        return last_sample
 
     async def settle(
         self,
@@ -1261,7 +1365,7 @@ class BrowserActions:
     ) -> bytes | None:
         """Waits SETTLE_S after an action, or less if the page has already answered."""
         started = time.monotonic()
-        shot = await self.prefill_previews(
+        sample = await self.prefill_previews(
             task,
             history,
             previous_shot,
@@ -1274,7 +1378,7 @@ class BrowserActions:
         if (
             self.prefill
             and not self.prefill.waits_for_still_page
-            and shot is not None
+            and sample is not None
             and previous_shot is not None
             and SETTLE_S > ANSWERED_AT_S
         ):
@@ -1282,7 +1386,7 @@ class BrowserActions:
             await asyncio.sleep(max(0, started + ANSWERED_AT_S - time.monotonic()))
             last = await self.screenshot()
             if (
-                previous_shot.data != last == shot
+                previous_shot.data != last == sample.data
                 and self.page is page
                 and not was_loading
                 and not self.tabs.is_loading()
