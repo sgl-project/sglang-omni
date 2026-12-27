@@ -101,10 +101,12 @@ func (a *app) overlayModeNow() overlayMode {
 		// The Rewrite card shows its own session until the answer takes
 		// its place: no pill beside or after it (wall 122).
 		return ovHidden
-	case live && (snapshot.State == session.Recording || snapshot.State == session.Reading):
-		// Reading a selection, the bar shows as it starts: most often there is
-		// none and it records next, and "Translating" flashed before the bar.
+	case live && snapshot.State == session.Recording:
 		return ovRecording
+	case live && snapshot.State == session.Reading:
+		// Reading a selection is not live ASR: keep the small working pill
+		// from the first frame instead of opening a one-line preview.
+		return ovWorking
 	case live:
 		return ovWorking
 	case a.notice != nil && !a.box.open:
