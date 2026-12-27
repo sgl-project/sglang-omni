@@ -19,7 +19,7 @@ import (
 // budget stop without catching a write dispatched before Go saw the usage.
 func TestSignedHarnessDispatch(t *testing.T) {
 	if os.Getenv("VOXTNEW_TEST_SIGNED_HARNESS") != "1" {
-		t.Skip("opt in on a Mac with the pinned signed DeepSeek Harness")
+		t.Skip("opt in on a Mac with the compatible signed DeepSeek Harness")
 	}
 	bin, err := FindRuntime("/Applications")
 	if err != nil {

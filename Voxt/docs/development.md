@@ -69,7 +69,7 @@ scripts/mac.sh scripts/mac-regress.sh   # the real models on a Mac: runtimes, ev
 The store's tests use MyGo's SQLite plugin, which downloads its library once (checked against its SHA-256) or uses `MYGO_SQLITE_LIBRARY`. On Linux the overlay's pixel checks of Chinese text need a CJK font (Ubuntu: `fonts-noto-cjk`).
 
 Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch` and `TestSignedHarnessBrowserRoute`
-with the pinned, signed DeepSeek Harness installed in Applications. It runs
+with the signed DeepSeek Harness 0.3.0-rc.5 or later installed in Applications. It runs
 the real SDK with a temporary home and a loopback model fixture. It checks
 file contents and request counts after an allowed write, a refusal and
 three budget stops. It also checks that a completed reply at or above the limit survives. In both permission modes it checks whether a synthetic
