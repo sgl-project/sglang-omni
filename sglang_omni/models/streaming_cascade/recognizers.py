@@ -123,6 +123,14 @@ class OpenUtterance:
                     pass
                 if self.frame is not None and "image" not in transcript.payload:
                     fields["image"] = self.frame.payload
+                elif (
+                    "image" in transcript.payload
+                    and transcript.payload["image"] is None
+                ):
+                    # note (shichangs): A pause with no frame must not pick up a later one or the final prompt will differ from the prefetch.
+                    payload = transcript.payload.copy()
+                    payload.pop("image")
+                    transcript = replace(transcript, payload=payload)
                 else:
                     pass
                 if fields:
@@ -471,21 +479,21 @@ class OpenAITranscriptionRecognizer(UtteranceRecognizer):
                 return
             else:
                 pass
-            result = (
+            early_result = (
                 await early.transcript if early is not None and stopped_by_vad else None
             )
-            if result is None:
-                image = None
-                result = await self.transcribe(bytes(pcm))
-            else:
-                image = early_image
+            result = (
+                await self.transcribe(bytes(pcm))
+                if early_result is None
+                else early_result
+            )
         finally:
             await discard(early)
         final = transcript_chunk(result.text.strip(), True, result.language or None)
         yield (
             final
-            if image is None
-            else replace(final, payload={**final.payload, "image": image})
+            if early_result is None
+            else replace(final, payload={**final.payload, "image": early_image})
         )
 
     async def transcribe(self, pcm: bytes) -> TranscriptionResult:
