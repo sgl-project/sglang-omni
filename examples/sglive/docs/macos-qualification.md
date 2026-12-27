@@ -9,7 +9,7 @@ From the repository root, install the matching dependencies in a temporary envir
 ```bash
 uv venv --python 3.12 /tmp/sglive-qual-venv
 uv pip install --python /tmp/sglive-qual-venv/bin/python \
-  -r Voxt/scripts/sglive/requirements.txt
+  -r examples/sglive/requirements.txt
 uv pip install --python /tmp/sglive-qual-venv/bin/python pytest
 source /tmp/sglive-qual-venv/bin/activate
 python -m playwright install chromium
@@ -48,9 +48,22 @@ python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --repeats 4 --output /tmp/sglive-M4-real
 ```
 
-M1 measures gateway startup. M2 covers immediate, delayed and unchanged screens. M3 covers pure and mixed WAIT and post-action draft adoption. M4 covers Listen-Ahead, a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Scripted responses use the controls and history in the supplied request. Each repeat alternates arm order and runs first and warm tasks. The first repeat is the correctness and exposure smoke check. The launcher stops further repetitions on failure or NOT_EXERCISED. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
+M1 measures gateway startup. M2 covers immediate, delayed and unchanged screens. M3 covers pure and mixed WAIT and post-action draft adoption. M4 covers Listen Prefill, a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Scripted responses use the controls and history in the supplied request. Each repeat alternates arm order and runs first and warm tasks. The first repeat is the correctness and exposure smoke check. The launcher stops further repetitions on failure or NOT_EXERCISED. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
 
-Both arms are configuration-checked before launch. Baseline disables Listen-Ahead, Listen-Prefill and event-driven execution. Candidate enables event-driven execution in M3 and M4, and Listen-Ahead in M4. Listen-Prefill remains disabled. Both arms enable `draft_steps` in M3 and M4 and router `speculate` in M4. Native router speculation is coordinated with Listen-Ahead to avoid duplicate requests.
+Both arms are configuration-checked before launch. Baseline disables Listen-Ahead, Listen-Prefill and event-driven execution. Candidate enables event-driven execution in M3 and M4, and Listen Prefill in M4. Both arms enable `draft_steps` in M3 and M4 and router `speculate` in M4. Use a supported self-hosted vision endpoint for M4. Endpoint eligibility uses the existing private-address heuristic.
+
+## Listen isolation
+
+Run the same-tree experiment separately from the overall comparison. Use a self-hosted endpoint for real mode. A disables both Listen features, B enables Prefill, C enables Ahead, and D enables both. All four use the candidate tree and event-driven execution. Router speculation and post-action drafting are disabled throughout isolation. A/B is the primary comparison, C is secondary, and D runs only the first repeat as a scheduling smoke check.
+
+```bash
+python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
+  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
+  --phase M4 --mode real --config "$SHARED_CONFIG" --listen-isolation \
+  --repeats 4 --output /tmp/sglive-listen-real
+```
+
+Use `--mode scripted` without `--config` for a local scripted smoke test. Reports separate prefix sends, speculative sends and adoption, request usage when supplied by the server, partial ASR and native capture/encoding counts. Cached tokens on the committed request are evidence to inspect alongside timing. Missing usage is unknown. Request counts do not establish billing savings.
 
 Custom scripted fixtures support exactly one `scripted_actions` entry. Supply `wav`, `transcript`, `prepare` and `check` commands in the fixture JSON. Commands may use `{workdir}`. Use the built-in scenarios for multi-step qualification.
 

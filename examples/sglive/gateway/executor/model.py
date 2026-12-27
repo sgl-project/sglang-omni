@@ -305,6 +305,9 @@ class ModelCalls:
                 run.finish(usage, result)
 
     def observe_usage(self, data: dict) -> None:
+        timing = MODEL_TIMING.get()
+        if timing is not None and data.get("usage"):
+            timing.usage = data["usage"]
         self.usage = data.get("usage") or self.usage
         if self.speculative_usage is not None:
             self.speculative_usage.observe(data)
@@ -460,7 +463,7 @@ class ModelCalls:
         calls_finished = False
         async with (
             self.visual_request(),
-            model_call("step") as call_id,
+            model_call("committed") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
@@ -1113,7 +1116,7 @@ class ModelCalls:
                 pass
         async with (
             self.visual_request(),
-            model_call("step") as call_id,
+            model_call("committed") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",

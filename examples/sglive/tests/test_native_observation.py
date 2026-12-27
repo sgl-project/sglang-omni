@@ -230,6 +230,93 @@ def test_duplicate_partial_keeps_speculation():
     asyncio.run(run())
 
 
+def test_native_listen_policy_and_hosted_budget(monkeypatch):
+    from gateway.executor.prefill import HostedDraft
+    from gateway.session import listen_ahead
+    from gateway.session.gateway import native_listen_policy
+
+    assert native_listen_policy(True, True, "http://localhost:8000/v1") == (True, False)
+    assert native_listen_policy(True, False, "https://api.example.com/v1") == (
+        False,
+        False,
+    )
+    assert native_listen_policy(True, True, "https://api.example.com/v1") == (
+        False,
+        True,
+    )
+    assert native_listen_policy(False, False, "http://localhost/v1") == (False, False)
+    monkeypatch.setattr(listen_ahead, "MACOS", True)
+
+    async def run():
+        sent = asyncio.Event()
+        requests = []
+
+        async def respond(request):
+            requests.append(request.method)
+            sent.set()
+            await asyncio.Future()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            gateway = SimpleNamespace(samples={}, task=None, close_screen=Mock())
+            seam = listen_ahead.ListenAhead(gateway)
+            monkeypatch.setattr(seam, "can_draft", lambda text: True)
+            owner = seam.native_prefill = HostedDraft(
+                "https://api.example.com/v1", client, AsyncMock()
+            )
+            body = {"model": "test", "messages": [{"role": "user", "content": "first"}]}
+            owner.warm(body, origin="listen_ahead")
+            await sent.wait()
+            seam.partial_text = "first"
+            await seam.partial("first")
+            assert owner.inflight
+            await seam.partial("a changed request")
+            assert not owner.inflight
+            await seam.partial("another changed request")
+            await asyncio.sleep(0)
+            assert requests == ["POST"] and owner.sent == 1
+            seam.reset()
+
+    asyncio.run(run())
+
+
+def test_native_handoff_never_reauthorizes_capture(monkeypatch):
+    from gateway.session import listen_ahead
+
+    monkeypatch.setattr(listen_ahead, "MACOS", True)
+
+    async def run():
+        seam = listen_ahead.ListenAhead(SimpleNamespace(samples={}))
+        executor = SimpleNamespace(
+            may_act=SimpleNamespace(is_set=lambda: True, generation=7),
+            stopped=SimpleNamespace(is_set=lambda: False),
+        )
+        capture = SimpleNamespace(permission=2, is_current=lambda: False)
+        draft = listen_ahead.Draft("open page", generation=seam.generation)
+        assert await seam.perform(executor, draft) == ""
+        assert capture.permission == 2 and not capture.is_current()
+        assert not hasattr(executor, "native_observation")
+
+    asyncio.run(run())
+
+
+def test_listen_qualification_exposure():
+    from scripts.qualify_pipeline import arm_features, exposure
+
+    assert arm_features("B", "M4")["LISTEN_PREFILL"] == "1"
+    assert arm_features("D", "M4")["LISTEN_AHEAD"] == "1"
+    events = [
+        {"type": "draft_timing", "origin": "listen_prefill", "state": "sent"},
+        {
+            "type": "observation_timing",
+            "reused": True,
+            "stream_reads": 2,
+            "stream_starts": 1,
+        },
+    ]
+    assert exposure(events, "workflow", "M4", {}, "B")["status"] == "PASS"
+    assert exposure(events, "workflow", "M4", {}, "A")["status"] == "NOT_EXERCISED"
+
+
 def test_scripted_requests_follow_fixture_state_not_request_count():
     from scripts.qualify_pipeline import scripted_fixture_response
 

@@ -101,7 +101,6 @@ class Draft:
     field: str = ""
     native_prefill: FramePrefill | None = None
     native_target: str | None = None
-    native_observation: tuple | None = None
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -189,6 +188,16 @@ class ListenAhead:
             else:
                 self.pending_partial = text
                 return
+        # Hosted requests can incur charges even when cancelled. The owner
+        # survives partial changes, and sent is incremented at HTTP dispatch.
+        if MACOS and self.native_prefill:
+            self.native_prefill.close()
+        if (
+            MACOS
+            and isinstance(self.native_prefill, HostedDraft)
+            and self.native_prefill.sent
+        ):
+            return
         gateway.close_screen()
         self.partial_text = text
         self.job = asyncio.create_task(self.plan_partials(text))
@@ -261,7 +270,6 @@ class ListenAhead:
                     draft.done = True
                     return
                 planner.table = observation.controls
-                draft.native_observation = observation, sample
                 draft.shot = sample.data
                 draft.native_target = repr(target)
                 kind = FramePrefill if is_own_server(planner.base_url) else HostedDraft
@@ -459,16 +467,6 @@ class ListenAhead:
             executor.prefill = draft.native_prefill
             executor.native_draft_target = draft.native_target
             executor.native_draft_permission = executor.may_act.generation
-            if draft.native_observation:
-                capture, sample = draft.native_observation
-                permission = executor.may_act.generation
-                capture.permission = permission
-                capture.is_current = lambda: (
-                    executor.may_act.is_set()
-                    and not executor.stopped.is_set()
-                    and executor.may_act.generation == permission
-                )
-                executor.native_observation = capture, sample
             return ""
         action = dict(draft.action)
         await executor.may_act.wait()

@@ -18,8 +18,9 @@ from gateway.bar.state import BarProcess
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
-from gateway.executor.options import DESKTOP, DUMP_DIR
-from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX
+from gateway.executor.options import DESKTOP, DUMP_DIR, MACOS, STYLE
+from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX, is_own_server
+from gateway.model_profiles import model_profile
 from gateway.session.bar_control import BarControl
 from gateway.session.failures import ending_sentence, stopped_at
 from gateway.session.front import REQUEST_ID, Front
@@ -32,11 +33,18 @@ from gateway.session.options import (
     TTS_REF_AUDIO,
     TTS_REF_TEXT,
     TTS_VOICE,
+    VISION_MODEL,
+    VISION_URL,
 )
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing
-from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech, TaskChange
+from gateway.session.speech import (
+    LISTEN_PREFILL,
+    NOISE_WINDOW_CHUNKS,
+    Speech,
+    TaskChange,
+)
 from gateway.session.tts import (
     CJK_CHARACTER,
     InterruptedSpeech,
@@ -68,6 +76,14 @@ if not DESKTOP:
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = 16
 WAITING_REQUESTS = 5
+
+
+def native_listen_policy(prefill: bool, ahead: bool, url: str) -> tuple[bool, bool]:
+    """Choose one native Listen optimization for the endpoint."""
+    prefill = prefill and is_own_server(url)
+    return prefill, ahead and not prefill
+
+
 # The order in which models_ready names the local models.
 MODEL_ORDER = ("router", "executor", "asr")
 MEMORY_BUDGET_CHARACTERS = 2000
@@ -170,6 +186,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.carried_bytes = 0
         self.screen: ScreenPrefill | None = None
         self.screen_task: asyncio.Task | None = None
+        self.screen_capture_lease = None
         self.input_target = self.input_focus = None
         # Where the request being routed and the last dictated sentence are typed.
         self.request_target = self.typed_target = None
@@ -278,8 +295,21 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             "model_request_ms": [],
             "model_first_text_ms": [],
         }
-        self.listen_ahead = ListenAhead(self) if LISTEN_AHEAD else None
-        self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
+        # Endpoint eligibility is a heuristic. Prefer prefix warming on native
+        # sessions so partial ASR cannot interrupt it or duplicate model work.
+        self.listen_prefill, ahead = (
+            native_listen_policy(
+                LISTEN_PREFILL
+                and STYLE == "line"
+                and not model_profile(VISION_MODEL).anthropic_api,
+                LISTEN_AHEAD,
+                VISION_URL,
+            )
+            if MACOS
+            else (LISTEN_PREFILL, LISTEN_AHEAD)
+        )
+        self.listen_ahead = ListenAhead(self) if ahead else None
+        self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:

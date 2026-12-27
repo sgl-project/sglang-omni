@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import httpx
 from gateway.config import settings
 from gateway.executor.requests import (
+    MODEL_TIMING,
     executor_headers,
     model_call,
     request_key,
@@ -87,6 +88,7 @@ class DraftReply:
         self.has_text = asyncio.Event()
         self.has_news = asyncio.Event()
         self.outcome: str | None = None
+        self.origin = "post_action"
         self.report: Callable[[str], None] = lambda state: None
 
     def finish(self, state: str) -> None:
@@ -166,6 +168,7 @@ class FramePrefill:
             is_replacing = any(reply.is_sent for reply in self.replies.values())
             self.close()
         reply = self.replies[key] = DraftReply()
+        reply.origin = origin
 
         def report(state: str) -> None:
             asyncio.create_task(
@@ -180,10 +183,12 @@ class FramePrefill:
             )
 
         reply.report = report
-        if self.drafts:
+        if self.drafts or origin == "listen_prefill":
             report("scheduled")
         reply.writing = self.inflight[key] = asyncio.create_task(
-            self.send(key, body, reply, is_replacing, retry_until=retry_until)
+            self.send(
+                key, body, reply, is_replacing, retry_until=retry_until, origin=origin
+            )
         )
 
     async def busy(self) -> bool:
@@ -226,6 +231,7 @@ class FramePrefill:
         is_replacing: bool,
         *,
         retry_until: float | None = None,
+        origin: str = "post_action",
     ) -> None:
         try:
             # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
@@ -254,33 +260,59 @@ class FramePrefill:
                     return
             else:
                 pass
-            draft.is_sent = True
-            self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with (
                 screen_upload(self.emit),
-                model_call("draft") if self.drafts else nullcontext() as call_id,
-                self.client.stream(
+                (
+                    model_call(
+                        ("draft" if origin == "post_action" else origin)
+                        if self.drafts
+                        else "listen_prefill"
+                    )
+                    if self.drafts or origin == "listen_prefill"
+                    else nullcontext()
+                ) as call_id,
+            ):
+                draft.is_sent = True
+                self.sent += 1
+                if self.drafts or origin == "listen_prefill":
+                    draft.report("sent")
+                async with self.client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
                     json=(
-                        with_call_id(body, call_id, self.base_url)
+                        with_call_id(
+                            body if self.drafts else {**body, "max_tokens": 1},
+                            call_id,
+                            self.base_url,
+                        )
                         if call_id is not None
                         else {**body, "max_tokens": 1}
                     ),
                     headers=executor_headers(self.key_variable),
-                ) as reply,
-            ):
-                if self.drafts:
-                    draft.report("sent")
-                reply.raise_for_status()
-                async for raw in sse_lines(reply):
-                    draft.add(raw)
+                ) as reply:
+                    reply.raise_for_status()
+                    async for raw in sse_lines(reply):
+                        draft.add(raw)
+                        payload = sse_payload(raw)
+                        if call_id is not None and payload.startswith("{"):
+                            timing = MODEL_TIMING.get()
+                            usage = json.loads(payload).get("usage")
+                            if timing is not None and usage:
+                                timing.usage = usage
             self.warmed.append(key)
         except httpx.HTTPError as error:
             draft.error = error
         finally:
             draft.end()
+            if origin == "listen_prefill":
+                draft.finish(
+                    "cancelled"
+                    if asyncio.current_task().cancelling()
+                    else (
+                        "discarded" if draft.error or not draft.is_sent else "completed"
+                    )
+                )
             # Note (Jiaxin Deng): the server also sends [DONE] after an error or an abort.
             if self.replies.get(key) is draft and not (
                 self.drafts and finished(draft.lines)
@@ -337,8 +369,8 @@ class FramePrefill:
         return reply
 
     def close(self) -> None:
-        if self.drafts:
-            for draft in self.replies.values():
+        for draft in self.replies.values():
+            if self.drafts or draft.origin == "listen_prefill":
                 draft.finish("discarded" if draft.is_ended else "cancelled")
         for frame_key, task in self.inflight.items():
             task.cancel()

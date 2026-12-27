@@ -66,9 +66,15 @@ runpy.run_module("gateway", run_name="__main__")
 
 def arm_features(arm: str, phase: str) -> dict:
     candidate = arm == "candidate"
+    if arm in ("A", "B", "C", "D"):
+        return {
+            "LISTEN_PREFILL": str(int(arm in ("B", "D"))),
+            "LISTEN_AHEAD": str(int(arm in ("C", "D"))),
+            "EXECUTOR_EVENT_DRIVEN": "1",
+        }
     return {
-        "LISTEN_AHEAD": str(int(candidate and phase == "M4")),
-        "LISTEN_PREFILL": "0",
+        "LISTEN_AHEAD": "0",
+        "LISTEN_PREFILL": str(int(candidate and phase == "M4")),
         "EXECUTOR_EVENT_DRIVEN": str(int(candidate and phase in ("M3", "M4"))),
     }
 
@@ -335,7 +341,9 @@ def verify_fixture(scenario: str, state: Path, cancelled: bool) -> bool:
     )
 
 
-def exposure(events: list, scenario: str | None, phase: str, previous: dict) -> dict:
+def exposure(
+    events: list, scenario: str | None, phase: str, previous: dict, arm=None
+) -> dict:
     snapshot = {
         key: max(previous.get(key, 0), max((e.get(key, 0) for e in events), default=0))
         for key in ("stream_starts", "stream_stops", "stream_reads")
@@ -354,8 +362,15 @@ def exposure(events: list, scenario: str | None, phase: str, previous: dict) -> 
                 for e in events
                 if e["type"] == "draft_timing"
             )
-            for origin in ("post_action", "listen_ahead")
-            for state in ("scheduled", "sent", "adopted", "discarded", "cancelled")
+            for origin in ("post_action", "listen_ahead", "listen_prefill")
+            for state in (
+                "scheduled",
+                "sent",
+                "adopted",
+                "discarded",
+                "cancelled",
+                "completed",
+            )
         },
         "waits": sum(e["type"] == "wait_timing" for e in events),
     }
@@ -367,8 +382,16 @@ def exposure(events: list, scenario: str | None, phase: str, previous: dict) -> 
         required += ["observation_reuse", "stream_reuses"]
     if scenario == "workflow" and phase == "M3":
         required += ["post_action_sent", "post_action_adopted"]
-    if phase == "M4" and scenario == "workflow":
+    if phase == "M4" and scenario == "workflow" and arm not in ("baseline", "A", "C"):
+        required += ["listen_prefill_sent"]
+    if phase == "M4" and scenario == "workflow" and arm == "C":
         required += ["listen_ahead_sent", "listen_ahead_adopted"]
+    if arm in ("A", "B", "D") and counts["listen_ahead_sent"]:
+        required.append("no_duplicate_ahead")
+        counts["no_duplicate_ahead"] = 0
+    if arm in ("A", "C") and counts["listen_prefill_sent"]:
+        required.append("no_prefix")
+        counts["no_prefix"] = 0
     return {
         "counts": counts,
         "snapshot": snapshot,
@@ -523,12 +546,14 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
                             "stream_stops",
                             "stream_reads",
                             "encoding_count",
+                            "count",
                             "stage",
                             "requested_ns",
                             "frame_acquired_ns",
                             "capture_started_ns",
                             "ready_ns",
                             "completed_ns",
+                            "usage",
                         )
                         record["events"].append(
                             {
@@ -581,6 +606,18 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
     )
     if end and record.get("injected_speech_end_ns"):
         record["speech_to_dispatch_ms"] = (end - record["injected_speech_end_ns"]) / 1e6
+    if end and record.get("speech_end_ns"):
+        record["vad_speech_end_to_dispatch_ms"] = (end - record["speech_end_ns"]) / 1e6
+    final_asr = next(
+        (
+            e.get("completed_ns")
+            for e in record["events"]
+            if e["type"] == "asr_timing" and e.get("stage") == "final"
+        ),
+        None,
+    )
+    if end and final_asr:
+        record["asr_final_to_dispatch_ms"] = (end - final_asr) / 1e6
     if record.get("terminal_ns") and record.get("injected_speech_end_ns"):
         record["task_completion_ms"] = (
             record["terminal_ns"] - record["injected_speech_end_ns"]
@@ -623,10 +660,14 @@ async def run(options) -> None:
         if len(actions) != 1:
             raise ValueError("Custom scripted fixtures support exactly one action")
     config = yaml.safe_load(options.config.read_text()) or {}
-    roots = {
-        "baseline": options.baseline.resolve(),
-        "candidate": options.candidate.resolve(),
-    }
+    roots = (
+        dict.fromkeys(("A", "B", "C", "D"), options.candidate.resolve())
+        if options.listen_isolation
+        else {
+            "baseline": options.baseline.resolve(),
+            "candidate": options.candidate.resolve(),
+        }
+    )
     sources = {name: source(root) for name, root in roots.items()}
     if any(item["dirty"] for item in sources.values()):
         raise ValueError("Both source trees must be clean")
@@ -679,8 +720,9 @@ async def run(options) -> None:
             log_dir.mkdir(parents=True, exist_ok=True)
             settings = {
                 **config,
-                "speculate": options.phase == "M4",
-                "draft_steps": options.phase in ("M3", "M4"),
+                "speculate": options.phase == "M4" and not options.listen_isolation,
+                "draft_steps": options.phase in ("M3", "M4")
+                and not options.listen_isolation,
                 "desktop": True,
                 "status_bar": False,
                 "native_client": False,
@@ -708,9 +750,17 @@ async def run(options) -> None:
             for repeat in range(options.repeats):
                 smoke_failed = False
                 order = (
-                    ("baseline", "candidate")
-                    if repeat % 2 == 0
-                    else ("candidate", "baseline")
+                    (
+                        ("A", "B", "C", "D")
+                        if repeat == 0
+                        else ("A", "B", "C") if repeat % 2 == 0 else ("B", "A", "C")
+                    )
+                    if options.listen_isolation
+                    else (
+                        ("baseline", "candidate")
+                        if repeat % 2 == 0
+                        else ("candidate", "baseline")
+                    )
                 )
                 for arm in order:
                     port = free_port()
@@ -756,6 +806,7 @@ async def run(options) -> None:
                                 fixture.get("scenario"),
                                 options.phase,
                                 snapshot,
+                                arm,
                             )
                             snapshot = result["exposure"]["snapshot"]
                             records.append(
@@ -771,7 +822,7 @@ async def run(options) -> None:
                                 }
                             )
                             if not result["correct"] or (
-                                arm == "candidate"
+                                arm != "baseline"
                                 and result["exposure"]["status"] != "PASS"
                             ):
                                 smoke_failed = True
@@ -829,6 +880,13 @@ async def run(options) -> None:
 
         metrics = {}
         for row in rows:
+            for key in (
+                "speech_to_dispatch_ms",
+                "vad_speech_end_to_dispatch_ms",
+                "asr_final_to_dispatch_ms",
+            ):
+                if key in row:
+                    metrics.setdefault(key, []).append(row[key])
             for event in row["events"]:
                 for key, value in event.items():
                     if key.endswith("_ms") and isinstance(value, (int, float)):
@@ -854,7 +912,87 @@ async def run(options) -> None:
                 if e["type"] == "draft_timing"
             )
 
+        events = [e for row in rows for e in row["events"]]
+        drafts = [e for e in events if e["type"] == "draft_timing"]
+        calls = [e for e in events if e["type"] == "model_call"]
+        usage = [e["usage"] for e in calls if e.get("usage")]
         summary[arm] = {
+            "total_model_usage": {
+                "requests": len(calls),
+                "usage_available": len(usage),
+                "prompt_tokens": sum(u.get("prompt_tokens") or 0 for u in usage),
+                "completion_tokens": sum(
+                    u.get("completion_tokens") or 0 for u in usage
+                ),
+            },
+            "native_work": {
+                "captures": sum(
+                    e.get("count", 0) for e in events if e["type"] == "capture_timing"
+                ),
+                "jpeg_encodings": sum(
+                    e.get("encoding_count", 0)
+                    for e in events
+                    if e["type"] == "capture_timing"
+                ),
+                "partial_asr_requests": sum(
+                    e["type"] == "model_call" and e.get("kind") == "partial_asr"
+                    for e in events
+                ),
+                "prefix_requests_sent": sum(
+                    e.get("origin") == "listen_prefill" and e.get("state") == "sent"
+                    for e in drafts
+                ),
+                "speculative_requests_sent": sum(
+                    e.get("origin") == "listen_ahead" and e.get("state") == "sent"
+                    for e in drafts
+                ),
+                "speculative_replies_adopted": sum(
+                    e.get("origin") == "listen_ahead" and e.get("state") == "adopted"
+                    for e in drafts
+                ),
+                "speculative_requests_discarded_or_cancelled": sum(
+                    e.get("origin") == "listen_ahead"
+                    and e.get("state") in ("discarded", "cancelled")
+                    for e in drafts
+                ),
+            },
+            "request_usage": {
+                kind: {
+                    "requests": len(calls),
+                    "usage_available": sum(bool(c.get("usage")) for c in calls),
+                    "prompt_tokens": sum(
+                        (c.get("usage") or {}).get("prompt_tokens") or 0 for c in calls
+                    ),
+                    "completion_tokens": sum(
+                        (c.get("usage") or {}).get("completion_tokens") or 0
+                        for c in calls
+                    ),
+                    "cached_tokens": sum(
+                        ((c.get("usage") or {}).get("prompt_tokens_details") or {}).get(
+                            "cached_tokens"
+                        )
+                        or 0
+                        for c in calls
+                    ),
+                }
+                for kind in (
+                    "listen_prefill",
+                    "listen_ahead",
+                    "post_action",
+                    "committed",
+                    "partial_asr",
+                )
+                if (
+                    calls := [
+                        e
+                        for row in rows
+                        for e in row["events"]
+                        if e["type"] == "model_call"
+                        and e.get("kind")
+                        == ("draft" if kind == "post_action" else kind)
+                    ]
+                )
+            },
             "runs": len(rows),
             "correct": sum(row["correct"] for row in rows),
             "cancelled": sum(row["cancelled"] for row in rows),
@@ -875,7 +1013,12 @@ async def run(options) -> None:
                             if row["temperature"] == temperature and key in row
                         ]
                     )
-                    for key in ("speech_to_dispatch_ms", "task_completion_ms")
+                    for key in (
+                        "speech_to_dispatch_ms",
+                        "vad_speech_end_to_dispatch_ms",
+                        "asr_final_to_dispatch_ms",
+                        "task_completion_ms",
+                    )
                 }
                 for temperature in ("first", "warm")
             },
@@ -943,7 +1086,7 @@ async def run(options) -> None:
         "smoke_passed": bool(records)
         and all(
             row["correct"]
-            and (row["arm"] != "candidate" or row["exposure"]["status"] == "PASS")
+            and (row["arm"] == "baseline" or row["exposure"]["status"] == "PASS")
             for row in records
         ),
     }
@@ -981,7 +1124,10 @@ if __name__ == "__main__":
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("--allow-desktop", action="store_true", required=True)
+    parser.add_argument("--listen-isolation", action="store_true")
     arguments = parser.parse_args()
+    if arguments.listen_isolation and arguments.phase != "M4":
+        parser.error("--listen-isolation requires M4")
     if platform.system() != "Darwin" or arguments.repeats < 1:
         parser.error("Requires macOS and at least one repeat")
     sys.exit(asyncio.run(run(arguments)))

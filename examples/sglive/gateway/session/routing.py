@@ -1292,6 +1292,8 @@ class Routing:
                     route = {"action": "look"}
                 else:
                     pass
+                if MACOS and route["action"] != "look":
+                    self.close_screen()
                 if (
                     route["action"] not in ("look", "stop")
                     and self.judging is asyncio.current_task()

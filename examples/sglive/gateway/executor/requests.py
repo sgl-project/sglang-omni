@@ -67,6 +67,7 @@ TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
 class ModelTiming:
     started: float
     first_text_ms: float | None = None
+    usage: dict | None = None
 
     def text_received(self) -> None:
         if self.first_text_ms is None:
@@ -119,6 +120,7 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "outcome": outcome,
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
+                    "usage": timing.usage,
                 }
             )
         else:

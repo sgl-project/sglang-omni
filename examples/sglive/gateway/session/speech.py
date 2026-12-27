@@ -10,6 +10,7 @@ import os
 import time
 import wave
 from array import array
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -257,6 +258,7 @@ class Speech:
     def open_screen(self) -> None:
         if (
             LISTEN_PREFILL
+            and self.listen_prefill
             and STYLE == "line"
             and (not DESKTOP or MACOS)
             and not model_profile(VISION_MODEL).anthropic_api
@@ -273,7 +275,13 @@ class Speech:
                 camera.emit,
                 camera.key_variable,
                 camera=camera,
+                warmed=deque(maxlen=LISTEN_PREFILL_SENDS),
             )
+            if MACOS:
+                self.screen_capture_lease = (
+                    camera.page,
+                    camera.page.screen_stream.generation,
+                )
 
     def pause_screen(self) -> None:
         if self.screen_task:
@@ -285,21 +293,37 @@ class Speech:
         if self.screen:
             self.screen.close()
             self.screen = None
+        if self.screen_capture_lease is not None:
+            page, generation = self.screen_capture_lease
+            self.screen_capture_lease = None
+            if self.task is None or self.task.done():
+                asyncio.create_task(page.stop_capture(generation))
 
     async def prefill_screen(self, screen: ScreenPrefill) -> None:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
+        previous_sample = None
         while self.speech and self.clients and screen.sent < LISTEN_PREFILL_SENDS:
             if not screen.inflight:
                 try:
-                    # Note (Jiaxin Deng): one try. Executor.screenshot() ends by stopping a page that does not load.
-                    shot = await screen.camera.capture()
-                except PlaywrightError:
+                    if MACOS:
+                        page = screen.camera.page
+                        target = page.foreground()
+                        sample = await page.capture_sample(target, time.monotonic() + 2)
+                        page.check(target)
+                        if previous_sample and sample.same_image(previous_sample):
+                            shot = previous_sample.data
+                        else:
+                            shot = sample.data
+                            previous_sample = sample
+                    else:
+                        shot = await screen.camera.capture()
+                except (PlaywrightError, TimeoutError):
                     shot = None
                 if shot and self.speech:
                     screen.head = self.look_head([] if self.may_stand_alone() else None)
                     for body in await screen.bodies(shot):
                         if self.speech and not screen.inflight:
-                            screen.warm(body)
+                            screen.warm(body, origin="listen_prefill")
             await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
 
     async def transcribe_carried(self, pcm: bytes, carried_bytes: int) -> str:
@@ -417,6 +441,8 @@ class Speech:
         self.carried = self.pending_audio = b""
         self.carried_bytes = 0
         self.silence_s = 0.0
+        if MACOS and had_speech:
+            self.close_screen()
         if had_speech and self.listen_ahead:
             self.listen_ahead.reset()
         is_partial = (

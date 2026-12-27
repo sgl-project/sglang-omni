@@ -38,7 +38,10 @@ def main() -> int:
     )
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--allow-desktop", action="store_true")
+    parser.add_argument("--listen-isolation", action="store_true")
     options = parser.parse_args()
+    if options.listen_isolation and (not options.live or options.phase != "M4"):
+        parser.error("--listen-isolation requires --live --phase M4")
     if platform.system() != "Darwin":
         parser.error("qualification requires macOS")
     root = Path(__file__).resolve().parents[1]
@@ -139,7 +142,7 @@ def live(root: Path, options) -> int:
                         sys.executable,
                         str(root / "scripts/qualify_pipeline.py"),
                         "--baseline",
-                        str(worktrees[0]),
+                        str(worktrees[1] if options.listen_isolation else worktrees[0]),
                         "--candidate",
                         str(worktrees[1]),
                         "--config",
@@ -156,6 +159,8 @@ def live(root: Path, options) -> int:
                         "--output",
                         str(report),
                     ]
+                    if options.listen_isolation:
+                        command.append("--listen-isolation")
                     result = subprocess.run(command, check=False)
                     data = json.loads(report.read_text()) if report.exists() else {}
                     passed = result.returncode == 0 and bool(data.get("smoke_passed"))
