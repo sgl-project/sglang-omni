@@ -1462,6 +1462,49 @@ def test_single_row_waiting_timeout_without_metrics(
     ]
 
 
+@pytest.mark.parametrize(
+    "loop_name",
+    ["event_loop_normal", "event_loop_async_decode", "event_loop_spec_overlap"],
+)
+def test_deferred_stream_keeps_its_queue_slot_when_a_new_request_arrives(
+    monkeypatch: pytest.MonkeyPatch, loop_name: str
+) -> None:
+    """A new arrival displaced a queued stream in the pass that received its final chunk."""
+    scheduler, _, aborts = enqueue_limit_scheduler(monkeypatch)
+    init_sync_request_build_state(scheduler)
+    scheduler.tp_size = 1
+    scheduler.inbox = Queue()
+    scheduler.idle_wait_message = None
+    scheduler.completed_request_ids = {}
+    scheduler.dirty_deferred_request_ids = set()
+    scheduler.running_batch = scheduler.cur_batch = scheduler.last_batch = None
+    scheduler.is_request_build_ready = (
+        lambda payload, *, pending_stream_done: pending_stream_done
+    )
+    scheduler.request_builder = lambda payload: SGLangARRequestData(
+        req=admission_req(payload.request_id, [1]), enforce_request_limits=False
+    )
+    scheduler.process_input_requests([new_stage_payload("stream")])
+    assert scheduler.waiting_queue_is_full()
+    scheduler.inbox.put(IncomingMessage("stream", "stream_done"))
+    scheduler.inbox.put(IncomingMessage("new", "new_request", new_stage_payload("new")))
+
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    scheduler.should_process_last_batch_early = lambda batch: False
+    scheduler.prefill_drain_below_batch_size = 1
+    scheduler.get_next_batch_to_run = Mock(side_effect=StopIteration)
+    with pytest.raises(StopIteration):
+        getattr(scheduler, loop_name)()
+
+    assert [request.rid for request in scheduler.waiting_queue] == ["stream"]
+    assert aborts == ["new"]
+    error = scheduler.outbox.get_nowait()
+    assert error.request_id == "new"
+    assert isinstance(error.data, QueueFullError)
+
+
 def test_enqueue_built_request_rejects_a_prompt_without_tokens(monkeypatch) -> None:
     scheduler, events, aborts = enqueue_limit_scheduler(monkeypatch)
     req = admission_req("req-empty", [])
@@ -7125,6 +7168,43 @@ def test_stage_output_cache_tracks_bytes_and_detaches() -> None:
 
     assert cache.get("too-large") is None
     assert cache.current_bytes == 8
+
+
+def test_stop_before_start_does_not_restart_a_closed_scheduler() -> None:
+    """A delayed start entered the serving loop after the stage had released its resources."""
+    scheduler = object.__new__(OmniScheduler)
+    init_sync_request_build_state(scheduler)
+    scheduler.shutdown_lock = threading.Lock()
+    scheduler.shutdown_callback = Mock()
+    scheduler.async_d2h_worker = None
+    scheduler.enable_async_decode = False
+    scheduler.should_run_top_priority_stream = False
+    scheduler.prefill_start_done = set()
+    scheduler.event_loop_normal = Mock()
+
+    scheduler.stop()
+    scheduler.start()
+
+    scheduler.event_loop_normal.assert_not_called()
+    assert not scheduler.running
+
+
+def test_async_decode_skips_admission_when_receiving_stop() -> None:
+    """A stop received with a new request still let that request reach admission."""
+    scheduler = tp_rank_scheduler(0, 1, "waiting")
+    scheduler.running = True
+    scheduler.pause_state = PauseState()
+    scheduler.process_admin_requests = lambda: None
+    scheduler.inbox.put(IncomingMessage("new", "new_request", new_stage_payload("new")))
+    scheduler.inbox.put(IncomingMessage("", "stop"))
+    scheduler.process_input_requests = Mock(
+        side_effect=AssertionError("admitted after stop")
+    )
+
+    scheduler.event_loop_async_decode()
+
+    assert not scheduler.running
+    scheduler.process_input_requests.assert_not_called()
 
 
 def test_omni_scheduler_stop_runs_shutdown_callback_once() -> None:

@@ -16,7 +16,7 @@ from gateway.bar.state import BarProcess, one_line
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
-from gateway.executor.options import DESKTOP, DUMP_DIR, MACOS
+from gateway.executor.options import DESKTOP, DUMP_DIR
 from gateway.executor.requests import DIRECT_LOOPBACK
 from gateway.session.bar_control import BarControl
 from gateway.session.front import REQUEST_ID, Front
@@ -33,7 +33,7 @@ from gateway.session.options import (
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing
-from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech
+from gateway.session.speech import NOISE_WINDOW_CHUNKS, Speech, TaskChange
 from gateway.session.tts import (
     InterruptedSpeech,
     SpeechConfig,
@@ -117,6 +117,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
+        self.task_request: str | None = None
         self.task_progress: TaskProgress | None = None
         self.held_progress: TaskProgress | None = None
         self.bar_progress: TaskProgress | None = None
@@ -153,9 +154,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.client_process_id: int | None = None
         self.fast_action_id = 0
         self.executor: Executor | None = None
+        self.judging: asyncio.Task | None = None
+        self.pending_change: TaskChange | None = None
+        self.held_change: TaskChange | None = None
         self.pending_confirm: asyncio.Future | None = None
         # Words during a task that no model could read: the task waits, because they may have been a stop.
         self.is_unheard = False
+        self.paused_change = False
+        self.resume_question = False
         self.pending_question: asyncio.Future[str] | None = None
         self.question_replying: asyncio.Future[str] | None = None
         self.question_id = 0
@@ -180,6 +186,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.input_stop_reason = "user input"
         self.speech_generation = 0
         self.input_generation = 0
+        self.conversation_generation = 0
         self.consumed_speech_reason: str | None = None
         self.speech_event = asyncio.Event()
         self.mic_ms = 0.0
@@ -279,6 +286,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             return False
         else:
             pass
+        self.conversation_generation += 1
+        self.clear_waiting()
         self.other_memories[self.conversation] = self.memory
         self.memory = self.other_memories.pop(conversation, None) or self.new_memory()
         self.conversation = conversation
@@ -286,8 +295,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             del self.other_memories[next(iter(self.other_memories))]
         return True
 
+    def clear_waiting(self) -> None:
+        self.waiting.clear()
+        self.offer = self.speech_offer = None
+
     def forget_conversations(self) -> None:
         self.input_generation += 1
+        self.conversation_generation += 1
+        self.clear_waiting()
         self.memory.reset()
         self.other_memories.clear()
         self.conversation = None
@@ -313,7 +328,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             event = {"request": request_id, **event}
         else:
             pass
-        if MACOS and self.bar and not self.bar_is_available():
+        if DESKTOP and self.bar and not self.bar_is_available():
             if self.bar_cleanup is None:
                 self.bar_cleanup = asyncio.create_task(self.close_bar())
             if self.native_controls_active:
@@ -533,19 +548,25 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         started = time.perf_counter()
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
+        plans = []
         if reason == "superseded":
             pending = None
         else:
-            self.waiting.clear()
-            self.offer = None
             self.stop_generation += 1
             # Note (Zihao Wang): the stop inside open_conversation belongs to the waiting request.
             if reason != "other conversation":
+                self.clear_waiting()
                 self.input_generation += 1
             else:
                 pass
             self.dictating, self.typed_target = False, None
+            change = self.pending_change or self.held_change
+            self.pending_change = self.held_change = None
             pending, self.pending = self.pending, None
+            if change is not None:
+                plans = change.cancel()
+            else:
+                pass
             self.checking_stop = False
             self.pending_text = None
             self.utterance_final = None
@@ -564,8 +585,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
-        self.task = self.task_text = None
+        self.task = self.task_text = self.task_request = None
         self.is_unheard = False
+        self.paused_change = False
         self.task_words, self.task_actions = [], []
         self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
@@ -575,7 +597,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         interrupted = [
             task
             for task in (pending, active)
-            if task and not task.done() and task is not asyncio.current_task()
+            if task
+            and task not in plans
+            and not task.done()
+            and task is not asyncio.current_task()
         ]
         for task in interrupted:
             task.cancel()
@@ -593,7 +618,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             )
         else:
             pass
-        await asyncio.gather(*interrupted, return_exceptions=True)
+        await asyncio.gather(*interrupted, *plans, return_exceptions=True)
         # A follow-up request may be about the page that is still opening.
         if (
             reason != "superseded"

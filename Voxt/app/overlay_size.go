@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
@@ -142,11 +143,16 @@ func pillRowFit(pill *sessionPillViewState, scene float32, measure func(ovSized)
 }
 
 // workingCapsuleW is the working capsule's width (pillWorkingCapsule): the
-// glowing word from layout.WorkPadX, and the cancel once the work is slow,
-// WorkGap apart.
+// glowing word from layout.WorkPadX, Use transcript while the language model
+// polishes, and the cancel once the work is slow, WorkGap apart.
 func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32, bool)) (int, bool) {
 	w, exact := measure(glowText(pill.WorkingLabel))
 	row := float32(layout.WorkPadX) + w
+	if pill.CanSkip {
+		skip, skipExact := measure(pillSkipText())
+		exact = exact && skipExact
+		row += layout.WorkGap + pillSkipWidth(skip)
+	}
 	if !pill.Slow {
 		return int(math.Ceil(float64(row + layout.WorkPadX))), exact
 	}
@@ -155,6 +161,21 @@ func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32,
 }
 
 func glowText(text string) ovSized { return ovSized{text, layout.WorkSize, 500, 0, "", 0} }
+
+// pillSkipText matches cardPrimary's cardLabel, so the native width and the
+// button drawn in the pill use the same measurement.
+func pillSkipText() ovSized {
+	return ovSized{i18n.T("Use transcript"), layout.CardHintSize, 600, 0, "", 0}
+}
+
+// pillSkipWidth includes cardPrimary's horizontal padding and border.
+func pillSkipWidth(textWidth float32) float32 { return textWidth + 20 }
+
+// pillSkipWidthAtMeasure is the drawn button's width at c's text scale.
+func pillSkipWidthAtMeasure(c *ui.Context) float32 {
+	w, _ := c.MeasureText(0, pillSkipText().span())
+	return pillSkipWidth(w)
+}
 
 // pillRowMax is the widest the pill's row is (the row holds the
 // mode, the quote, the hint and the languages; the live line under it

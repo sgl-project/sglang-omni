@@ -2221,18 +2221,20 @@ def test_a_yes_said_before_the_question_starts_nothing(
 def test_a_change_the_executor_ignores_leaves_the_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The change had already ended the task, so nothing was running afterwards."""
+    """An ignored change must leave the original executor running."""
 
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
             heard = iter(["今天好累"])
+            ignored = asyncio.Event()
 
             async def reply(prompt: str, step: int) -> str:
                 if 'now says: "今天好累"' in prompt:
+                    ignored.set()
                     return "ignore"
                 elif (words := next(heard, None)) is not None:
                     gateway.start_text(words, 0)
-                    await asyncio.sleep(30)
+                    await ignored.wait()
                 else:
                     pass
                 return "done both"
@@ -2240,12 +2242,14 @@ def test_a_change_the_executor_ignores_leaves_the_task(
             script_models(monkeypatch, reply)
             gateway.start_text("press first", 0)
             for _ in range(200):
-                if client.of("done"):
+                if client.of("done") and client.of("ignored"):
                     break
                 await asyncio.sleep(0.05)
             assert client.of("task")[-1]["text"] == "press first"
             assert client.of("done")[-1]["answer"] == "both"
-            assert not client.of("ignored")
+            assert [event["text"] for event in client.of("ignored")] == ["今天好累"]
+            assert len(client.of("task")) == 1
+            assert not client.of("stopped")
             assert not any("今天好累" in line for line in gateway.memory.lines())
 
     asyncio.run(run())
@@ -2269,6 +2273,40 @@ def test_a_new_task_starts_without_the_steps_of_the_last_one(
     asyncio.run(run())
 
 
+def test_second_correction_keeps_the_destination_still_being_planned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing the passenger count before the new destination was entered silently restored the old city."""
+    monkeypatch.setattr(routing, "SPECULATE", False)
+
+    async def run() -> None:
+        async with session(BOOKING_PAGE) as (gateway, client, page):
+            planning = asyncio.Event()
+
+            async def reply(prompt: str, step: int) -> str:
+                if "and for two people" not in prompt:
+                    planning.set()
+                    return await asyncio.Future()
+                elif step == 1:
+                    city = "Tokyo" if "Tokyo" in prompt else "Osaka"
+                    return f"click 700 300 city\ntype {city}"
+                elif step == 2:
+                    return "click 700 600 guests\ntype 2"
+                else:
+                    return "done"
+
+            script_models(monkeypatch, reply)
+            for words in ("Book a flight to Osaka", "make it Tokyo"):
+                planning.clear()
+                gateway.start_text(words, 0)
+                await asyncio.wait_for(planning.wait(), timeout=10)
+            await ask(gateway, "and for two people")
+            assert await page.evaluate("[city.value, guests.value]") == ["Tokyo", "2"]
+            assert len(client.of("done")) == 1
+
+    asyncio.run(run())
+
+
 def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -> None:
     """After a second change the prompt named the first change only."""
     prompts: list[str] = []
@@ -2278,7 +2316,12 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
         async with session(STEPS_PAGE) as (gateway, client, page):
 
             async def reply(prompt: str, step: int) -> str:
-                if step == 1 and changes:
+                if step == 1 and 'now says: "改成周六的"' in prompt:
+                    return "click 300 300 First"
+                elif changes and (
+                    (step == 1 and len(changes) == 2)
+                    or (step == 2 and len(changes) == 1)
+                ):
                     gateway.start_text(changes.pop(0), 0)
                     await asyncio.sleep(30)
                 prompts.append(prompt)
@@ -2309,3 +2352,101 @@ def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) 
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
 
     asyncio.run(run())
+
+
+DIALOG_PAGE = (
+    CENTERED
+    + """<button id=go class=at style="left:30vw;top:30vh">Go</button><p id=answer></p>
+<script>go.onclick=()=>{answer.textContent=String(CALL)}</script>"""
+)
+
+
+@pytest.mark.parametrize(
+    ("call", "answer", "note"),
+    [
+        (
+            "alert('Could not save')",
+            "undefined",
+            'THE PAGE SAID in a message box, now closed: "Could not save"',
+        ),
+        (
+            "confirm('Delete the draft?')",
+            "false",
+            'THE PAGE ASKED in a box with OK and Cancel: "Delete the draft?"',
+        ),
+        (
+            "prompt('New name?')",
+            "null",
+            'THE PAGE ASKED for text in a box: "New name?"',
+        ),
+    ],
+)
+def test_browser_tells_the_model_what_a_dialog_of_the_page_said(
+    monkeypatch: pytest.MonkeyPatch, call: str, answer: str, note: str
+) -> None:
+    """The dialog was closed without a word, the click looked as if it had done nothing, and the model clicked again."""
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", call)) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == answer
+            assert note not in prompts[0]
+            assert note in prompts[1]
+            assert gateway.tabs.dialogs == []
+
+    asyncio.run(run())
+
+
+def test_browser_leaves_out_a_dialog_from_before_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", "'pressed'")) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await page.evaluate("alert('Your session ends soon')")
+            assert gateway.tabs.dialogs == [("alert", "Your session ends soon")]
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == "pressed"
+            assert len(prompts) == 2
+            assert not any("Your session ends soon" in prompt for prompt in prompts)
+
+    asyncio.run(run())
+
+
+def test_dialogs_are_quoted_once_in_one_line_and_cut_when_long() -> None:
+    tabs = Tabs([])
+    tabs.dialogs = [
+        ("alert", "Saved\n  twice"),
+        ("alert", "Saved twice"),
+        ("confirm", "x" * 400),
+    ]
+    first, second = tabs.dialog_note().split("   ")
+    assert first.startswith(
+        'THE PAGE SAID in a message box, now closed: "Saved twice".'
+    )
+    assert f'"{"x" * 300}..."' in second
+    assert tabs.dialog_note() == ""
