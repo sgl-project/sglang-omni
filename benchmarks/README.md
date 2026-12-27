@@ -37,9 +37,9 @@ python -m benchmarks ab <benchmark> [options]       # two server configs, in a r
 | `asr` | `movies800times`, `aishell4-long`, `googletime` | Speed, CER, cpCER and speaker-timestamp DER (MOSS-Transcribe-Diarize) |
 | `omni` | `mmsu`, `mmsu-ci-2000`, `mmau`, `mmar`, `mmmu`, `mmmu-ci-50`, `videomme`, `videomme-ci-50`, `videoamme-ci-50` | Speed and multiple-choice accuracy, text output |
 | `tts` | `seedtts-en`, `seedtts-zh` | Speed of speech generation over `/v1/audio/speech`; `score` adds WER, speaker similarity and UTMOS |
-| `omni` | `seedtts-en`, `seedtts-zh` | The same, through an omni model's talker over `/v1/chat/completions` |
+| `omni` | `seedtts-en`, `seedtts-zh` | The same, through an omni model's talker over `/v1/chat/completions`. These two take the `talker options`, not the `omni options` |
 
-Every option is unset by default and falls through to the benchmark's own default, so `run <benchmark>` alone is a complete command. `python -m benchmarks run --help` lists the options by group:
+Every option is unset by default and falls through to the benchmark's own default, so `run <benchmark>` alone is a complete command. The exception is `asr/fleurs`, which has one folder per language and needs both named, for example `--subset ja_jp --language ja`. `python -m benchmarks run --help` lists the options by group:
 
 | Group | Options |
 |---|---|
@@ -53,14 +53,16 @@ Every option is unset by default and falls through to the benchmark's own defaul
 
 An option a benchmark cannot honor is refused before anything loads, with the reason.
 
-`run` writes two files to `--output-dir` (default `results/<benchmark>/<timestamp>`):
+`run` writes these files to `--output-dir` (default `results/<benchmark>/<timestamp>`):
 
 - `results.json`: provenance, the options that applied, and per load and repeat the counts (`requests`, `failed`, `rejected`, `scored`, `skipped`), `speed` and `accuracy` under fixed keys, plus `details` with the family's own metric blocks.
-- `requests.jsonl`: one line per request, with its `status` and `http_status`.
+- `requests.jsonl`: one line per request, with its `status` and, except for the speech benchmarks, its `http_status`.
+- `raw_outputs.jsonl` (not for the speech benchmarks): every reply of each measured repeat, saved before scoring so a scoring failure loses none.
+- `server_N.log`: the log of each server `--serve-config` starts.
 
-A speech benchmark also keeps one directory per pass (`c16`, `c16_r2`, `ns48_s16`, `overshoot`) with the saved audio and that pass's files, which `score` reads.
+A speech benchmark also keeps one directory per pass (`c16`, `c16_r2`, `ns48_s16`, `overshoot`) with that pass's files and saved audio, which `score` reads. A soak (`overshoot`) saves no audio, so `score` refuses it.
 
-`run` exits 1 when a measured request failed or was rejected at capacity (a soak excepted), and 130 on Ctrl-C. Results are saved as each repeat finishes, so a run that stops early keeps them, marked `partial`.
+`run` exits 1 when a measured request failed or was rejected at capacity (a soak excepted), and 130 on Ctrl-C. `requests.jsonl` grows as each repeat finishes; `results.json` is written once, at the end. An error or Ctrl-C still writes it when at least one repeat finished, marked `partial` if repeats remain. A run killed by SIGTERM or SIGKILL writes no `results.json`, and its finished repeats are only in the files written along the way.
 
 ### From the Old Scripts
 
@@ -78,18 +80,36 @@ A speech benchmark also keeps one directory per pass (`c16`, `c16_r2`, `ns48_s16
 | `--host`, `--port` | `--base-url http://host:port` |
 | `--max-concurrency`, `--concurrencies` | `--concurrency 1,2,4` |
 | `--repo-id`, `--meta`, `--testset`, `--audio-root` | `--dataset-source` |
+| `--model-path` (ASR) | `--model` |
+| `--dataset-revision` | `--revision` |
+| `--config-name` | `--subset` |
 | `--lang` | part of the benchmark id, or `--language` where the dataset needs one |
-| `--categories`, `--task-names`, `--tasks`, MMAR's `--modalities` filter | `--subset category=a,task=b` |
+| `--categories`, `--task-names`, `--tasks` | `--subset category=a,category=b,task=c`, repeating the name for each value |
+| MMAR's `--modalities` filter | `--subset modality=a` (MMAR takes `category` and `modality`) |
+| `--modalities text+audio`, `--save-audio` (MMSU), `--enable-audio` (MMMU, Video-MME, Video-AMME), `--asr-device` with either | not on the command yet: `run_mmsu_eval`, `run_mmmu_eval`, `run_video_eval` and `run_videoamme_eval` under `tasks/` still run speech output, as the four talker CI tests do |
 | `--max-new-tokens` | `--max-tokens` |
-| `--timeout-s` | `--timeout` |
+| `--timeout-s`, `--request-timeout-s` | `--timeout` |
+| `--server-timeout-s` | `--server-timeout` |
 | `--unique-audio` | `--inputs unique` |
 | the ASR full-pass `--warmup` | `--cache warm` |
 | `--warmup-meta` | `--warmup-source` |
 | `--disable-tqdm` | off by default; `--progress` turns the bar on |
 | `--measure-gpu-memory` | `--monitor` |
+| `--disable-resource-monitor` | `--no-monitor` |
+| `--gpu-index`, `--gpu-process-pid`, `--monitor-interval-s` | `--monitor-gpu-index`, `--monitor-pid`, `--monitor-interval` |
+| `--sample-util`, `--util-gpu-ids`, `--util-interval` | `--monitor-utilization`, `--monitor-utilization-gpus`, `--monitor-utilization-interval` |
+| `--profile-event-dir` | `--profile-dir` |
+| `--dtype`, `--quantization`, `--attention-backend`, `--mm-attention-backend`, `--cuda-graph`, `--torch-compile`, `--max-running-requests`, `--mem-fraction-static`, which the ASR SeedTTS script only recorded | `--server-info name=value`, once per setting |
+| `--output` (ASR, a JSON file) | `--output-dir`, which holds `results.json` |
+| `--save-raw-dir` | `raw_outputs.jsonl` in `--output-dir`, one file for the run |
 | `--generate-only`, `--use-existing-server` | not needed: `run` only generates, against a running server |
-| `--transcribe-only`, `--similarity-only`, `--utmos-only` | `score <output-dir> --metrics wer,similarity,utmos` |
+| `--transcribe-only` | `score <output-dir>` (`--metrics wer` is the default) |
+| `--similarity-only` | `score <output-dir> --metrics similarity` |
+| `--utmos-only` | `score <output-dir> --metrics utmos` |
+| `--with-similarity` (omni talker) | `score <output-dir> --metrics wer,similarity` |
+| `--asr-model-path` | `score <output-dir> --asr-model` |
 | `--mixture-duration-s`, `--overshoot-duration-s`, `--sustained-overshoot` | `--duration`, with `--mixture` or with `--max-queued-requests` |
+| `--mixture-settle-s` | `--mixture-settle` |
 | `--server-config` | `--serve-config` |
 
 ## Quick Start
@@ -1096,8 +1116,8 @@ Speaker Similarity evaluates how closely the voice of synthesized speech matches
 ## Adding a New Model or Task
 
 - **New model, existing benchmark**: nothing to add. Point `run` at the server; `--model` defaults to the first model it lists. A model that needs different request fields gets an option in its family's group (`tasks/asr.py`, `tasks/omni_understanding.py`, `tasks/tts_seedtts.py`, `tasks/omni_seedtts.py`), or for TTS a profile in `tasks/tts_seedtts.py`.
-- **New dataset for an existing family**: add a loader under `dataset/` and one entry to `BENCHMARKS` in `benchmarker/registry.py` with its defaults. Pin the revision and record the row count where the dataset allows it.
-- **New task or API type**: add the send function and reply parsing under `tasks/`, the scorer under `metrics/`, and a branch in `benchmarker/run.py` that maps one pass onto `RepeatResult`. Keep the family's own metric blocks in `details`, so existing readers of those keys keep working.
+- **New dataset for an existing family**: add a loader under `dataset/` and one entry to `BENCHMARKS` in `benchmarker/registry.py` with its defaults. Handle its loader name in the family's task (the `spec.loader` branches in `tasks/asr_benchmark.py`, `load_omni_samples` in `tasks/omni_understanding.py`), and add its source to `DATASETS` in `dataset/prepare.py`, which `prepare` offers and the omni entries read. Pin the revision and record the row count where the dataset allows it.
+- **New task or API type**: add the send function and reply parsing under `tasks/`, the scorer under `metrics/`, and a task class under `tasks/` that implements `Task` in `benchmarker/task.py`; its `score` returns the `RepeatResult` and one record per request. Implement `LadderTask` instead when a load is not one timed pass per concurrency. Point the registry entries at the task, and add a new family to `Benchmark.family`. Keep the family's own metric blocks in `details`, so existing readers of those keys keep working.
 
 ## Datasets
 
