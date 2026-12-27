@@ -114,6 +114,20 @@ FOCUS_JS = (
 NOT_TYPED = "nothing was typed"
 # Note (Jiaxin Deng): a dialog often moves the focus to its field only when it has faded in, 0.3 s after the click.
 REACTION_S = 0.6
+# How long a number field stays read-only for a scroll when the page does not hear the wheel.
+WHEEL_WAIT_MS = 300
+# Whether the wheel would step the focused field: Chromium does that to a number field under the pointer and leaves the page where it is.
+TAKES_WHEEL_JS = "e=>e.matches('input[type=number]:hover:read-write')"
+# Makes it read-only, which the wheel leaves alone, and listens for the wheel in its window.
+HOLD_NUMBER_JS = """e=>{
+  e.readOnly=true;
+  return {heard:new Promise(done=>addEventListener('wheel',()=>setTimeout(done,0),{capture:true,once:true,passive:true}))};
+}"""
+# Writable again once the page has had the wheel: made writable at once, the field was still stepped.
+RELEASE_NUMBER_JS = """async(e,[wheel,ms])=>{
+  await Promise.race([wheel.heard,new Promise(done=>setTimeout(done,ms))]);
+  e.readOnly=false;
+}"""
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
@@ -1042,7 +1056,8 @@ class BrowserActions:
                 if not all(0 <= action[axis] <= 1000 for axis in ("x", "y")):
                     raise PlaywrightError("Scroll outside the captured display")
                 self.page.mouse.move(*self.pixel(action))
-            await self.page.mouse.wheel(0, action["dy"])
+            async with self.number_field_held():
+                await self.page.mouse.wheel(0, action["dy"])
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
@@ -1072,6 +1087,39 @@ class BrowserActions:
         check_hold_time(ms)
         async with self.keys_down(keys):
             await asyncio.sleep(ms / 1000)
+
+    @asynccontextmanager
+    async def number_field_held(self) -> AsyncIterator[None]:
+        """Keeps a scroll from changing a number: after click, type 3 and scroll 500 the field held 2 and the page had not moved.
+
+        The field keeps the focus, so the page hears nothing and a type or Enter after the scroll still reaches it.
+        """
+        field = wheel = None
+        if not DESKTOP:
+            # A page that cannot be read is scrolled as before.
+            with suppress(PlaywrightError):
+                focused = await self.answered(self.innermost())
+                if focused is not None and await self.answered(
+                    focused.evaluate(TAKES_WHEEL_JS)
+                ):
+                    wheel = await self.answered(focused.evaluate_handle(HOLD_NUMBER_JS))
+                    self.handles.append(wheel)
+                    field = focused
+                else:
+                    pass
+        else:
+            pass
+        try:
+            yield
+        finally:
+            if field is not None:
+                # A page busy in a script makes it writable when it answers.
+                with suppress(PlaywrightError):
+                    await self.answered(
+                        field.evaluate(RELEASE_NUMBER_JS, [wheel, WHEEL_WAIT_MS])
+                    )
+            else:
+                pass
 
     @asynccontextmanager
     async def keys_down(self, keys: list[str]) -> AsyncIterator[None]:
