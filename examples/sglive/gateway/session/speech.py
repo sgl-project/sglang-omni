@@ -377,7 +377,9 @@ class Speech:
                 )
         self.release()
         if had_speech:
-            await self.broadcast({"type": "speech_stopped"})
+            await self.broadcast(
+                {"type": "speech_stopped", "discarded": bool(is_partial)}
+            )
 
     async def hold_microphone(self, held: bool) -> None:
         """While the supervisor records for itself, the microphone may stay open, but nothing of it is heard."""

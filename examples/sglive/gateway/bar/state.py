@@ -83,6 +83,8 @@ class BarView:
     question_id: int | None = None
     assistant_revision: int = 0
     task: str = ""
+    command: str = ""
+    interruption: str = ""
     box_task: str = ""
     rows: tuple[str, ...] = ()
     # The status is the reply itself, which the box shows in full.
@@ -588,7 +590,7 @@ class Bar:
         self.assistant_kind: Literal["progress", "question"] | None = None
         self.question_id: int | None = None
         self.assistant_revision = 0
-        self.task = ""
+        self.task = self.command = self.pending_command = ""
         self.box_task = ""
         self.rows: dict[str, str] = {}
         # What an ended task left in the box stays until there is something to put in its place.
@@ -635,6 +637,18 @@ class Bar:
         chinese = self.chinese
         unclear = "结果待确认：" if chinese else "Result unclear: "
         press_count = 0
+        if kind in (
+            "task",
+            "done",
+            "stopped",
+            "declined",
+            "ignored",
+            "error",
+            "dictation",
+        ) or (kind == "assistant_message" and event.get("requested")):
+            self.pending_command = ""
+        else:
+            pass
         if kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
             question_id = event.get("id")
@@ -704,6 +718,7 @@ class Bar:
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = self.task = self.asked_row = ""
+                self.command = self.pending_command = ""
                 self.rows = {}
                 self.is_box_over = False
                 self.assistant_revision += 1
@@ -718,12 +733,32 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
+            self.pending_command = ""
         elif kind == "user_text":
             self.heard = event["text"]
+            # Until the router accepts a task these words can still be side talk or a progress question.
+            if (
+                not self.is_dictating
+                and self.question_id is None
+                and self.phase is not Phase.CONFIRMING
+            ):
+                self.pending_command = (
+                    self.heard.encode("utf-8", "ignore").decode().strip()
+                )
+            else:
+                pass
         elif kind == "speech_stopped":
             self.is_hearing = False
+            # Muting cancels a partial transcript. Otherwise keep it until the router answers.
+            if event.get("discarded"):
+                self.pending_command = ""
+            else:
+                pass
         elif kind == "task":
-            self.task = one_line(str(event.get("text") or ""))
+            self.command = (
+                str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
+            )
+            self.task = one_line(self.command)
             self.has_acted = False
             self.is_looking = event["route"] == "look"
             self.phase = Phase.WORKING
@@ -843,6 +878,7 @@ class Bar:
         elif kind == "ignored" and (
             (
                 not self.is_looking
+                and not (self.task and self.phase is Phase.WORKING)
                 and self.phase is not Phase.CONFIRMING
                 and self.question_id is None
             )
@@ -866,7 +902,7 @@ class Bar:
                     self.status = f"■ Stopped ({event['reason']})"
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
-            self.phase, self.task = Phase.IDLE, ""
+            self.phase, self.task, self.command = Phase.IDLE, "", ""
             if event["on"]:
                 self.status = (
                     "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
@@ -945,6 +981,9 @@ class Bar:
         else:
             voice, phase = one_line(self.heard), self.phase
         status = one_line(self.status)
+        # While a task runs, changing the width of its command would move Stop under the pointer.
+        running = bool(self.task) and not self.is_task_over()
+        command = self.command if running else self.pending_command or self.command
         return BarView(
             voice=voice,
             status=status,
@@ -957,6 +996,12 @@ class Bar:
             assistant_revision=self.assistant_revision,
             # The user may be asking for something new, but noise asks for nothing and brings the name back.
             task="" if self.is_hearing and self.is_task_over() else self.task,
+            command="" if self.is_dictating else command,
+            interruption=(
+                one_line(self.pending_command)
+                if running and self.phase is Phase.WORKING and self.question_id is None
+                else ""
+            ),
             is_status_reply=bool(self.assistant_text)
             and status == one_line(f"✓ {self.assistant_text}"),
             is_box_over=self.is_box_over,
