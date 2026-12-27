@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -17,8 +18,9 @@ import (
 type event struct {
 	SessionID string `json:"sessionId"`
 	Event     struct {
-		Type string `json:"type"`
-		Data struct {
+		EventID json.RawMessage `json:"eventId"`
+		Type    string          `json:"type"`
+		Data    struct {
 			CallID    string  `json:"callId"`
 			Name      string  `json:"name"`
 			Arguments string  `json:"arguments"`
@@ -37,9 +39,10 @@ type event struct {
 }
 
 type words struct {
-	ToolCallID string  `json:"toolCallId"`
-	IsError    bool    `json:"isError"`
-	Content    content `json:"content"`
+	ID         json.RawMessage `json:"id"`
+	ToolCallID string          `json:"toolCallId"`
+	IsError    bool            `json:"isError"`
+	Content    content         `json:"content"`
 }
 
 // content is the text of a message, which dsh sends as a string or in blocks.
@@ -184,20 +187,47 @@ func (s *Session) take(e event) {
 			s.owed, s.idle = true, true
 		}
 	case "assistant/message":
-		s.heard(strings.TrimSpace(string(data.Message.Content)), own, data.Usage.TotalTokens)
+		if !s.replayed(e) {
+			s.heard(strings.TrimSpace(string(data.Message.Content)), e.SessionID, data.Usage.TotalTokens)
+		}
 	case "tool/call":
+		if s.reserveExceeded(now) {
+			s.update(func(now *Snapshot) { s.limitLocked(now) })
+			return
+		}
 		s.used(e.SessionID, data.CallID, data.Name, data.Arguments, own)
 		if data.Name == "bash" {
 			s.observeCommand(data.CallID)
 		}
 	case "tool/result":
+		for id, open := range s.asks {
+			if open.step != nil && open.step.sessionID == e.SessionID && open.step.ID == data.Message.ToolCallID {
+				s.withdrawPermission(id)
+			}
+		}
+		var completed Step
+		replay := false
 		s.update(func(now *Snapshot) {
 			for i := range now.Steps {
-				if now.Steps[i].ID == data.Message.ToolCallID {
+				if now.Steps[i].sessionID != e.SessionID || now.Steps[i].ID != data.Message.ToolCallID {
+					continue
+				}
+				if now.Steps[i].Done {
+					replay = true
+				} else {
 					now.Steps[i].Done, now.Steps[i].Failed = true, data.Message.IsError
+					completed = now.Steps[i]
 				}
 			}
 		})
+		if !replay && completed.ID != "" && s.repeatedRead(completed, string(data.Message.Content)) {
+			s.mu.Lock()
+			if s.snap.State == Working && len(s.snap.Words) == s.passed {
+				s.snap.Reason = ReasonRepeated
+				s.stopLocked()
+			}
+			s.mu.Unlock()
+		}
 	case "todo/write":
 		if own {
 			s.update(func(now *Snapshot) {
@@ -213,12 +243,12 @@ func (s *Session) take(e event) {
 }
 
 // heard is something dsh said.
-func (s *Session) heard(text string, own bool, tokens int) {
+func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
-		now.Tokens += tokens
+		s.recordUsageLocked(now, sessionID, tokens)
 		now.Retrying = false
 		switch {
-		case !own || text == "":
+		case sessionID != now.ID || text == "":
 		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
 			// The "ok" that goOn asks for: the user did not.
 		default:
@@ -277,15 +307,42 @@ func detail(input, dir string) string {
 	return string(line)
 }
 
+// Invalidate queued clicks as well as the visible prompt.
+func (s *Session) withdrawPermission(id string) {
+	delete(s.asks, id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := slices.IndexFunc(s.snap.Asks, func(a Ask) bool { return a.ID == id }); i >= 0 {
+		s.dropLocked(i)
+	}
+}
+
 // askPermission shows a permission dsh wants. One for a step that cannot
 // be shown is refused: nobody should allow what they cannot read.
 func (s *Session) askPermission(p *process, m incoming) {
-	var want struct{ SessionID, CallID, ToolName string }
+	if len(m.ID) == 0 || string(m.ID) == "null" {
+		return
+	}
+	for id, open := range s.asks {
+		if open.p == p && bytes.Equal(open.rpc, m.ID) {
+			// Only an identical retransmission may keep the pending decision.
+			if open.step == nil || !bytes.Equal(open.params, m.Params) {
+				s.withdrawPermission(id)
+				p.reply(m.ID, allowed(false))
+			}
+			return
+		}
+	}
+	var want struct {
+		SessionID, CallID, ToolName string
+		Reason                      json.RawMessage
+	}
 	if json.Unmarshal(m.Params, &want) != nil || want.CallID == "" {
 		p.reply(m.ID, allowed(false))
 		return
 	}
-	steps := s.Snapshot().Steps
+	now := s.Snapshot()
+	steps := now.Steps
 	// Separate agents can reuse a call ID. Never guess which step is awaiting permission.
 	i := -1
 	for j, step := range steps {
@@ -315,7 +372,50 @@ func (s *Session) askPermission(p *process, m incoming) {
 		}
 		return
 	}
-	s.ask(Ask{Step: step}, asked{p: p, rpc: m.ID})
+	if s.cfg.Approve && (step.Tool == "edit" || step.Tool == "write") {
+		if _, err := approvalPath(step); err != nil {
+			s.backupErr = &turnError{ReasonPath, err.Error()}
+			p.reply(m.ID, allowed(false))
+			return
+		}
+	}
+	ask := Ask{Step: step, Matched: want.SessionID != "" && want.SessionID == now.ID && want.ToolName != ""}
+	if step.Tool == "voxt_browser" {
+		var reason string
+		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil {
+			p.reply(m.ID, allowed(false))
+			return
+		}
+		if s.cfg.BrowserLabels["extension"] == "true" {
+			// Only route to the extension. Chrome must approve the task in its
+			// popup before opening a tab or reading its pinned document.
+			action, u := ask.browserTarget()
+			route := reason == "voxt-extension-action" && ask.Matched && now.State == Working && len(now.Asks) == 0 &&
+				(action == "open" || action == "read") && u.Scheme == "https" && u.Port() == "" && u.RawQuery == "" && !u.ForceQuery &&
+				(u.Fragment == "" || u.Fragment == "inbox")
+			p.reply(m.ID, allowed(route))
+			return
+		}
+		if !ask.browserReason(reason) {
+			p.reply(m.ID, allowed(false))
+			return
+		}
+		if requestedBrowserOpen(now, step) {
+			p.reply(m.ID, allowed(true))
+			return
+		}
+	}
+	if step.Tool == "voxt_computer" {
+		var reason string
+		validCall := s.cfg.Computer && want.SessionID != "" && want.ToolName == step.Tool
+		const appPrompt = "voxt-session:Allow computer use to launch if needed, read, capture, and control "
+		if !validCall || json.Unmarshal(want.Reason, &reason) != nil || (reason != "voxt-action" && !strings.HasPrefix(reason, appPrompt)) {
+			p.reply(m.ID, allowed(false))
+			return
+		}
+		ask.ComputerConsent = strings.TrimPrefix(reason, "voxt-session:")
+	}
+	s.ask(ask, asked{p: p, rpc: m.ID, params: m.Params, step: &step})
 }
 
 func (s *Session) askQuestions(p *process, m incoming) {

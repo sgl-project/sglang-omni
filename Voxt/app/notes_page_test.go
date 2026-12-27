@@ -12,12 +12,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // TestNotesPage: the sidebar opens it; empty, it says how to record a
 // note; it lists the notes newest first and deletes one through its
-// button; Settings → Shortcuts' row opens it; the shortcut changes here.
+// button; its settings button leads to Settings → Shortcuts.
 func TestNotesPage(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 1200)
@@ -26,7 +25,7 @@ func TestNotesPage(t *testing.T) {
 	if a.shownPath() != "/notes" {
 		t.Fatalf("went to %s", a.shownPath())
 	}
-	if !has(tt, "No notes yet") || !has(tt, "Press Right ⌘ in any app, speak, and press it again.") {
+	if !has(tt, "No notes yet") || !has(tt, "Press Right ⌘ to start one.") {
 		t.Errorf("empty: %q", firstTexts(tt))
 	}
 	repo := a.lib.store.Notes()
@@ -43,10 +42,10 @@ func TestNotesPage(t *testing.T) {
 	a.loadNotes()
 	frames(tt)
 	texts := tt.Texts()
-	if i, j := slices.Index(texts, "call Ana"), slices.Index(texts, "buy milk"); i < 0 || j < 0 || i > j || !hasExact(tt, "2 notes") || !hasExact(tt, "2 hours ago") || !hasExact(tt, "1 hour ago · Slack") {
+	if i, j := slices.Index(texts, "call Ana"), slices.Index(texts, "buy milk"); i < 0 || j < 0 || i > j || !hasExact(tt, "2 hours ago") || !hasExact(tt, "From Slack, 1 hour ago") {
 		t.Errorf("list: %q", texts)
 	}
-	for _, l := range []string{"Delete call Ana", "Delete buy milk", "Keys to record a note"} {
+	for _, l := range []string{"Delete call Ana", "Delete buy milk", "Note settings"} {
 		if !slices.Contains(tt.AccessLabels(), l) {
 			t.Errorf("no control %q: %q", l, tt.AccessLabels())
 		}
@@ -59,20 +58,9 @@ func TestNotesPage(t *testing.T) {
 		t.Errorf("after delete: %+v, %q", list, tt.Texts())
 	}
 
-	a.navigate("/settings/shortcuts")
-	click(t, tt, "Notes "+uitext.HotkeyText(settings.DefaultNote))
-	if a.settingsOpen || a.shownPath() != "/notes" {
-		t.Fatalf("Notes row: %v %s", a.settingsOpen, a.shownPath())
-	}
-	click(t, tt, "Keys to record a note")
-	click(t, tt, "Off")
-	if k := a.lib.settings.Get().Features.Note.Keys; k != "" {
-		t.Fatalf("note keys %q", k)
-	}
-	click(t, tt, "Keys to record a note")
-	click(t, tt, uitext.HotkeyText("RightShift"))
-	if k := a.lib.settings.Get().Features.Note; k.Keys != "RightShift" || k.Trigger != settings.TriggerTap {
-		t.Fatalf("note keys %+v", k)
+	click(t, tt, "Note settings")
+	if a.shownPath() != "/settings/shortcuts" || !has(tt, "Save a note") {
+		t.Fatalf("Note settings: %v %s", a.settingsOpen, a.shownPath())
 	}
 }
 
@@ -96,7 +84,7 @@ func TestNoteCopyEditAndCancel(t *testing.T) {
 		t.Fatalf("clipboard %q", got)
 	}
 
-	click(t, tt, "Edit "+noteExcerpt(original))
+	click(t, tt, original)
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("discard this")
 	click(t, tt, "Cancel")
@@ -105,7 +93,7 @@ func TestNoteCopyEditAndCancel(t *testing.T) {
 		t.Fatalf("cancel: %+v, %v, %q", list, err, tt.Texts())
 	}
 
-	click(t, tt, "Edit "+noteExcerpt(original))
+	click(t, tt, original)
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type(edited)
 	click(t, tt, "Save")
@@ -160,24 +148,31 @@ func TestNoteNoticesLanguageModel(t *testing.T) {
 	}
 }
 
-// TestNotesPageAsksForAShortcut: with the note's shortcut off, or taken by
-// another shortcut, the page asks for one and does not offer its keys.
+// Without a key the page asks for one in place: empty under its text, with
+// notes in a line over them.
 func TestNotesPageAsksForAShortcut(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 1200)
-	a.navigate("/notes")
 	a.updateSettings(func(s *settings.Settings) { s.Features.Note = settings.Hotkey{} })
+	const notice = "Notes has no key yet. Pick one to save a note from any app."
+	a.navigate("/notes")
 	frames(tt)
-	if !has(tt, "Set a shortcut to record notes.") {
-		t.Errorf("off: %q", firstTexts(tt))
+	if !has(tt, "Pick a key to start one.") || has(tt, notice) {
+		t.Errorf("empty: %q", firstTexts(tt))
 	}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Note = settings.Hotkey{Keys: settings.DefaultNote, Trigger: settings.TriggerTap}
-		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: settings.DefaultNote, Trigger: settings.TriggerTap}}
-	})
+	if err := a.lib.store.Notes().Put(context.Background(), store.Note{ID: "n1", Text: "buy milk", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	a.loadNotes()
 	frames(tt)
-	if has(tt, "Press Right ⌘ in any app, speak, and press it again.") || !has(tt, "No notes yet") {
-		t.Errorf("taken: %q", firstTexts(tt))
+	if !has(tt, notice) {
+		t.Errorf("with notes: %q", firstTexts(tt))
+	}
+	clickControl(t, tt, "Notes Choose a key")
+	tt.Key(ui.Ctrl|ui.Alt, ui.KeyN)
+	frames(tt)
+	if noteKeys(a) != "Control+Option+N" || has(tt, notice) {
+		t.Errorf("saved %q: %q", noteKeys(a), firstTexts(tt))
 	}
 }
 
@@ -190,7 +185,7 @@ func notesShots(t *testing.T, a *app, tt *ui.Tester, save func(string)) {
 	a.navigate("/notes")
 	a.loadNotes()
 	save("page-notes-list")
-	click(t, tt, i18n.T("Edit %s", noteExcerpt(note.Text)))
+	click(t, tt, note.Text)
 	save("page-notes-edit")
 	click(t, tt, i18n.T("Cancel"))
 }
@@ -223,21 +218,17 @@ func TestNotesPageModelAppliesCompletedRead(t *testing.T) {
 	}
 }
 
-func TestNotesPageModelTracksShortcutConflicts(t *testing.T) {
+// The cached model follows the shortcut, whichever setting changed it.
+func TestNotesPageModelTracksShortcut(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	if problems := a.notesPageModel(time.Now()).Shortcut.Problems; len(problems) != 0 {
-		t.Fatalf("initial problems %q", problems)
+	if model := a.notesPageModel(time.Now()); model.EmptyKey != nil {
+		t.Fatalf("asks for a key that is set: %+v", model.EmptyKey)
 	}
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: settings.DefaultNote, Trigger: settings.TriggerTap}}
+		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: settings.CommandNote, Trigger: settings.TriggerTap}}
 	})
-	if problems := a.notesPageModel(time.Now()).Shortcut.Problems; len(problems) == 0 {
-		t.Fatal("new Transcribe conflict is missing")
-	}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: settings.DefaultTranscribe, Trigger: settings.TriggerTap}}
-	})
-	if problems := a.notesPageModel(time.Now()).Shortcut.Problems; len(problems) != 0 {
-		t.Fatalf("removed conflict remains %q", problems)
+	if model := a.notesPageModel(time.Now()); model.EmptyKey == nil || noteKeys(a) != "" {
+		t.Fatalf("both its keys are taken, but Notes keeps %q", noteKeys(a))
 	}
 }

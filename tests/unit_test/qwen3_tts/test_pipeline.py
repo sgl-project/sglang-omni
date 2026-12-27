@@ -1296,7 +1296,8 @@ def test_qwen3_tts_maps_references_and_keeps_upstream_sampling_defaults() -> Non
     assert state.ref_audio == "voice.wav"
     assert state.ref_text == "reference"
     assert state.x_vector_only_mode is False
-    assert state.non_streaming_mode is False
+    assert state.non_streaming_mode is True
+    assert state.stream_codec_output is True
     assert state.generation_kwargs == {}
 
 
@@ -3529,6 +3530,17 @@ class FakeIncrementalQwen3TTSDecoder:
             .to(torch.float32)
             .repeat_interleave(self.decoder.total_upsample, dim=-1)
         )
+
+
+def test_aborted_vocoder_does_not_retain_late_stream_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late completion left the cancelled request waiting for a payload forever."""
+    scheduler, _ = stateful_qwen3_tts_scheduler(monkeypatch)
+    scheduler.abort("cancelled")
+    scheduler.handle_stream_done("cancelled")
+    scheduler.handle_stream_done("live")
+    assert scheduler.pending_done == {"live"}
 
 
 def stateful_qwen3_tts_scheduler(

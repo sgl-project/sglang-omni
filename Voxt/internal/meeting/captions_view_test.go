@@ -279,3 +279,54 @@ func TestTranslationOffDuringSegmentInsert(t *testing.T) {
 		t.Fatal("late insert started a translation after switch-off")
 	}
 }
+
+// Subtitles open with the last line said: translated at once when the
+// transcript already is, in that language; else as heard, until it is.
+func TestCaptionsOpenWithTheLastLine(t *testing.T) {
+	for _, before := range []string{"zh-Hans", "ja"} {
+		ctx := t.Context()
+		m := captionsManager(t)
+		id, err := m.Start(ctx, StartRequest{Mode: ModeRecording})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Finish(ctx, id)
+		m.mu.Lock()
+		m.snap.Translate = before
+		m.snap.Segments = []Segment{{ID: "a", Text: "First."}, {ID: "b", Text: "Hello.", Translation: "x"}, {ID: "c", Text: " "}}
+		m.mu.Unlock()
+		snaps := make(chan Snapshot, 8)
+		m.Subscribe(func(s Snapshot) {
+			if len(s.Captions) > 0 {
+				snaps <- s
+			}
+		})
+		if err := m.SetTranslate(id, "zh-Hans", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.SetMode(ctx, id, ModeCaptions); err != nil {
+			t.Fatal(err)
+		}
+		for want := "x"; ; {
+			if before == "ja" {
+				want = "你好"
+			}
+			select {
+			case s := <-snaps:
+				c := s.Captions[0]
+				if len(s.Captions) != 1 || c.ID != "b" || c.Translation == "" && c.Text != "Hello." {
+					t.Fatalf("%s: %+v", before, s.Captions)
+				}
+				if c.Translation == "" {
+					continue
+				}
+				if c.Translation != want {
+					t.Fatalf("%s: %+v", before, c)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%s: no translation", before)
+			}
+			break
+		}
+	}
+}

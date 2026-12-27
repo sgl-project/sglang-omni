@@ -199,8 +199,15 @@ def resolve_sources(
         # derivation's to fill). Re-record what the launched config holds so
         # explain's headline reports it, with the winner's own input kept on
         # its line and the rewrite noted.
+        # note (ArtificialIdoit): Metrics writes remove the legacy stage key, but explain must retain its source history.
+        removed_metric_label_paths = {f"{path}.stage" for path in metrics_writes}
         for patch in resolved.patches.ordered():
-            resolved.provenance.record_resolved(patch.key, patch.path.read(derived))
+            value = (
+                None
+                if patch.key in removed_metric_label_paths
+                else patch.path.read(derived)
+            )
+            resolved.provenance.record_resolved(patch.key, value)
         # A purely derived key has no patch; give it an entry of its own so
         # explain names the derivation instead of claiming a model default.
         derivation_sources = (

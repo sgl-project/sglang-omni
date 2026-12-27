@@ -79,6 +79,10 @@ func (h *Hand) look(ctx context.Context, screen Screen) any {
 		screen.Front(ctx)
 		var look Look
 		if look, err = screen.Look(ctx); err == nil {
+			h.mu.Lock()
+			h.looked = look
+			h.looked.JPEG = nil
+			h.mu.Unlock()
 			return look
 		}
 	}
@@ -89,17 +93,18 @@ func (h *Hand) look(ctx context.Context, screen Screen) any {
 type judgement struct {
 	Question
 	asks  bool
+	final bool   // it cannot be undone, and the model is told so
 	again string // the name that may not be pressed twice when the first try is unsure; empty: none
 }
 
-// judge says what the user is asked about a at target.
-func (a Act) judge(target proto.ScreenTargetResult) (j judgement) {
+// judge says what the user is asked about a at target, a control of looked.
+func (a Act) judge(target proto.ScreenTargetResult, looked Look) (j judgement) {
 	label := a.Element
 	if len(target.Labels) > 0 {
 		label = target.Labels[0]
 	}
 	if Risky(target.Labels, a.Element) {
-		j.asks, j.What = true, askText(label, target.Labels)
+		j.asks, j.final, j.What = true, true, askText(label, target.Labels)
 	} else if on := checkoutPress(target.Presses); on != nil {
 		label = on.Name // not the group around the button
 		if j.Checkout, j.Unnamed = true, on.Name == ""; j.Unnamed {
@@ -108,6 +113,11 @@ func (a Act) judge(target proto.ScreenTargetResult) (j judgement) {
 		j.asks, j.What = true, shortLabel(label)
 		// Note (Jiaxin Deng): each step of a checkout has its Continue, and the user is asked about every one anyway.
 		return j
+	} else if looked.changesSecurity(a, target.Labels) {
+		j.asks, j.What = true, shortLabel(label)
+		if looked.Title != "" && !security.MatchString(label) {
+			j.What += " (" + shortLabel(looked.Title) + ")"
+		}
 	}
 	j.again = sameLabel(label)
 	return j
@@ -125,8 +135,8 @@ func (h *Hand) click(ctx context.Context, screen Screen, e Event) Result {
 	if ctx.Err() != nil || target.Target == "" {
 		return Result{Result: target.Result, Message: target.Message}
 	}
-	j := e.Arguments.judge(target)
 	h.mu.Lock()
+	j := e.Arguments.judge(target, h.looked)
 	repeated := j.again != "" && slices.Contains(h.unsure[e.Request], j.again)
 	h.mu.Unlock()
 	if repeated {
@@ -140,11 +150,12 @@ func (h *Hand) click(ctx context.Context, screen Screen, e Event) Result {
 	}
 	screen.Front(ctx)
 	if ctx.Err() != nil {
-		return Result{Result: Refused, Confirmed: !j.Checkout}
+		return Result{Result: Refused, Confirmed: j.final}
 	}
 	result := screen.Press(ctx, target.Target)
-	// Note (Jiaxin Deng): the model takes a confirmed act for one that is over, but each step of a checkout has its Continue.
-	result.Confirmed = !j.Checkout
+	// Note (Jiaxin Deng): the model takes a confirmed act for one that is over, but each step of a checkout has its
+	// Continue, and a switch can be turned back.
+	result.Confirmed = j.final
 	if result.Result == Unsure && j.again != "" {
 		h.mu.Lock()
 		if _, on := h.screens[e.Request]; on {
@@ -173,7 +184,7 @@ func (h *Hand) confirm(ctx context.Context, screen Screen, about Question) error
 		return context.Cause(ctx)
 	case !yes:
 		return errDeclined
-	case h.composing:
+	case h.spoken(h.acting):
 		return errUserSpoke
 	}
 	return nil

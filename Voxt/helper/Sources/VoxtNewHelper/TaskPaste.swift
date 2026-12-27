@@ -35,13 +35,13 @@ enum TaskPaste {
     }
 
     /// Returns the refusal, or nil once both key events have been sent.
-    @MainActor static func send(target: Int?, front: App, original: Field?, focused: Field?, ready: Bool,
+    @MainActor static func send(target: Int?, front: App, original: Field?, focused: Field?, ready: Bool, asks: Bool = false,
                                 start: Double, post: (pid_t) -> Bool, putBack: () -> (Bool, Bool)) -> PasteResult? {
-        guard ready, let target, let pid = pid_t(exactly: target), pid > 0,
+        guard ready, !asks, let target, let pid = pid_t(exactly: target), pid > 0,
               let original, original.pid == target, original.matches(focused), post(pid) else {
             let (restored, taken) = putBack()
             return PasteResult(posted: false, restored: restored, clipboardTaken: taken,
-                               ms: round1(monotonicMs() - start), front: front)
+                               ms: round1(monotonicMs() - start), front: front, systemPrompt: asks ? true : nil)
         }
         return nil
     }

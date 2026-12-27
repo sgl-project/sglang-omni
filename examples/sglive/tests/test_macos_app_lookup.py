@@ -135,19 +135,43 @@ def test_nested_helpers_and_symlinks_to_them_are_excluded(
 
 
 @pytest.mark.parametrize(
-    "flag, value",
+    "flags",
     [
-        ("LSUIElement", True),
-        ("LSUIElement", "1"),
-        ("LSUIElement", "YES"),
-        ("LSBackgroundOnly", True),
+        {"LSBackgroundOnly": True},
+        {"LSBackgroundOnly": "1"},
+        {"LSBackgroundOnly": "YES", "LSUIElement": True},
     ],
 )
 def test_background_apps_are_excluded(
-    apps: Applications, flag: str, value: bool | str
+    apps: Applications, flags: dict[str, bool | str]
 ) -> None:
-    apps.add("Agent.app", "Agent", {flag: value})
+    apps.add("Agent.app", "Agent", flags)
     assert lookup.find_app_by_display_name("Agent") is None
+
+
+@pytest.mark.parametrize("value", [True, "1", "YES"])
+def test_an_app_without_a_dock_icon_is_found_when_no_other_has_the_name(
+    apps: Applications, value: bool | str
+) -> None:
+    """时间机器 was not found, because Time Machine.app sets LSUIElement."""
+    path = apps.add("Time Machine.app", "时间机器", {"LSUIElement": value})
+    assert lookup.find_app_by_display_name("时间机器") == os.path.realpath(path)
+
+
+def test_an_app_with_a_dock_icon_comes_before_one_without(
+    apps: Applications,
+) -> None:
+    apps.add("Zoom Agent.app", "Zoom", {"LSUIElement": True})
+    path = apps.add("zoom.us.app", "Zoom")
+    assert lookup.find_app_by_display_name("Zoom") == os.path.realpath(path)
+    apps.add("Second.app", "Zoom")
+    assert lookup.find_app_by_display_name("Zoom") is None
+
+
+def test_two_apps_without_a_dock_icon_are_not_guessed(apps: Applications) -> None:
+    apps.add("Siri.app", "Siri", {"LSUIElement": True})
+    apps.add("Siri AI.app", "Siri", {"LSUIElement": True})
+    assert lookup.find_app_by_display_name("Siri") is None
 
 
 @pytest.mark.parametrize("value", ["0", "NO"])

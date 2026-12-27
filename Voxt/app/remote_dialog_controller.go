@@ -275,6 +275,7 @@ func (a *app) saveProviderDialog() {
 			delete(a.provTests, acct)
 			if key != "" || remove {
 				a.taskKeyChanged(acct)
+				a.sgliveChanged()
 			}
 			// Entering only the DeepSeek key must leave Language models unchanged.
 			if taskKeyOnly {
@@ -324,6 +325,7 @@ func (a *app) removeProvider() {
 			delete(a.keySpaced, acct)
 			delete(a.provTests, acct)
 			a.taskKeyChanged(acct)
+			a.sgliveChanged()
 			a.updateSettings(func(s *settings.Settings) {
 				if kind == local.ASR {
 					providers.RemoveSpeech(s, id)

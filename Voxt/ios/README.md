@@ -12,7 +12,7 @@ The features' logic is the macOS app's Go code, not a port of it. `voxtcore/` ca
 | Language models | `internal/llm` | the presets (OpenAI, Anthropic, Gemini, DeepSeek, Ollama, ... and any OpenAI-compatible server), retries and timeouts, the connection test, thinking stripped from answers |
 | Answers | `internal/compose` | `CleanOutput`, `CleanRewrite`, `ParseAnswer`: Translate asks again strictly when the answer looks untranslated; Rewrite from scratch answers with a title |
 | Snippets | `internal/snippet` | a trigger alone gives its text as saved; triggers inside speech are marked for the model and restored after it |
-| Remote speech | `internal/providers` (`internal/asr/*`) | OpenAI-compatible uploads and streaming providers (Aliyun Bailian Qwen3-ASR, Doubao, Zhipu GLM-ASR, StepFun, MiMo, Gemini), with dictionary terms as hints |
+| Remote speech | `internal/providers` (`internal/asr/*`) | The desktop app's speech providers, including Meta Muse Voice, with dictionary terms as hints |
 | Languages | `internal/lang` | the language table with English and Chinese names |
 
 The steps follow `internal/session` (`run_transcribe.go`, `cleanup.go`, `write.go`, `snippets.go`); `voxtcore/process.go` names the function each one mirrors.
@@ -40,7 +40,9 @@ ios/
 The session (`VoxtKit/Session/VoiceSession.swift`) is the iOS counterpart of `internal/session`: idle → recording → recognising → composing → done or failed. The speech engines are behind `SpeechEngine`:
 
 - **On this iPhone**: Apple's speech recognition (`SFSpeechRecognizer`), with "Only on this iPhone" on by default, so the audio never leaves the device; a language the iPhone cannot recognise offline fails with a message instead of going to Apple.
-- **Remote speech service**: built-in presets through the Go core (`OpenAI Transcribe`, `Aliyun Bailian ASR` including `qwen3-asr-flash-realtime`, `Doubao`, `Zhipu GLM-ASR`, `StepFun`, `Xiaomi MiMo`, `Google Gemini`), with connection testing.
+- **Remote speech service**: built-in presets through the Go core (`OpenAI Transcribe`, `Aliyun Bailian ASR` including `qwen3-asr-flash-realtime`, `Doubao`, `Zhipu GLM-ASR`, `StepFun`, `Xiaomi MiMo`, `Google Gemini`, `Meta Muse Voice`), with connection testing.
+
+To use [Muse Voice Transcribe](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Remote speech service** and choose **Meta Muse Voice** under **Service**. Enter a Meta Model API key, leave the address and model blank for the defaults, and tap **Test connection**. Voxt sends audio and active dictionary terms to Meta when you use this service.
 
 Keys stay in the Keychain (`llm.<preset>`, `asr.remote` / `asr.<preset>`, the macOS app's account names), readable after the first unlock and never synced off the device. Settings and history are JSON files in Application Support with file protection.
 

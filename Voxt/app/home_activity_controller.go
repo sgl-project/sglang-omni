@@ -24,9 +24,8 @@ type homeActivity struct {
 	// holds the results that ended before it landed.
 	loaded, loading bool
 	pending         []activityResult
-	// gen numbers the log's changes (homeViewCacheKey); page is how many
-	// calendar pages back from today the calendar shows.
-	gen, page int
+	// gen numbers the log's changes (homeViewCacheKey).
+	gen int
 	// saves orders the writes: only a newer log replaces the stored one.
 	saves activitySaves
 }
@@ -162,12 +161,4 @@ func (a *app) saveActivity() {
 			saves.written = seq
 		}
 	})
-}
-
-// The calendar's arrows: a page of weeks back, or forward to today.
-func (a *app) activityBack() { a.act.page++ }
-func (a *app) activityForward() {
-	if a.act.page > 0 {
-		a.act.page--
-	}
 }

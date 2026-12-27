@@ -1,11 +1,19 @@
 """Start the gateway: python -m gateway --help."""
 
+import json
 import sys
 
 import uvicorn
-from gateway import config
+from gateway import config, supervised
 
 STARTUP_FAILURE = 3
+
+
+def print_permissions() -> None:
+    # Only a Mac has the packages this imports.
+    from gateway.desktop.permissions import read_permissions
+
+    print(json.dumps(read_permissions()))
 
 
 def run_native_server(host: str, port: int) -> int:
@@ -35,7 +43,11 @@ def run_native_server(host: str, port: int) -> int:
 if __name__ == "__main__":
     # The other modules read the settings when they are imported, so import the server after this.
     config.settings = config.from_command_line()
-    if config.settings.native_client:
+    if config.settings.permissions:
+        print_permissions()
+    elif config.settings.supervised:
+        sys.exit(supervised.run())
+    elif config.settings.native_client:
         sys.exit(run_native_server(config.settings.host, config.settings.port))
     else:
         uvicorn.run(

@@ -11,10 +11,12 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway.bar import state as bar
-from gateway.bar.state import BarProcess
+from gateway.bar.state import MAX_TEXT_CHARACTERS, BarProcess
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
+from gateway.session.progress import TaskProgress
+from gateway.supervised import SupervisedServer
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 
@@ -210,16 +212,26 @@ def test_native_mic_reports_browser_state_and_end_closes_client(
     asyncio.run(run())
 
 
-def test_muting_discards_partial_voice_without_canceling_active_task(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("finished", [False, True])
+def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
+    monkeypatch: pytest.MonkeyPatch, finished: bool
 ) -> None:
     patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
-        gateway.broadcast = AsyncMock()
+        panel = bar.Bar()
+        panel.apply({"type": "session_state", "connected": True})
+        panel.apply({"type": "task", "route": "press_key", "text": "Press Enter"})
+        panel.apply({"type": "speech_started"})
+        panel.apply({"type": "user_text", "text": "how far", "partial": True})
+        gateway.broadcast = AsyncMock(side_effect=panel.apply)
         final = asyncio.Event()
-        pending = asyncio.create_task(final.wait())
+        if finished:
+            final.set()
+        else:
+            pass
+        pending = asyncio.create_task(asyncio.Event().wait())
         active = asyncio.create_task(asyncio.Event().wait())
         gateway.speech = [b"partial"]
         gateway.carried = b"previous utterance"
@@ -232,20 +244,23 @@ def test_muting_discards_partial_voice_without_canceling_active_task(
         gateway.executor = Mock(may_act=asyncio.Event())
         try:
             await gateway.receive_mic_state({"active": False, "pending": False})
-            assert pending.cancelled()
+            assert pending.cancelled() == (not finished)
+            assert gateway.pending is (pending if finished else None)
+            assert panel.view().command == "Press Enter"
+            assert panel.view().brief == ("how far" if finished else "Thinking")
+            assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
-            assert (
-                gateway.pending is None and not gateway.speech and not gateway.preroll
-            )
+            assert not gateway.speech and not gateway.preroll
             assert gateway.carried == gateway.pending_audio == b""
             assert gateway.carried_bytes == 0
-            assert gateway.executor.may_act.is_set()
-            assert {"type": "speech_stopped"} in [
-                call.args[0] for call in gateway.broadcast.await_args_list
+            assert gateway.executor.may_act.is_set() == (not finished)
+            assert "speech_stopped" in [
+                call.args[0]["type"] for call in gateway.broadcast.await_args_list
             ]
         finally:
+            pending.cancel()
             active.cancel()
-            await asyncio.gather(active, return_exceptions=True)
+            await asyncio.gather(pending, active, return_exceptions=True)
             await gateway.http.aclose()
 
     asyncio.run(run())
@@ -258,6 +273,7 @@ def test_pointer_waits_for_ack_and_rechecks_target(
     async def run() -> None:
         order = []
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         page.pointer_bar = Mock(lock_pointer=AsyncMock(return_value=7))
         page.panel_overlaps = Mock(
@@ -343,6 +359,65 @@ def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> No
     asyncio.run(run())
 
 
+def test_the_stop_shortcut_reaches_the_monitor_and_the_bar() -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.set_stop_keys("F6")
+        monitor = SimpleNamespace(escape_stops=True)
+        gateway.tabs = Mock(page=SimpleNamespace(monitor=monitor))
+        gateway.bar = Mock()
+        view = bar.Bar()
+        for keys in ("F6", ""):
+            gateway.set_stop_keys(keys)
+            assert monitor.escape_stops is (keys == "")
+            event = gateway.bar.send.call_args.args[0]
+            assert view.apply(event).stop_keys == keys
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "work", ["", "pending", "dictating", "question", "confirmation", "task"]
+)
+def test_one_shortcut_stops_what_runs_or_sets_the_microphone(
+    monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    """The microphone stays as it is when the shortcut stops something."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        waits = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(gateway, "on_input", Mock())
+        if work == "pending":
+            gateway.pending = "open notes"
+        elif work == "dictating":
+            gateway.dictating = True
+        elif work == "question":
+            gateway.pending_question = waits
+        elif work == "confirmation":
+            gateway.pending_confirm = waits
+        elif work == "task":
+            gateway.task = waits
+        else:
+            gateway.task = asyncio.get_running_loop().create_future()
+            gateway.task.set_result(None)
+        server = SimpleNamespace(
+            gateway=gateway, commands=asyncio.Queue(), report_mic=Mock()
+        )
+        SupervisedServer.stop_or_set_mic(server, True)
+        if work:
+            gateway.on_input.assert_called_once_with(True)
+            server.report_mic.assert_called_once_with(False)
+            assert server.commands.empty()
+        else:
+            gateway.on_input.assert_not_called()
+            assert server.commands.get_nowait().mic is True
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 def test_native_typed_commands_and_control_clicks_preserve_pending_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -415,7 +490,7 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             },
             {
                 "kCGWindowOwnerPID": 42,
-                "kCGWindowName": "SGLive Agent Subtitle",
+                "kCGWindowName": "SGLive Task Box",
                 "kCGWindowBounds": {"X": 150, "Y": 10, "Width": 200, "Height": 80},
             },
         ]
@@ -424,7 +499,8 @@ def test_panel_mouse_events_do_not_invalidate_actions(
         )
         for on_screen_only in (True, False):
             assert macos_input.window_frames(42, on_screen_only=on_screen_only) == [
-                (10, 10, 110, 50)
+                (10, 10, 110, 50),
+                (150, 10, 350, 90),
             ]
         location = Mock(return_value=Mock(x=20, y=30))
         monkeypatch.setattr(macos_input.Q, "CGEventGetLocation", location)
@@ -434,6 +510,10 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             gateway.stop.assert_not_awaited()
             assert monitor.generation == 1
             location.return_value = Mock(x=200, y=30)
+            monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
+            await asyncio.sleep(0)
+            gateway.stop.assert_not_awaited()
+            location.return_value = Mock(x=400, y=30)
             monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
             await asyncio.sleep(0)
             assert monitor.generation == 2
@@ -452,6 +532,7 @@ def test_hit_inspection_waits_only_for_overlapping_panel_and_rechecks_gate(
 ) -> None:
     async def run() -> None:
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         panel = Mock(lock_pointer=AsyncMock(return_value=7), process=Mock(pid=42))
         page.pointer_bar = panel
@@ -537,6 +618,7 @@ def test_off_grid_actions_skip_panel_lock_and_hit_tests_until_act(
 ) -> None:
     async def run() -> None:
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         panel = Mock(lock_pointer=AsyncMock(return_value=7), process=Mock(pid=42))
         page.pointer_bar = panel if with_panel else None
@@ -575,6 +657,7 @@ def test_scroll_panel_overlap_checks_pointer_location_and_missing_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
     page.pointer_bar = Mock(process=Mock(pid=42))
     target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
     monkeypatch.setattr(
@@ -596,6 +679,7 @@ def test_click_with_extra_off_grid_drag_keys_still_guards_panel_and_hits(
 ) -> None:
     async def run() -> None:
         page = macos.DesktopPage.__new__(macos.DesktopPage)
+        page.clicked = {}
         page.monitor = Mock(generation=1)
         hidden = False
 
@@ -652,6 +736,7 @@ def test_listed_place_ignores_off_grid_point_over_edge_straddling_control(
     action: dict, rect: tuple[float, float, float, float]
 ) -> None:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
     target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
     runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
     # Control centered inside the display whose bounds extend past the display edge.
@@ -712,6 +797,10 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
             "command:stop",
             "cancel_editing",
         ]
+
+        controls.escape_stops = False
+        editor.doCommandBySelector_("cancelOperation:")
+        assert events[4:] == ["cancel_editing"]
     finally:
         panel.close()
 
@@ -837,3 +926,127 @@ def test_macos_input_panel_handles_standard_edit_shortcuts() -> None:
         delegate.field_editor = None
         panel.close()
         pasteboard.releaseGlobally()
+
+
+def test_rejected_bar_submissions_release_composing_and_executor_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Oversized or invalid bar_text and question_response events must cancel composing so tasks do not stall."""
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.desktop_connected = True
+        gateway.clients.add(AsyncMock())
+        gateway.executor = Mock(may_act=asyncio.Event())
+        gateway.executor.may_act.set()
+        monitor = SimpleNamespace(composing=False)
+        gateway.tabs = Tabs([SimpleNamespace(monitor=monitor)])
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        gateway.track_progress = True
+        gateway.task_progress = TaskProgress(desktop=True)
+        gateway.start_text = Mock()
+        gateway.answer_question = AsyncMock()
+        process = Mock(stdin=io.BytesIO(), stdout=io.BytesIO())
+        panel = BarProcess(
+            process,
+            control_loop=asyncio.get_running_loop(),
+            command=gateway.schedule_bar_command,
+            text=gateway.submit_bar_text,
+            reply=gateway.submit_bar_reply,
+        )
+        panel.send = Mock()
+        rejected_events: list[dict[str, object]] = [
+            {"type": "bar_text", "text": "a" * (MAX_TEXT_CHARACTERS + 1)},
+            {
+                "type": "question_response",
+                "id": 1,
+                "text": "b" * (MAX_TEXT_CHARACTERS + 1),
+            },
+            {"type": "bar_text", "text": "   "},
+            {"type": "bar_text", "text": 42},
+            {"type": "question_response", "id": 0, "text": "ok"},
+            {"type": "question_response", "id": True, "text": "ok"},
+            {"type": "question_response", "id": 2, "text": "   "},
+        ]
+        try:
+            for rejected_event in rejected_events:
+                panel.receive(b'{"type":"bar_command","command":"compose"}')
+                await asyncio.sleep(0)
+                assert gateway.composing is True
+                assert monitor.composing is True
+                assert gateway.bar_progress is gateway.task_progress
+                assert not gateway.executor.may_act.is_set()
+
+                panel.receive(json.dumps(rejected_event).encode())
+                await asyncio.sleep(0)
+                assert gateway.composing is False
+                assert monitor.composing is False
+                assert gateway.bar_progress is None
+                assert gateway.executor.may_act.is_set()
+                gateway.start_text.assert_not_called()
+                gateway.answer_question.assert_not_called()
+
+            # Missing text or reply callbacks must also release composing instead of wedging the gateway.
+            original_text_handler = panel.text
+            panel.text = None
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is True
+            panel.receive(b'{"type":"bar_text","text":"valid command"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            panel.text = original_text_handler
+
+            original_reply_handler = panel.reply
+            panel.reply = None
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is True
+            panel.receive(b'{"type":"question_response","id":5,"text":"valid reply"}')
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            panel.reply = original_reply_handler
+
+            # Submissions at the exact character limit are accepted and clear composing.
+            boundary_text = "x" * MAX_TEXT_CHARACTERS
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            panel.receive(
+                json.dumps(
+                    {"type": "bar_text", "text": f"  {boundary_text}  "}
+                ).encode()
+            )
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            gateway.start_text.assert_called_once()
+            assert gateway.start_text.call_args.args[0] == boundary_text
+
+            boundary_reply = "y" * MAX_TEXT_CHARACTERS
+            panel.receive(b'{"type":"bar_command","command":"compose"}')
+            await asyncio.sleep(0)
+            panel.receive(
+                json.dumps(
+                    {
+                        "type": "question_response",
+                        "id": 3,
+                        "text": f" {boundary_reply} ",
+                    }
+                ).encode()
+            )
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert gateway.composing is False
+            assert gateway.executor.may_act.is_set()
+            gateway.answer_question.assert_awaited_once_with(3, boundary_reply)
+        finally:
+            panel.close()
+            gateway.task.cancel()
+            await asyncio.gather(gateway.task, return_exceptions=True)
+            await gateway.http.aclose()
+
+    asyncio.run(run())

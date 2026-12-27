@@ -46,11 +46,14 @@ type soundsState struct {
 	sndPlayer  previewPlayer
 }
 
+// cueOutput is what the cues play on, nil for the Mac's output. The tests' TestMain sets a silent one.
+var cueOutput sounds.Output
+
 // openSounds loads the sounds the app ships and makes the player; tests
 // replace soundCat (testSounds) and the player's output.
 func (a *app) openSounds() {
 	a.soundCat = loadCueSounds()
-	a.cuePlayer = sounds.NewPlayer(a.soundCat, nil)
+	a.cuePlayer = sounds.NewPlayer(a.soundCat, cueOutput)
 	a.startSound = a.startPreview
 }
 
@@ -82,13 +85,6 @@ func cueEvent(c cue) sounds.Event {
 // cueTarget is what a cue plays now (nothing while sounds are off).
 func (a *app) cueTarget(c cue) sounds.Target {
 	return a.soundPrefs().Target(a.soundCat, cueEvent(c))
-}
-
-// chooseSound keeps choice as the event's sound.
-func (a *app) chooseSound(ev sounds.Event, choice string) {
-	p := a.soundPrefs()
-	p.Choose(ev, choice)
-	a.keepSounds(p)
 }
 
 // chooseSounds keeps start and stop as the cues' sounds, at once.
@@ -227,10 +223,4 @@ func (a *app) previewPlayingAt(now time.Time) (string, time.Duration) {
 		return "", 0
 	}
 	return a.sounds.playing, left
-}
-
-// trySound plays the cue's sound now (Try).
-func (a *app) trySound(c cue) {
-	ev := cueEvent(c)
-	a.previewSound(ev, a.soundPrefs().Choice(ev), ev.ID)
 }

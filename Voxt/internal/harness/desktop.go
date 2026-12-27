@@ -14,7 +14,7 @@ import (
 
 // The plugin calls private dsh APIs. Test each release before accepting it.
 const (
-	DesktopVersion = "0.3.0-rc.2"
+	DesktopVersion = "0.3.0-rc.5"
 	desktopName    = "DeepSeek Harness.app"
 	desktopCLI     = "/Contents/Resources/runtime/cli/bin/dsh"
 )
@@ -56,7 +56,8 @@ func desktopAt(root string) (string, error) {
 	case err != nil:
 		return "", ErrDesktopInvalid
 	case strings.HasPrefix(version, "0.1."), strings.HasPrefix(version, "0.2."),
-		strings.HasPrefix(version, "0.3.0-alpha."), strings.HasPrefix(version, "0.3.0-beta."), version == "0.3.0-rc.1":
+		strings.HasPrefix(version, "0.3.0-alpha."), strings.HasPrefix(version, "0.3.0-beta."),
+		version == "0.3.0-rc.1", version == "0.3.0-rc.2", version == "0.3.0-rc.3", version == "0.3.0-rc.4":
 		return bundle + desktopCLI, ErrDesktopOld
 	case version != DesktopVersion:
 		return "", ErrDesktopUnknown
@@ -89,4 +90,23 @@ func verifyBundle(ctx context.Context, bundle, version string) error {
 		return ErrDesktopInvalid
 	}
 	return nil
+}
+
+// desktopInvocation mirrors the pinned macOS launcher's final exec. Executing
+// the shell script inside the bundle can cause an App Management prompt even
+// for a status query. Keep the original CLI path for discovery and signature
+// checks. Never resolve a runtime from PATH or change a sandbox wrapper.
+func desktopInvocation(command []string) ([]string, bool) {
+	if len(command) != 1 {
+		return command, false
+	}
+	bundle, ok := strings.CutSuffix(command[0], desktopCLI)
+	if !ok || !filepath.IsAbs(bundle) {
+		return command, false
+	}
+	return []string{
+		bundle + "/Contents/MacOS/DeepSeek Harness",
+		"--expose-internals",
+		bundle + "/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js",
+	}, true
 }
