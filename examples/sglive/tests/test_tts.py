@@ -321,15 +321,81 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """A browser can still have the previous card's audio queued after its estimated end."""
-        await self.synthesizer.speak("Hello world.", "done")
+        for has_running_task in (False, True):
+            with self.subTest(has_running_task=has_running_task):
+                self.gateway.conversation = None
+                self.gateway.other_memories.clear()
+                self.gateway.memory.reset()
+                self.elapsed_seconds = 0.0
+                speech_id = await self.synthesizer.speak("Hello world.", "done")
+                assert speech_id is not None
+                await self.finish_stream()
+                self.elapsed_seconds = 1.1
+                self.events.clear()
+                if has_running_task:
+                    running_task = asyncio.create_task(asyncio.sleep(60))
+                    self.gateway.task = running_task
+                else:
+                    pass
+                await self.gateway.open_conversation("next")
+                assert [
+                    event for event in self.events if event["type"] == "tts_stop"
+                ] == [
+                    {
+                        "type": "tts_stop",
+                        "speech_id": speech_id,
+                        "reason": "other conversation",
+                    }
+                ]
+                await self.gateway.open_conversation(None)
+                assert self.gateway.memory.lines() == (
+                    ["  (interrupted: other conversation)"] if has_running_task else []
+                )
+
+    async def test_stop_and_superseding_reply_stop_delayed_audio_without_interruption(
+        self,
+    ) -> None:
+        """Explicit stops and newer replies must flush delayed browser audio without recording an interruption."""
+        for reason in ("bar", "superseded", "shutdown", "disconnect"):
+            with self.subTest(reason=reason):
+                self.elapsed_seconds = 0.0
+                speech_id = await self.synthesizer.speak("First reply.", "progress")
+                assert speech_id is not None
+                await self.finish_stream()
+                self.elapsed_seconds = 1.1
+                self.events.clear()
+                await self.gateway.stop(reason)
+                expected = (
+                    [
+                        {"type": "tts_stop", "speech_id": speech_id, "reason": reason},
+                        "stopped",
+                    ]
+                    if reason not in ("shutdown", "disconnect")
+                    else ["stopped"]
+                )
+                actual = [
+                    "stopped" if event["type"] == "stopped" else event
+                    for event in self.events
+                ]
+                assert actual == expected
+                assert self.gateway.memory.lines() == []
+
+        self.elapsed_seconds = 0.0
+        first_speech_id = await self.synthesizer.speak("Checking.", "progress")
+        assert first_speech_id is not None
         await self.finish_stream()
         self.elapsed_seconds = 1.1
         self.events.clear()
-        await self.gateway.open_conversation("next")
-        assert self.events == [
-            {"type": "tts_stop", "speech_id": 1, "reason": "other conversation"}
-        ]
-        await self.gateway.open_conversation(None)
+        next_speech_id = await self.synthesizer.speak("All done.", "done")
+        assert next_speech_id == first_speech_id + 1
+        await self.finish_stream()
+        assert self.events[0] == {
+            "type": "tts_stop",
+            "speech_id": first_speech_id,
+            "reason": "superseded",
+        }
+        assert self.events[1]["type"] == "tts_audio"
+        assert self.events[1]["speech_id"] == next_speech_id
         assert self.gateway.memory.lines() == []
 
     async def test_stop_during_conversation_switch_ends_the_waiting_request(

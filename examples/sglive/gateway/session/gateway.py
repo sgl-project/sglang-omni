@@ -615,6 +615,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 emit_stop=reason not in ("shutdown", "disconnect"),
                 record_interruption=reason
                 not in ("shutdown", "disconnect", "superseded"),
+                stop_queued_audio=True,
             )
         else:
             pass
