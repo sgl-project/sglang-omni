@@ -881,7 +881,10 @@ class DesktopPage:
             chromium = is_chromium(target.pid)
         pending_insert = None
 
+        previous_count = None
+
         def check_typing() -> None:
+            nonlocal previous_count
             check_input()
             self.check(target)
             ax.check_input(element, for_typing=True)
@@ -889,6 +892,13 @@ class DesktopPage:
                 raise PlaywrightError(
                     "Text focus changed while typing; action cancelled"
                 )
+            count = ax.attribute(element, "AXNumberOfCharacters")
+            if count is not None:
+                if previous_count is not None and count <= previous_count:
+                    raise PlaywrightError(
+                        "Text did not grow while typing; action cancelled"
+                    )
+                previous_count = count
 
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (

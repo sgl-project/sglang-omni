@@ -215,8 +215,6 @@ async def type_characters(text: str, check: Callable[[], None] | None = None) ->
                 post(event)
         if start + 16 < len(text):
             await asyncio.sleep(TYPE_CHUNK_SLEEP_S)
-        if check is not None:
-            check()
 
 
 def modifier_flags(names: list[str]) -> int:
