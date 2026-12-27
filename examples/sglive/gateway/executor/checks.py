@@ -16,9 +16,9 @@ from gateway.executor.actions import (
     RISKY,
     SENDS,
     contextual_risk,
-    is_backspace,
     is_checkout,
-    is_line_delete_key,
+    is_deletion_key,
+    is_generic,
     is_risky_key,
     opens_only,
     presses_enter,
@@ -240,17 +240,28 @@ class PageChecks:
     async def is_mark_needless(self, action: dict) -> bool:
         # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
         name = " ".join(str(action.get("element") or "").split())
-        # Windows lists only controls, which leaves out plain text such as an amount or a warning.
-        if (DESKTOP and not MACOS) or action["action"] != "click" or not name:
-            return False
+        key = str(action.get("key") or "")
+        if key and not presses_focused(action):
+            return not is_deletion_key(key)
         elif MACOS:
             around = await self.page.surrounding_text(action)
             if around is None:
                 return False
-            else:
-                # The model may name a Send button "Send to Kai", so what the button says counts too.
-                label, shown = around
-                return opens_only(name, shown) and opens_only(label, shown)
+            # The model may name a Send button "Send to Kai", so what the button says counts too.
+            label, shown, is_whole = around
+            return (
+                opens_only(name, shown)
+                and opens_only(label, shown)
+                and (is_whole or not is_generic(label or name))
+            )
+        elif DESKTOP:
+            # Windows lists only controls, which leaves out plain text such as an amount or a warning.
+            listed = [str(entry.get("name") or "") for entry in self.table or ()]
+            return (
+                name in listed
+                and not is_generic(name)
+                and opens_only(name, "\n".join(listed))
+            )
         else:
             pass
         try:
@@ -266,18 +277,7 @@ class PageChecks:
 
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
         key = str(action.get("key") or "")
-        key_risky = is_risky_key(key)
-        if (
-            MACOS
-            and key_risky
-            and is_line_delete_key(key)
-            and self.page.is_text_field(focus)
-        ):
-            key_risky = False
-        elif is_backspace(key):
-            key_risky = await self.deletes_an_item(focus)
-        elif key and not key_risky:
-            key_risky = await self.leaving_loses(key)
+        key_risky = is_risky_key(key) or (key and await self.leaving_loses(key))
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
             (action.get("ask") and not await self.is_mark_needless(action))
@@ -296,6 +296,12 @@ class PageChecks:
             return named
         try:
             label, posts, disabled, *details = await self.read_target(action, activates)
+            # A form can be sent by a button without a name, so only what the page says about it is left to judge.
+            posts = (
+                posts
+                and not label.strip()
+                and not await self.is_mark_needless({**action, "element": ""})
+            )
             if details:
                 content, names = details
                 marked = any(risky_control(name) for name in names)
@@ -303,7 +309,7 @@ class PageChecks:
                     named or posts or marked or risky_control(label, content=content)
                 )
             else:
-                risky = named or risky_control(label) or (posts and not label.strip())
+                risky = named or posts or risky_control(label)
             # The model can call the button "Send to Kai", which hides from is_mark_needless that it sends.
             risky = risky or bool(action.get("ask") and SENDS.fullmatch(label))
             if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
@@ -335,21 +341,6 @@ class PageChecks:
         if checkout:
             action["checkout"] = True
         return risky or checkout
-
-    async def deletes_an_item(self, focus: object | None) -> bool:
-        """Whether Backspace deletes a message or a file here, and not a letter of a text."""
-        if MACOS:
-            return not self.page.is_text_field(focus)
-        elif DESKTOP:
-            # On Windows only Delete does that; Backspace goes back a folder.
-            return False
-        try:
-            element = await self.innermost()
-            return element is None or not await element.evaluate(
-                f"e=>e.isContentEditable||e.matches('textarea,{TEXT_INPUTS}')&&!e.matches('[type=submit],[type=image]')"
-            )
-        except PlaywrightError:
-            return True
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
         """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
@@ -563,11 +554,6 @@ class PageChecks:
         else:
             again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
-        key = str(action.get("key") or "")
-        # A key that is safe only in a text field, so the field is checked again right before the press.
-        deletes_text = (
-            MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
-        )
         addresses = []
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
@@ -640,13 +626,12 @@ class PageChecks:
                         and self.page.is_rebuilt_focus(focus, current_focus)
                     )
                 )
-                or (deletes_text and not self.page.is_text_field(focus))
             )
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
         is_typing = MACOS and action["action"] in ("type", "type_text")
-        self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
+        self.approved_desktop_text_focus = focus if is_typing else None
         self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
         # An ordinary send can still have an effect even when it needs no extra prompt.

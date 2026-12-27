@@ -664,14 +664,18 @@ class DesktopPage:
             return None
         return element, self.pressed_label(element)
 
-    async def surrounding_text(self, action: dict) -> tuple[str, str] | None:
-        """The label at the point of a click and what is written around it, or None if it cannot all be read."""
+    async def surrounding_text(self, action: dict) -> tuple[str, str, bool] | None:
+        """The label at the point of an action, what is written around it and whether that is all; None if it cannot be read."""
         hit = self.hit(self.foreground(), action)
         if hit is None:
             return None
-        else:
-            text = await asyncio.to_thread(ax.surrounding_text, hit[0])
-            return None if text is None else (hit[1], text)
+
+        def read() -> tuple[str | None, bool]:
+            # Note (Jiaxin Deng): a native window may draw an amount itself, which is not in its tree.
+            return ax.surrounding_text(hit[0]), any(True for _ in ax.web_pages(hit[0]))
+
+        text, is_page = await asyncio.to_thread(read)
+        return None if text is None else (hit[1], text, is_page)
 
     @staticmethod
     def pressed_label(element: AX.AXUIElementRef) -> str:
