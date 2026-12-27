@@ -650,6 +650,17 @@ class Bar:
             self.pending_command = self.pending_status = ""
         else:
             pass
+        if kind == "assistant_message" and event.get("kind") == "mic_check":
+            if self.phase is Phase.CONFIRMING or self.question_id is not None:
+                return self.view()
+            elif self.is_looking or (self.task and not self.is_task_over()):
+                event = {**event, "kind": "progress"}
+            else:
+                self.is_hearing = False
+                self.phase, self.status = Phase.IDLE, str(event["text"])
+                return self.view()
+        else:
+            pass
         if kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
             question_id = event.get("id")

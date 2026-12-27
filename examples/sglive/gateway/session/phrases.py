@@ -37,6 +37,12 @@ STOP_SENTENCE = re.compile(
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
 # "打开第一首歌。听一下。" ends in a real request.
 MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
+MIC_CHECK = re.compile(
+    r"\s*(?:s\.?[ \t]*g\.?[ \t]*live|小助手)[\s,，、。.!！:：]*"
+    r"(?:(?P<chinese>你?(?:能|可以)?听(?:到|见|得到|得见)(?:我(?:说话|讲话|的声音)?)?了?吗)"
+    r"|can you hear (?:me|my voice)|is my mic(?:rophone)? working)[\s?？。.!！]*",
+    re.IGNORECASE,
+)
 YES_WORD = (
     r"(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)"
 )

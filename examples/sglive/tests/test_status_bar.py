@@ -401,6 +401,29 @@ def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> N
     assert view.phase is Phase.WORKING and view.status == "Preparing to click Send"
 
 
+@pytest.mark.parametrize("route", ["look", "press_key"])
+def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
+    route: str,
+) -> None:
+    bar = Bar()
+    ack = {
+        "type": "assistant_message",
+        "kind": "mic_check",
+        "requested": True,
+        "text": "I heard you.",
+    }
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    idle = bar.apply(ack)
+    assert idle.phase is Phase.IDLE and idle.status == ack["text"]
+    bar.apply({**LOOK, "route": route})
+    bar.apply({"type": "action_started", "action": CLICK["action"]})
+    active = bar.apply(ack)
+    assert active.phase is Phase.WORKING and active.task == LOOK["text"]
+    assert active.assistant_text == ack["text"]
+
+
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
     bar = Bar()
     bar.apply(LOOK)

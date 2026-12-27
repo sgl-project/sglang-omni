@@ -135,6 +135,73 @@ def test_asking_for_progress_keeps_the_task(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "words,reply",
+    [
+        ("小助手，你能听到我讲话吗？", "听到了。"),
+        ("小助手能听见我的声音吗", "听到了。"),
+        ("SGLive, can you hear me?", "I heard you."),
+        ("S. G. Live. Is my microphone working?", "I heard you."),
+        ("SG Live, can you hear my voice?", "I heard you."),
+    ],
+)
+@pytest.mark.parametrize("busy", [False, True])
+def test_addressed_mic_check_needs_no_task_or_model(
+    monkeypatch: pytest.MonkeyPatch, words: str, reply: str, busy: bool
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            if not busy:
+                gateway.task = gateway.executor = gateway.task_progress = None
+            else:
+                pass
+            monkeypatch.setattr(routing, "SPECULATE", True)
+            owner, history = gateway.task, gateway.memory.lines()
+            await submit_reply(gateway, "voice", words)
+            route.assert_not_awaited()
+            gateway.tabs.describe.assert_not_awaited()
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            (answer,) = [e for e in events if e["type"] == "assistant_message"]
+            assert answer["kind"] == "mic_check" and answer["text"] == reply
+            assert speech_text_for_event(answer) is None
+            assert [
+                e["text"]
+                for e in events
+                if e["type"] == "user_text" and not e["partial"]
+            ] == [words]
+            assert gateway.task is owner and gateway.memory.lines() == history
+            assert not busy or gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "source,words",
+    [
+        ("text", "SGLive, can you hear me?"),
+        ("voice", "你能听到我讲话吗？"),
+        ("voice", "Nora, can you hear me?"),
+        ("voice", "小助手，帮我输入你能听见我说话吗"),
+        ("voice", "SGLive, can you hear me? Open the report."),
+        ("voice", "SGLive, is my microphone muted?"),
+    ],
+)
+def test_only_a_spoken_check_addressed_to_the_assistant_skips_routing(
+    monkeypatch: pytest.MonkeyPatch, source: str, words: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            route.return_value = {"action": "ignore"}
+            await submit_reply(gateway, source, words)
+            route.assert_awaited_once()
+            assert not any(
+                call.args[0].get("kind") == "mic_check"
+                for call in gateway.broadcast.await_args_list
+            )
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("source", ["voice", "text"])
 @pytest.mark.parametrize("is_tracked", [True, False])
 def test_the_router_can_stop_the_task(

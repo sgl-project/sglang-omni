@@ -1432,6 +1432,9 @@ class ClientPlaybackClockTest(unittest.TestCase):
 const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const voice = () => getElement("voiceState").textContent;
+emit({ type: "speech_started" });
+emit({ type: "assistant_message", kind: "mic_check", requested: true, text: "听到了。" });
+assert.equal(voice(), "听到了。");
 emit({ type: "task", text: "整理报告", route: "look" });
 emit({ type: "action_started", action_id: 1, action: { action: "click", element: "Open" } });
 emit({ type: "speech_started" });

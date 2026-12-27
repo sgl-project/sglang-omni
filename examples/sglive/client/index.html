@@ -889,6 +889,12 @@ ws.onmessage = (message) => {
   log(JSON.stringify(e));
   if (e.type === "front_text") { caption(() => e.text, "front"); return; }
   if (e.type === "assistant_message") {
+    if (e.kind === "mic_check") {
+      pendingSpeech = false;
+      showText($("voiceState"), () => e.text);
+      caption(() => e.text, "front");
+      return;
+    }
     if (e.kind === "progress" && e.requested === true) {
       pendingSpeech = false;
       showText($("voiceState"), () => texts.waitingForCommand);
