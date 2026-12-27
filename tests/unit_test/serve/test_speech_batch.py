@@ -6,6 +6,7 @@ import asyncio
 import base64
 import logging
 import struct
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
@@ -14,11 +15,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sglang_omni.client import ClientError
+from sglang_omni.client.audio import DEFAULT_SAMPLE_RATE, encode_wav
 from sglang_omni.client.types import SpeechResult
 from sglang_omni.config import CustomVoiceConfig
 from sglang_omni.serve import create_app
 from sglang_omni.serve.openai_api import create_speech_batch_with_disconnect_watch
+from sglang_omni.serve.protocol import CreateSpeechRequest
 from sglang_omni.serve.speech_service import SpeechRequestValidator
+from sglang_omni.serve.speech_voices import SpeakerSampleStore
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
 
 CONTEXT_LENGTH_ERROR = (
@@ -121,6 +125,19 @@ class MixedBatchSpeechClient:
             mime_type=f"audio/{response_format}",
             format=response_format,
         )
+
+
+def reference_pairs(
+    request: CreateSpeechRequest,
+) -> list[tuple[str | None, str | None]]:
+    pairs = [
+        (reference.audio_path, reference.text) for reference in request.references or []
+    ]
+    if request.ref_audio is not None or request.ref_text is not None:
+        pairs.append((request.ref_audio, request.ref_text))
+    else:
+        pass
+    return pairs
 
 
 class CountingReferenceSpeechRequestValidator(SpeechRequestValidator):
@@ -434,6 +451,120 @@ def test_batch_speech_items_inherit_the_batch_defaults() -> None:
     assert first_params["condition_values"] == {"fmax": 6000.0}
     assert second_params["condition_buckets"] == {"loudness": 5}
     assert second_params["condition_values"] == {"fmax": 6000.0}
+
+
+@pytest.mark.parametrize(
+    "default_reference",
+    [
+        {"ref_audio": "data:audio/wav;base64,AAAA", "ref_text": "default words"},
+        {
+            "references": [
+                {"audio_path": "data:audio/wav;base64,AAAA", "text": "default words"}
+            ]
+        },
+    ],
+    ids=["ref_audio", "references"],
+)
+@pytest.mark.parametrize(
+    ("item_reference", "expected_text"),
+    [
+        ({"ref_audio": "data:audio/wav;base64,BBBB"}, None),
+        (
+            {"ref_audio": "data:audio/wav;base64,BBBB", "ref_text": "item words"},
+            "item words",
+        ),
+        (
+            {
+                "references": [
+                    {"audio_path": "data:audio/wav;base64,BBBB", "text": "item words"}
+                ]
+            },
+            "item words",
+        ),
+    ],
+    ids=["clip", "clip_and_text", "references"],
+)
+def test_batch_speech_item_reference_replaces_the_whole_default_reference(
+    default_reference: dict[str, Any],
+    item_reference: dict[str, Any],
+    expected_text: str | None,
+) -> None:
+    """An item's clip was paired with the default clip's transcript, which the model then spoke before the item's text."""
+    service = SpeechRequestValidator(default_model="tts")
+    batch = service.parse_batch_request(
+        {
+            **default_reference,
+            "items": [{"input": "one", **item_reference}, {"input": "two"}],
+        }
+    )
+
+    replaced, inherited = (
+        service.build_batch_item_request(batch, item, index=index)
+        for index, item in enumerate(batch.items)
+    )
+
+    assert reference_pairs(replaced) == [("data:audio/wav;base64,BBBB", expected_text)]
+    assert reference_pairs(inherited) == [
+        ("data:audio/wav;base64,AAAA", "default words")
+    ]
+
+
+def test_batch_speech_items_share_a_default_transcript_without_a_clip() -> None:
+    service = SpeechRequestValidator(default_model="tts")
+    batch = service.parse_batch_request(
+        {
+            "ref_text": "the same words",
+            "items": [{"input": "one", "ref_audio": "data:audio/wav;base64,BBBB"}],
+        }
+    )
+
+    request = service.build_batch_item_request(batch, batch.items[0], index=0)
+
+    assert reference_pairs(request) == [
+        ("data:audio/wav;base64,BBBB", "the same words")
+    ]
+
+
+def test_batch_speech_item_uploaded_voice_replaces_the_default_reference(
+    tmp_path: Path,
+) -> None:
+    """An item that named an uploaded voice was spoken in the default clip's voice, with a success status."""
+    store = SpeakerSampleStore(root_dir=tmp_path)
+    store.upload(
+        name="bob",
+        consent="consent",
+        audio_bytes=encode_wav(
+            np.full(DEFAULT_SAMPLE_RATE, 0.1, dtype=np.float32), DEFAULT_SAMPLE_RATE
+        ),
+        filename="bob.wav",
+        content_type="audio/wav",
+        ref_text="bob words",
+    )
+    service = SpeechRequestValidator(default_model="tts", voice_store=store)
+    batch = service.parse_batch_request(
+        {
+            "ref_audio": "data:audio/wav;base64,AAAA",
+            "ref_text": "default words",
+            "items": [
+                {"input": "one", "voice": "bob"},
+                {"input": "two", "voice": "default"},
+                {"input": "three"},
+            ],
+        }
+    )
+
+    named, *inherited = (
+        service.build_generate_request(
+            service.build_batch_item_request(batch, item, index=index)
+        ).metadata["tts_params"]
+        for index, item in enumerate(batch.items)
+    )
+
+    assert named["uploaded_voice_name"] == "bob"
+    assert named["ref_text"] == "bob words"
+    for tts_params in inherited:
+        assert "uploaded_voice_name" not in tts_params
+        assert tts_params["ref_text"] == "default words"
 
 
 def test_batch_speech_rejects_stringified_default_types() -> None:
