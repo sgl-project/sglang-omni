@@ -21,6 +21,7 @@ from sglang_omni.config import CustomVoiceConfig
 from sglang_omni.serve import create_app
 from sglang_omni.serve.openai_api import create_speech_batch_with_disconnect_watch
 from sglang_omni.serve.protocol import CreateSpeechRequest
+from sglang_omni.serve.speech_errors import SpeechAPIError
 from sglang_omni.serve.speech_service import SpeechRequestValidator
 from sglang_omni.serve.speech_voices import SpeakerSampleStore
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
@@ -565,6 +566,49 @@ def test_batch_speech_item_uploaded_voice_replaces_the_default_reference(
     for tts_params in inherited:
         assert "uploaded_voice_name" not in tts_params
         assert tts_params["ref_text"] == "default words"
+
+
+@pytest.mark.parametrize("voice", ["alloy", "not a stored name"])
+def test_batch_speech_unknown_voice_keeps_the_default_reference(
+    tmp_path: Path, voice: str
+) -> None:
+    """Clients that always send a voice name must not lose the default clip on models that ignore unknown names."""
+    service = SpeechRequestValidator(
+        default_model="tts", voice_store=SpeakerSampleStore(root_dir=tmp_path)
+    )
+    batch = service.parse_batch_request(
+        {
+            "ref_audio": "data:audio/wav;base64,AAAA",
+            "ref_text": "default words",
+            "items": [{"input": "one", "voice": voice}],
+        }
+    )
+
+    request = service.build_batch_item_request(batch, batch.items[0], index=0)
+
+    assert reference_pairs(request) == [("data:audio/wav;base64,AAAA", "default words")]
+
+
+def test_batch_speech_reports_an_unknown_voice_where_names_must_be_uploaded(
+    tmp_path: Path,
+) -> None:
+    """The default clip hid a mistyped voice name: the item succeeded in the default voice."""
+    service = SpeechRequestValidator(
+        default_model="tts",
+        requires_uploaded_voice_for_named_voice=True,
+        voice_store=SpeakerSampleStore(root_dir=tmp_path),
+    )
+    batch = service.parse_batch_request(
+        {
+            "ref_audio": "data:audio/wav;base64,AAAA",
+            "ref_text": "default words",
+            "items": [{"input": "one", "voice": "bob"}],
+        }
+    )
+    request = service.build_batch_item_request(batch, batch.items[0], index=0)
+
+    with pytest.raises(SpeechAPIError, match="Unknown voice 'bob'"):
+        service.build_generate_request(request)
 
 
 def test_batch_speech_rejects_stringified_default_types() -> None:

@@ -875,14 +875,24 @@ class SpeechRequestValidator:
             ) from exc
 
     def batch_item_sets_voice(self, item_payload: Mapping[str, object]) -> bool:
-        """Whether a batch item brings its own reference, or names an uploaded voice where the server serves them."""
+        """Whether a batch item brings its own reference or names an uploaded voice; where the model accepts only uploaded names, an unknown name counts too, so the item reports it."""
         if "ref_audio" in item_payload or "references" in item_payload:
             return True
         elif self.voice_store is None or not self.supports_uploaded_voice_references:
             return False
         else:
-            voice = item_payload.get("voice")
-            return isinstance(voice, str) and voice.lower() not in ("", "default")
+            pass
+        voice = item_payload.get("voice")
+        if not isinstance(voice, str) or voice.lower() in ("", "default"):
+            return False
+        elif self.requires_uploaded_voice_for_named_voice:
+            return True
+        else:
+            name = voice.strip().lower()
+            return any(
+                name == uploaded.lower()
+                for uploaded in self.voice_store.uploaded_voice_names()
+            )
 
     def validate_batch_defaults(self, batch: CreateSpeechBatchRequest) -> None:
         response_format = normalize_response_format(batch.response_format)
