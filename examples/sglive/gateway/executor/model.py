@@ -962,6 +962,7 @@ class ModelCalls:
         if self.cut_off:
             return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
+        reply = ActionText().feed(reply)
         answer = after_thinking(reply)
         return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
 

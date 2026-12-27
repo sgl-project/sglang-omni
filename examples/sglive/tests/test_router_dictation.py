@@ -25,6 +25,8 @@ from patching import patch_all
         ("输入法切回中文", None),
         ("输入法改为英文", None),
         ("输入法怎么切换？", None),
+        ("输入法是软件吗？", None),
+        ("输入框有多少个？", None),
         ("输入法的设置在哪？", None),
         ("输入法语单词 bonjour", "法语单词 bonjour"),
         ("输入框架设计", "框架设计"),

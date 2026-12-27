@@ -358,7 +358,7 @@ DICTATE_PREFIX = POLITE + r"(?:再|接着|继续)?"
 # note (XinhhD): What follows 输入框 (input field) or 输入法 (input method) distinguishes them from typing 框架 or 法语.
 INPUT_FIELD_OR_METHOD = re.compile(
     DICTATE_PREFIX
-    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|怎么|如何))"
+    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|是|有|怎么|如何))"
 )
 DICTATE = re.compile(
     DICTATE_PREFIX
@@ -382,8 +382,9 @@ TYPE_THEN_ACT = re.compile(
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
     re.IGNORECASE | re.DOTALL,
 )
+ENGLISH_TYPE_PREFIX = r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+"
 ENGLISH_TYPE_THEN_ACT = re.compile(
-    r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
+    ENGLISH_TYPE_PREFIX + r"\S.*(?:,|\band|\bthen)\s+"
     r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
     rf"|(?:press|hit)\s+{SHORTCUT}(?:\s+to\s+(?:save|send|submit|close)(?:\s+(?:it|this|the\s+(?:file|document|window|note|message)))?)?"
     r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
@@ -624,6 +625,14 @@ async def answer_side_question(
     reasoning: str | None,
 ) -> str | None:
     """Answer from the question alone. This request gets no tools, screen or task history."""
+    # Answering “type how many days are in a year” would also discard the queued request.
+    text = in_simplified(question)
+    if (
+        re.match(ENGLISH_TYPE_PREFIX, text, re.IGNORECASE | re.ASCII)
+        or (DICTATE.match(text) and not INPUT_FIELD_OR_METHOD.match(text))
+        or re.fullmatch(POLITE + r"把.+打出来[。.!！?？]?", text)
+    ):
+        return None
     body = {
         "model": model,
         "max_tokens": 80,

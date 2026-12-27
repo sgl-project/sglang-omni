@@ -274,7 +274,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(capture.await_count, len(frames))
                 self.assertEqual(decode.call_count, expected_decodes)
 
-    async def stream_actions(self, stream: str) -> list[dict[str, str | int]]:
+    async def stream_actions(
+        self, stream: str | AsyncIterator[bytes]
+    ) -> list[dict[str, str | int]]:
         agent = Executor(
             "https://example.org/v1",
             "test",
@@ -283,7 +285,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             AsyncMock(),
         )
         transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, text=stream)
+            lambda request: httpx.Response(200, content=stream)
         )
         async with httpx.AsyncClient(transport=transport) as client:
             return [
@@ -1203,6 +1205,24 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             [(action["prompt_tokens"], action["cached_tokens"]) for action in actions],
             [(1500, 1408)],
         )
+
+    async def test_tool_call_after_done_does_not_wait_for_http_close(self) -> None:
+        """A stalled connection delayed dispatch of a complete tool call."""
+        reading_tail = asyncio.Event()
+
+        async def stalled() -> AsyncIterator[bytes]:
+            call = {
+                "index": 0,
+                "id": "a",
+                "function": {"name": "key", "arguments": '{"key":"Enter"}'},
+            }
+            yield event({"tool_calls": [call]}).encode() + b"data: [DONE]\n\n"
+            reading_tail.set()
+            await asyncio.Event().wait()
+
+        actions = await self.stream_actions(stalled())
+        self.assertEqual(actions, [{"action": "enter"}])
+        self.assertFalse(reading_tail.is_set())
 
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""

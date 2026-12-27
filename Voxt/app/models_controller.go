@@ -337,7 +337,7 @@ func (a *app) assignmentStateInput() *modelAssignmentStateInput {
 	}
 	return &modelAssignmentStateInput{
 		Kind: assign.kind, ID: assign.id, Installed: a.installed(assign.kind), Settings: a.prefs,
-		Selected: assign.selected, Remote: remote, Unready: unready,
+		Selected: assign.selected, Remote: remote, Unready: unready, SGLiveSupported: a.sgliveAssignmentSupported(assign.id),
 	}
 }
 
