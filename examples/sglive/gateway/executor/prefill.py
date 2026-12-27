@@ -337,7 +337,7 @@ class FramePrefill:
         own = self.inflight.pop(key, None)
         draft = self.replies.get(key)
         was_warmed = key in self.warmed
-        if draft is not None and self.drafts:
+        if draft is not None and (self.drafts or own is not None):
             self.replies.pop(key)
         self.close()
         if draft is not None and self.drafts:

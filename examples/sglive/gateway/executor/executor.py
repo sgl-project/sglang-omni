@@ -289,6 +289,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
     prefill: FramePrefill | None = None
+    first_prefill: FramePrefill | None = None
     native_draft_target: str | None = None
     native_draft_permission: int | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
@@ -1141,9 +1142,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.native_draft_target != repr(fence)
                         or self.native_draft_permission != self.may_act.generation
                     ):
-                        if self.prefill:
-                            self.prefill.close()
-                        self.prefill = None
+                        if self.first_prefill:
+                            self.first_prefill.close()
+                        self.first_prefill = None
                     self.native_draft_target = None
                     self.native_draft_permission = None
                 else:
@@ -1156,17 +1157,31 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 ):
                     self.screen.close()
                     self.screen = None
+                if self.first_prefill and step != 0:
+                    self.first_prefill.close()
+                    self.first_prefill = None
                 prefilled = (
                     await self.screen.claim((await self.screen.bodies(shot, task))[1])
                     if step == 0 and self.screen
                     else (
-                        await self.prefill.claim(
+                        await self.first_prefill.claim(
                             await self.step_request(task, history, shot)
                         )
-                        if self.prefill and not (review and review.proposal)
-                        else None
+                        if self.first_prefill
+                        else (
+                            await self.prefill.claim(
+                                await self.step_request(task, history, shot)
+                            )
+                            if self.prefill and not (review and review.proposal)
+                            else None
+                        )
                     )
                 )
+                if self.first_prefill and not prefilled:
+                    self.first_prefill.close()
+                    self.first_prefill = None
+                if self.first_prefill or self.used_draft is not None:
+                    self.used_draft = False
                 calls, results = [], []
                 typed_text, unfinished = "", False
                 batch: list[tuple[int, int]] = []

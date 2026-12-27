@@ -585,7 +585,7 @@ class Speech:
             self.notify_speech_change()
             if self.partials:
                 if starting:
-                    self.listen_ahead.reset()
+                    self.listen_ahead.start_utterance()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             utterance = self.speech
             if starting and interrupted_text is not None and self.held_change is None:

@@ -297,17 +297,17 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         }
         # Endpoint eligibility is a heuristic. Prefer prefix warming on native
         # sessions so partial ASR cannot interrupt it or duplicate model work.
-        self.listen_prefill, ahead = (
-            native_listen_policy(
-                LISTEN_PREFILL
-                and STYLE == "line"
-                and not model_profile(VISION_MODEL).anthropic_api,
-                LISTEN_AHEAD,
-                VISION_URL,
+        if MACOS:
+            supported = (
+                STYLE == "line" and not model_profile(VISION_MODEL).anthropic_api
             )
-            if MACOS
-            else (LISTEN_PREFILL, LISTEN_AHEAD)
-        )
+            self.listen_prefill, ahead = (
+                native_listen_policy(LISTEN_PREFILL, LISTEN_AHEAD, VISION_URL)
+                if supported
+                else (False, False)
+            )
+        else:
+            self.listen_prefill, ahead = LISTEN_PREFILL, LISTEN_AHEAD
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
 

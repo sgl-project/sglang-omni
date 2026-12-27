@@ -127,6 +127,7 @@ class ListenAhead:
         # A draft is performed only within the utterance it was drafted for.
         self.generation = 0
         self.native_prefill = None
+        self.hosted_sent = False
         self.native_capture_lease = None
         self.partial_text = None
         gateway.samples.update(draft_ms=[], partial_asr_ms=[])
@@ -137,6 +138,12 @@ class ListenAhead:
             self.job.cancel()
         for source in self.sources:
             source.reset()
+        if isinstance(self.native_prefill, HostedDraft):
+            self.hosted_sent |= bool(self.native_prefill.sent)
+            # An unsent owner must not dispatch after being detached.
+            if not self.native_prefill.sent and keep is not None:
+                self.native_prefill.close()
+                keep.native_prefill = None
         if self.native_prefill is not None and (
             keep is None or keep.native_prefill is not self.native_prefill
         ):
@@ -154,6 +161,10 @@ class ListenAhead:
         self.generation += 1
         if keep is not None and keep.generation == self.generation - 1:
             keep.generation = self.generation
+
+    def start_utterance(self) -> None:
+        self.reset()
+        self.hosted_sent = False
 
     async def hear(self, text: str, is_final: bool) -> Draft | None:
         if is_final:
@@ -183,20 +194,16 @@ class ListenAhead:
         if self.job and not self.job.done():
             if MACOS:
                 self.job.cancel()
-                if self.native_prefill:
-                    self.native_prefill.close()
             else:
                 self.pending_partial = text
                 return
         # Hosted requests can incur charges even when cancelled. The owner
         # survives partial changes, and sent is incremented at HTTP dispatch.
         if MACOS and self.native_prefill:
+            if isinstance(self.native_prefill, HostedDraft):
+                self.hosted_sent |= bool(self.native_prefill.sent)
             self.native_prefill.close()
-        if (
-            MACOS
-            and isinstance(self.native_prefill, HostedDraft)
-            and self.native_prefill.sent
-        ):
+        if MACOS and self.hosted_sent:
             return
         gateway.close_screen()
         self.partial_text = text
@@ -464,7 +471,7 @@ class ListenAhead:
                 if draft.native_prefill:
                     draft.native_prefill.close()
                 return ""
-            executor.prefill = draft.native_prefill
+            executor.first_prefill = draft.native_prefill
             executor.native_draft_target = draft.native_target
             executor.native_draft_permission = executor.may_act.generation
             return ""

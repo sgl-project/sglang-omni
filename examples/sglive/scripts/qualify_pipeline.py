@@ -102,11 +102,21 @@ from gateway import config
 config.settings = config.from_command_line()
 from gateway.session import listen_ahead, speech
 from gateway.executor import executor
+from gateway.executor.options import STYLE
+from gateway.model_profiles import model_profile
+from gateway.executor.requests import is_own_server
+from gateway.session.options import VISION_MODEL, VISION_URL
+supported = STYLE == "line" and not model_profile(VISION_MODEL).anthropic_api
+prefill = supported and speech.LISTEN_PREFILL and is_own_server(VISION_URL)
+policy = prefill, supported and listen_ahead.LISTEN_AHEAD and not prefill
 print(json.dumps({
     **config.settings.model_dump(mode="json"),
     "LISTEN_AHEAD": listen_ahead.LISTEN_AHEAD,
     "LISTEN_PREFILL": speech.LISTEN_PREFILL,
     "EXECUTOR_EVENT_DRIVEN": executor.EVENT_DRIVEN,
+    "effective_native_listen": {
+        "supported": supported, "prefill": policy[0], "ahead": policy[1]
+    },
 }))
 """
 
@@ -342,7 +352,12 @@ def verify_fixture(scenario: str, state: Path, cancelled: bool) -> bool:
 
 
 def exposure(
-    events: list, scenario: str | None, phase: str, previous: dict, arm=None
+    events: list,
+    scenario: str | None,
+    phase: str,
+    previous: dict,
+    arm=None,
+    mode="scripted",
 ) -> dict:
     snapshot = {
         key: max(previous.get(key, 0), max((e.get(key, 0) for e in events), default=0))
@@ -373,6 +388,13 @@ def exposure(
             )
         },
         "waits": sum(e["type"] == "wait_timing" for e in events),
+        "partial_asr": sum(
+            e["type"] == "model_call" and e.get("kind") == "partial_asr" for e in events
+        ),
+        "committed": sum(
+            e["type"] == "model_call" and e.get("kind") in ("step", "committed")
+            for e in events
+        ),
     }
     required = ["stream_reads"] if scenario else []
     if scenario in ("pure_wait", "mixed_wait"):
@@ -385,7 +407,19 @@ def exposure(
     if phase == "M4" and scenario == "workflow" and arm not in ("baseline", "A", "C"):
         required += ["listen_prefill_sent"]
     if phase == "M4" and scenario == "workflow" and arm == "C":
-        required += ["listen_ahead_sent", "listen_ahead_adopted"]
+        required += ["listen_ahead_sent"]
+        if mode == "scripted":
+            required += ["listen_ahead_adopted"]
+    forbidden = []
+    if arm in ("A", "B", "C", "D"):
+        forbidden.append("post_action_sent")
+    if arm in ("A", "B", "D"):
+        forbidden += ["listen_ahead_sent", "partial_asr"]
+    if arm in ("A", "C"):
+        forbidden += ["listen_prefill_sent"]
+    if arm == "A" and scenario == "workflow":
+        required += ["committed"]
+    violations = [key for key in forbidden if counts[key]]
     if arm in ("A", "B", "D") and counts["listen_ahead_sent"]:
         required.append("no_duplicate_ahead")
         counts["no_duplicate_ahead"] = 0
@@ -394,8 +428,106 @@ def exposure(
         counts["no_prefix"] = 0
     return {
         "counts": counts,
+        "violations": violations,
         "snapshot": snapshot,
-        "status": "PASS" if all(counts[key] for key in required) else "NOT_EXERCISED",
+        "status": (
+            "FAIL"
+            if violations
+            else "PASS" if all(counts[key] for key in required) else "NOT_EXERCISED"
+        ),
+    }
+
+
+def token_usage(calls: list) -> dict:
+    """Sum only reported values, keeping missing fields unknown."""
+
+    def values(name):
+        found = []
+        for call in calls:
+            usage = call.get("usage") or {}
+            value = (
+                (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                if name == "cached_tokens"
+                else usage.get(name)
+            )
+            if value is not None:
+                found.append(value)
+        return {"total": sum(found) if found else None, "reported": len(found)}
+
+    return {
+        "requests": len(calls),
+        "prompt_tokens": values("prompt_tokens"),
+        "completion_tokens": values("completion_tokens"),
+        "cached_tokens": values("cached_tokens"),
+    }
+
+
+def work_summary(rows: list) -> dict:
+    events = [e for row in rows for e in row["events"]]
+    calls = [e for e in events if e["type"] == "model_call"]
+    drafts = [e for e in events if e["type"] == "draft_timing"]
+
+    def count(origin, state):
+        return sum(
+            e.get("origin") == origin and e.get("state") == state for e in drafts
+        )
+
+    first = []
+    for row in rows:
+        committed = [
+            e
+            for e in row["events"]
+            if e["type"] == "model_call" and e.get("kind") in ("step", "committed")
+        ]
+        if committed:
+            first.append(min(committed, key=lambda e: e.get("sent_ns", 0)))
+    return {
+        "model_work": {
+            "prefix_sent": count("listen_prefill", "sent"),
+            "prefix_completed": count("listen_prefill", "completed"),
+            "ahead_sent": count("listen_ahead", "sent"),
+            "ahead_adopted": count("listen_ahead", "adopted"),
+            "ahead_discarded": count("listen_ahead", "discarded"),
+            "ahead_cancelled": count("listen_ahead", "cancelled"),
+            "ahead_adoption_rate": (
+                count("listen_ahead", "adopted") / count("listen_ahead", "sent")
+                if count("listen_ahead", "sent")
+                else None
+            ),
+            "post_action_sent": count("post_action", "sent"),
+            "committed_requests": sum(
+                e.get("kind") in ("step", "committed") for e in calls
+            ),
+            "partial_asr_requests": sum(e.get("kind") == "partial_asr" for e in calls),
+        },
+        "native_work": {
+            "captures": sum(
+                e.get("count", 0) for e in events if e["type"] == "capture_timing"
+            ),
+            "jpeg_encodings": sum(
+                e.get("encoding_count", 0)
+                for e in events
+                if e["type"] == "capture_timing"
+            ),
+            "ax_traversals": sum(e["type"] == "ax_timing" for e in events),
+            "observation_reuses": sum(
+                bool(e.get("reused"))
+                for e in events
+                if e["type"] == "observation_timing"
+            ),
+        },
+        "total_model_usage": token_usage(calls),
+        "first_committed_usage": token_usage(first),
+        "request_usage": {
+            name: token_usage([e for e in calls if e.get("kind") in kind])
+            for name, kind in (
+                ("listen_prefill", ("listen_prefill",)),
+                ("listen_ahead", ("listen_ahead",)),
+                ("post_action", ("draft",)),
+                ("committed", ("step", "committed")),
+                ("partial_asr", ("partial_asr",)),
+            )
+        },
     }
 
 
@@ -439,7 +571,9 @@ async def ready(port: int, process: subprocess.Popen, timeout: float) -> None:
     raise RuntimeError("Gateway did not become ready")
 
 
-async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) -> dict:
+async def trial(
+    port: int, fixture: dict, fixture_dir: Path, directory: Path, mode="scripted"
+) -> dict:
     if "scenario" not in fixture and not fixture_command(fixture["prepare"], directory):
         raise RuntimeError("Fixture preparation failed")
     with wave.open(str(fixture_dir / fixture["wav"])) as audio:
@@ -554,6 +688,8 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
                             "ready_ns",
                             "completed_ns",
                             "usage",
+                            "sent_ns",
+                            "ended_ns",
                         )
                         record["events"].append(
                             {
@@ -585,6 +721,19 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
         record["correct"] = fixture_command(fixture["check"], directory)
     if fixture.get("cancel_after") and not record["cancelled"]:
         record["failure"] = "cancellation mismatch"
+    if mode == "scripted" and "scenario" in fixture:
+        expected = (
+            0
+            if fixture["scenario"] == "pure_wait"
+            else 2 if fixture["scenario"] == "workflow" else 1
+        )
+        dispatched = sum(
+            e.get("os_dispatch_ns") is not None
+            for e in record["events"]
+            if e["type"] == "qualification_dispatch"
+        )
+        if dispatched != expected:
+            record["failure"] = f"Expected {expected} dispatches, observed {dispatched}"
     if not record["correct"] and "failure" not in record:
         record["failure"] = "incorrect final state"
     if not fixture.get("cancel_after") and record.get("terminal") != "done":
@@ -795,11 +944,15 @@ async def run(options) -> None:
                                 ) as state:
                                     ScriptedModel.state_path = state
                                     result = await trial(
-                                        port, fixture, fixture_dir, directory
+                                        port,
+                                        fixture,
+                                        fixture_dir,
+                                        directory,
+                                        options.mode,
                                     )
                             else:
                                 result = await trial(
-                                    port, fixture, fixture_dir, directory
+                                    port, fixture, fixture_dir, directory, options.mode
                                 )
                             result["exposure"] = exposure(
                                 result["events"],
@@ -807,7 +960,21 @@ async def run(options) -> None:
                                 options.phase,
                                 snapshot,
                                 arm,
+                                options.mode,
                             )
+                            result["exposure"]["requested_listen"] = {
+                                "prefill": arm_features(arm, options.phase)[
+                                    "LISTEN_PREFILL"
+                                ]
+                                == "1",
+                                "ahead": arm_features(arm, options.phase)[
+                                    "LISTEN_AHEAD"
+                                ]
+                                == "1",
+                            }
+                            result["exposure"]["effective_listen"] = effective[arm][
+                                "effective_native_listen"
+                            ]
                             snapshot = result["exposure"]["snapshot"]
                             records.append(
                                 {
@@ -917,82 +1084,7 @@ async def run(options) -> None:
         calls = [e for e in events if e["type"] == "model_call"]
         usage = [e["usage"] for e in calls if e.get("usage")]
         summary[arm] = {
-            "total_model_usage": {
-                "requests": len(calls),
-                "usage_available": len(usage),
-                "prompt_tokens": sum(u.get("prompt_tokens") or 0 for u in usage),
-                "completion_tokens": sum(
-                    u.get("completion_tokens") or 0 for u in usage
-                ),
-            },
-            "native_work": {
-                "captures": sum(
-                    e.get("count", 0) for e in events if e["type"] == "capture_timing"
-                ),
-                "jpeg_encodings": sum(
-                    e.get("encoding_count", 0)
-                    for e in events
-                    if e["type"] == "capture_timing"
-                ),
-                "partial_asr_requests": sum(
-                    e["type"] == "model_call" and e.get("kind") == "partial_asr"
-                    for e in events
-                ),
-                "prefix_requests_sent": sum(
-                    e.get("origin") == "listen_prefill" and e.get("state") == "sent"
-                    for e in drafts
-                ),
-                "speculative_requests_sent": sum(
-                    e.get("origin") == "listen_ahead" and e.get("state") == "sent"
-                    for e in drafts
-                ),
-                "speculative_replies_adopted": sum(
-                    e.get("origin") == "listen_ahead" and e.get("state") == "adopted"
-                    for e in drafts
-                ),
-                "speculative_requests_discarded_or_cancelled": sum(
-                    e.get("origin") == "listen_ahead"
-                    and e.get("state") in ("discarded", "cancelled")
-                    for e in drafts
-                ),
-            },
-            "request_usage": {
-                kind: {
-                    "requests": len(calls),
-                    "usage_available": sum(bool(c.get("usage")) for c in calls),
-                    "prompt_tokens": sum(
-                        (c.get("usage") or {}).get("prompt_tokens") or 0 for c in calls
-                    ),
-                    "completion_tokens": sum(
-                        (c.get("usage") or {}).get("completion_tokens") or 0
-                        for c in calls
-                    ),
-                    "cached_tokens": sum(
-                        ((c.get("usage") or {}).get("prompt_tokens_details") or {}).get(
-                            "cached_tokens"
-                        )
-                        or 0
-                        for c in calls
-                    ),
-                }
-                for kind in (
-                    "listen_prefill",
-                    "listen_ahead",
-                    "post_action",
-                    "committed",
-                    "partial_asr",
-                )
-                if (
-                    calls := [
-                        e
-                        for row in rows
-                        for e in row["events"]
-                        if e["type"] == "model_call"
-                        and e.get("kind")
-                        == ("draft" if kind == "post_action" else kind)
-                    ]
-                )
-            },
+            **work_summary(rows),
             "runs": len(rows),
             "correct": sum(row["correct"] for row in rows),
             "cancelled": sum(row["cancelled"] for row in rows),
@@ -1020,6 +1112,12 @@ async def run(options) -> None:
                         "task_completion_ms",
                     )
                 }
+                for temperature in ("first", "warm")
+            },
+            "work_by_temperature": {
+                temperature: work_summary(
+                    [row for row in rows if row["temperature"] == temperature]
+                )
                 for temperature in ("first", "warm")
             },
             "wait_progress": {

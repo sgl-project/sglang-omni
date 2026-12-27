@@ -207,7 +207,12 @@ def test_events_name_their_request(
                 socket.send(text("open the form", request))
                 await until(lambda: request in socket.ended())
             types = ["user_text", "phase", "task", "phase", "done", "ended"]
-            assert [(event["type"], event.get("request")) for event in socket.events] == [
+            timings = [
+                event for event in socket.events if event["type"] == "routing_timing"
+            ]
+            assert [event.get("request") for event in timings] == ["a", "b"]
+            assert [(event["type"], event.get("request")) for event in socket.events
+                    if event["type"] != "routing_timing"] == [
                 ("ready", None),
                 *((kind, request) for request in ("a", "b") for kind in types),
             ]  # fmt: skip
@@ -662,7 +667,9 @@ def test_a_request_without_a_valid_id_gets_the_events_it_always_got(
             socket.send({"type": "text", "text": "open", "id": request_id})
             await until(lambda: socket.of("done"))
             await asyncio.sleep(0.02)
-            assert socket.events == [
+            assert [
+                event for event in socket.events if event["type"] != "routing_timing"
+            ] == [
                 {"type": "ready", "screen": "browser"},
                 {"type": "user_text", "text": "open", "partial": False},
                 {"type": "phase", "phase": "routing"},

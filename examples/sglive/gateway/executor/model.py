@@ -278,6 +278,7 @@ class ModelCalls:
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
+    first_prefill = None
 
     @asynccontextmanager
     async def visual_request(self):
@@ -463,7 +464,7 @@ class ModelCalls:
         calls_finished = False
         async with (
             self.visual_request(),
-            model_call("committed") as call_id,
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
@@ -568,11 +569,7 @@ class ModelCalls:
                             {
                                 "type": "decision_timing",
                                 "turn": turn.id,
-                                "source": (
-                                    "draft"
-                                    if self.prefill and self.used_draft
-                                    else "request"
-                                ),
+                                "source": ("draft" if self.used_draft else "request"),
                                 "first_action_ms": (time.monotonic() - started) * 1000,
                             }
                         )
@@ -1103,20 +1100,28 @@ class ModelCalls:
                         raise
                     await asyncio.sleep(0.5)
         body = self.request(line_body(self.model, image, text, system, max_tokens))
-        if self.prefill:
-            draft = self.prefill.take(body)
+        owner = self.first_prefill or self.prefill
+        if owner:
+            first = self.first_prefill is owner
+            draft = owner.take(body)
+            if first:
+                self.first_prefill = None
             self.used_draft = draft is not None
             if draft is not None:
-                async with aclosing(draft.read()) as lines:
-                    async for raw in lines:
-                        for content in self.read_chunk(raw):
-                            yield content
+                try:
+                    async with aclosing(draft.read()) as lines:
+                        async for raw in lines:
+                            for content in self.read_chunk(raw):
+                                yield content
+                finally:
+                    if first:
+                        owner.close()
                 return
             else:
                 pass
         async with (
             self.visual_request(),
-            model_call("committed") as call_id,
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",

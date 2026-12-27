@@ -9,7 +9,7 @@ From the repository root, install the matching dependencies in a temporary envir
 ```bash
 uv venv --python 3.12 /tmp/sglive-qual-venv
 uv pip install --python /tmp/sglive-qual-venv/bin/python \
-  -r examples/sglive/requirements.txt
+  -r Voxt/scripts/sglive/requirements.txt
 uv pip install --python /tmp/sglive-qual-venv/bin/python pytest
 source /tmp/sglive-qual-venv/bin/activate
 python -m playwright install chromium
@@ -22,7 +22,7 @@ The launcher checks the PyObjC frameworks and permissions before starting. Runni
 Use the exact rebased baseline and final candidate SHAs from the completion report. Replace the candidate value below with the pushed SHA. These commands run synthetic PCM through the gateway WebSocket. They exclude the native microphone and Voxt bar.
 
 ```bash
-BASE=f8df42f5429361d00447f0d243054de7c7185c3c
+BASE=4f8c66f5c08e1a8e82896c13376372aea7fd1768
 CANDIDATE=$(git rev-parse HEAD)
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
@@ -54,7 +54,7 @@ Both arms are configuration-checked before launch. Baseline disables Listen-Ahea
 
 ## Listen isolation
 
-Run the same-tree experiment separately from the overall comparison. Use a self-hosted endpoint for real mode. A disables both Listen features, B enables Prefill, C enables Ahead, and D enables both. All four use the candidate tree and event-driven execution. Router speculation and post-action drafting are disabled throughout isolation. A/B is the primary comparison, C is secondary, and D runs only the first repeat as a scheduling smoke check.
+Run the same-tree experiment separately from the overall comparison. Real Listen Prefill qualification requires an eligible self-hosted vision endpoint. A disables both Listen features, B enables Prefill, C enables Ahead, and D enables both. All four use the candidate tree and event-driven execution. Router speculation and post-action drafting are disabled throughout isolation. A/B is the primary comparison, C is secondary, and D runs only the first repeat as a scheduling smoke check.
 
 ```bash
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
@@ -63,7 +63,7 @@ python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --repeats 4 --output /tmp/sglive-listen-real
 ```
 
-Use `--mode scripted` without `--config` for a local scripted smoke test. Reports separate prefix sends, speculative sends and adoption, request usage when supplied by the server, partial ASR and native capture/encoding counts. Cached tokens on the committed request are evidence to inspect alongside timing. Missing usage is unknown. Request counts do not establish billing savings.
+Use `--mode scripted` without `--config` for a local scripted smoke test. Scripted C requires adoption in the workflow. Real C records adoption rate without requiring adoption. B and D require prefix exposure. Isolation rejects forbidden Listen and post-action sends. Reports include requested and effective policy, prefix completion, speculative outcomes, first committed and aggregate token usage, and work and latency by first/warm task. Missing usage is unknown. Cached input tokens provide evidence of server reuse. Request counts do not establish billing savings. Hosted cost experiments require separate authorization and are outside this comparison.
 
 Custom scripted fixtures support exactly one `scripted_actions` entry. Supply `wav`, `transcript`, `prepare` and `check` commands in the fixture JSON. Commands may use `{workdir}`. Use the built-in scenarios for multi-step qualification.
 

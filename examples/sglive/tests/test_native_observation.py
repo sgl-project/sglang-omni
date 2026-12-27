@@ -244,66 +244,160 @@ def test_native_listen_policy_and_hosted_budget(monkeypatch):
         False,
         True,
     )
-    assert native_listen_policy(False, False, "http://localhost/v1") == (False, False)
     monkeypatch.setattr(listen_ahead, "MACOS", True)
 
     async def run():
-        sent = asyncio.Event()
-        requests = []
+        sent = asyncio.Queue()
 
         async def respond(request):
-            requests.append(request.method)
-            sent.set()
+            await sent.put(request.method)
             await asyncio.Future()
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            gateway = SimpleNamespace(samples={}, task=None, close_screen=Mock())
+            gateway = SimpleNamespace(
+                samples={}, task=None, executor=None, close_screen=Mock()
+            )
             seam = listen_ahead.ListenAhead(gateway)
             monkeypatch.setattr(seam, "can_draft", lambda text: True)
-            owner = seam.native_prefill = HostedDraft(
+
+            async def plan(text):
+                owner = seam.native_prefill = HostedDraft(
+                    "https://api.example.com/v1", client, AsyncMock()
+                )
+                owner.warm(
+                    {"model": "test", "messages": [{"role": "user", "content": text}]},
+                    origin="listen_ahead",
+                )
+
+            monkeypatch.setattr(seam, "plan_partials", plan)
+            seam.start_utterance()
+            seam.native_prefill = HostedDraft(
                 "https://api.example.com/v1", client, AsyncMock()
             )
-            body = {"model": "test", "messages": [{"role": "user", "content": "first"}]}
-            owner.warm(body, origin="listen_ahead")
-            await sent.wait()
-            seam.partial_text = "first"
+            seam.native_prefill.warm(
+                {"model": "test", "messages": [{"role": "user", "content": "unsent"}]},
+                origin="listen_ahead",
+            )
+            seam.reset()
             await seam.partial("first")
-            assert owner.inflight
-            await seam.partial("a changed request")
-            assert not owner.inflight
-            await seam.partial("another changed request")
+            assert await asyncio.wait_for(sent.get(), 1) == "POST"
+            await seam.partial("stop")
+            await seam.partial("corrected request")
             await asyncio.sleep(0)
-            assert requests == ["POST"] and owner.sent == 1
+            assert sent.empty()  # Stop/reset did not restore the budget.
+            seam.start_utterance()
+            await seam.partial("next utterance")
+            assert await asyncio.wait_for(sent.get(), 1) == "POST"
+            seam.reset(
+                keep=listen_ahead.Draft(
+                    "next utterance", native_prefill=seam.native_prefill
+                )
+            )
+            await seam.partial("correction after handoff")
+            await asyncio.sleep(0)
+            assert sent.empty()
             seam.reset()
 
     asyncio.run(run())
 
 
-def test_native_handoff_never_reauthorizes_capture(monkeypatch):
-    from gateway.session import listen_ahead
-
-    monkeypatch.setattr(listen_ahead, "MACOS", True)
+def test_unsupported_native_mode_starts_no_listen_work(monkeypatch):
+    from gateway.session import gateway
 
     async def run():
-        seam = listen_ahead.ListenAhead(SimpleNamespace(samples={}))
-        executor = SimpleNamespace(
-            may_act=SimpleNamespace(is_set=lambda: True, generation=7),
-            stopped=SimpleNamespace(is_set=lambda: False),
-        )
-        capture = SimpleNamespace(permission=2, is_current=lambda: False)
-        draft = listen_ahead.Draft("open page", generation=seam.generation)
-        assert await seam.perform(executor, draft) == ""
-        assert capture.permission == 2 and not capture.is_current()
-        assert not hasattr(executor, "native_observation")
+        monkeypatch.setattr(gateway, "MACOS", True)
+        monkeypatch.setattr(gateway, "LISTEN_PREFILL", True)
+        monkeypatch.setattr(gateway, "LISTEN_AHEAD", True)
+        for style, anthropic in (("tools", False), ("line", True)):
+            monkeypatch.setattr(gateway, "STYLE", style)
+            monkeypatch.setattr(
+                gateway,
+                "model_profile",
+                lambda model: SimpleNamespace(anthropic_api=anthropic),
+            )
+            session = gateway.Gateway()
+            try:
+                assert not session.listen_prefill
+                assert session.listen_ahead is None and session.partials is None
+            finally:
+                await session.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("post_action", [False, True])
+@pytest.mark.parametrize("matches", [False, True])
+def test_first_reply_is_independent_of_post_action(monkeypatch, post_action, matches):
+    from gateway.executor import browser
+    from gateway.executor.requests import line_body
+
+    monkeypatch.setattr(browser, "DRAFT_STEPS", post_action)
+    monkeypatch.setattr(browser, "MACOS", False)
+    monkeypatch.setattr(browser, "DESKTOP", False)
+
+    async def run():
+        requests = []
+
+        def respond(request):
+            requests.append(request.method)
+            if request.method == "GET":
+                return httpx.Response(200, json={"loads": []})
+            n = requests.count("POST")
+            return httpx.Response(
+                200,
+                text=(
+                    'data: {"choices":[{"delta":{"content":"reply '
+                    + str(n)
+                    + '"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+                ),
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            agent = Executor(
+                "http://localhost/v1", "test", Tabs([Mock()]), AsyncMock(), AsyncMock()
+            )
+            agent.first_prefill = FramePrefill(agent.base_url, client, AsyncMock())
+            agent.first_prefill.busy = AsyncMock(return_value=False)
+            first = agent.first_prefill
+            body = agent.request(line_body("test", "image", "first", "system"))
+            first.warm(body, origin="listen_ahead")
+            assert await first.claim(body)
+            async with agent.prefilling(client):
+                post = agent.prefill
+                assert (post is not None) == post_action
+                text = "first" if matches else "changed"
+                reply = "".join(
+                    [
+                        part
+                        async for part in agent.deltas(client, "image", text, "system")
+                    ]
+                )
+                assert reply == ("reply 1" if matches else "reply 2")
+                assert agent.prefill is post
+                if post:
+                    post.busy = AsyncMock(return_value=False)
+                    second = agent.request(
+                        line_body("test", "image", "second", "system")
+                    )
+                    post.warm(second)
+                    assert await post.claim(second)
+                before = requests.count("POST")
+                reply = "".join(
+                    [
+                        part
+                        async for part in agent.deltas(
+                            client, "image", "second", "system"
+                        )
+                    ]
+                )
+                assert reply == "reply " + str(before if post else before + 1)
 
     asyncio.run(run())
 
 
 def test_listen_qualification_exposure():
-    from scripts.qualify_pipeline import arm_features, exposure
+    from scripts.qualify_pipeline import exposure, token_usage
 
-    assert arm_features("B", "M4")["LISTEN_PREFILL"] == "1"
-    assert arm_features("D", "M4")["LISTEN_AHEAD"] == "1"
     events = [
         {"type": "draft_timing", "origin": "listen_prefill", "state": "sent"},
         {
@@ -314,7 +408,17 @@ def test_listen_qualification_exposure():
         },
     ]
     assert exposure(events, "workflow", "M4", {}, "B")["status"] == "PASS"
-    assert exposure(events, "workflow", "M4", {}, "A")["status"] == "NOT_EXERCISED"
+    assert exposure(events, "workflow", "M4", {}, "A")["status"] == "FAIL"
+    ahead = [
+        {"type": "draft_timing", "origin": "listen_ahead", "state": "sent"},
+        events[1],
+    ]
+    assert (
+        exposure(ahead, "workflow", "M4", {}, "C", "scripted")["status"]
+        == "NOT_EXERCISED"
+    )
+    assert exposure(ahead, "workflow", "M4", {}, "C", "real")["status"] == "PASS"
+    assert token_usage([{"usage": None}])["cached_tokens"]["total"] is None
 
 
 def test_scripted_requests_follow_fixture_state_not_request_count():

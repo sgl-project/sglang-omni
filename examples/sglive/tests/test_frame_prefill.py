@@ -37,6 +37,33 @@ def reply(text: str) -> httpx.Response:
 
 
 class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_does_not_cancel_a_running_prefix(self) -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+        events = AsyncMock()
+
+        async def respond(request):
+            started.set()
+            await release.wait()
+            return reply("x")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill("http://localhost/v1", client, events)
+            owner.busy = AsyncMock(return_value=False)
+            frame = body(10)
+            owner.warm(frame, origin="listen_prefill")
+            await started.wait()
+            claim = asyncio.create_task(owner.claim(frame))
+            await asyncio.sleep(0)
+            release.set()
+            self.assertTrue(await claim)
+            await asyncio.sleep(0)
+            states = [
+                call.args[0]["state"]
+                for call in events.await_args_list
+                if call.args[0]["type"] == "draft_timing"
+            ]
+            self.assertEqual(states, ["scheduled", "sent", "completed"])
+
     async def test_only_the_full_draft_has_a_call_id(self) -> None:
         sent = []
         record = AsyncMock()
