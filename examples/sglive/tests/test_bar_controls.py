@@ -766,18 +766,18 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         lambda command: events.append(f"command:{command}"),
     )
     try:
-        field = bar_macos.AppKit.NSTextField.alloc().initWithFrame_(
-            ((0.0, 0.0), (300.0, 24.0))
-        )
         controls = bar_macos.BarControls.alloc().init()
         controls.cancel_editing = lambda: events.append("cancel_editing")
-        field.setDelegate_(controls)
-        panel.contentView().addSubview_(field)
+        controls.finish_editing = lambda: events.append("finish_editing")
+        font = bar_macos.AppKit.NSFont.systemFontOfSize_(14)
+        ink = bar_macos.AppKit.NSColor.blackColor()
+        text_input = bar_macos.TextInput(font, ink, controls, lambda: None)
+        editor = text_input.view
+        text_input.open("")
+        panel.contentView().addSubview_(text_input.scroll_view)
         panel.editing = True
         panel.makeKeyWindow()
-        panel.makeFirstResponder_(field)
-        editor = field.currentEditor()
-        assert editor is not None
+        assert panel.makeFirstResponder_(editor)
 
         editor.doCommandBySelector_("cancelOperation:")
         assert events == ["command:stop", "cancel_editing"]
@@ -786,10 +786,7 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         assert events == ["command:stop", "cancel_editing"]
 
         assert (
-            controls.control_textView_doCommandBySelector_(
-                field, editor, b"cancelOperation:"
-            )
-            is True
+            controls.textView_doCommandBySelector_(editor, b"cancelOperation:") is True
         )
         assert events == [
             "command:stop",
@@ -801,6 +798,11 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         controls.escape_stops = False
         editor.doCommandBySelector_("cancelOperation:")
         assert events[4:] == ["cancel_editing"]
+
+        # Return sends the text and adds no line to it.
+        editor.doCommandBySelector_("insertNewline:")
+        assert events[5:] == ["finish_editing"]
+        assert editor.string() == ""
     finally:
         panel.close()
 
