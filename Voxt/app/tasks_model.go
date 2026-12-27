@@ -58,14 +58,13 @@ func (a *app) taskModelDisplayLabel(m settings.TaskModel) string {
 	if m.Provider == "" {
 		return label
 	}
-	duplicate := false
+	count := 0
 	for _, p := range providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) }) {
 		if other, ok := taskModelOf(p); ok && taskModelLabel(other) == label {
-			duplicate = true
-			break
+			count++
 		}
 	}
-	if duplicate {
+	if count > 1 && llm.IsCustom(m.Provider) {
 		if host := customServiceEndpointHost(settings.Provider{ID: m.Provider, Endpoint: m.BaseURL}); host != "" {
 			return label + " @ " + host
 		}
