@@ -1,4 +1,5 @@
 import Foundation
+import VoxtBridge
 import VoxtKit
 
 @MainActor
@@ -390,7 +391,9 @@ extension AppModel {
                 label: updated.label,
                 endpoint: effectiveEP,
                 model: existingModel,
-                appID: updated.appID
+                appID: updated.appID,
+                recognitionPrompt: existing?.recognitionPrompt ?? "",
+                speechTransportMode: existing?.speechTransportMode
             )
             settings.upsertSavedSpeechService(profile, activate: false)
             if settings.speech.preset == speechSlot {
@@ -403,6 +406,28 @@ extension AppModel {
         syncExperimentalKeyboardMicConfig()
         objectWillChange.send()
         return firstError
+    }
+
+    /// Saves a per-provider speech transport override (`nil` = `.automatic`) and syncs immediately.
+    public func setSpeechTransportMode(_ mode: SpeechTransportMode?, forSlotID slotID: String, preset: String, endpoint: String = "", appID: String = "") {
+        guard !isScopeLocked(.providers) else { return }
+        let normalizedID = slotID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedID.isEmpty else { return }
+        let stored: SpeechTransportMode? = (mode == .automatic) ? nil : mode
+        if let idx = settings.savedSpeechServices.firstIndex(where: { $0.id == normalizedID }) {
+            settings.savedSpeechServices[idx].speechTransportMode = stored
+        } else {
+            settings.savedSpeechServices.append(SavedProviderProfile(
+                id: normalizedID,
+                preset: preset,
+                endpoint: endpoint,
+                appID: appID,
+                speechTransportMode: stored
+            ))
+        }
+        saveNow()
+        syncExperimentalKeyboardMicConfig()
+        objectWillChange.send()
     }
 
     /// Creates a new default or numbered (`<id>-2`, `<id>-3`) account for any built-in API provider.

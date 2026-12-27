@@ -13,6 +13,7 @@ public struct SpeechPlanRequest: Codable, Equatable, Sendable {
     public var languageHints: [String]?
     public var prompt: String?
     public var terms: [Term]?
+    public var responseStream: Bool?
     /// Accepted for request-shape compatibility; Go NEVER copies `key` into the returned plan.
     public var key: String?
 
@@ -25,6 +26,7 @@ public struct SpeechPlanRequest: Codable, Equatable, Sendable {
         languageHints: [String]? = nil,
         prompt: String? = nil,
         terms: [Term]? = nil,
+        responseStream: Bool? = nil,
         key: String? = nil
     ) {
         self.preset = preset
@@ -35,6 +37,7 @@ public struct SpeechPlanRequest: Codable, Equatable, Sendable {
         self.languageHints = languageHints
         self.prompt = prompt
         self.terms = terms
+        self.responseStream = responseStream
         self.key = key
     }
 }

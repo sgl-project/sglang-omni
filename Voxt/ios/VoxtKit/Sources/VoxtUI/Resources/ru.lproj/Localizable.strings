@@ -1245,3 +1245,10 @@
 "Switch anyway" = "Всё равно переключить";
 "Use on-device speech in Voxt app?" = "Использовать локальное распознавание в Voxt?";
 "iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS ограничивает локальное распознавание приложением Voxt. Переключение приостановит запись в клавиатуре и автоматически вернёт её для облачной модели.";
+
+"Recognition mode" = "Режим распознавания";
+"Automatic" = "Авто";
+"Live while speaking" = "Во время речи";
+"Stream after stopping" = "Поток после остановки";
+"Single response after stopping" = "Один ответ после остановки";
+"Currently using %@" = "Сейчас: %@";

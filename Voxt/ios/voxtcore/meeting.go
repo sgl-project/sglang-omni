@@ -129,6 +129,7 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 	if err != nil {
 		return SpeechResult{}, err
 	}
+	applySpeechStreamOverride(p, req.ResponseStream)
 	diarizer, ok := p.(asr.Diarizer)
 	if !ok {
 		return SpeechResult{}, fmt.Errorf("voxtcore: preset %q does not support speaker diarization", preset)

@@ -24,6 +24,7 @@ private final class FakeInKeyboardBackend: InKeyboardVoiceBackend {
     var inputDeviceHandler: (@MainActor (String?) -> Void)?
     var startedHandler: (@MainActor () -> Void)?
     var partialHandler: (@MainActor (String) -> Void)?
+    var rawSpeechHandler: (@MainActor (String) -> Void)?
     var noisyEnvironmentHandler: (@MainActor () -> Void)?
     var capturedPCM = Data()
     var prependedPCM = Data()
@@ -39,6 +40,9 @@ private final class FakeInKeyboardBackend: InKeyboardVoiceBackend {
     }
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {
         partialHandler = handler
+    }
+    func setRawSpeechHandler(_ handler: (@MainActor (String) -> Void)?) {
+        rawSpeechHandler = handler
     }
     func setNoisyEnvironmentHandler(_ handler: (@MainActor () -> Void)?) {
         noisyEnvironmentHandler = handler
@@ -989,5 +993,35 @@ struct InKeyboardFallbackTests {
         #expect(m2.isRecording)
         #expect(m2.saved == nil)
         #expect(channel.peekRetryableInKeyboardTake() == nil)
+    }
+
+    @Test func processingStageStreamsPartialDeltasAndTransitionsToPolishingOnRawSpeech() {
+        let channel = DictationChannel(directory: scratchDirectory(), name: "test.ikb.stream.\(UUID().uuidString)")
+        let input = FakeInput()
+        let backend = FakeInKeyboardBackend()
+        backend.isAvailable = true
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        model.press()
+        model.release()
+        model.finish()
+        #expect(model.status == .processing(translating: false))
+
+        // While ASR is streaming SSE deltas, liveTranscript updates and rawSpeech stays empty.
+        backend.partialHandler?("现在应该可以了")
+        #expect(model.liveTranscript == "现在应该可以了")
+        #expect(model.rawSpeech.isEmpty)
+        #expect(!model.canUseRawNow)
+
+        // When ASR finishes and LLM cleanup starts, rawSpeech populates.
+        backend.rawSpeechHandler?("现在应该可以了，我来试一试。")
+        #expect(model.rawSpeech == "现在应该可以了，我来试一试。")
+        #expect(model.canUseRawNow)
+
+        // On completion both clear cleanly.
+        backend.completeHandler?(.success("现在应该可以了，我来试一试。"))
+        #expect(model.liveTranscript.isEmpty)
+        #expect(model.rawSpeech.isEmpty)
+        #expect(model.status == .ready)
     }
 }

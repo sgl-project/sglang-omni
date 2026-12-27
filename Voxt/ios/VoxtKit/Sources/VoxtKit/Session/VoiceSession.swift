@@ -307,9 +307,16 @@ public struct SessionEnvironment: Sendable {
                 return LocalEngines.speech(settings.effectiveLocalSpeech)
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
+                let resolvedMode = settings.resolvedSpeechTransportMode(
+                    forSlotID: settings.speech.preset,
+                    preset: canonicalPreset,
+                    endpoint: settings.speech.endpoint,
+                    model: settings.speech.model
+                )
+                let responseStreamOverride: Bool? = (resolvedMode == .httpStream) ? true : ((resolvedMode == .httpBatch) ? false : nil)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
                                           model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
-                                          appID: settings.speech.appID, scratch: scratch)
+                                          appID: settings.speech.appID, responseStream: responseStreamOverride, scratch: scratch)
             }
         }
     }
@@ -1901,7 +1908,20 @@ public final class VoiceSession: ObservableObject {
         liveStream = nil
         liveStreamFailed = false
         streamSent = 0
-        guard env.enableLiveStreaming && snapshot.developer.liveStreamingEnabled,
+        let allowLiveStream: Bool = {
+            if snapshot.speech.engine == .remote {
+                let canonical = SavedProviderProfile.canonicalPreset(for: snapshot.speech.preset)
+                let resolvedMode = snapshot.resolvedSpeechTransportMode(
+                    forSlotID: snapshot.speech.preset,
+                    preset: canonical,
+                    endpoint: snapshot.speech.endpoint,
+                    model: snapshot.speech.model
+                )
+                return resolvedMode == .realtimeWebSocket
+            }
+            return snapshot.developer.liveStreamingEnabled
+        }()
+        guard env.enableLiveStreaming && allowLiveStream,
               let streamingEngine = env.speech(snapshot, env.keys) as? StreamingSpeechEngine else {
             return
         }
@@ -3103,6 +3123,13 @@ public final class VoiceSession: ObservableObject {
                 try WAV.encode(prepared.samples, sampleRate: Recording.sampleRate).write(to: wavURL)
             }.value
             let canonicalPreset = SavedProviderProfile.canonicalPreset(for: snapshot.speech.preset)
+            let resolvedMode = snapshot.resolvedSpeechTransportMode(
+                forSlotID: snapshot.speech.preset,
+                preset: canonicalPreset,
+                endpoint: snapshot.speech.endpoint,
+                model: snapshot.speech.model
+            )
+            let responseStreamOverride: Bool? = (resolvedMode == .httpStream) ? true : ((resolvedMode == .httpBatch) ? false : nil)
             let req = SpeechRequest(
                 path: wavURL.path,
                 preset: canonicalPreset.isEmpty ? nil : canonicalPreset,
@@ -3113,7 +3140,8 @@ public final class VoiceSession: ObservableObject {
                 language: speechLanguage(for: snapshot),
                 languageHints: Self.speechLanguageHints(for: snapshot),
                 prompt: Self.speechPrompt(for: snapshot, resolvedLanguage: speechLanguage(for: snapshot)),
-                terms: snapshot.activeTerms
+                terms: snapshot.activeTerms,
+                responseStream: responseStreamOverride
             )
             let res = try await env.core.diarize(req)
             let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)

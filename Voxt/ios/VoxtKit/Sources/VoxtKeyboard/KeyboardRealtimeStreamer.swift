@@ -103,7 +103,7 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         config: ExperimentalKeyboardMicConfig,
         apiKey: String
     ) -> (mode: ProtocolMode, url: URL, model: String)? {
-        guard config.liveStreamingEnabled,
+        guard config.resolvedSpeechTransportMode == .realtimeWebSocket,
               !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }

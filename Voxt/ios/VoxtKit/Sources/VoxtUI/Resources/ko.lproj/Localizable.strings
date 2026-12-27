@@ -1245,3 +1245,10 @@
 "Switch anyway" = "그래도 전환";
 "Use on-device speech in Voxt app?" = "Voxt 앱에서 기기 내 음성을 사용할까요?";
 "iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS 제한으로 기기 내 음성은 Voxt 앱에서만 실행됩니다. 전환하면 키보드 내 녹음이 잠시 중단되며 클라우드 음성 모델로 돌아오면 자동 복구됩니다.";
+
+"Recognition mode" = "인식 방식";
+"Automatic" = "자동";
+"Live while speaking" = "말하는 중 실시간 인식";
+"Stream after stopping" = "종료 후 스트리밍 응답";
+"Single response after stopping" = "종료 후 일괄 응답";
+"Currently using %@" = "현재 사용 중: %@";

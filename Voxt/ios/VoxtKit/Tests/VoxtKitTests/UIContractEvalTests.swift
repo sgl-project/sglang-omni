@@ -337,4 +337,21 @@ struct UIContractEvalTests {
         #expect(kbModel.contains("peekPendingInKeyboardResult"))
         #expect(kbModel.contains("peekRetryableInKeyboardTake"))
     }
+
+    @Test func speechTransportModeDeveloperGateAndKeyboardOptionAContracts() throws {
+        let uiDir = Self.uiSourcesURL()
+        let kbDir = uiDir.deletingLastPathComponent().appendingPathComponent("VoxtKeyboard")
+
+        let providers = try String(contentsOf: uiDir.appendingPathComponent("ProvidersHubView.swift"), encoding: .utf8)
+        #expect(providers.contains("\"provider.detail.speechTransportMode\""))
+        #expect(providers.contains("model.settings.developer.enabled"))
+        #expect(providers.contains(".pickerStyle(.menu)"))
+        #expect(providers.contains("ContinuousClock.now"))
+
+        let kbView = try String(contentsOf: kbDir.appendingPathComponent("KeyboardView.swift"), encoding: .utf8)
+        #expect(kbView.contains("model.$rawSpeech"))
+        #expect(kbView.contains("K(\"Polishing…\")"))
+        #expect(kbView.contains("\"keyboard.processing.streamPreview\""))
+        #expect(!kbView.contains("model.useRawNow()"))
+    }
 }

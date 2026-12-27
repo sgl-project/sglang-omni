@@ -52,6 +52,8 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
     public var appID: String
     /// Opaque preservation of macOS per-provider recognitionPrompt for lossless `.voxtlibrary` round-trips.
     public var recognitionPrompt: String
+    /// Optional per-provider speech transport override (`nil` = `.automatic`).
+    public var speechTransportMode: SpeechTransportMode?
 
     public init(
         id: String,
@@ -60,7 +62,8 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         endpoint: String = "",
         model: String = "",
         appID: String = "",
-        recognitionPrompt: String = ""
+        recognitionPrompt: String = "",
+        speechTransportMode: SpeechTransportMode? = nil
     ) {
         let normalizedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         self.id = normalizedID
@@ -74,10 +77,11 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = model
         self.appID = appID
         self.recognitionPrompt = recognitionPrompt
+        self.speechTransportMode = speechTransportMode
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, preset, label, endpoint, model, appID, recognitionPrompt
+        case id, preset, label, endpoint, model, appID, recognitionPrompt, speechTransportMode
     }
 
     public init(from decoder: Decoder) throws {
@@ -93,6 +97,7 @@ public struct SavedProviderProfile: Codable, Equatable, Identifiable, Sendable {
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.appID = try c.decodeIfPresent(String.self, forKey: .appID) ?? ""
         self.recognitionPrompt = try c.decodeIfPresent(String.self, forKey: .recognitionPrompt) ?? ""
+        self.speechTransportMode = try c.decodeIfPresent(SpeechTransportMode.self, forKey: .speechTransportMode)
     }
 
     /// Returns true when `id` is `"custom"` or `"custom-N"` (N >= 2, canonical integer),
@@ -889,6 +894,9 @@ public extension AppSettings {
             if updated.recognitionPrompt.isEmpty && !savedSpeechServices[idx].recognitionPrompt.isEmpty {
                 updated.recognitionPrompt = savedSpeechServices[idx].recognitionPrompt
             }
+            if updated.speechTransportMode == nil && savedSpeechServices[idx].speechTransportMode != nil {
+                updated.speechTransportMode = savedSpeechServices[idx].speechTransportMode
+            }
             savedSpeechServices[idx] = updated
         } else {
             savedSpeechServices.append(profile)
@@ -896,6 +904,23 @@ public extension AppSettings {
         if activate {
             applyActiveSpeechProfile(profile)
         }
+    }
+
+    /// Resolves the effective `SpeechTransportMode` for a speech slot using its saved
+    /// override and the global `developer.liveStreamingEnabled` toggle.
+    public func resolvedSpeechTransportMode(
+        forSlotID slotID: String,
+        preset: String,
+        endpoint: String,
+        model: String
+    ) -> SpeechTransportMode {
+        let supported = SpeechTransportMode.supportedModes(forPreset: preset, endpoint: endpoint, model: model)
+        let override = savedSpeechServices.first(where: { $0.id == slotID })?.speechTransportMode
+        return SpeechTransportMode.resolve(
+            supported: supported,
+            globalStreamingEnabled: developer.liveStreamingEnabled,
+            override: override
+        )
     }
 
     /// Switches active speech service to an existing saved profile by `id` in one call,

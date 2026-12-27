@@ -132,6 +132,8 @@ type SpeechRequest struct {
 	Prompt        string   `json:"prompt,omitempty"`
 	// Terms become the request's hints.
 	Terms []Term `json:"terms,omitempty"`
+	// ResponseStream optionally overrides HTTP SSE streaming (`stream=true`).
+	ResponseStream *bool `json:"responseStream,omitempty"`
 }
 
 // SpeechProvider is a remote speech service setup for connection testing.

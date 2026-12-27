@@ -1245,3 +1245,10 @@
 "Switch anyway" = "仍要切換";
 "Use on-device speech in Voxt app?" = "改在 Voxt 主 App 使用本機語音？";
 "iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS 限制本機語音只能在 Voxt 主 App 執行。切換後鍵盤會改為開啟 Voxt 錄音，之後切回雲端語音模型會自動恢復鍵盤內直錄。";
+
+"Recognition mode" = "識別方式";
+"Automatic" = "自動";
+"Live while speaking" = "邊說邊識別";
+"Stream after stopping" = "說完串流回傳";
+"Single response after stopping" = "說完一次回傳";
+"Currently using %@" = "目前使用 %@";

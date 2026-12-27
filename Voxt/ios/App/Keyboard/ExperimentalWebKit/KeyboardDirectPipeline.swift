@@ -596,6 +596,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 self.pendingRawSlot.reset()
                 let rawSlot = self.pendingRawSlot
                 let rawHandler = self.onRawSpeech
+                let partialHandler = self.onPartial
                 self.inFlight = Task.detached(priority: .userInitiated) {
                     await Self.runFinishPipeline(
                         pcm16: pcm16,
@@ -616,6 +617,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         startBatteryCharging: batBeforeCharging,
                         startResidentMB: resBeforeMB,
                         pendingRawSlot: rawSlot,
+                        onPartial: partialHandler,
                         onRawSpeech: rawHandler,
                         onComplete: onComplete
                     )
@@ -777,6 +779,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         pendingRawSlot.reset()
         let rawSlot = pendingRawSlot
         let rawHandler = onRawSpeech
+        let partialHandler = onPartial
         inFlight = Task.detached(priority: .userInitiated) {
             await Self.runFinishPipeline(
                 pcm16: pcm16,
@@ -798,6 +801,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 startBatteryCharging: batBefore.charging,
                 startResidentMB: resBeforeMB,
                 pendingRawSlot: rawSlot,
+                onPartial: partialHandler,
                 onRawSpeech: rawHandler,
                 onComplete: onComplete
             )
@@ -825,6 +829,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         startBatteryCharging: Bool = false,
         startResidentMB: Double? = nil,
         pendingRawSlot: PendingRawSlot? = nil,
+        onPartial: (@MainActor (String) -> Void)? = nil,
         onRawSpeech: (@MainActor (String) -> Void)? = nil,
         onComplete: @escaping @MainActor (Result<String, Error>) -> Void
     ) async {
@@ -924,7 +929,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 uploadKB = max(1, encoded.data.count / 1024)
                 audioCodec = encoded.format
                 let asrMetrics = HTTPStageMetricsCollector()
-                rawTranscript = try await Self.transcribe(
+                var didStreamSSE = false
+                let transcribed = try await Self.transcribe(
                     audio: encoded.data,
                     fileName: encoded.fileName,
                     contentType: encoded.contentType,
@@ -932,13 +938,18 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     apiKey: speechKey,
                     metricsCollector: asrMetrics,
                     onPartialDelta: { partial in
-                        if let onRawSpeech {
+                        didStreamSSE = true
+                        if let onPartial {
                             await MainActor.run {
-                                onRawSpeech(partial)
+                                onPartial(partial)
                             }
                         }
                     }
                 )
+                rawTranscript = transcribed.text
+                if transcribed.streamed {
+                    didStreamSSE = true
+                }
                 if let snap = asrMetrics.snapshot() {
                     asrConnectionReused = snap.reusedConnection
                     if let sent = snap.uploadBytes, sent > 0 { uploadBytes = sent }
@@ -947,7 +958,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     asrSubStages = [PerformanceSubStageMetric(kind: .encode, ms: encodeMs)]
                 }
                 if activeStreamer != nil {
-                    path = hasResumedPrefix ? "batch_resumed" : "batch_fallback(\(fallbackReason ?? "empty"))"
+                    path = hasResumedPrefix
+                        ? (didStreamSSE ? "batch_stream_resumed" : "batch_resumed")
+                        : (didStreamSSE ? "batch_stream_fallback(\(fallbackReason ?? "empty"))" : "batch_fallback(\(fallbackReason ?? "empty"))")
+                } else if didStreamSSE {
+                    path = hasResumedPrefix ? "batch_stream_resumed" : "batch_stream"
                 } else if hasResumedPrefix {
                     path = "batch_resumed"
                 }
@@ -957,7 +972,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let asrMs = Self.elapsedMs(since: asrNetworkStart)
             try Task.checkCancellation()
 
-            if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let willRunLLM = (feature == .translate) || config.transcribeCleanup
+            if willRunLLM, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 pendingRawSlot?.set(PendingRawContext(
                     transcript: transcript,
                     pcm16: pcm16,
@@ -2147,16 +2163,17 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         apiKey: String,
         metricsCollector: HTTPStageMetricsCollector? = nil,
         onPartialDelta: (@Sendable (String) async -> Void)? = nil
-    ) async throws -> String {
+    ) async throws -> (text: String, streamed: Bool) {
         let plan = config.asrPlan
         if plan?.transport == "ws_soniox" || (plan == nil && config.speechPreset.lowercased() == "soniox") {
-            return try await transcribeSonioxAsync(
+            let text = try await transcribeSonioxAsync(
                 audio: audio,
                 fileName: fileName,
                 contentType: contentType,
                 config: config,
                 apiKey: apiKey
             )
+            return (text, false)
         }
         let model: String
         if let planModel = plan?.model, !planModel.isEmpty {
@@ -2178,7 +2195,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             throw PipelineError.badEndpoint
         }
         if plan?.transport == "http_chat_audio" || url.path.lowercased().hasSuffix("/chat/completions") {
-            return try await transcribeChatAudio(url: url, wav: audio, model: model, config: config, apiKey: apiKey, metricsCollector: metricsCollector)
+            let text = try await transcribeChatAudio(url: url, wav: audio, model: model, config: config, apiKey: apiKey, metricsCollector: metricsCollector)
+            return (text, false)
         }
         let isBasic = plan?.basic ?? (config.speechPreset.lowercased() == "zhipu")
         let langHeader = (plan?.languageHeader?.isEmpty == false)
@@ -2197,14 +2215,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             || (!lowerModel.contains("/") && (lowerModel.hasPrefix("moss-transcribe-diarize-pro")
                 || lowerModel.hasPrefix("moss-transcribe-diarize-flash")
                 || lowerModel == "moss-transcribe-diarize"))
-        let wantsPlanStream = (plan?.responseStream == true) || (plan?.formFields?["stream"] == "true")
-        let wantsKnownStream = (plan == nil) && (
-            isMOSSHosted
-            || (!lowerModel.contains("/") && lowerModel.hasPrefix("gpt-4o-") && lowerModel.contains("transcribe"))
-            || (!lowerModel.contains("/") && lowerModel.hasPrefix("voxtral"))
-        )
+        let resolvedMode = config.resolvedSpeechTransportMode
+        let wantsAutomaticPlanStream = (config.speechTransportMode == .automatic)
+            && config.liveStreamingEnabled
+            && ((plan?.responseStream == true) || (plan?.formFields?["stream"] == "true"))
+        let wantsStream = (resolvedMode == .httpStream) || wantsAutomaticPlanStream
         let shouldAttemptStream = !isBasic
-            && (wantsPlanStream || wantsKnownStream)
+            && wantsStream
             && !UnsupportedHTTPStreamCache.shared.isUnsupported(endpoint: url.absoluteString, model: model)
 
         func buildMultipartRequest(useStream: Bool) -> URLRequest {
@@ -2329,7 +2346,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             return ""
         }
 
-        func performMultipartAttempt(useStream: Bool) async throws -> String {
+        func performMultipartAttempt(useStream: Bool) async throws -> (text: String, streamed: Bool) {
             let req = buildMultipartRequest(useStream: useStream)
             if useStream {
                 var first = req
@@ -2364,7 +2381,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                             }
                         }
                     }
-                    return parser.finalText()
+                    return (parser.finalText(), true)
                 }
                 var fullData = Data()
                 for try await byte in bytes {
@@ -2382,9 +2399,9 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                             }
                         }
                     }
-                    return parser.finalText()
+                    return (parser.finalText(), true)
                 }
-                return try decodeStandardReply(fullData)
+                return (try decodeStandardReply(fullData), false)
             }
 
             let uploadTimeout: TimeInterval = audio.count > 256_000 ? 15 : 8
@@ -2397,13 +2414,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }
                 throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
             }
-            return try decodeStandardReply(data)
+            return (try decodeStandardReply(data), false)
         }
 
-        let rawText = try await performMultipartAttempt(useStream: shouldAttemptStream)
-        let text = stripPostTagsIfNeeded(rawText, model: model, planRegex: plan?.postStripRegex)
+        let attempt = try await performMultipartAttempt(useStream: shouldAttemptStream)
+        let text = stripPostTagsIfNeeded(attempt.text, model: model, planRegex: plan?.postStripRegex)
         guard !text.isEmpty else { throw PipelineError.emptyTranscript }
-        return text
+        return (text, attempt.streamed)
     }
 
     /// Seamless fallback for Soniox when WebSocket streaming drops, races, or resumes across

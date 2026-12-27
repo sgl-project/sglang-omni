@@ -1245,3 +1245,10 @@
 "Switch anyway" = "Changer quand même";
 "Use on-device speech in Voxt app?" = "Utiliser la voix locale dans l’app Voxt ?";
 "iOS limits on-device speech to the Voxt app. Switching pauses in-keyboard recording and resumes it automatically if you switch back to a cloud speech model." = "iOS limite la voix locale à l’app Voxt. Le changement met en pause l’enregistrement dans le clavier et le reprend automatiquement avec un modèle cloud.";
+
+"Recognition mode" = "Mode de reconnaissance";
+"Automatic" = "Automatique";
+"Live while speaking" = "En direct pendant la parole";
+"Stream after stopping" = "Streaming après l'arrêt";
+"Single response after stopping" = "Réponse unique après l'arrêt";
+"Currently using %@" = "Actuellement : %@";

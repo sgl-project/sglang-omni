@@ -132,6 +132,9 @@ public final class KeyboardModel: ObservableObject {
     /// True while processing can be interrupted to insert the raw ASR transcript immediately.
     public var canUseRawNow: Bool {
         guard case .processing = status else { return false }
+        if usingInKeyboardBackend || inKeyboardProcessing {
+            return !rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
         return !rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -312,6 +315,16 @@ public final class KeyboardModel: ObservableObject {
             guard let self else { return }
             if self.rawSpeech != text {
                 self.rawSpeech = text
+            }
+        }
+        inKeyboardBackend?.setPartialHandler { [weak self] partial in
+            guard let self, self.usingInKeyboardBackend, self.stage != nil || self.inKeyboardProcessing else { return }
+            let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, self.noisyEnvironmentNudge {
+                self.noisyEnvironmentNudge = false
+            }
+            if self.liveTranscript != trimmed {
+                self.liveTranscript = trimmed
             }
         }
         refresh(checkLanguage: true)
@@ -677,6 +690,7 @@ public final class KeyboardModel: ObservableObject {
         noisyEnvironmentNudge = false
         if usingInKeyboardBackend, let backend = inKeyboardBackend {
             inKeyboardProcessing = true
+            rawSpeech = ""
             note = ""
             let selected = choice
             show(.processing(translating: selected == .translate))
@@ -688,6 +702,8 @@ public final class KeyboardModel: ObservableObject {
                 self.inKeyboardProcessing = false
                 self.inKeyboardStoppedByDismiss = false
                 self.sessionWasResumedAfterDismiss = false
+                self.rawSpeech = ""
+                self.liveTranscript = ""
                 self.channel?.clearInterruptedInKeyboardRecording()
                 self.channel?.clearActiveInKeyboardSpool()
                 if !self.onScreen {
@@ -804,6 +820,8 @@ public final class KeyboardModel: ObservableObject {
             retryableInKeyboardTake = take
             inKeyboardError = nil
             saved = nil
+            rawSpeech = ""
+            liveTranscript = ""
             usingInKeyboardBackend = true
             inKeyboardProcessing = true
             inKeyboardStoppedByDismiss = false
@@ -818,6 +836,8 @@ public final class KeyboardModel: ObservableObject {
                 guard let self, self.usingInKeyboardBackend else { return }
                 self.usingInKeyboardBackend = false
                 self.inKeyboardProcessing = false
+                self.rawSpeech = ""
+                self.liveTranscript = ""
                 switch outcome {
                 case .success(let text):
                     self.channel?.clearRetryableInKeyboardTake()
@@ -1429,7 +1449,7 @@ public final class KeyboardModel: ObservableObject {
             }
         }
         backend.setPartialHandler { [weak self] partial in
-            guard let self, self.usingInKeyboardBackend, self.stage != nil else { return }
+            guard let self, self.usingInKeyboardBackend, self.stage != nil || self.inKeyboardProcessing else { return }
             let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, self.noisyEnvironmentNudge {
                 self.noisyEnvironmentNudge = false

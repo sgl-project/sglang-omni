@@ -735,10 +735,24 @@ public struct KeyboardView: View {
                 }
             }
 
-            Text(K("Tap to cancel"))
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(theme.colors.textSecondary.color)
-                .frame(minHeight: 26)
+            let preview = !model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? model.rawSpeech
+                : model.liveTranscript
+            if !preview.isEmpty {
+                Text(LiveTranscriptWindow.tailDisplay(preview, maxChars: 160))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.colors.textPrimary.color)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 26)
+                    .accessibilityIdentifier("keyboard.processing.streamPreview")
+            } else {
+                Text(K("Tap to cancel"))
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(theme.colors.textSecondary.color)
+                    .frame(minHeight: 26)
+            }
         }
         .padding(.horizontal, VoxtSpacing.sp4)
     }
@@ -757,8 +771,12 @@ public struct KeyboardView: View {
     }
 
     private func processingCapsule(translating: Bool, width: CGFloat) -> some View {
-        VoxtVoiceCaptureCapsule(
-            mode: .processing(label: !model.waitingMessage.isEmpty ? model.waitingMessage : translating ? K("Translating…") : K("Transcribing…")),
+        let isPolishing = !translating && !model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let label = !model.waitingMessage.isEmpty
+            ? model.waitingMessage
+            : (translating ? K("Translating…") : (isPolishing ? K("Polishing…") : K("Transcribing…")))
+        return VoxtVoiceCaptureCapsule(
+            mode: .processing(label: label),
             width: width,
             height: 54,
             accessibilityLabel: K("Tap to cancel")
@@ -1033,6 +1051,7 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$language.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$startedAt.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$liveTranscript.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$rawSpeech.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$activeInputDevice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$isConnectingMic.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$availableUpdateBuild.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),

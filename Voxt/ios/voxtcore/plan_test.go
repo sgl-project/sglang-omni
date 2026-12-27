@@ -407,3 +407,23 @@ func TestResolveASRPlanResponseStreamAcrossProvidersAndOverride(t *testing.T) {
 		t.Fatalf("moss responseStream=false override failed: %+v", mossDisabled)
 	}
 }
+
+func TestSpeechRequestCarriesResponseStreamOverride(t *testing.T) {
+	falseVal := false
+	req := SpeechRequest{
+		Path:           "/tmp/test.wav",
+		Preset:         "moss",
+		ResponseStream: &falseVal,
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatalf("marshal SpeechRequest: %v", err)
+	}
+	var decoded SpeechRequest
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal SpeechRequest: %v", err)
+	}
+	if decoded.ResponseStream == nil || *decoded.ResponseStream != false {
+		t.Fatalf("expected decoded ResponseStream=false, got %+v", decoded.ResponseStream)
+	}
+}

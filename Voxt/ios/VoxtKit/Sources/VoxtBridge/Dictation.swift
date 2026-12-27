@@ -540,6 +540,84 @@ public struct ResolvedLLMPlan: Codable, Equatable, Sendable {
 /// Non-secret runtime snapshot synced from the app to the keyboard extension
 /// only when the Developer Option "Experimental in-keyboard mic (WebKit)" is
 /// enabled. API keys stay strictly in the shared Keychain and are never written here.
+/// Explicit per-provider speech transport preference, resolved against what the
+/// provider/model actually supports and the global developer streaming switch.
+public enum SpeechTransportMode: String, Codable, CaseIterable, Equatable, Sendable {
+    case automatic
+    case realtimeWebSocket
+    case httpStream
+    case httpBatch
+
+    /// Returns real backend-supported transport modes ordered fastest-first.
+    public static func supportedModes(
+        forPreset preset: String,
+        endpoint: String = "",
+        model: String = ""
+    ) -> [SpeechTransportMode] {
+        let lowerPreset = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerModel = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerHost = URL(string: endpoint.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() ?? ""
+
+        switch lowerPreset {
+        case "openai":
+            if !lowerModel.contains("/"), lowerModel.hasPrefix("gpt-4o-"), lowerModel.contains("transcribe") {
+                return [.realtimeWebSocket, .httpStream, .httpBatch]
+            }
+            return [.httpBatch]
+        case "moss":
+            return [.httpStream, .httpBatch]
+        case "mistral":
+            if lowerModel.isEmpty || lowerModel.hasPrefix("voxtral") {
+                return [.httpStream, .httpBatch]
+            }
+            return [.httpBatch]
+        case "custom":
+            return [.httpStream, .httpBatch]
+        case "soniox":
+            return [.realtimeWebSocket, .httpBatch]
+        case "aliyun":
+            if lowerModel.hasPrefix("qwen3-asr-flash"), !lowerModel.contains("realtime") {
+                return [.httpBatch]
+            }
+            return [.realtimeWebSocket]
+        case "doubao":
+            if lowerModel.contains("auc_turbo") {
+                return [.httpBatch]
+            }
+            return [.realtimeWebSocket]
+        case "gemini":
+            return [.realtimeWebSocket]
+        case "groq", "zhipu", "minimax", "stepfun", "mimo", "siliconflow", "openrouter", "fireworks":
+            return [.httpBatch]
+        default:
+            if lowerHost.hasSuffix("mosi.cn") || lowerModel.hasPrefix("moss-transcribe-diarize") {
+                return [.httpStream, .httpBatch]
+            }
+            return [.httpBatch]
+        }
+    }
+
+    /// Resolves the effective transport mode for a provider/model.
+    /// Explicit overrides win whenever supported; unsupported overrides fall back safely.
+    public static func resolve(
+        supported: [SpeechTransportMode],
+        globalStreamingEnabled: Bool,
+        override: SpeechTransportMode?
+    ) -> SpeechTransportMode {
+        let valid = supported.isEmpty ? [.httpBatch] : supported
+        if let override, override != .automatic, valid.contains(override) {
+            return override
+        }
+        if globalStreamingEnabled {
+            return valid.first ?? .httpBatch
+        }
+        if valid.contains(.httpBatch) {
+            return .httpBatch
+        }
+        return valid.first ?? .httpBatch
+    }
+}
+
 public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var speechEngine: String
@@ -568,6 +646,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
     public var dictionaryAliases: [DictionaryAliasEntry]
     public var dictionaryNotes: String
     public var liveStreamingEnabled: Bool
+    public var speechTransportMode: SpeechTransportMode
     public var speculativeHeadStartEnabled: Bool
     public var predictedOutputsEnabled: Bool
     public var archiveAudio: Bool
@@ -611,6 +690,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         dictionaryAliases: [DictionaryAliasEntry] = [],
         dictionaryNotes: String = "",
         liveStreamingEnabled: Bool = true,
+        speechTransportMode: SpeechTransportMode = .automatic,
         speculativeHeadStartEnabled: Bool = true,
         predictedOutputsEnabled: Bool = true,
         archiveAudio: Bool = true,
@@ -649,6 +729,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         self.dictionaryAliases = dictionaryAliases
         self.dictionaryNotes = dictionaryNotes
         self.liveStreamingEnabled = liveStreamingEnabled
+        self.speechTransportMode = speechTransportMode
         self.speculativeHeadStartEnabled = speculativeHeadStartEnabled
         self.predictedOutputsEnabled = predictedOutputsEnabled
         self.archiveAudio = archiveAudio
@@ -690,6 +771,7 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         dictionaryAliases = try c.decodeIfPresent([DictionaryAliasEntry].self, forKey: .dictionaryAliases) ?? []
         dictionaryNotes = try c.decodeIfPresent(String.self, forKey: .dictionaryNotes) ?? ""
         liveStreamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .liveStreamingEnabled) ?? true
+        speechTransportMode = try c.decodeIfPresent(SpeechTransportMode.self, forKey: .speechTransportMode) ?? .automatic
         speculativeHeadStartEnabled = try c.decodeIfPresent(Bool.self, forKey: .speculativeHeadStartEnabled) ?? true
         predictedOutputsEnabled = try c.decodeIfPresent(Bool.self, forKey: .predictedOutputsEnabled) ?? true
         archiveAudio = try c.decodeIfPresent(Bool.self, forKey: .archiveAudio) ?? true
@@ -700,6 +782,19 @@ public struct ExperimentalKeyboardMicConfig: Codable, Equatable, Sendable {
         translateSystemPromptEN = try c.decodeIfPresent(String.self, forKey: .translateSystemPromptEN) ?? ""
         asrPlan = try c.decodeIfPresent(ResolvedASRPlan.self, forKey: .asrPlan)
         llmPlan = try c.decodeIfPresent(ResolvedLLMPlan.self, forKey: .llmPlan)
+    }
+
+    public var resolvedSpeechTransportMode: SpeechTransportMode {
+        let supported = SpeechTransportMode.supportedModes(
+            forPreset: asrPlan?.preset ?? speechPreset,
+            endpoint: asrPlan?.endpoint ?? speechEndpoint,
+            model: asrPlan?.model ?? speechModel
+        )
+        return SpeechTransportMode.resolve(
+            supported: supported,
+            globalStreamingEnabled: liveStreamingEnabled,
+            override: speechTransportMode
+        )
     }
 
     /// Ordered, deduplicated 2-letter ISO-639-1 language hints for multilingual-capable

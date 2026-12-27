@@ -81,4 +81,54 @@ struct TranscriptionSSETests {
         let decodedLegacy = try JSONDecoder().decode(ResolvedASRPlan.self, from: legacy)
         #expect(decodedLegacy.responseStream == false)
     }
+
+    @Test func speechTransportModeCapabilitiesAndResolution() throws {
+        // Capability matrix matches real backend protocol support.
+        #expect(SpeechTransportMode.supportedModes(forPreset: "openai", model: "gpt-4o-mini-transcribe") == [.realtimeWebSocket, .httpStream, .httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "openai", model: "whisper-1") == [.httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "moss", model: "moss-transcribe-diarize-pro") == [.httpStream, .httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "mistral", model: "voxtral-mini-transcribe-3-0") == [.httpStream, .httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "custom", endpoint: "https://relay.example.com/v1", model: "custom-stt") == [.httpStream, .httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "groq", model: "whisper-large-v3-turbo") == [.httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "zhipu", model: "glm-asr-2512") == [.httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "minimax", model: "asr-1.0") == [.httpBatch])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "gemini", model: "gemini-3.5-transcribe-live") == [.realtimeWebSocket])
+        #expect(SpeechTransportMode.supportedModes(forPreset: "aliyun", model: "fun-asr-realtime") == [.realtimeWebSocket])
+
+        // Resolution rules: automatic respects global streaming, explicit valid override wins, unsupported override falls back safely.
+        let oai3 = SpeechTransportMode.supportedModes(forPreset: "openai", model: "gpt-4o-mini-transcribe")
+        #expect(SpeechTransportMode.resolve(supported: oai3, globalStreamingEnabled: true, override: .automatic) == .realtimeWebSocket)
+        #expect(SpeechTransportMode.resolve(supported: oai3, globalStreamingEnabled: false, override: .automatic) == .httpBatch)
+        #expect(SpeechTransportMode.resolve(supported: oai3, globalStreamingEnabled: true, override: .httpStream) == .httpStream)
+        #expect(SpeechTransportMode.resolve(supported: oai3, globalStreamingEnabled: true, override: .httpBatch) == .httpBatch)
+        #expect(SpeechTransportMode.resolve(supported: oai3, globalStreamingEnabled: false, override: .realtimeWebSocket) == .realtimeWebSocket)
+
+        let moss2 = SpeechTransportMode.supportedModes(forPreset: "moss", model: "moss-transcribe-diarize-pro")
+        #expect(SpeechTransportMode.resolve(supported: moss2, globalStreamingEnabled: true, override: .automatic) == .httpStream)
+        #expect(SpeechTransportMode.resolve(supported: moss2, globalStreamingEnabled: false, override: .automatic) == .httpBatch)
+        #expect(SpeechTransportMode.resolve(supported: moss2, globalStreamingEnabled: true, override: .realtimeWebSocket) == .httpStream)
+
+        let gemini1 = SpeechTransportMode.supportedModes(forPreset: "gemini", model: "gemini-3.5-transcribe-live")
+        #expect(SpeechTransportMode.resolve(supported: gemini1, globalStreamingEnabled: false, override: .httpBatch) == .realtimeWebSocket)
+
+        // ExperimentalKeyboardMicConfig round-trips speechTransportMode and decodes legacy JSON as .automatic.
+        let cfg = ExperimentalKeyboardMicConfig(
+            enabled: true,
+            speechEngine: "remote",
+            speechPreset: "moss",
+            speechModel: "moss-transcribe-diarize-pro",
+            liveStreamingEnabled: true,
+            speechTransportMode: .httpBatch
+        )
+        #expect(cfg.resolvedSpeechTransportMode == .httpBatch)
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(ExperimentalKeyboardMicConfig.self, from: encoded)
+        #expect(decoded.speechTransportMode == .httpBatch)
+        #expect(decoded.resolvedSpeechTransportMode == .httpBatch)
+
+        let legacyCfg = #"{"enabled":true,"speechEngine":"remote","speechPreset":"moss","speechModel":"moss-transcribe-diarize-pro"}"#
+        let decodedLegacyCfg = try JSONDecoder().decode(ExperimentalKeyboardMicConfig.self, from: Data(legacyCfg.utf8))
+        #expect(decodedLegacyCfg.speechTransportMode == .automatic)
+        #expect(decodedLegacyCfg.resolvedSpeechTransportMode == .httpStream)
+    }
 }

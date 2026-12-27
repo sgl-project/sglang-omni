@@ -314,11 +314,12 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
     public var languageHints: [String]?
     public var prompt: String?
     public var terms: [Term]?
+    public var responseStream: Bool?
 
     public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
                 key: String? = nil, appID: String? = nil, language: String? = nil,
                 languageHints: [String]? = nil, prompt: String? = nil,
-                terms: [Term]? = nil) {
+                terms: [Term]? = nil, responseStream: Bool? = nil) {
         self.path = path
         self.preset = preset
         self.endpoint = endpoint
@@ -329,6 +330,7 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
         self.languageHints = languageHints
         self.prompt = prompt
         self.terms = terms
+        self.responseStream = responseStream
     }
 }
 

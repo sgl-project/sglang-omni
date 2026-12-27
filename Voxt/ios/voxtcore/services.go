@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/codexauth"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -224,6 +225,7 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		if err != nil {
 			return SpeechResult{}, err
 		}
+		applySpeechStreamOverride(p, req.ResponseStream)
 		ft, ok := p.(asr.FileTranscriber)
 		if !ok || !p.Caps().File {
 			return SpeechResult{}, fmt.Errorf("voxtcore: preset %q does not accept compressed .m4a file upload", preset)
@@ -259,6 +261,7 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		if err != nil {
 			return SpeechResult{}, err
 		}
+		applySpeechStreamOverride(p, req.ResponseStream)
 		if len(req.LanguageHints) > 0 {
 			if ft, ok := p.(asr.FileTranscriber); ok && p.Caps().File {
 				res, err = ft.Transcribe(ctx, asr.FileRequest{
@@ -305,4 +308,13 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		return SpeechResult{}, err
 	}
 	return SpeechResult{Text: res.Text, Language: res.Lang, Model: res.Model, LatencyMillis: time.Since(start).Milliseconds()}, nil
+}
+
+func applySpeechStreamOverride(p asr.Provider, override *bool) {
+	if override == nil {
+		return
+	}
+	if client, ok := p.(*openai.Client); ok {
+		client.ResponseStream = *override
+	}
 }

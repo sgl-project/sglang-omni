@@ -4167,6 +4167,7 @@ public final class AppModel: ObservableObject {
             dictionaryAliases: aliases,
             dictionaryNotes: settings.activeNotes ?? "",
             liveStreamingEnabled: settings.developer.liveStreamingEnabled,
+            speechTransportMode: settings.savedSpeechServices.first(where: { $0.id == settings.speech.preset })?.speechTransportMode ?? .automatic,
             speculativeHeadStartEnabled: settings.developer.speculativeHeadStartEnabled,
             predictedOutputsEnabled: settings.developer.predictedOutputsEnabled,
             archiveAudio: true,
@@ -4184,6 +4185,13 @@ public final class AppModel: ObservableObject {
         // (<1 ms local cgo calls) so the zero-Go keyboard stays 100% byte-for-byte identical
         // to desktop/Route A templates and wire protocols.
         let snapshotCfg = cfg
+        let resolvedMode = settings.resolvedSpeechTransportMode(
+            forSlotID: settings.speech.preset,
+            preset: speechCanonical,
+            endpoint: resolvedSpeechEndpoint,
+            model: resolvedSpeechModel
+        )
+        let responseStreamOverride: Bool? = (resolvedMode == .httpStream) ? true : ((resolvedMode == .httpBatch) ? false : nil)
         let planRequest: SpeechPlanRequest? = (settings.speech.engine == .remote && speechConfigured && !speechCanonical.isEmpty)
             ? SpeechPlanRequest(
                 preset: speechCanonical,
@@ -4193,7 +4201,8 @@ public final class AppModel: ObservableObject {
                 language: speechLang,
                 languageHints: VoiceSession.speechLanguageHints(for: settings),
                 prompt: VoiceSession.speechPrompt(for: settings, resolvedLanguage: speechLang),
-                terms: settings.activeTerms
+                terms: settings.activeTerms,
+                responseStream: responseStreamOverride
             )
             : nil
         let llmPlanRequest: LLMPlanRequest? = (llmConfigured && !llmCanonical.isEmpty)
