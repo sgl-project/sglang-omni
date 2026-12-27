@@ -1528,8 +1528,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             elif self.accept_request is not None:
                                 deferred_progress.append(text)
                             else:
-                                # Note (Jiaxin Deng): it is not read aloud while the user speaks.
-                                self.may_act.be_careful()
                                 await self.may_act.wait()
                                 if self.stopped.is_set():
                                     return None

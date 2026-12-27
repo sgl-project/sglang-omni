@@ -488,6 +488,7 @@ class Routing:
         self, vision: bool, emit: Emit, confirm: Confirm | None = None
     ) -> Executor:
         separate = vision and VISION_URL != EXECUTOR_URL
+        unsaid: list[dict] = []
 
         async def owned_emit(event: dict) -> None:
             # A reply can end the task, be declined or only say something, without an action.
@@ -510,6 +511,15 @@ class Routing:
             elif event["type"] == "done":
                 # Note (Jiaxin Deng): a correction said over the last step came after the end and was taken for a new task.
                 await executor.may_act.understood.wait()
+            else:
+                pass
+            if executor.may_act.understood.is_set():
+                while unsaid:
+                    await emit(unsaid.pop(0))
+            elif event.get("kind") == "progress":
+                # Note (Jiaxin Deng): it is not read aloud while the user speaks, and the steps after it do not wait for that.
+                unsaid.append(event)
+                return
             else:
                 pass
             await emit(event)

@@ -3914,31 +3914,42 @@ def test_a_task_reports_its_end_after_typed_words_are_judged(
     asyncio.run(run())
 
 
-def test_a_progress_message_waits_for_the_words(
+def test_a_progress_message_waits_for_the_words_but_not_the_steps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sent while the user spoke, it was never read aloud."""
+    """Sent while the user spoke, it was never read aloud; held back, it stopped the task for the whole of side talk."""
 
     async def run() -> None:
-        async with session(LIST_PAGE) as (gateway, client, _):
+        async with session(LIST_PAGE) as (gateway, client, page):
 
             async def reply(prompt: str, step: int) -> str:
                 if step == 1:
                     await begin_talking(gateway)
                 else:
                     pass
-                return "progress Halfway" if step == 1 else "done"
+                if step <= 3:
+                    return f"progress Item {step}\n{tick(step)}"
+                else:
+                    return "done"
 
             gateway.transcribe = AsyncMock(return_value="what is for dinner")
             script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
             gateway.start_text("go on", 0)
             await until(lambda: gateway.speech)
-            await asyncio.sleep(0.8)
+            async with asyncio.timeout(10):
+                while await ticked(page) != [1, 2, 3]:
+                    await asyncio.sleep(0.02)
             assert not client.of("assistant_message")
             await finish_talking(gateway)
             await until(lambda: client.of("done"))
-            (message,) = client.of("assistant_message")
-            assert message["text"] == "Halfway"
+            messages = client.of("assistant_message")
+            assert [message["text"] for message in messages] == [
+                "Item 1",
+                "Item 2",
+                "Item 3",
+            ]
+            kinds = [event["type"] for event in client.events]
+            assert kinds.index("done") > kinds.index("assistant_message")
 
     asyncio.run(run())
 
