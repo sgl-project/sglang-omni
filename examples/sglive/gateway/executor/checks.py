@@ -87,6 +87,10 @@ if(e.shadowRoot){for(const c of e.shadowRoot.children)if(!c.matches('style,scrip
 read(document);if(texts.join('').trim())texts.push(document.title);return texts.join('\\n')}"""
 
 
+# A submit verb alone warrants a check on a second press. The first press may only open a form.
+SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
+
+
 class PageChecks:
     """The part of the executor that looks before it acts."""
 
@@ -332,7 +336,10 @@ class PageChecks:
                 risky = named or posts or risky_control(label)
             # The model can use other words or name no button for Enter, so the button's own label counts too.
             risky = risky or bool(
-                (first_click is not None and SENDS.fullmatch(label))
+                (
+                    first_click is not None
+                    and (SENDS.fullmatch(label) or SUBMIT_VERB.match(label))
+                )
                 or action.get("ask")
                 and not await self.is_mark_needless({**action, "element": label})
             )
@@ -477,20 +484,27 @@ class PageChecks:
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
 
+    def forget_press(self, action: dict) -> None:
+        """A failed or skipped press does not count when checking for a repeat."""
+        if self.irreversible and self.irreversible[-1] is action:
+            self.irreversible.pop()
+        if self.send_buttons and self.send_buttons[-1][0] is action:
+            self.handles.append(self.send_buttons.pop()[1])
+
     async def repeated_send(self, action: dict) -> bool:
         """Two drafts can have identical Send buttons. Compare the buttons, even if they moved."""
         matching = [done for done in self.irreversible if same_target(done, action)]
         prior = [
             (button, item)
             for sent, button, item in self.send_buttons
-            if any(done is sent for done in matching)
+            if same_target(sent, action)
         ]
         try:
             element = await self.innermost(
                 *(self.pixel(action) if "x" in action else ())
             )
             if element is None:
-                return bool(matching)
+                return bool(matching or prior)
             # A chat can use one Send button for a whole conversation. Keep the draft in
             # the page and only compare it when there is one unambiguous message field.
             button = await self.answered(
@@ -510,8 +524,8 @@ class PageChecks:
                 )
             )
             self.send_buttons.append((action, button, item))
-            if not prior or len(prior) != len(matching):
-                return bool(matching)
+            if len(prior) < len(matching):
+                return True
             for old, shown in prior:
                 try:
                     repeats = await self.answered(
@@ -530,7 +544,7 @@ class PageChecks:
                     pass
             return False
         except PlaywrightError:
-            return bool(matching)
+            return bool(matching or prior)
 
     async def addresses(self, action: dict) -> list[str]:
         """The email addresses typed next to the button that a browser action presses, if it presses one."""
@@ -609,11 +623,9 @@ class PageChecks:
                     break
         # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
         checkout = action.get("checkout", False)
-        if (
-            not DESKTOP
-            and not action.get("disabled")
-            and SENDS.fullmatch(action.get("target") or "")
-        ):
+        label = action.get("target") or ""
+        track_send = SENDS.fullmatch(label) or SUBMIT_VERB.match(label)
+        if not DESKTOP and not action.get("disabled") and track_send:
             # Note (XXXXRT666): 35B asked before the first Send but dropped the mark on its retry.
             again = await self.repeated_send(action)
             risky = risky or again
@@ -653,7 +665,7 @@ class PageChecks:
                 and action.get("target")
                 and action["action"] == "click"
                 and not RISKY.fullmatch(action["target"])
-                and not SENDS.fullmatch(action["target"])
+                and not track_send
                 and action == previous
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
