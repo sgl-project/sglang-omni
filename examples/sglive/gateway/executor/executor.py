@@ -1890,7 +1890,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 presses_enter(action)
                                 or (
                                     action["action"] == "click"
-                                    and SENDS.fullmatch(one_word(action.get("element") or ""))
+                                    and SENDS.fullmatch(
+                                        one_word(action.get("element") or "")
+                                    )
                                 )
                             ):
                                 raise PlaywrightError(
