@@ -45,6 +45,7 @@ from gateway.executor.requests import (
     LINE_MAX_TOKENS,
     REASONING_TOKENS,
     LineImages,
+    action_choices,
     data_url,
     executor_headers,
     line_body,
@@ -67,6 +68,8 @@ KEPT_TURNS = 8
 REQUEST = "Request: "
 TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
+# Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
+BARE_CALL = re.compile(r"\s*<function=[\w-]*>?\s*")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
@@ -388,8 +391,8 @@ class ModelCalls:
                     raise ValueError("Model returned an error in the tool call stream")
                 else:
                     self.observe_usage(data)
-                    choices = data.get("choices", [])
-                if calls_finished or not choices or choices[0].get("index", 0) != 0:
+                    choices = action_choices(data.get("choices", []))
+                if calls_finished or not choices:
                     continue
                 else:
                     choice = choices[0]
@@ -505,6 +508,8 @@ class ModelCalls:
                 )
             else:
                 pass
+            # The user may want such a line typed.
+            may_switch = "<function=" not in task
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     self.last_reply += delta
@@ -546,6 +551,9 @@ class ModelCalls:
                             if prefix != pending:
                                 pending, leaked = prefix, True
                                 break
+                        if held and may_switch and BARE_CALL.fullmatch(line):
+                            pending, leaked = "", True
+                            break
                         pending = rest
                         fence = line.strip().startswith("```")
                         if question:
@@ -654,6 +662,8 @@ class ModelCalls:
         if done is None and TOOL_CALL_START in pending:
             pending = before_tool_call(pending, bool(held))
         if held:
+            if may_switch and BARE_CALL.fullmatch(pending):
+                pending = ""
             if not is_command(pending, in_text=True):
                 held.append(pending)
                 pending = ""
@@ -907,7 +917,7 @@ class ModelCalls:
         else:
             pass
         self.observe_usage(data)
-        choices = data.get("choices", [])
+        choices = action_choices(data.get("choices", []))
         contents: list[str] = []
         for choice in choices:
             finish_reason = choice.get("finish_reason")
