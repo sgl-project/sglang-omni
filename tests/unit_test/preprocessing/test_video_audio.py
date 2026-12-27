@@ -7,6 +7,7 @@ from pathlib import Path
 import av
 import librosa
 import numpy as np
+import numpy.typing as npt
 import pytest
 
 from sglang_omni.preprocessing.video import extract_audio_from_path
@@ -14,6 +15,7 @@ from sglang_omni.preprocessing.video import extract_audio_from_path
 
 @pytest.mark.parametrize("sample_rate", [16000, 44100])
 def test_extract_aac_from_mp4(tmp_path: Path, monkeypatch, sample_rate: int) -> None:
+    """Decoding a video used to buffer its entire stereo track for downmixing."""
     samples = (
         0.1 * np.sin(2 * np.pi * 440 * np.arange(sample_rate) / sample_rate)
     ).astype(np.float32)
@@ -32,7 +34,14 @@ def test_extract_aac_from_mp4(tmp_path: Path, monkeypatch, sample_rate: int) -> 
     def fail_load(*args, **kwargs):
         pytest.fail("Video audio must be decoded by PyAV, not librosa.load")
 
+    to_mono = librosa.to_mono
+
+    def downmix_frame(audio: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
+        assert audio.shape[-1] < sample_rate, "Buffered the full stereo track"
+        return to_mono(audio)
+
     monkeypatch.setattr(librosa, "load", fail_load)
+    monkeypatch.setattr(librosa, "to_mono", downmix_frame)
     audio = extract_audio_from_path(path, 16000)
 
     assert audio is not None

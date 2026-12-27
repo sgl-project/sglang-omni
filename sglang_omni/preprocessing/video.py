@@ -457,12 +457,13 @@ def extract_audio_from_path(
                 layout=audio_stream.layout.name,
                 rate=sample_rate,
             )
+            # note (shichangs): Retain only mono samples, even for long surround tracks.
             chunks: list[npt.NDArray[np.float32]] = []
             for frame in container.decode(audio_stream):
                 for resampled in resampler.resample(frame):
-                    chunks.append(resampled.to_ndarray())
+                    chunks.append(librosa.to_mono(resampled.to_ndarray()))
             for resampled in resampler.resample(None):
-                chunks.append(resampled.to_ndarray())
+                chunks.append(librosa.to_mono(resampled.to_ndarray()))
 
         if not chunks:
             raise VideoDecodeError(
@@ -470,7 +471,8 @@ def extract_audio_from_path(
             )
         else:
             pass
-        audio = librosa.to_mono(np.concatenate(chunks, axis=1))
+        audio = np.concatenate(chunks)
+        del chunks
         return librosa.resample(audio, orig_sr=sample_rate, target_sr=target_sr)
     except VideoDecodeError:
         raise
