@@ -1838,6 +1838,15 @@ class Routing:
                 ),
                 text,
             )
+            if editing_key and untyped:
+                # The words still need focus. Gate the edit separately after typing them.
+                self.executor.untyped_dictation = untyped
+                await self.fast(
+                    {"action": "type_text", "text": untyped[1]},
+                    0.0,
+                    then_key=editing_key,
+                )
+                return True
             if not editing_key and target is not None and self.executor:
                 # Note (XXXXRT666): a new phrase can supersede the previous one while it still waits for focus.
                 if untyped and untyped[0] == target:
@@ -1914,7 +1923,14 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def fast(self, action: dict, route_ms: float) -> None:
+    async def fast(
+        self,
+        action: dict,
+        route_ms: float,
+        *,
+        then_key: str | None = None,
+        key_target: tuple[int, int] | None = None,
+    ) -> None:
         """A request the router resolved by itself: one deterministic action, no screenshot loop."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
@@ -2005,6 +2021,8 @@ class Routing:
                 if result["status"] == "succeeded":
                     await self.executor.enter_text(action["text"])
             elif kind == "press_key":
+                if key_target is not None and key_target != self.tabs.typing_target:
+                    raise PlaywrightError("The page changed before the dictation key")
                 async with released_on_cancel(page):
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
@@ -2072,6 +2090,11 @@ class Routing:
                 **result,
             }
         )
+        if then_key and result["status"] == "succeeded":
+            await self.fast(
+                {"action": "press_key", "key": then_key}, 0.0, key_target=target
+            )
+            return
         # Fast actions already record their result in memory as an action.
         done = {
             "type": "done",

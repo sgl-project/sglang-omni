@@ -2442,6 +2442,26 @@ def test_browser_dictation_can_type_in_an_already_focused_frame() -> None:
     asyncio.run(run())
 
 
+async def pause_before_typing(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> asyncio.Task:
+    read_pressed = Executor.read_pressed
+    paused = asyncio.Event()
+
+    async def resume_speech(self: Executor, script: str, *point: float) -> list:
+        result = await read_pressed(self, script, *point)
+        if not paused.is_set():
+            gateway.hold()
+            paused.set()
+        return result
+
+    monkeypatch.setattr(Executor, "read_pressed", resume_speech)
+    gateway.start_text("Start dictation. Hello", 0)
+    first = gateway.pending
+    await asyncio.wait_for(paused.wait(), timeout=5)
+    return first
+
+
 @pytest.mark.parametrize("next_step", ["resume", "continue", "reload", "reload_resume"])
 def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
     monkeypatch: pytest.MonkeyPatch, next_step: str
@@ -2451,20 +2471,7 @@ def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
         async with session("") as (gateway, client, page):
             gateway.tabs.watch(page.context)
             await page.goto("data:text/html," + content)
-            read_pressed = Executor.read_pressed
-            paused = asyncio.Event()
-
-            async def resume_speech(self: Executor, script: str, *point: float) -> list:
-                result = await read_pressed(self, script, *point)
-                if not paused.is_set():
-                    gateway.hold()
-                    paused.set()
-                return result
-
-            monkeypatch.setattr(Executor, "read_pressed", resume_speech)
-            gateway.start_text("Start dictation. Hello", 0)
-            first = gateway.pending
-            await asyncio.wait_for(paused.wait(), timeout=5)
+            first = await pause_before_typing(gateway, monkeypatch)
             if next_step in ("reload", "reload_resume"):
                 await page.reload()
             if next_step in ("resume", "reload_resume"):
@@ -2485,6 +2492,40 @@ def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
             assert await page.evaluate("keys.join('')") == expected
             assert len(client.of("done")) == (2 if next_step == "resume" else 1)
             assert not gateway.dictating
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("edit", ["newline", "form", "reload", "select"])
+def test_browser_dictation_edits_pending_words(
+    monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    async def run() -> None:
+        content = (
+            "<form onsubmit='event.preventDefault();window.sent=true'><input><button>Send</button></form>"
+            if edit == "form"
+            else "<textarea></textarea>"
+        )
+        async with session("", answers=[False]) as (gateway, client, page):
+            gateway.tabs.watch(page.context)
+            await page.goto("data:text/html," + content)
+            await pause_before_typing(gateway, monkeypatch)
+            if edit == "reload":
+                await page.reload()
+            await page.focus("input,textarea")
+            gateway.transcribe = AsyncMock(
+                return_value="全选" if edit == "select" else "换行。"
+            )
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            expected = {"newline": "Hello\n", "reload": ""}.get(edit, "Hello")
+            assert await page.input_value("input,textarea") == expected
+            assert len(client.of("confirm_request")) == int(edit == "form")
+            assert not await page.evaluate("window.sent")
+            if edit == "select":
+                assert await page.evaluate("getSelection().toString()") == "Hello"
+            if edit != "form":
+                assert len(client.of("done")) == 1
 
     asyncio.run(run())
 
