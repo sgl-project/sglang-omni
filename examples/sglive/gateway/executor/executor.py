@@ -24,6 +24,7 @@ from gateway.executor.actions import (
     AIMED,
     ENDS_STEP,
     SENDS,
+    one_word,
     presses_focused,
     same_action,
 )
@@ -343,7 +344,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         output = await self.page.click(action, number, look)
         if output.get("result") == "done" and (
             output.get("confirmed") is True
-            or SENDS.fullmatch(action.get("element") or "")
+            or SENDS.fullmatch(one_word(action.get("element") or ""))
         ):
             self.irreversible.append(action)
         return client_result(output)
