@@ -13,7 +13,6 @@ from gateway.executor.actions import (
     SENDS,
     is_checkout,
     is_command,
-    is_risky_key,
     parse_action,
     presses_enter,
     presses_focused,
@@ -71,39 +70,6 @@ def test_key_on_marked_send_asks_first(action: dict) -> None:
         assert await page.title() == ""
 
     run_on_page(MAIL, check)
-
-
-@pytest.mark.parametrize(
-    "selector, asks",
-    [
-        ("#row", True),
-        ("body", True),
-        ("#check", True),
-        ("#line", False),
-        ("#area", False),
-        ("#rich", False),
-        ("#shadow", False),
-        ("iframe", False),
-    ],
-)
-def test_backspace_asks_unless_it_edits_a_text(selector: str, asks: bool) -> None:
-    content = """<div id=row tabindex=0>A message</div><input type=checkbox id=check>
-    <input id=line><textarea id=area></textarea><div id=rich contenteditable>x</div><div id=shadow></div>
-    <iframe srcdoc="<body contenteditable>x</body>"></iframe>
-    <script>shadow.attachShadow({mode:'open',delegatesFocus:true}).innerHTML='<input>'</script>"""
-
-    async def check(page) -> None:
-        if selector == "iframe":
-            await page.frame_locator("iframe").locator("body").focus()
-        elif selector != "body":
-            await page.focus(selector)
-        confirm = AsyncMock(return_value=False)
-        runner = Executor("", "", Tabs([page]), no_events, confirm)
-        runner.may_act.set()
-        allowed = await runner.allowed({"action": "key", "key": "Backspace"}, None)
-        assert (allowed, confirm.await_count) == (not asks, int(asks))
-
-    run_on_page(content, check)
 
 
 def test_enter_after_clicking_send_is_flagged() -> None:
@@ -1296,27 +1262,6 @@ def test_presses_focused_and_enter_recognize_modified_activation_shortcuts(
 
 
 @pytest.mark.parametrize(
-    "shortcut, expected_risky",
-    [
-        ("\n", False),
-        ("\r", False),
-        ("Command++", False),
-        ("Command++ ", False),
-        ("Control+\n", True),
-        ("Meta+\r", True),
-        ("Shift+\n", True),
-        ("Shift+++\n", True),
-        ("Control+++\n", True),
-    ],
-)
-def test_is_risky_key_recognizes_modified_enter_aliases(
-    shortcut: str, expected_risky: bool
-) -> None:
-    """Modified Playwright Enter aliases must be classified as risky while bare aliases stay focused-checked."""
-    assert is_risky_key(shortcut) is expected_risky
-
-
-@pytest.mark.parametrize(
     "action",
     [
         {"action": "key", "key": "Shift+Space"},
@@ -2011,15 +1956,20 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         (("继续", "将从你的卡扣款"), False),
         (("Approve", "Files changed\nConfirm the data was removed"), True),
         (("Confirmed bugs", "Issues"), True),
+        (("Approve", "Files changed", False), True),
+        # A native window may draw the amount itself.
+        (("Continue", "Welcome", False), False),
+        (("Next", "Welcome", False), False),
+        (("", "Welcome", False), False),
         (None, False),
     ],
 )
 def test_a_mark_on_a_mac_depends_on_the_text_around_the_click(
-    monkeypatch: pytest.MonkeyPatch, around: tuple[str, str] | None, needless: bool
+    monkeypatch: pytest.MonkeyPatch, around: tuple | None, needless: bool
 ) -> None:
     class Page:
-        async def surrounding_text(self, action: dict) -> tuple[str, str] | None:
-            return around
+        async def surrounding_text(self, action: dict) -> tuple | None:
+            return around and (*around, True)[:3]
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)

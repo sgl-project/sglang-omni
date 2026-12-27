@@ -554,6 +554,13 @@ class PageChecks:
         else:
             again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
+        # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
+        deletes_text = (
+            MACOS
+            and not sensitive
+            and is_deletion_key(str(action.get("key") or ""))
+            and self.page.is_text_field(focus)
+        )
         addresses = []
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
@@ -626,12 +633,13 @@ class PageChecks:
                         and self.page.is_rebuilt_focus(focus, current_focus)
                     )
                 )
+                or (deletes_text and not self.page.is_text_field(focus))
             )
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
         is_typing = MACOS and action["action"] in ("type", "type_text")
-        self.approved_desktop_text_focus = focus if is_typing else None
+        self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
         self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
         # An ordinary send can still have an effect even when it needs no extra prompt.
