@@ -16,10 +16,12 @@ import numpy.typing as npt
 import soundfile
 import torch
 
-from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
-
-from .base import MediaIO, is_url
-from .resource_connector import await_media_cleanup, global_thread_pool
+from sglang_omni.preprocessing.base import MediaIO, is_url
+from sglang_omni.preprocessing.resource_connector import (
+    MultiModalResourceConnector,
+    await_media_cleanup,
+    global_thread_pool,
+)
 
 # note (ratish): the frame count libsndfile reports when a header does not state one.
 LIBSNDFILE_UNKNOWN_FRAMES = 2**63 - 1
