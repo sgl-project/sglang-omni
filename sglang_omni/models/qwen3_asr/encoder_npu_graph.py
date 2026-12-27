@@ -141,7 +141,7 @@ class NpuGraphCaptureAttention(torch.nn.Module):
 
 
 class Qwen3ASREncoderNpuGraphRunner(Qwen3ASREncoderLayerStackGraphRunner):
-    """Capture FIA task groups lazily and update them alongside graph replay."""
+    """Capture FIA task groups at startup and update them alongside graph replay."""
 
     def __init__(
         self,
@@ -167,9 +167,6 @@ class Qwen3ASREncoderNpuGraphRunner(Qwen3ASREncoderLayerStackGraphRunner):
             initargs=(self.device,),
             thread_name_prefix="npu-graph-update",
         )
-
-    def capture_all(self) -> None:
-        """Ascend captures each bucket lazily on first use."""
 
     def capture_boundaries(
         self, bucket_size: int

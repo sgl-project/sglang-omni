@@ -361,7 +361,7 @@ def test_npu_replay_updates_reused_bucket_without_waiting_on_replay(update_fails
     runner.max_windows_for = lambda bucket: 2
     runner.graphs = {}
     runner.failed = set()
-    runner.plan = lambda total, windows: (8, [8 - total])
+    runner.buckets = (8,)
     caller = threading.get_ident()
     waits = []
     updates = []
@@ -404,7 +404,7 @@ def test_npu_replay_updates_reused_bucket_without_waiting_on_replay(update_fails
     with ThreadPoolExecutor(max_workers=1, initializer=initialize_worker) as executor:
         runner.update_executor = executor
         runner.capture_all()
-        assert not runner.graphs
+        assert set(runner.graphs) == {8}
         for length in (3, 2):
             replay_started.clear()
             if update_fails:
@@ -415,6 +415,26 @@ def test_npu_replay_updates_reused_bucket_without_waiting_on_replay(update_fails
     assert captures == [[0, 4, 8]]
     assert [bounds for _, bounds in updates] == [[3, 8], [2, 8]]
     assert updates[0][0] == updates[1][0] != caller
+
+
+def test_npu_encoder_capture_failure_stays_eager_during_serving() -> None:
+    runner = object.__new__(Qwen3ASREncoderNpuGraphRunner)
+    runner.buckets = (8, 16, 32)
+    runner.max_seqlen = 16
+    runner.graphs = {}
+    runner.failed = set()
+    runner.max_windows_for = lambda bucket_size: 2
+    runner.capture = Mock(
+        side_effect=[object(), RuntimeError("capture unavailable"), object()]
+    )
+
+    runner.capture_all()
+    assert set(runner.graphs) == {8, 32}
+    assert runner.failed == {16}
+
+    runner.capture.reset_mock()
+    assert runner.run(torch.ones(12, 2), [12]) is None
+    runner.capture.assert_not_called()
 
 
 def test_npu_attention_capture_restores_partial_setup():
