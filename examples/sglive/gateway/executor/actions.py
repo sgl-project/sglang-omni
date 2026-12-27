@@ -461,7 +461,7 @@ def opens_only(name: str, shown: str) -> bool:
 def risky_control(name: str, *, content: bool = False) -> bool:
     """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
     name = " ".join(name.split()).strip(" .!。！")
-    if re.fullmatch(r"transfer ownership", name, re.I):
+    if re.fullmatch(r"transfer ownership|format painter", name, re.I):
         return False
     # Only the noun is harmless: "永久删除交易记录" still deletes for good.
     name = re.sub(r"(?:交易|付款)(?:记录|历史|通知)", "", name)
