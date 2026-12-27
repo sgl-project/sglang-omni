@@ -39,8 +39,8 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 }
 
 func sgliveApproveAll(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
-	title := i18n.T("Do not ask before each action")
-	settingRowNote(c, "sglive-approve-all-row", title, i18n.T("SGLive still asks before it pays, orders, transfers money or deletes for good, but it can miss one. Permissions and passwords stay with you. A change closes SGLive."), func() {
+	title := i18n.T("Ask only about money and permanent deletion")
+	settingRowNote(c, "sglive-approve-all-row", title, i18n.T("SGLive then no longer asks when it is not sure, such as before a message or on a screen that it cannot read. It can also miss a payment or a deletion. Permissions and passwords stay with you. A change closes SGLive."), func() {
 		if toggle(c.Key("sglive-approve-all"), &state.ApproveAll).Label(title).Changed() {
 			actions.setSGLiveApproveAll(state.ApproveAll)
 		}

@@ -639,7 +639,7 @@ func TestSGLiveApproveAll(t *testing.T) {
 		if args := b.gateway.Runs(t)[i].Args; slices.Contains(args, "--approve-all") != want {
 			t.Fatalf("run %d: arguments %q", i, args)
 		}
-		if state := b.sgliveSettingsModel(); state.ApproveAll != want || strings.Contains(state.Screen.Text, "without asking") != want {
+		if state := b.sgliveSettingsModel(); state.ApproveAll != want || strings.Contains(state.Screen.Text, "when it is not sure") == want {
 			t.Fatalf("run %d: the settings say %+v", i, state)
 		}
 		if b.setSGLiveApproveAll(!want); b.settings.Get().Features.SGLive.ApproveAll == want {
