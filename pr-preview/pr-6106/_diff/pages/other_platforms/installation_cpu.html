@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit ef413f09d80c. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_cpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_cpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>2 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-cpu">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 6dc6b066c0f6. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_cpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_cpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>3 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>2 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-cpu">
 <span id="b-installation--intel-cpu"></span><h1 data-eq="1">Installation — Intel CPU</h1>
 <p data-eq="2">Install SGLang-Omni for CPU-only inference on Intel Xeon. For NVIDIA GPUs,
 use the <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">CUDA installation</span></a>.</p>
@@ -367,7 +367,16 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 bash<span class="w"> </span>scripts/cpu/install_cpu.sh
 </pre></div>
 </div>
+<p><a id="h-preload"></a></p>
+<section id="h-preload-tcmalloc-and-intel-openmp">
+<h3 class="mk mk-add" data-mk="h-5837">Preload tcmalloc and Intel OpenMP</h3>
+<p class="mk mk-add" data-mk="h-5880">Set this for every server in a manual install, as SGLang’s CPU server guide does. The Docker image already sets it. On Ubuntu 24.04 and later, install <code class="docutils literal notranslate"><span class="pre">libtcmalloc-minimal4t64</span></code> and <code class="docutils literal notranslate"><span class="pre">libtbbmalloc2</span></code>; <code class="docutils literal notranslate"><span class="pre">libiomp5.so</span></code> comes with SGLang’s CPU install.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-6414"><span></span><span class="nv">LIB</span><span class="o">=</span>/usr/lib/x86_64-linux-gnu
+<span class="nb">export</span><span class="w"> </span><span class="nv">LD_PRELOAD</span><span class="o">=</span><span class="nv">$LIB</span>/libtcmalloc_minimal.so.4:<span class="nv">$LIB</span>/libtbbmalloc.so.2:<span class="nv">$VIRTUAL_ENV</span>/lib/libiomp5.so
+</pre></div>
+</div>
 <p><a id="h-verify"></a></p>
+</section>
 </section>
 <section id="h-verify-the-installation">
 <h2 data-eq="19">Verify the installation</h2>
@@ -382,7 +391,7 @@ suites:</p>
 </pre></div>
 </div>
 <blockquote>
-<div><p class="mk mk-chg" data-mk="h-6653">SGLang selects its CPU platform when it was installed from
+<div><p class="mk mk-chg" data-mk="h-7699">SGLang selects its CPU platform when it was installed from
 <code class="docutils literal notranslate"><span class="pre">python/pyproject_cpu.toml</span></code> (the <code class="docutils literal notranslate"><span class="pre">sglang-cpu</span></code> distribution) or when
 <code class="docutils literal notranslate"><span class="pre">SGLANG_USE_CPU_ENGINE=1</span></code> is set. Set the variable when SGLang came from
 another install. Otherwise code that branches on the platform takes the
@@ -542,7 +551,7 @@ process’s resident memory. Workers left unbound or whose NUMA binding cannot b
 determined still split the container among all KV workers.
 Tensor-parallel ranks still use the smallest result.</p>
 </section>
-</section></div></div></section></div><script type="application/json" id="partners">[["h-4245", "b-4245"], ["h-6653", "b-6653"]]</script><script>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-4245", "b-4245"], ["h-7699", "b-6653"]]</script><script>
 (function () {
   var left = document.getElementById('left'), right = document.getElementById('right');
   var partners = {}, byKey = {};
