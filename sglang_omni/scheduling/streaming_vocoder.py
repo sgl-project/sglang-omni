@@ -534,7 +534,7 @@ class StreamingVocoderBase(
             and progress[0] == operation.chunk.turn
             and not self.is_aborted(request_id)
         ):
-            del self.reply_progress[session_id]
+            self.reply_progress.pop(session_id)
         else:
             pass
         units = self.session_units[session_id]
