@@ -4714,3 +4714,157 @@ def test_datetime_local_fields_in_frames_and_shadow_roots_accept_comma_separator
         assert await page.evaluate(read_value) == "2026-06-18T14:30"
 
     run_script(monkeypatch, ["type 2026-06-18, 14:30\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    ("page_html", "aim_px", "element_name", "expected_hit"),
+    [
+        (
+            "<iframe id='frame' style='position:fixed;left:40px;top:40px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<button id="inner" style="position:fixed;left:40px;top:40px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (60, 60),
+            "Apply",
+            "button inner",
+        ),
+        (
+            "<iframe id='frame' style='position:fixed;left:40px;top:40px;width:200px;height:100px;padding:25px;border:4px solid black' "
+            'srcdoc=\'<button id="padded_inner" style="position:fixed;left:10px;top:15px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (95, 108),
+            "Apply",
+            "button padded_inner",
+        ),
+        (
+            "<iframe id='frame' style='position:fixed;left:40px;top:40px;width:200px;height:100px;padding:25px;border:4px solid black' "
+            'srcdoc=\'<button id="padded_inner" style="position:fixed;left:10px;top:25px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (105, 78),
+            "Apply",
+            "button padded_inner",
+        ),
+        (
+            "<button id='outer' style='position:fixed;left:50px;top:30px;width:80px;height:30px'>Apply</button>"
+            "<iframe id='frame' style='position:fixed;left:40px;top:70px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<div id="inside" style="position:fixed;left:0;top:0;width:200px;height:100px">Blank</div>\'></iframe>',
+            (80, 90),
+            "Apply",
+            "div inside",
+        ),
+        (
+            "<div id='outside' style='position:fixed;left:40px;top:20px;width:120px;height:40px'>Blank</div>"
+            "<iframe id='frame' style='position:fixed;left:40px;top:65px;width:240px;height:140px;border:0' "
+            'srcdoc=\'<button id="inner" style="position:fixed;left:10px;top:5px;width:80px;height:30px">Apply</button>\'></iframe>',
+            (80, 45),
+            "Apply",
+            "div outside",
+        ),
+        (
+            "<div id='host' style='position:fixed;left:40px;top:40px;width:200px;height:100px'></div>"
+            "<script>const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<button id="shadow_apply" style="position:fixed;left:60px;top:70px;width:80px;height:30px">Apply</button>\';</script>',
+            (65, 50),
+            "Apply",
+            "button shadow_apply",
+        ),
+        (
+            "<md-b id='host' style='position:fixed;left:40px;top:40px'>Delete</md-b>"
+            "<button id='second_btn' style='position:fixed;left:130px;top:40px;width:90px;height:32px'>Delete all</button>"
+            "<script>const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<button id="first_btn" style="width:80px;height:32px"><slot></slot></button>\';</script>',
+            (116, 56),
+            "Delete",
+            "button first_btn",
+        ),
+        (
+            "<md-b id='host' style='position:fixed;left:40px;top:40px'><span id='slot_item'>Delete</span></md-b>"
+            "<button id='second_btn' style='position:fixed;left:130px;top:40px;width:90px;height:32px'>Delete all</button>"
+            "<script>const root=document.getElementById('host').attachShadow({mode:'open'});"
+            'root.innerHTML=\'<button id="first_btn" style="width:80px;height:32px"><slot></slot></button>\';</script>',
+            (116, 56),
+            "Delete button",
+            "button first_btn",
+        ),
+        (
+            "<label id='dead' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<div id='picker' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>2026-06-18</div>",
+            (140, 148),
+            "Departure Date",
+            "div picker",
+        ),
+        (
+            "<label id='linked' for='box' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<input id='box' type='checkbox' style='position:fixed;left:260px;top:100px'>"
+            "<div id='blank' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>Blank</div>",
+            (140, 148),
+            "Departure Date",
+            "input box",
+        ),
+        (
+            "<label id='listener_label' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>Departure Date</label>"
+            "<div id='blank' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>Blank</div>"
+            "<script>document.getElementById('listener_label').addEventListener('click', () => { window.top.activated = 'listener_label'; });</script>",
+            (140, 148),
+            "Departure Date",
+            "activated listener_label",
+        ),
+        (
+            "<div id='clickable_parent' style='position:fixed;left:100px;top:100px;width:140px;height:24px'>"
+            "<label id='parent_label'>Departure Date</label></div>"
+            "<div id='blank' style='position:fixed;left:100px;top:132px;width:140px;height:32px'>Blank</div>"
+            "<script>document.getElementById('clickable_parent').addEventListener('click', () => { window.top.activated = 'clickable_parent'; });</script>",
+            (140, 148),
+            "Departure Date",
+            "activated clickable_parent",
+        ),
+    ],
+)
+def test_snap_stays_within_the_hit_frame_and_handles_slots_padding_and_labels(
+    page_html: str,
+    aim_px: tuple[int, int],
+    element_name: str,
+    expected_hit: str,
+) -> None:
+    async def run() -> str:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(page_html)
+            await page.evaluate(
+                """() => {
+                    const listen = root => root.addEventListener('click', event => {
+                        const target = event.composedPath().find(
+                            node => node.nodeType === 1 && (node.matches('button,input,label') || node.id)
+                        );
+                        const chosen = event.composedPath().find(
+                            node => node.nodeType === 1 && node.tagName === 'BUTTON'
+                        ) || target;
+                        window.top.lastClicked = chosen.tagName.toLowerCase() + ' ' + chosen.id;
+                    }, true);
+                    listen(document);
+                    for (const frame of document.querySelectorAll('iframe')) {
+                        if (frame.contentDocument) listen(frame.contentDocument);
+                    }
+                }"""
+            )
+            runner = Executor("", "local", Tabs([page]), None, None)
+            width, height = runner.image_size
+            action = {
+                "action": "click",
+                "element": element_name,
+                "x": round(aim_px[0] * 1000 / width),
+                "y": round(aim_px[1] * 1000 / height),
+            }
+
+            await runner.snap(action)
+            land_x, land_y = runner.pixel(action)
+            await page.mouse.click(land_x, land_y)
+            hit = str(
+                await page.evaluate(
+                    "window.activated ? 'activated ' + window.activated : window.lastClicked"
+                )
+            )
+            await browser.close()
+            return hit
+
+    assert asyncio.run(run()) == expected_hit

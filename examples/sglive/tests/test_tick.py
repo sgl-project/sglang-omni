@@ -282,6 +282,7 @@ class Client:
     def __init__(self, gateway: Gateway) -> None:
         self.gateway = gateway
         self.events: list[dict] = []
+        self.step_ids: list[str | None] = []
 
     async def send_text(self, text: str) -> None:
         event = json.loads(text)
@@ -331,7 +332,9 @@ async def session(
             yield b"data: [DONE]\n\n"
 
     def answer(request: httpx.Request) -> httpx.Response:
-        if json.loads(request.content).get("stream"):
+        body = json.loads(request.content)
+        if body.get("stream"):
+            client.step_ids.append(body.get("rid"))
             reply = replies.pop(0) if replies else "<ANSWER>WAIT</ANSWER>"
             return httpx.Response(200, content=written(reply))
         elif route is None:
@@ -361,8 +364,14 @@ def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
             client,
             page,
         ):
-            gateway.start_text("Answer the call", 0.0)
+            gateway.start_text("Answer the call", 0.0, request_id="phone-7")
             await finished(gateway)
+        calls = client.of("model_call")
+        assert len(calls) == len(set(client.step_ids)) == 2
+        assert [call["id"] for call in calls] == client.step_ids
+        assert all(
+            call["turn"] == "phone-7" and call["kind"] == "step" for call in calls
+        )
         page.touchscreen.tap.assert_awaited_once_with(180, 240)
         [action] = client.of("action")
         assert (action["action"], action["status"]) == (
@@ -460,6 +469,9 @@ def test_a_stop_ends_the_typing_of_an_unfinished_reply() -> None:
             count = len("".join(typed))
             await asyncio.sleep(0.05)
         assert len("".join(typed)) == count < 500
+        [call] = client.of("model_call")
+        assert [call["id"]] == client.step_ids
+        assert 0 < call["sent_ns"] <= call["ended_ns"]
 
     asyncio.run(run())
 

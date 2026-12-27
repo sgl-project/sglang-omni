@@ -23,7 +23,7 @@ import re
 import time
 from collections import deque
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -532,7 +532,7 @@ class TickEpisode:
 
     clock gives the task time (default: seconds since the start); gate, when given, is asked before each action, and
     False ends the episode without it; while may_act is cleared nothing is asked or done; on_action hears each action
-    that ran, with its request's record.
+    that ran, with its request's record. step_request lets the gateway name and time each streamed request.
     """
 
     def __init__(
@@ -548,6 +548,7 @@ class TickEpisode:
         gate: Gate | None = None,
         may_act: asyncio.Event | None = None,
         on_action: OnAction | None = None,
+        step_request: Callable[[dict], AbstractAsyncContextManager[dict]] = nullcontext,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.policy, self.page, self.task = policy, page, task
@@ -560,6 +561,7 @@ class TickEpisode:
             on_action,
         )
         self.may_act = may_act
+        self.step_request = step_request
         self.client = client
         self.cast = Screencast(page, policy.config.frame_box)
         self.log: list[str] = []
@@ -691,12 +693,15 @@ class TickEpisode:
                 self.acting = asyncio.create_task(self.execute(action, rec))
             return rec["kind"]
 
-        async with self.client.stream(
-            "POST",
-            f"{policy.base_url}/chat/completions",
-            json=policy.body(chat),
-            headers=policy.headers,
-        ) as reply:
+        async with (
+            self.step_request(policy.body(chat)) as body,
+            self.client.stream(
+                "POST",
+                f"{policy.base_url}/chat/completions",
+                json=body,
+                headers=policy.headers,
+            ) as reply,
+        ):
             reply.raise_for_status()
             async for line in reply.aiter_lines():
                 if not line.startswith("data:"):

@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor, StepMetric
-from gateway.executor.requests import data_url, executor_headers, screen_upload
+from gateway.executor.requests import (
+    data_url,
+    executor_headers,
+    model_call,
+    screen_upload,
+    with_call_id,
+)
 from gateway.tick import TickPolicy, messages
 
 # note (luojiaxuan): a tick task stops after this many seconds on its clock if the policy has not completed it.
@@ -69,6 +77,11 @@ class TickExecutor(Executor):
         judged: dict = {}
         preview_pixel = super().pixel
 
+        @asynccontextmanager
+        async def step_request(body: dict) -> AsyncIterator[dict]:
+            async with model_call("step") as call_id:
+                yield with_call_id(body, call_id)
+
         async def gate(action: dict) -> bool:
             nonlocal judged
             judged = gated(action)
@@ -115,6 +128,7 @@ class TickExecutor(Executor):
             gate=gate,
             may_act=self.may_act,
             on_action=on_action,
+            step_request=step_request,
             client=self.http,
         )
         self.phone = episode.phone
