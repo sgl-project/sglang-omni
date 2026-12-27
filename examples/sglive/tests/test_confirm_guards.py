@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from gateway.executor import browser as executor_browser
-from gateway.executor import checks as executor_checks
 from gateway.executor import options
 from gateway.executor.actions import (
     SENDS,
@@ -1221,12 +1220,12 @@ def test_a_marked_send_goes_back_to_the_model_first(
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
-    monkeypatch.setattr(executor_checks, "APPROVE_ALL", approve_all)
 
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "local", Tabs([page]), no_events, confirm)
         runner.may_act.set()
+        runner.approves_all = approve_all
         await runner.run("Tell Kai yes.")
         assert (confirm.await_count, await page.evaluate("sends")) == (asked, sent)
 
@@ -1237,13 +1236,12 @@ def test_a_marked_send_goes_back_to_the_model_first(
 
 
 @pytest.mark.parametrize("label", ["Pay now", "Delete forever", "Place order"])
-def test_approving_everything_still_asks_before_a_loss(monkeypatch, label) -> None:
-    monkeypatch.setattr(executor_checks, "APPROVE_ALL", True)
-
+def test_approving_everything_still_asks_before_a_loss(label) -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "", Tabs([page]), no_events, confirm)
         runner.may_act.set()
+        runner.approves_all = True
         assert not await runner.allowed({"action": "click", "x": 500, "y": 500}, None)
         assert confirm.await_count == 1
 

@@ -44,6 +44,22 @@ YES_WORD = (
 YES_WORDS = re.compile(
     rf"\s*{YES_WORD}(?:[\s，,。.!！]*{YES_WORD})*[\s。.!！]*", re.IGNORECASE
 )
+APPROVES_ALL = re.compile(
+    r"\W*(?:(?:好的?|嗯|行|可以|请|ok(?:ay)?|yes)\W*)?(?:我\W*)?(?:(?:后面|接下来|之后|以后|剩下)的?\W*)?"
+    r"(?:(?:都|全部|全都|所有的?|一切都?)(?:确认|批准|允许)|(?:确认|批准|允许)(?:一切|全部|所有)(?:操作)?"
+    r"|(?:都)?(?:不用|不要|别)再?(?:问我|找我确认|让我确认|跟我确认)|(?:都)?不用我?确认"
+    r"|(?:yes to|approve|confirm) (?:all|everything)(?: of (?:it|them))?|(?:do not|don['’]t) ask(?: me)?(?: again)?)"
+    r"(?:了|吧|啦)*\W*",
+    re.IGNORECASE,
+)
+
+
+def approves_all(text: str) -> bool:
+    """Whether one clause of the text says to do the task without asking."""
+    clauses = re.split(r"[，,。.!！？?；;\n]", in_simplified(text))
+    return any(APPROVES_ALL.fullmatch(clause) for clause in clauses)
+
+
 QUESTION_FILLER = re.compile(
     r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",
     re.IGNORECASE,

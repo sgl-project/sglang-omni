@@ -52,11 +52,13 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import (
+    APPROVES_ALL,
     DICTATION_MENTION,
     DICTATION_OFF,
     QUESTION_FILLER,
     RESUME_PREVIOUS_TASK,
     YES_WORDS,
+    approves_all,
     in_simplified,
     is_stop,
     match_dictation_start,
@@ -580,6 +582,10 @@ class Routing:
         self.delegate_received_at = None
         previous_executor = self.executor
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
+        if approves_all(text):
+            self.executor.approves_all = True
+        else:
+            pass
         if previous_executor is not None and previous_executor is not self.executor:
             previous_executor.is_superseded = True
         else:
@@ -947,8 +953,15 @@ class Routing:
                         "Confirmation was already handled by voice."
                     )
                 answer = in_simplified(text).strip().rstrip("。.!！")
+                # Only an answer that says nothing else, or "都确认，但是先别发" would approve.
+                is_for_all = bool(APPROVES_ALL.fullmatch(answer))
+                if is_for_all and self.executor is not None:
+                    self.executor.approves_all = True
+                else:
+                    pass
                 pending.set_result(
-                    bool(YES_WORDS.fullmatch(answer))
+                    is_for_all
+                    or bool(YES_WORDS.fullmatch(answer))
                     or answer in ("你自己确认", "全部批准", "全部同意")
                 )
                 return
