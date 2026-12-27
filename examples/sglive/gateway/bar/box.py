@@ -277,6 +277,9 @@ class TaskBox:
         else:
             return False
 
+    def is_in_hand(self) -> bool:
+        return self.is_shown and (self.drag is not None or self.grip is not None)
+
     def follows(self, box_id: int, point: tuple[float, float]) -> bool:
         """Whether a free box goes to this point, which it does not while the user has it or is at it."""
         if self.drag is not None:

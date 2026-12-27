@@ -35,6 +35,7 @@ from gateway.bar.state import (
     Rectangle,
     ReplyTimer,
     box_content,
+    held_view,
     is_inside,
     overlap_area,
     panel_anchor,
@@ -1220,10 +1221,16 @@ def main() -> None:
             is_open = current_view.interactive and (
                 is_question or current_view.assistant_revision != dismissed_revision
             )
-            reply = reply_view(current_view) if is_open else None
+            # Note (Jiaxin Deng): hiding the window under the pointer would end the drag.
+            view = held_view(
+                current_view,
+                task_box.is_in_hand(),
+                reply_box.placed[0] if reply_box.is_in_hand() else None,
+            )
+            reply = reply_view(view) if is_open else None
             place = None
             if reply is not None:
-                place = marker_location(current_view.reply_point, True)
+                place = marker_location(view.reply_point, True)
                 if (
                     place is None and reply.box_id == reply_box.box_id
                 ) or not reply_box.follows(
@@ -1233,12 +1240,12 @@ def main() -> None:
                     place = None, reply_screen()
                 elif place is None:
                     # The display it belongs to is gone, so it goes over the capsule.
-                    current_view = replace(current_view, reply_point=None)
+                    view = replace(view, reply_point=None)
                 else:
                     pass
             else:
                 pass
-            content = box_content(current_view) if is_open else None
+            content = box_content(view) if is_open else None
             if content is not None:
                 task_box.show(
                     content,

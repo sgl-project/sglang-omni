@@ -157,6 +157,18 @@ def reply_view(view: BarView) -> BarView | None:
         return replace(view, reply_point=None)
 
 
+def held_view(
+    view: BarView, is_bar_held: bool, caption_point: tuple[float, float] | None
+) -> BarView:
+    """The view with its caption in the window that the user drags. The point is that of a dragged caption beside the pointer."""
+    if is_bar_held and view.reply_point is not None:
+        return replace(view, reply_point=None)
+    elif caption_point is not None and view.reply_point is None:
+        return replace(view, reply_point=caption_point)
+    else:
+        return view
+
+
 def is_at_caption(
     pointer: tuple[float, float],
     frame: Rectangle,

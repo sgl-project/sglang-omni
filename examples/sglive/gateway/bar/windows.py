@@ -51,6 +51,7 @@ from gateway.bar.state import (
     button_command,
     clear_height,
     clear_of,
+    held_view,
     inside_screen,
     is_at_caption,
     is_inside,
@@ -544,6 +545,8 @@ def main() -> None:
 
     phase = Phase.IDLE
     base: Image.Image | None = None
+    # The last view, and the one that is drawn while the user holds a caption.
+    received: BarView | None = None
     current: BarView | None = None
     max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
     screen = points(
@@ -971,7 +974,7 @@ def main() -> None:
             pass
 
     def refresh() -> None:
-        nonlocal phase, current, pressed_at
+        nonlocal phase, received, current, pressed_at
         hand_back()
         latest = None
         ack_ids = []
@@ -989,7 +992,7 @@ def main() -> None:
             else:
                 pass
         if latest is not None:
-            current, phase = latest, latest.phase
+            received, phase = latest, latest.phase
         else:
             pass
         if latest is not None and has_controls:
@@ -1010,15 +1013,26 @@ def main() -> None:
                 pass
         else:
             pass
+        is_new = latest is not None
+        if received is not None:
+            view = held_view(
+                received,
+                pressed_at is not None and box.layout is not None,
+                caption_point if reply.drag is not None else None,
+            )
+            is_new = is_new or view.reply_point != current.reply_point
+            current = view if is_new else current
+        else:
+            pass
         # An idle wave stands still, so the window is left alone until the view changes.
-        if latest is not None:
+        if is_new:
             redraw()
         elif base is not None and phase is not Phase.IDLE:
             show_wave()
         else:
             pass
         if has_controls and current is not None:
-            show_beside_pointer(latest is not None)
+            show_beside_pointer(is_new)
             close_old_reply()
         else:
             pass

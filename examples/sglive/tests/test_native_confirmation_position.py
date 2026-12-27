@@ -52,6 +52,7 @@ class NativePanelSession:
         self.bar = Bar(chinese=True)
         self.panel = Mock(editing=False)
         self.box, self.reply = Mock(is_shown=False), Mock(is_shown=False)
+        self.box.is_in_hand.return_value = self.reply.is_in_hand.return_value = False
         self.step = Mock()
         self.panel.frame.side_effect = lambda: self.frame
         self.panel.isVisible.return_value = False
@@ -754,6 +755,52 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
     session.run(scenario)
 
 
+def test_the_native_caption_changes_its_window_at_the_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first click of the agent hid the window that the user dragged."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    task = {"type": "task", "text": "整理报告", "route": "look"}
+    progress = {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
+    action = {"action": "click", "target": "发送"}
+    act = {"type": "action", "step": 0, "action": action, "desktop_point": [500, 9]}
+
+    def show(*events: dict[str, object]) -> None:
+        for shown in (session.box, session.reply):
+            shown.reset_mock()
+        for event in events:
+            session.event(event)
+
+    def check(shown: Mock, hidden: Mock) -> None:
+        shown.show.assert_called()
+        shown.hide.assert_not_called()
+        hidden.show.assert_not_called()
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        show(task, progress)
+        session.box.is_in_hand.return_value = True
+        show(act)
+        check(session.box, session.reply)
+        session.box.is_in_hand.return_value = False
+        show()
+        session.tick()
+        check(session.reply, session.box)
+        # The next task has not acted yet, so its caption belongs over the capsule.
+        session.reply.is_in_hand.return_value = True
+        session.reply.follows.return_value = False
+        session.reply.placed = (518, 9), (340, 100)
+        session.reply.display_mark.return_value = 518, 9, 340, 100
+        show(task | {"text": "下一个"}, progress)
+        check(session.reply, session.box)
+        session.reply.is_in_hand.return_value = False
+        show()
+        session.tick()
+        check(session.box, session.reply)
+
+    session.run(scenario)
+
+
 @pytest.mark.parametrize("has_acted", [False, True])
 def test_a_native_failure_can_be_read_in_the_caption(
     monkeypatch: pytest.MonkeyPatch, has_acted: bool
@@ -1317,8 +1364,11 @@ def test_a_drag_of_the_native_box_over_the_capsule_moves_both(
         assert box.capsule == (510, 212, 220, 44)
         assert box.show(text) == (450, 264, WIDTH, HEIGHT)
     # The press ends with the box, and the cross drags nothing.
+    assert not box.box.is_in_hand()
     assert box.mouse(AppKit.NSEventTypeLeftMouseDown, 600, 400)
+    assert box.box.is_in_hand()
     box.box.hide()
+    assert not box.box.is_in_hand()
     assert not box.mouse(AppKit.NSEventTypeLeftMouseDragged, 0, 0)
     box.show(text)
     box.panel.contentView.return_value.hitTest_.return_value = box.box.close_button

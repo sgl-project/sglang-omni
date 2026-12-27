@@ -6,6 +6,7 @@ import asyncio
 import io
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -437,6 +438,62 @@ def test_a_caption_that_left_nothing_does_not_hold_the_place_of_the_next(
     windows.run(script)
 
 
+def test_the_caption_over_the_capsule_leaves_the_hand_of_the_user_at_the_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first click of the agent took the caption to the pointer while the user dragged it."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+
+    def script() -> None:
+        for event in (TASK, PROGRESS):
+            windows.show(session.follow(event))
+        left, top = windows.places[-1]
+        press = SimpleNamespace(x=60, y=24, x_root=left + 60, y_root=top + 24)
+        windows.handlers["<ButtonPress-1>"](press)
+        moved = SimpleNamespace(x=60, y=24, x_root=left + 60, y_root=top - 16)
+        windows.handlers["<B1-Motion>"](moved)
+        windows.show(session.follow(click(400, 300)))
+        assert not windows.reply.is_shown
+        assert windows.places[-1] == (left, top - 40)
+        windows.handlers["<B1-Motion>"](press)
+        assert windows.places[-1] == (left, top)
+        windows.handlers["<ButtonRelease-1>"](press)
+        windows.polls.pop()()
+        assert windows.reply.is_shown and windows.reply.frame[:2] == (418, 358)
+
+    windows.run(script)
+
+
+def test_the_caption_beside_the_pointer_leaves_the_hand_of_the_user_at_the_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    caption = windows.reply
+
+    def script() -> None:
+        for event in (TASK, click(400, 300), PROGRESS):
+            windows.show(session.follow(event))
+        height = windows.places[-1][1]
+        left, top, *_ = caption.frame
+        caption.mouse("<ButtonPress-1>", left + 60, top + 24)
+        caption.mouse("<B1-Motion>", left + 50, top + 24)
+        for event in ({**TASK, "text": "下一个"}, PROGRESS):
+            windows.show(session.follow(event))
+        assert session.follow(PROGRESS).reply_point is None
+        assert caption.is_shown and windows.places[-1][1] == height
+        caption.mouse("<B1-Motion>", left + 40, top + 34)
+        assert caption.frame[:2] == (left - 20, top + 10)
+        caption.mouse("<ButtonRelease-1>", left + 40, top + 34)
+        windows.polls.pop()()
+        assert not caption.is_shown and windows.places[-1][1] < height
+
+    windows.run(script)
+
+
 def test_the_caption_of_another_task_stays_in_the_hand_of_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -597,9 +654,12 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         show(done(LONG))
         assert reply.is_shown
         assert reply.frame == (318, 258, width + 160, height + 60)
-        # A drag that is still going on ends with the caption of the next task, which is over the capsule.
+        # The caption of the next task goes over the capsule when the drag ends.
         reply.mouse("<ButtonPress-1>", 400, 300)
         show(TASK, PROGRESS)
+        assert reply.is_shown
+        reply.mouse("<ButtonRelease-1>", 400, 300)
+        windows.polls.pop()()
         assert not reply.is_shown
         reply.mouse("<B1-Motion>", 500, 400)
         reply.mouse("<ButtonRelease-1>", 500, 400)
