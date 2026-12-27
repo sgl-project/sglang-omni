@@ -36,10 +36,10 @@ from gateway.executor.page_scripts import (
     INNERMOST_JS,
     LAYOUT_JS,
     MARK_CLICKABLE_LABELS_JS,
+    PRESS_TARGET_JS,
     PRESSED_JS,
     PRESSES_BUTTON_JS,
     SNAP_JS,
-    SUBMITS,
     TEXT_INPUTS,
 )
 from gateway.executor.screen import (
@@ -479,13 +479,12 @@ class PageChecks:
                 next((entry for entry in targets if entry[0].strip()), targets[0]),
             )
         else:
-            # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
             enter = presses_enter(action)
             return await self.read_pressed(
-                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
-                f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
-                f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
-                "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
+                f"e=>{{{PRESS_TARGET_JS}const {{target,form}}=pressTarget(e,{json.dumps(enter)});"
+                "const posts=!!form&&(target?.hasAttribute('formmethod')?"
+                "target.formMethod==='post':form.matches('form[method=post i]'));"
+                "return [t(target),posts,!!target&&target.matches(':disabled')]}",
             )
 
     def forget_press(self, action: dict) -> None:
@@ -511,9 +510,10 @@ class PageChecks:
                 return bool(matching or prior)
             # A chat can use one Send button for a whole conversation. Keep the draft in
             # the page and only compare it when there is one unambiguous message field.
+            enter = presses_enter(action)
             button = await self.answered(
                 element.evaluate_handle(
-                    f"a=>{{{PRESSED_JS}const b=up(a,'{BUTTONS}')||made(a)||a.form?.querySelector('{SUBMITS}');"
+                    f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)});"
                     "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
                     "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
                     "const field=fields?.length===1?fields[0]:null;"
