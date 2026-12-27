@@ -340,6 +340,12 @@ class Client:
         if audio_chunks:
             if len(audio_chunks) == 1:
                 combined = audio_chunks[0]
+            elif all(
+                isinstance(chunk, bytes) and len(chunk) % 2 == 0
+                for chunk in audio_chunks
+            ):
+                # note (shichangs): Requantizing native PCM16 through float audio loses the low bit.
+                combined = b"".join(audio_chunks)
             else:
                 arrays = [to_numpy(c) for c in audio_chunks]
                 axis = -1 if arrays[0].ndim > 1 else 0

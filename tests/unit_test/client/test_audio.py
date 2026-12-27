@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import io
 import shutil
 import sys
 import wave
+from collections.abc import AsyncIterator
 from typing import Literal
 from unittest.mock import Mock
 
@@ -17,7 +19,9 @@ from sglang_omni.client.audio import (
     resample_linear,
     to_numpy,
 )
-from sglang_omni.client.types import GenerateRequest
+from sglang_omni.client.client import Client
+from sglang_omni.client.types import GenerateChunk, GenerateRequest
+from sglang_omni.proto.messages import StreamMessage
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
 
 
@@ -98,6 +102,49 @@ def test_encode_pcm():
     expected = np.array([0, 16383, -32767, 32767], dtype=np.int16)
     actual = np.frombuffer(pcm_bytes, dtype=np.int16)
     assert np.array_equal(expected, actual)
+
+
+def pcm_chunk_client(chunks: list[bytes]) -> Client:
+    async def stream() -> AsyncIterator[StreamMessage]:
+        for samples in chunks:
+            chunk = GenerateChunk(
+                request_id="audio", audio_data=samples, sample_rate=32000
+            )
+            yield StreamMessage("audio", "vocoder", chunk)
+
+    coordinator = Mock()
+    coordinator.stream.return_value = stream()
+    return Client(coordinator)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("audio_format", ["pcm", "wav"])
+async def test_completion_preserves_pcm16_chunks(audio_format: str) -> None:
+    """Joining native PCM16 chunks changed sample values and silenced the quietest samples."""
+    samples = np.array([-32768, -1, 0, 1, 32767], dtype="<i2")
+    client = pcm_chunk_client([samples[:2].tobytes(), samples[2:].tobytes()])
+    request = GenerateRequest(prompt="Hello.", metadata={"accept_pcm16": True})
+    result = await client.completion(
+        request, request_id="audio", audio_format=audio_format
+    )
+    assert result.audio is not None
+    encoded = base64.b64decode(result.audio.data)
+    if audio_format == "wav":
+        with wave.open(io.BytesIO(encoded)) as clip:
+            assert clip.getframerate() == 32000
+            encoded = clip.readframes(clip.getnframes())
+    else:
+        pass
+    assert encoded == samples.tobytes()
+
+
+@pytest.mark.asyncio
+async def test_completion_rejects_incomplete_pcm16_chunks() -> None:
+    """Two incomplete samples must not become a valid sample across a chunk boundary."""
+    client = pcm_chunk_client([b"\x01", b"\x02"])
+    request = GenerateRequest(prompt="Hello.", metadata={"accept_pcm16": True})
+    with pytest.raises(ValueError):
+        await client.completion(request, request_id="audio", audio_format="pcm")
 
 
 def test_resample_linear_preserves_stereo_channels():
