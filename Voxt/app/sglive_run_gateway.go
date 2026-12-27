@@ -53,7 +53,7 @@ var sgliveShipped = func() bool {
 // runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
 func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup) error {
 	gateway, _ := gatewayInApp()
-	gateway.MaxSteps = setup.steps
+	gateway.MaxSteps, gateway.ApproveAll = setup.steps, setup.approveAll
 	gateway.Log = a.logSGLive
 	if a.logDir != "" {
 		gateway.LogDir = filepath.Join(a.logDir, "sglive")

@@ -92,6 +92,10 @@ func (a *app) setSGLiveSteps(steps int) {
 	a.updateSGLive(func(s *settings.SGLive) { s.MaxSteps = steps })
 }
 
+func (a *app) setSGLiveApproveAll(on bool) {
+	a.updateSGLive(func(s *settings.SGLive) { s.ApproveAll = on })
+}
+
 func (a *app) openSGLiveBar() {
 	if a.sgliveSettingsModel().CanOpen {
 		sgliveBarOpen(a, false)

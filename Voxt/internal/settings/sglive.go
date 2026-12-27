@@ -26,6 +26,8 @@ type SGLive struct {
 	ToldRecognizerAddress string `json:"toldRecognizerAddress,omitempty"`
 	// MaxSteps is one of SGLiveSteps. 0: DefaultSGLiveSteps.
 	MaxSteps int `json:"maxSteps,omitempty"`
+	// ApproveAll: it asks only before what costs money or cannot be undone.
+	ApproveAll bool `json:"approveAll,omitempty"`
 }
 
 // Steps is how many steps one task may take.

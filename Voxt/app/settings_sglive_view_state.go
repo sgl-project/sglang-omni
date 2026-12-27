@@ -32,6 +32,8 @@ type settingsSGLiveViewState struct {
 	KeysNote string             `json:"keys_note,omitempty"`
 	Problems []string           `json:"problems"` // of the shortcut
 	Steps    int                `json:"steps"`    // the most in one task
+	// ApproveAll is that only what costs money or cannot be undone asks.
+	ApproveAll bool `json:"approve_all,omitempty"`
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
@@ -74,7 +76,7 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	state := settingsSGLiveViewState{
 		On: s.On, Models: in.Models, Model: translator.T("Choose a model"), Check: buildSGLiveCheckViewState(translator, in.Check),
 		Problems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLive)[0],
-		Steps:    s.Steps(),
+		Steps:    s.Steps(), ApproveAll: s.ApproveAll,
 	}
 	keys := translator.T("Not set")
 	if s.Shortcut.Keys != "" {
@@ -95,7 +97,7 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 		if !in.Stands {
 			state.ModelProblem = translator.T("The service of this model was changed or removed. Choose a model again.")
 		} else {
-			state.Screen = buildSGLiveScreenConsent(translator, s.Model, in.ScreenAgreed)
+			state.Screen = buildSGLiveScreenConsent(translator, s, in.ScreenAgreed)
 		}
 	}
 	switch {
@@ -116,14 +118,19 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	return state
 }
 
-func buildSGLiveScreenConsent(translator *i18n.Translator, model settings.TaskModel, allowed bool) *sgliveConsentViewState {
+func buildSGLiveScreenConsent(translator *i18n.Translator, s settings.SGLive, allowed bool) *sgliveConsentViewState {
+	model := s.Model
 	text := translator.T("While SGLive works, it sends this model what you say, pictures of your whole screen, and the names of buttons, windows and apps. Close anything you do not want to share.")
 	if u, err := url.Parse(model.BaseURL); err == nil && core.IsLoopback(u.Hostname()) {
 		text += " " + translator.T("This data goes to a server on this Mac.")
 	}
+	asks := translator.T("SGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one.")
+	if s.ApproveAll {
+		asks = translator.T("SGLive can click and type in your apps, and sends and submits without asking. It asks before it pays, orders, transfers money or deletes for good, but it can miss one.")
+	}
 	return &sgliveConsentViewState{
 		Name: pictureModelLabel(model), Address: model.BaseURL, Allowed: allowed,
-		Text: text + "\n" + translator.T("SGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one."),
+		Text: text + "\n" + asks,
 	}
 }
 

@@ -34,6 +34,8 @@ type Gateway struct {
 	LogDir    string        // for SGLive's session logs; "": where it likes
 	MaxSteps  int           // of one task; 0: the limit of the gateway
 	ReadyWait time.Duration // 0: gatewayReadyWait
+	// ApproveAll: ordinary actions ask for no confirmation.
+	ApproveAll bool
 	// Started and Ended run before the gateway can act and after its process
 	// is gone, Mic when the microphone goes on or off or did not, Typing when the user
 	// starts or ends typing in the bar, and Log takes what Voxt's log says of it. Each
@@ -119,6 +121,9 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	}
 	if g.MaxSteps != 0 {
 		args = append(args, "--max-steps", strconv.Itoa(g.MaxSteps))
+	}
+	if g.ApproveAll {
+		args = append(args, "--approve-all")
 	}
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {
