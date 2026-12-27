@@ -423,10 +423,12 @@ class PageChecks:
                     if not inner:
                         return handle
                     if point:
-                        left, top = await handle.evaluate(
-                            "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
+                        point = await handle.evaluate(
+                            "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
+                            "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
+                            "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
+                            point,
                         )
-                        point = (point[0] - left, point[1] - top)
                     frame = inner
                     # A frame whose site has not answered yet can be read only once it has.
                     limit.reschedule(asyncio.get_running_loop().time() + 1)

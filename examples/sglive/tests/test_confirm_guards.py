@@ -547,6 +547,33 @@ NESTED = {
 }
 
 
+@pytest.mark.parametrize("scale", [0.5, 2])
+@pytest.mark.parametrize("label,asks", [("Delete", False), ("Delete forever", True)])
+def test_click_checks_the_button_at_the_scaled_frame_coordinates(
+    scale: float, label: str, asks: bool
+) -> None:
+    """The executor read Open where the browser actually clicked Delete in a scaled frame."""
+    content = frame(
+        "<style>body{margin:0}button{width:100px;height:90px}</style>"
+        f"<button>Open</button><button onclick=\"document.title='deleted'\">{label}</button>"
+        "<button>Open</button>",
+        "sandbox=allow-scripts",
+    ).replace(
+        "border:0", f"border:4px solid;transform-origin:0 0;transform:scale({scale})"
+    )
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": round(110 * scale), "y": round(45 * scale)}
+        await runner.execute(action)
+        assert await page.frames[1].title() == "deleted"
+        assert await runner.allowed(action, None) != asks
+        assert action["target"] == label
+
+    run_on_page(content, check)
+
+
 @pytest.mark.parametrize("label,asks", [("Pay", True), ("Open", False)])
 @pytest.mark.parametrize(
     "action", [{"action": "click", "x": 40, "y": 40}, {"action": "enter"}]
