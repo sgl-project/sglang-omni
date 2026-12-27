@@ -456,6 +456,27 @@ def test_enter_uses_the_actual_submitter(
     run_on_page(content, check)
 
 
+def test_enter_does_not_skip_a_disabled_external_submitter() -> None:
+    """Enter cannot submit through Preview when the first associated button is disabled."""
+
+    async def check(page: Page) -> None:
+        await page.focus("input")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "enter"}
+        await runner.allowed(action, None)
+        assert action["target"] == "Pay" and action["disabled"]
+        await page.keyboard.press("Enter")
+        assert await page.title() == "Draft"
+
+    run_on_page(
+        "<title>Draft</title><button form=order disabled>Pay</button>"
+        "<form id=order onsubmit=\"event.preventDefault();document.title='Submitted'\">"
+        "<input><button>Preview</button></form>",
+        check,
+    )
+
+
 def test_space_uses_the_focused_submitters_method() -> None:
     """Space submitted an unlabeled POST without asking when the form itself used GET."""
 
