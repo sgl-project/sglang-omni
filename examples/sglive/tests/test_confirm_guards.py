@@ -336,6 +336,11 @@ def test_a_subject_or_a_draft_is_no_send(name: str) -> None:
             "草稿已写好，没有发送成功。",
             False,
         ),
+        (
+            ["done The invoice was sent.", "done The invoice was not sent."],
+            "The invoice was not sent.",
+            False,
+        ),
         # Note (Jiaxin Deng): a sent claim without any action is questioned once, so a true answer comes twice.
         (["done The invoice was sent."] * 2, "The invoice was sent.", False),
     ],

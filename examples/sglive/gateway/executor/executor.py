@@ -25,6 +25,7 @@ from gateway.executor.actions import (
     ENDS_STEP,
     SENDS,
     one_word,
+    presses_enter,
     presses_focused,
     same_action,
 )
@@ -69,6 +70,7 @@ from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
     history_parts,
+    looks_same,
     no_effect,
     screen_change,
     small_change,
@@ -374,6 +376,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         dispatched = 0
         successful_actions = 0
         last_failure = ""
+        send_needs_check = False
+        send_shot = None
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1878,6 +1882,22 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
+                            if send_needs_check and not looks_same(
+                                ScreenSample(shot), ScreenSample(send_shot)
+                            ):
+                                send_needs_check = False
+                            if send_needs_check and (
+                                presses_enter(action)
+                                or (
+                                    action["action"] == "click"
+                                    and SENDS.fullmatch(
+                                        one_word(action.get("element") or "")
+                                    )
+                                )
+                            ):
+                                raise PlaywrightError(
+                                    "Send was not confirmed on the page; do not retry it"
+                                )
                             clicked = action["action"] in (
                                 "click",
                                 "double_click",
@@ -1999,7 +2019,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else:
                                         self.page_step = None
                                         try:
-                                            await self.execute(action)
+                                            observation = await self.execute(action)
+                                            if isinstance(observation, dict):
+                                                execution_method = observation.get(
+                                                    "execution_method"
+                                                )
                                         except TextTooLong:
                                             # note (Songyi Li): A draft can be retried and a streamed command must stay in its original field.
                                             if (
@@ -2046,6 +2070,36 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                        if (
+                            status == "succeeded"
+                            and action["action"] == "click"
+                            and execution_method == "accessibility"
+                            and SENDS.fullmatch(one_word(action.get("element") or ""))
+                        ):
+                            # An accessibility press can report success without the
+                            # page receiving it. Check before claiming anything about it.
+                            deadline = monotonic() + 2.0
+                            while True:
+                                after = await self.screenshot()
+                                if not looks_same(
+                                    ScreenSample(after), ScreenSample(shot)
+                                ):
+                                    break
+                                if monotonic() >= deadline:
+                                    break
+                                await asyncio.sleep(0.05)
+                            if looks_same(ScreenSample(after), ScreenSample(shot)):
+                                status = "failed"
+                                message = (
+                                    "没看到发出去，请核对"
+                                    if not str(action.get("element", "")).isascii()
+                                    else "Not confirmed as sent; please check"
+                                )
+                                send_needs_check = True
+                                send_shot = shot
+                                last_failure = message
+                                history[-1] = f"{line}   FAILED: {message}"
+                                results[-1] = history[-1]
                         if status == "succeeded" and action["action"] != "wait":
                             successful_actions += 1
                             terminal_result_count = len(results)
