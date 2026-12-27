@@ -440,7 +440,8 @@ ANSWERS = re.compile(
 # The same on a window whose text may not all be readable, where an amount can be drawn.
 STEPS = re.compile(r"^\W*(?:next|done|finish|下一步|完成)\b", re.I)
 LOSSES = re.compile(
-    r"\b(?:delet|remov|eras|wip|transfer)\w*|\bare you sure\b|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
+    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|\bcancel (?:your|the|this)\b|\bare you sure\b"
+    r"|重置|取消(?:你的|您的|订阅|訂閱)|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
     re.I,
 )
 CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
