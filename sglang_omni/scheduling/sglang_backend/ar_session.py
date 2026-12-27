@@ -208,14 +208,6 @@ class ARSessionAdapter:
         speculative_reserve_tokens: int,
     ) -> str | None:
         """Return an error reason to reject a control event without failing the session, or None to accept."""
-        del (
-            session_identity,
-            event,
-            retained_history_length,
-            max_req_len,
-            max_req_input_len,
-            speculative_reserve_tokens,
-        )
         return None
 
     def prepare_unit(
@@ -834,10 +826,7 @@ class ARSessionBridge:
                     history_capacity,
                 )
                 logger.warning(
-                    "Session %s: rejecting prefix replacement (%d rebuilt tokens cannot fit capacity %d); keeping existing instructions and KV",
-                    session_id,
-                    len(candidate_ids),
-                    history_capacity,
+                    f"Session {session_id}: rejecting prefix replacement ({len(candidate_ids)} rebuilt tokens cannot fit capacity {history_capacity}); keeping existing instructions and KV"
                 )
         else:
             pass

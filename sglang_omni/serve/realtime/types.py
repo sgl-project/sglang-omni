@@ -388,7 +388,6 @@ class InteractionAdapter:
         self, instructions: str, *, rejected_update_id: int
     ) -> bool:
         """Restore adapter-tracked instructions after a deferred update is rejected; return whether it matched the latest update."""
-        del instructions, rejected_update_id
         return False
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:

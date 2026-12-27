@@ -554,7 +554,6 @@ class ThinkerAdapter(ARSessionAdapter):
         rebuilt_history_length: int,
         history_capacity: int,
     ) -> bool:
-        del request_data, replacement
         if rebuilt_history_length <= history_capacity:
             return True
         elif self.window.sliding_window_mode == "off":
@@ -592,7 +591,6 @@ class ThinkerAdapter(ARSessionAdapter):
         rebuilt_history_length: int,
         history_capacity: int,
     ) -> None:
-        del replacement
         state = self.states[session_identity]
         rejected_update_id = state.pending_replacement_update_id
         state.pending_replacement_instructions = None
@@ -739,9 +737,7 @@ class ThinkerAdapter(ARSessionAdapter):
                     f"exceeding maximum allowed input length ({max_unit0_input_tokens} tokens)"
                 )
                 logger.warning(
-                    "Session %s: rejecting pre-unit-0 instruction update (%s); keeping existing instructions",
-                    session_identity.id,
-                    reason,
+                    f"Session {session_identity.id}: rejecting pre-unit-0 instruction update ({reason}); keeping existing instructions"
                 )
                 instruction_update_rejection = {
                     "reason": reason,
