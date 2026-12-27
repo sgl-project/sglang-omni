@@ -58,8 +58,8 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models AI services providers API"
       },
       {
         "id": "transcribe",

@@ -398,7 +398,7 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, actions settingsDialogActions, local *modelsLocalUI) {
 	onboardingBackBar(c, state.BackBar, actions)
 	models := &state.Models
-	settingGroup(c, i18n.T("AI services"), func() {
+	settingGroup(c, i18n.T("LLM"), func() {
 		services := configuredServices(&state.Services)
 		for _, service := range services {
 			remoteServiceRow(c, service, actions)

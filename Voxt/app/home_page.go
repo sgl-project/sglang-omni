@@ -22,16 +22,16 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 		})
 	})
 	pageScroll(c, "home-scroll").Grow(1).MinHeight(0).Children(func() {
-		pageColumn(c).Gap(px(c.Theme(), 20)).Children(func() {
+		pageColumn(c).Gap(px(c.Theme(), sp4)).Children(func() {
 			if state.Error != "" {
 				notice(c, "home-history-error", noticeError, i18n.T("Could not read the history."), state.Error, nil, nil)
 			}
+			homeActivitySection(c, state, actions)
 			homeReadiness(c, state, actions)
 			homeSteps(c, state, actions)
 			homeModels(c, state, actions)
 			homeRecent(c, state, actions)
 			homeNext(c, state, actions)
-			homeActivitySection(c, state, actions)
 		})
 	})
 }

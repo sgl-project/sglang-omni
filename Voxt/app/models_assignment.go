@@ -94,9 +94,10 @@ func buildModelAssignmentViewState(translator *i18n.Translator, input modelAssig
 }
 
 func assignmentRowViewState(translator *i18n.Translator, input modelAssignmentStateInput, model local.Model, available bool, feature string) modelAssignmentRowViewState {
+	title := uitext.FeatureTitleFor(translator, feature)
 	row := modelAssignmentRowViewState{
-		Key: feature, Title: assignmentFeatureTitle(translator, input.Kind, feature),
-		Label: translator.T("Apply model to %s", assignmentFeatureTitle(translator, input.Kind, feature)),
+		Key: feature, Title: title,
+		Label: translator.T("Apply model to %s", title),
 	}
 	row.Disabled = !available || !model.For(feature)
 	row.Current = translator.T("Current: %s", assignmentCurrentLabel(translator, input, feature))
@@ -124,13 +125,6 @@ func assignmentCurrentLabel(translator *i18n.Translator, input modelAssignmentSt
 	default:
 		return translator.T("Unavailable: %s", cmp.Or(input.Unready[current], current))
 	}
-}
-
-func assignmentFeatureTitle(translator *i18n.Translator, kind local.Kind, feature string) string {
-	if feature == hotkey.Transcribe && kind == local.LLM {
-		return translator.T("Transcribe clean-up")
-	}
-	return uitext.FeatureTitleFor(translator, feature)
 }
 
 func assignmentModelID(s *settings.Settings, kind local.Kind, feature string) string {

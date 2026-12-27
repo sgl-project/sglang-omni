@@ -205,6 +205,11 @@ func TestHomeActivityShows(t *testing.T) {
 	a.act.log.Add(time.Now(), activity.Result{})
 	a.act.gen++
 	frames(tt)
+	heading, hasActivity := tt.Find("Activity")
+	models, hasModels := tt.Find("Models")
+	if !hasActivity || !hasModels || heading.Y >= models.Y {
+		t.Fatal("expected Activity above Models")
+	}
 	for _, s := range []string{"Activity", "Less often", "More often"} {
 		if !hasExact(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
