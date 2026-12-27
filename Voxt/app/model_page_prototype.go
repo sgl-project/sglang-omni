@@ -12,6 +12,24 @@ import (
 
 const modelPagePrototypeEnabled = true
 
+func modelPagePrototypeCustomServices(state *remoteCardsViewState) remoteCardsViewState {
+	filtered := *state
+	filtered.Groups = nil
+	for _, group := range state.Groups {
+		var cards []remoteProviderCardState
+		for _, card := range group.Cards {
+			if strings.HasPrefix(card.ID, "custom") {
+				cards = append(cards, card)
+			}
+		}
+		if len(cards) > 0 {
+			group.Cards = cards
+			filtered.Groups = append(filtered.Groups, group)
+		}
+	}
+	return filtered
+}
+
 type modelPagePrototypeActions struct {
 	settingsDialogActions
 	local *modelsLocalUI
@@ -25,11 +43,12 @@ func modelPagePrototypeSection(c *ui.Context, state *settingsModelsViewState, ac
 	onboardingBackBar(c, state.BackBar, actions)
 	settingGroup(c, i18n.T("LLM"), func() {
 		cards := modelPagePrototypeActions{settingsDialogActions: actions, local: local}
-		remoteProviderCards(c, &state.Services, cards, settingsSectionWidth(c)-2*px(c.Theme(), sp3))
+		prototypeServices := modelPagePrototypeCustomServices(&state.Services)
+		remoteProviderCards(c, &prototypeServices, cards, settingsSectionWidth(c)-2*px(c.Theme(), sp3))
 		if local.prototypeProvider != "" {
 			modelPagePrototypeEditor(c, local)
 		}
-		services := configuredServices(&state.Services)
+		services := configuredServices(&prototypeServices)
 		if len(services) > 1 {
 			value := i18n.T("Never switches")
 			if order := state.Fallback.Order; len(order) > 1 {
