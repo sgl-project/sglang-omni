@@ -106,6 +106,10 @@ class DecisionTest(unittest.TestCase):
         )
         self.assertEqual(gated({"action": "ENTER"}), {"action": "enter"})
 
+    def test_tick_input_guard_unknown_action(self):
+        with self.assertRaises(ValueError):
+            gated({"action": "UNKNOWN"})
+
 
 class MessagesTest(unittest.TestCase):
     def test_layout(self):
@@ -726,6 +730,68 @@ async def run_on_phone(
         async with asyncio.timeout(5):
             await executor.run(task)
     return executor
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_tick_input_guard_swipe(side: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        swipe = (
+            '<ANSWER>{"action":"SWIPE","point1":[150,500],"point2":[850,500]}</ANSWER>'
+        )
+        confirm = AsyncMock(return_value=False)
+        await run_on_phone(page, "Swipe across", [swipe], confirm)
+        assert await page.evaluate("touches") == 0
+        [question] = confirm.await_args_list
+        action = question.args[0]
+        assert action["target"] == "Slide to pay"
+        assert (action["x"], action["y"], action["to_x"], action["to_y"]) == (
+            150,
+            500,
+            850,
+            500,
+        )
+
+    on_a_phone(
+        "<script>window.touches=0;addEventListener('touchstart',()=>touches++)</script>"
+        f'<button style="position:fixed;top:0;bottom:0;{side}:0;width:40%">Slide to pay</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("focus", ["button", "clear", "input", "move"])
+def test_tick_input_guard_type(focus: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        button = focus in ("button", "clear")
+        await page.focus("button" if button else "input")
+        if focus == "move":
+            await page.evaluate(
+                """() => {
+                    const field = document.querySelector('input');
+                    field.oninput = () => {
+                        if (field.value === '12') document.querySelector('button').focus();
+                    };
+                }"""
+            )
+        action = {"action": "TYPE", "value": "12 34"}
+        if focus != "button":
+            action["clear"] = True
+        reply = f"<ANSWER>{json.dumps(action)}</ANSWER>"
+        executor = await run_on_phone(page, "Type the code", [reply], AsyncMock())
+        assert await page.evaluate("keys") == []
+        expected = "old" if button else "12" if focus == "move" else "12 34"
+        assert await page.input_value("input") == expected
+        events = [call.args[0] for call in executor.emit.await_args_list]
+        [action] = [e for e in events if e["type"] == "action"]
+        assert action["failed"] == (focus != "input")
+        if button:
+            [done] = [e for e in events if e["type"] == "done"]
+            assert done["status"] == "stuck"
+
+    on_a_phone(
+        '<script>window.keys=[]</script><input value="old">'
+        '<button onkeydown="keys.push(event.key)" onclick="keys.push(1)">Pay</button>',
+        check,
+    )
 
 
 @pytest.mark.parametrize("same", [True, False])

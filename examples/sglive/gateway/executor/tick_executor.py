@@ -16,6 +16,7 @@ from gateway.executor.requests import (
     with_call_id,
 )
 from gateway.tick import TickPolicy, messages
+from playwright.async_api import Error as PlaywrightError
 
 # note (luojiaxuan): a tick task stops after this many seconds on its clock if the policy has not completed it.
 TICK_LIMIT_S = 120.0
@@ -34,13 +35,15 @@ def gated(action: dict) -> dict:
         case "CLICK" | "DOUBLE_TAP" | "LONGPRESS" as kind:
             x, y = at("point")
             return {"action": PRESSES[kind], "x": x, "y": y}
-        case "DRAG":
+        case "DRAG" | "SWIPE":
             (x, y), (to_x, to_y) = at("point1"), at("point2")
             return {"action": "drag", "x": x, "y": y, "to_x": to_x, "to_y": to_y}
         case "TYPE":
             return {"action": "type", "text": str(action.get("value", ""))}
-        case kind:
+        case "ENTER" | "BACK" | "ANSWER" | "AWAKE" | "HOME" | "RECENT" as kind:
             return {"action": kind.lower()}
+        case other:
+            raise ValueError(f"Unknown Tick action: {other}")
 
 
 class TickExecutor(Executor):
@@ -93,6 +96,13 @@ class TickExecutor(Executor):
                 episode.permission = self.may_act.generation
                 return True
 
+        async def check_type_focus() -> None:
+            if await self.focused_kind() == "press":
+                raise PlaywrightError(
+                    "The focused control is not a text field; click a text field first"
+                )
+            self.check_typing(self.phone.page, episode.permission)
+
         async def on_action(action: dict, rec: dict) -> None:
             if rec["kind"] == "dropped":
                 self.forget_press(judged)
@@ -142,6 +152,7 @@ class TickExecutor(Executor):
         )
         self.phone = episode.phone
         self.phone.first_tap = lambda: self.first_click(judged)
+        self.phone.check_type_focus = check_type_focus
         # The Send buttons of earlier steps are needed until the task ends.
         async with (
             self.reading(),

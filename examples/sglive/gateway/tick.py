@@ -367,6 +367,7 @@ class Phone:
     def __init__(self, page: Page, config: TickConfig = TickConfig()) -> None:
         self.page, self.screen = page, config.screen
         self.first_tap: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
+        self.check_type_focus: Callable[[], Awaitable[None]] | None = None
         self.page_scale = 1.0
         self.last_tap_wall: float | None = None
         self.pan = (0.0, 0.0)
@@ -477,6 +478,9 @@ class Phone:
             await self.page.keyboard.press("Backspace")
         # note (XXXXRT666): Playwright finishes a call that is cancelled, so one call for the whole text would type on after a stop.
         for character in text:
+            # A page can move focus to a button as we type. Space would press it.
+            if character == " " and self.check_type_focus is not None:
+                await self.check_type_focus()
             await self.check_time()
             await self.page.keyboard.type(character)
 
@@ -844,6 +848,12 @@ class TickEpisode:
                     return
                 if started is not None:
                     await asyncio.sleep(0.1)
+                if (
+                    step["action"] == "TYPE"
+                    and (step.get("value") or step.get("clear"))
+                    and self.phone.check_type_focus is not None
+                ):
+                    await self.phone.check_type_focus()
                 now = await self.clock()
                 if now >= self.limit_s:
                     raise TaskExpired
