@@ -1344,7 +1344,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ][-1:]
                         if (
                             action["action"] == "done"
-                            and not questioned_sent
                             and successful_actions == 0
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)

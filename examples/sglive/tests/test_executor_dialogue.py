@@ -242,6 +242,29 @@ def test_failed_attempt_does_not_make_a_sent_claim_valid(
     asyncio.run(run())
 
 
+def test_repeating_a_no_action_sent_claim_is_not_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One warning is not permission to keep claiming a send that never ran."""
+
+    async def run() -> None:
+        task = "回复这封信，说明天见，然后发出去"
+        answer = "已回复“明天见”并发送。"
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            [
+                f"done {answer}\n",
+                f"done {answer}\n",
+                "done 这次请求还没有执行过任何动作，所以没有发送。\n",
+            ],
+        )
+        agent.may_act.set()
+        assert await agent.run(task) == "这次请求还没有执行过任何动作，所以没有发送。"
+        agent.execute.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
