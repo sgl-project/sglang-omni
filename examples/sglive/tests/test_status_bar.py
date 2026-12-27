@@ -362,6 +362,45 @@ def test_dragged_panel_position_survives_changes_in_display_size_and_origin() ->
     assert panel_anchor((-9999, 9999), size, target) == (0, 1)
 
 
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("routed", [False, True])
+def test_discarded_speech_leaves_the_idle_bar_as_it_was(
+    finished: bool, routed: bool
+) -> None:
+    bar = Bar()
+    before = bar.apply({"type": "session_state", "connected": True})
+    if finished:
+        bar.apply(LOOK)
+        before = bar.apply({"type": "done", "answer": "Sent."})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    if routed:
+        bar.apply({"type": "user_text", "text": "noise", "partial": True})
+        bar.apply({"type": "phase", "phase": "routing"})
+    after = bar.apply({"type": "speech_stopped", "discarded": True})
+    assert after == replace(before, voice=after.voice)
+
+
+def test_finished_speech_keeps_the_status_until_the_router_answers() -> None:
+    bar = Bar()
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "user_text", "text": "open", "partial": True})
+    bar.apply({"type": "phase", "phase": "routing"})
+    view = bar.apply({"type": "speech_stopped"})
+    assert view.phase is Phase.WORKING
+    assert view.command == "open" and view.status == "Understanding your request…"
+
+
+def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> None:
+    bar = Bar()
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "action_started", "action": CLICK["action"]})
+    view = bar.apply({"type": "speech_stopped", "discarded": True})
+    assert view.phase is Phase.WORKING and view.status == "Preparing to click Send"
+
+
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
     bar = Bar()
     bar.apply(LOOK)
