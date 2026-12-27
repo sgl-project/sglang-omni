@@ -617,23 +617,58 @@ private:
   std::atomic<int> active_{0};
 };
 
+class ClientTracker {
+public:
+  void begin(sock_t s) {
+    std::lock_guard<std::mutex> lk(mu_);
+    open_.push_back(s);
+    ++active_;
+  }
+
+  void end(sock_t s) {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      open_.erase(std::remove(open_.begin(), open_.end(), s), open_.end());
+    }
+    CloseSock(s);
+    std::lock_guard<std::mutex> lk(mu_);
+    if (--active_ == 0)
+      cv_.notify_all();
+  }
+
+  void shutdown_and_wait() {
+    std::unique_lock<std::mutex> lk(mu_);
+    for (sock_t s : open_) {
+#ifdef _WIN32
+      shutdown(s, SD_BOTH);
+#else
+      shutdown(s, SHUT_RDWR);
+#endif
+    }
+    cv_.wait(lk, [&]() { return active_ == 0; });
+  }
+
+private:
+  std::mutex mu_;
+  std::condition_variable cv_;
+  int active_ = 0;
+  std::vector<sock_t> open_;
+};
+
 void HandleVadStream(sock_t client, const HttpRequest &req, Engine *engine) {
   std::string ws_key;
   if (!cpu_asr_http::IsWebSocketUpgrade(req, ws_key)) {
     SendHttpJson(client, 400, "Bad Request",
                  "{\"detail\":\"expected websocket upgrade\"}");
-    CloseSock(client);
     return;
   }
   const auto *scorer = engine->EnsureStreamVad();
   if (!scorer) {
     SendHttpJson(client, 503, "Service Unavailable",
                  "{\"detail\":\"silero vad model is not loaded\"}");
-    CloseSock(client);
     return;
   }
   if (!cpu_asr_http::SendWebSocketHandshake(client, ws_key)) {
-    CloseSock(client);
     return;
   }
 
@@ -727,13 +762,11 @@ void HandleVadStream(sock_t client, const HttpRequest &req, Engine *engine) {
       break;
     }
   }
-  CloseSock(client);
 }
 
 void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
   HttpRequest req;
   if (!ReadHttpRequest(client, req)) {
-    CloseSock(client);
     return;
   }
 
@@ -743,7 +776,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
           "\"running\":"
        << engine->active_counter().load() << "}}";
     SendHttpJson(client, 200, "OK", js.str());
-    CloseSock(client);
     return;
   }
 
@@ -752,7 +784,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
                            JsonEscape(cfg->model_name) +
                            "\",\"object\":\"model\"}]}";
     SendHttpJson(client, 200, "OK", js);
-    CloseSock(client);
     return;
   }
 
@@ -769,7 +800,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
     if (fit == parts.end()) {
       SendHttpJson(client, 400, "Bad Request",
                    "{\"detail\":\"file is required\"}");
-      CloseSock(client);
       return;
     }
     try {
@@ -789,7 +819,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
       SendHttpJson(client, 400, "Bad Request",
                    "{\"detail\":\"" + JsonEscape(e.what()) + "\"}");
     }
-    CloseSock(client);
     return;
   }
 
@@ -801,7 +830,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
     if (fit == parts.end()) {
       SendHttpJson(client, 400, "Bad Request",
                    "{\"detail\":\"file is required\"}");
-      CloseSock(client);
       return;
     }
     bool stream = false;
@@ -829,7 +857,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
     } catch (const std::exception &e) {
       SendHttpJson(client, 400, "Bad Request",
                    "{\"detail\":\"" + JsonEscape(e.what()) + "\"}");
-      CloseSock(client);
       return;
     }
 
@@ -845,7 +872,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
                      "{\"detail\":\"" + JsonEscape(e.what()) + "\"}");
       }
       engine->active_counter().fetch_sub(1);
-      CloseSock(client);
       return;
     }
 
@@ -855,7 +881,6 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
                             "Connection: close\r\n\r\n";
     if (!SendAll(client, hdr.data(), hdr.size())) {
       engine->active_counter().fetch_sub(1);
-      CloseSock(client);
       return;
     }
 
@@ -894,12 +919,10 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
       SendAll(client, done_ev, std::strlen(done_ev));
     }
     engine->active_counter().fetch_sub(1);
-    CloseSock(client);
     return;
   }
 
   SendHttpJson(client, 404, "Not Found", "{\"detail\":\"not found\"}");
-  CloseSock(client);
 }
 
 ServerConfig ParseArgs(int argc, char **argv) {
@@ -971,6 +994,8 @@ ServerConfig ParseArgs(int argc, char **argv) {
         cfg.use_itn = true;
       }
     } else if (f == "--cache-limit-mb") {
+      // Accepted for CLI parity with GPU servers; CPU inference keeps no GPU
+      // cache.
       const int mb = std::stoi(need());
       if (mb < 0)
         throw std::invalid_argument("--cache-limit-mb must be non-negative");
@@ -1076,6 +1101,7 @@ int main(int argc, char **argv) {
             << ",\"startup_s\":" << load_s << ",\"vad\":\""
             << JsonEscape(engine->vad_path()) << "\"}" << std::endl;
 
+  auto tracker = std::make_shared<ClientTracker>();
   while (!stop_flag.load()) {
 #ifdef _WIN32
     fd_set rfds;
@@ -1092,10 +1118,19 @@ int main(int argc, char **argv) {
     const sock_t cli = accept(srv, nullptr, nullptr);
     if (cli == kInvalidSock)
       continue;
-    std::thread(HandleClient, cli, engine.get(), &cfg).detach();
+    if (stop_flag.load()) {
+      CloseSock(cli);
+      continue;
+    }
+    tracker->begin(cli);
+    std::thread([cli, tracker, eng = engine.get(), &cfg]() {
+      HandleClient(cli, eng, &cfg);
+      tracker->end(cli);
+    }).detach();
   }
 
   CloseSock(srv);
+  tracker->shutdown_and_wait();
   if (stdin_thread.joinable())
     stdin_thread.join();
   if (cfg.supervised) {
