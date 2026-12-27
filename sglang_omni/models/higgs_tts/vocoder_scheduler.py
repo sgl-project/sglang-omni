@@ -196,7 +196,9 @@ class HiggsStreamingVocoderScheduler(StreamingVocoderBase[HiggsStreamState, None
     def decode_delta(
         self, request_id: str, state: HiggsStreamState, *, is_final: bool
     ) -> torch.Tensor | None:
-        delayed_count = len(state.delayed_rows)
+        # note (shichangs): Decode thresholds count all rows received, including those before the retained overlap.
+        window_start_raw = max(0, state.emitted_raw_frames - self.stream_overlap_tokens)
+        delayed_count = window_start_raw + len(state.delayed_rows)
         if delayed_count == 0:
             return None
         else:
@@ -245,16 +247,14 @@ class HiggsStreamingVocoderScheduler(StreamingVocoderBase[HiggsStreamState, None
         else:
             pass
 
-        window_start_raw = max(0, state.emitted_raw_frames - self.stream_overlap_tokens)
-        rows_end = emit_until_raw + num_codebooks - 1
-        rows = state.delayed_rows[window_start_raw:rows_end]
+        decoded_raw_frames = emit_until_raw - window_start_raw
+        rows = state.delayed_rows[: decoded_raw_frames + num_codebooks - 1]
         audio = self.decode_delayed_rows(
             rows,
             num_codebooks=num_codebooks,
             codebook_size=codebook_size,
         )
 
-        decoded_raw_frames = emit_until_raw - window_start_raw
         samples_per_frame = self.samples_per_frame or max(
             int(audio.shape[-1]) // max(decoded_raw_frames, 1), 1
         )
@@ -272,6 +272,8 @@ class HiggsStreamingVocoderScheduler(StreamingVocoderBase[HiggsStreamState, None
         else:
             pass
 
+        next_window_start = max(0, emit_until_raw - self.stream_overlap_tokens)
+        del state.delayed_rows[: next_window_start - window_start_raw]
         state.emitted_raw_frames = emit_until_raw
         state.next_decode_rows = delayed_count + self.stream_followup_stride
         return delta

@@ -6,6 +6,7 @@ import logging
 import os
 import queue
 import threading
+import weakref
 from types import SimpleNamespace
 from typing import Any
 
@@ -1942,6 +1943,47 @@ def test_higgs_streaming_vocoder_accepts_batched_code_rows() -> None:
     ]
     streamed = np.concatenate(stream_chunks)
     np.testing.assert_array_equal(streamed, full.numpy())
+
+
+def test_higgs_streaming_vocoder_releases_consumed_batches() -> None:
+    """Long streams kept every code batch alive after its last use by the decoder."""
+    raw_codes = torch.arange(36).reshape(12, 3)
+    delayed = apply_delay_pattern(raw_codes)
+    codec = FakeUnevenHiggsStreamingCodec()
+    scheduler = HiggsStreamingVocoderScheduler(
+        codec,
+        stream_stride=4,
+        stream_followup_stride=4,
+        stream_overlap_tokens=2,
+        stream_holdback_tokens=1,
+    )
+    payload = higgs_stream_payload(
+        "req", stream=True, delayed_rows=delayed.tolist(), codebook_size=64
+    )
+    scheduler.handle_streaming_new_request("req", payload)
+    first_batch = delayed[:4].clone()
+    first_storage = weakref.ref(first_batch.untyped_storage())
+    scheduler.handle_stream_chunk(
+        "req", higgs_stream_item(first_batch, codebook_size=64)
+    )
+    del first_batch
+    scheduler.handle_stream_chunk(
+        "req", higgs_stream_item(delayed[4:10], codebook_size=64)
+    )
+    assert first_storage() is None
+
+    scheduler.handle_stream_chunk(
+        "req", higgs_stream_item(delayed[10:], codebook_size=64)
+    )
+    scheduler.handle_stream_done("req")
+    chunks = [
+        np.frombuffer(message.data["audio_waveform"], dtype=np.float32)
+        for message in drain_higgs_outbox(scheduler)
+        if message.type == "stream"
+    ]
+    np.testing.assert_array_equal(
+        np.concatenate(chunks), codec.decode(raw_codes).numpy()
+    )
 
 
 def test_higgs_streaming_vocoder_rejects_bad_batched_code_width() -> None:
