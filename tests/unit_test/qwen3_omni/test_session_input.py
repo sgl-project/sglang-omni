@@ -140,6 +140,22 @@ def test_two_unheard_interruptions_ask_both_utterances_again(dialog) -> None:
     assert len(unit.payload["pcm"]) == 3 * 640
 
 
+def test_interrupting_before_the_retry_starts_keeps_the_unheard_turn(dialog) -> None:
+    """The graph can drop the retry before the thinker sees it, leaving the original reply in history unless the next unit still names its turn."""
+    hooks, outputs, context = dialog
+    for t_ms in (0, 20, 40):
+        append(hooks, context, audio(t_ms))
+        append(hooks, context, control_chunk(COMMIT))
+    append(hooks, context, control_chunk(TURN_STARTED, turn=1))
+    hooks.control(IDENTITY, control_chunk(INTERRUPT, turn=1))
+    append(hooks, context, control_chunk(REPLY_DELIVERED, turn=1, audio_ms=0.0))
+    hooks.control(IDENTITY, control_chunk(INTERRUPT, turn=2))
+    unit = outputs[-1]
+    assert unit.format == UNIT_FORMAT and unit.turn == 3
+    assert unit.payload["carried_turns"] == [1, 2]
+    assert len(unit.payload["pcm"]) == 3 * 640
+
+
 def test_a_truncate_names_the_reply_of_its_turn(dialog) -> None:
     """A client truncate went to the latest reply whose turn.started the dialog saw, so a late or stale one for an earlier reply cut the next one."""
     hooks, outputs, context = dialog

@@ -46,6 +46,7 @@ class PendingUtterance:
     turn: int
     pcm: bytes
     frames: tuple[bytes, ...]
+    carried_turns: tuple[int, ...] = ()
 
 
 @dataclass(kw_only=True)
@@ -165,6 +166,11 @@ class QwenInputHooks(SessionHooks):
             turn=utterance.turn,
             pcm=b"".join(turn.pcm for turn in asked),
             frames=tuple(frame for turn in asked for frame in turn.frames),
+            carried_turns=tuple(
+                turn
+                for previous in asked[:-1]
+                for turn in (*previous.carried_turns, previous.turn)
+            ),
         )
         state.emit(
             TimedChunk(
@@ -175,7 +181,7 @@ class QwenInputHooks(SessionHooks):
                 {
                     "pcm": state.answering.pcm,
                     "images": list(state.answering.frames),
-                    "carried_turns": [turn.turn for turn in asked[:-1]],
+                    "carried_turns": list(state.answering.carried_turns),
                 },
                 format=UNIT_FORMAT,
                 turn=utterance.turn,
@@ -190,6 +196,8 @@ class QwenInputHooks(SessionHooks):
         if state.reply_turn != utterance.turn:
             state.carried.append(utterance)
         else:
+            # note (shichangs): Only a started reply confirms the thinker saw the carried turns. An earlier interrupt can drop the unit on its way there.
+            utterance.carried_turns = ()
             state.interrupted = utterance
         state.answering = None
         self.start_next(state)
