@@ -33,8 +33,12 @@ type Speech struct {
 	Name string `json:"name"` // brand name, not translated
 	// Stream: it recognises while the user speaks (text shows as it
 	// comes: "Realtime"); else it gets the recording once it stops.
-	Stream    bool     `json:"stream,omitempty"`
-	Transport string   `json:"transport,omitempty"`
+	Stream bool `json:"stream,omitempty"`
+	// ResponseStream: the HTTP transcription endpoint supports SSE streaming (`stream=true`).
+	ResponseStream bool `json:"responseStream,omitempty"`
+	// ResponseStreamModels lists specific models on a preset that support HTTP SSE (`stream=true`).
+	ResponseStreamModels []string `json:"responseStreamModels,omitempty"`
+	Transport            string   `json:"transport,omitempty"`
 	Endpoint  string   `json:"endpoint,omitempty"`     // the default URL
 	Model     string   `json:"defaultModel,omitempty"` // the default model
 	Models    []string `json:"models,omitempty"`       // the model menu's (any id may be typed)
@@ -101,6 +105,23 @@ func SpeechPresets() []Speech { return slices.Clone(speechPresets) }
 // speaks.
 func (s Speech) Streams(model string) bool {
 	return s.Stream && !slices.Contains(s.Uploads, model)
+}
+
+// SupportsResponseStream reports whether the service supports HTTP SSE streaming (`stream=true`) for model.
+func (s Speech) SupportsResponseStream(model string) bool {
+	if s.ResponseStream {
+		return true
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		m = strings.ToLower(strings.TrimSpace(s.Model))
+	}
+	for _, candidate := range s.ResponseStreamModels {
+		if strings.ToLower(strings.TrimSpace(candidate)) == m {
+			return true
+		}
+	}
+	return false
 }
 
 // EndpointOf is model's default URL.
@@ -212,7 +233,11 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 	cfg := asr.Config{Endpoint: p.Endpoint, Model: SpeechModel(p), Key: key, AppID: p.AppID, HTTPClient: client}
 	switch pr.ID {
 	case openai.ID:
-		return openai.New(cfg)
+		c, err := openai.New(cfg)
+		if err == nil {
+			c.ResponseStream = pr.SupportsResponseStream(cfg.Model) || openai.SupportsHTTPStream(cfg.Endpoint, cfg.Model)
+		}
+		return c, err
 	case CustomASR:
 		if strings.TrimSpace(cfg.Endpoint) == "" {
 			return nil, asr.Errorf(p.ID, asr.KindConfig, "API address is required")
@@ -220,7 +245,11 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		if strings.TrimSpace(cfg.Model) == "" {
 			return nil, asr.Errorf(p.ID, asr.KindConfig, "model is required")
 		}
-		return openai.New(cfg)
+		c, err := openai.New(cfg)
+		if err == nil {
+			c.ResponseStream = openai.SupportsHTTPStream(cfg.Endpoint, cfg.Model)
+		}
+		return c, err
 	case FireworksASR, GroqASR, MiniMaxASR, MistralASR, MOSSASR, OpenRouterASR, SiliconFlowASR, StepFunASR, ZhipuASR:
 		if strings.TrimSpace(cfg.Endpoint) == "" {
 			cfg.Endpoint = pr.Endpoint
@@ -228,6 +257,7 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		c, err := openai.New(cfg)
 		if err == nil {
 			c.Basic = pr.Basic
+			c.ResponseStream = pr.SupportsResponseStream(cfg.Model) || openai.SupportsHTTPStream(cfg.Endpoint, cfg.Model)
 		}
 		return c, err
 	case doubao.ID:

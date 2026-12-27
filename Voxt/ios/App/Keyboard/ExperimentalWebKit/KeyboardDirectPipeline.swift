@@ -917,7 +917,14 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     contentType: encoded.contentType,
                     config: config,
                     apiKey: speechKey,
-                    metricsCollector: asrMetrics
+                    metricsCollector: asrMetrics,
+                    onPartialDelta: { partial in
+                        if let onRawSpeech {
+                            await MainActor.run {
+                                onRawSpeech(partial)
+                            }
+                        }
+                    }
                 )
                 if let snap = asrMetrics.snapshot() {
                     asrConnectionReused = snap.reusedConnection
@@ -2100,7 +2107,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         contentType: String,
         config: ExperimentalKeyboardMicConfig,
         apiKey: String,
-        metricsCollector: HTTPStageMetricsCollector? = nil
+        metricsCollector: HTTPStageMetricsCollector? = nil,
+        onPartialDelta: (@Sendable (String) async -> Void)? = nil
     ) async throws -> String {
         let plan = config.asrPlan
         if plan?.transport == "ws_soniox" || (plan == nil && config.speechPreset.lowercased() == "soniox") {
@@ -2139,14 +2147,6 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             ? plan?.languageHeader
             : (url.path.lowercased().hasSuffix("/speech_to_text") ? "language" : nil)
         let isMiniMax = langHeader != nil
-        let boundary = "VoxtBoundary-\(UUID().uuidString)"
-        var body = Data()
-        body.reserveCapacity(audio.count + 2048)
-        func addField(_ name: String, _ value: String) {
-            body.append(contentsOf: "--\(boundary)\r\n".utf8)
-            body.append(contentsOf: "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8)
-            body.append(contentsOf: "\(value)\r\n".utf8)
-        }
         var isoLang: String?
         if let lang = config.speechLanguage, !lang.isEmpty {
             let iso = lang.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? lang
@@ -2154,101 +2154,124 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 isoLang = iso.lowercased()
             }
         }
-        if let planFields = plan?.formFields, !planFields.isEmpty {
-            for key in planFields.keys.sorted() {
-                if let value = planFields[key] {
-                    addField(key, value)
-                }
-            }
-        } else {
-            addField("model", model)
-            if !isBasic {
-                addField("response_format", "json")
-            }
-            if !isMiniMax {
-                if !isBasic, let isoLang {
-                    addField("language", isoLang)
-                }
-                var promptParts: [String] = []
-                if config.speechLanguage == nil || config.speechLanguage?.isEmpty == true {
-                    if config.mainLanguage.lowercased().hasPrefix("zh") {
-                        promptParts.append("使用简体中文记录，保留口述中的英文专有名词。")
-                    } else {
-                        promptParts.append("Transcribe accurately in English.")
-                    }
-                }
-                if !config.dictionaryTerms.isEmpty {
-                    promptParts.append(config.dictionaryTerms.joined(separator: ", "))
-                }
-                let notes = compactDictionaryNotes(config.dictionaryNotes, maxChars: 360)
-                if !notes.isEmpty {
-                    promptParts.append(notes)
-                }
-                let lowerModel = model.lowercased()
-                let isMOSSHosted = (url.host?.lowercased().hasSuffix("mosi.cn") == true)
-                    || (!lowerModel.contains("/") && (lowerModel.hasPrefix("moss-transcribe-diarize-pro")
-                        || lowerModel.hasPrefix("moss-transcribe-diarize-flash")
-                        || lowerModel == "moss-transcribe-diarize"))
-                let skipPrompt = isMOSSHosted || (lowerModel.contains("gpt-4o") && lowerModel.contains("diarize"))
-                if isMOSSHosted {
-                    var seen = Set<String>()
-                    var terms: [String] = []
-                    for raw in config.dictionaryTerms {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { continue }
-                        let clipped = String(trimmed.prefix(30)).trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !clipped.isEmpty, seen.insert(clipped).inserted else { continue }
-                        terms.append(clipped)
-                        if terms.count >= 20 { break }
-                    }
-                    if !terms.isEmpty, let data = try? JSONSerialization.data(withJSONObject: terms),
-                       let jsonStr = String(data: data, encoding: .utf8) {
-                        addField("keyterms", jsonStr)
-                    }
-                } else if !promptParts.isEmpty && !skipPrompt {
-                    let prompt = promptParts.joined(separator: " ").prefix(600)
-                    addField("prompt", String(prompt))
-                }
-            }
-        }
-        body.append(contentsOf: "--\(boundary)\r\n".utf8)
-        body.append(contentsOf: "Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".utf8)
-        body.append(contentsOf: "Content-Type: \(contentType)\r\n\r\n".utf8)
-        body.append(audio)
-        body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
+        let lowerModel = model.lowercased()
+        let isMOSSHosted = (url.host?.lowercased().hasSuffix("mosi.cn") == true)
+            || (!lowerModel.contains("/") && (lowerModel.hasPrefix("moss-transcribe-diarize-pro")
+                || lowerModel.hasPrefix("moss-transcribe-diarize-flash")
+                || lowerModel == "moss-transcribe-diarize"))
+        let wantsPlanStream = (plan?.responseStream == true) || (plan?.formFields?["stream"] == "true")
+        let wantsKnownStream = (plan == nil) && (
+            isMOSSHosted
+            || (!lowerModel.contains("/") && lowerModel.hasPrefix("gpt-4o-") && lowerModel.contains("transcribe"))
+            || (!lowerModel.contains("/") && lowerModel.hasPrefix("voxtral"))
+        )
+        let shouldAttemptStream = !isBasic
+            && (wantsPlanStream || wantsKnownStream)
+            && !UnsupportedHTTPStreamCache.shared.isUnsupported(endpoint: url.absoluteString, model: model)
 
-        var req = URLRequest(url: url, timeoutInterval: 25)
-        req.httpMethod = "POST"
-        if let plan {
-            for (k, v) in plan.resolvedHeaders(apiKey: apiKey) where k.lowercased() != "content-type" {
-                req.setValue(v, forHTTPHeaderField: k)
+        func buildMultipartRequest(useStream: Bool) -> URLRequest {
+            let boundary = "VoxtBoundary-\(UUID().uuidString)"
+            var body = Data()
+            body.reserveCapacity(audio.count + 2048)
+            func addField(_ name: String, _ value: String) {
+                body.append(contentsOf: "--\(boundary)\r\n".utf8)
+                body.append(contentsOf: "Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8)
+                body.append(contentsOf: "\(value)\r\n".utf8)
             }
-        } else {
-            if let langHeader, let isoLang {
-                req.setValue(isoLang, forHTTPHeaderField: langHeader)
+            if let planFields = plan?.formFields, !planFields.isEmpty {
+                for key in planFields.keys.sorted() {
+                    if key == "stream" && !useStream { continue }
+                    if let value = planFields[key] {
+                        addField(key, value)
+                    }
+                }
+                if useStream && planFields["stream"] == nil {
+                    addField("stream", "true")
+                }
+            } else {
+                addField("model", model)
+                if !isBasic {
+                    addField("response_format", "json")
+                    if useStream {
+                        addField("stream", "true")
+                    }
+                }
+                if !isMiniMax {
+                    if !isBasic, let isoLang {
+                        addField("language", isoLang)
+                    }
+                    var promptParts: [String] = []
+                    if config.speechLanguage == nil || config.speechLanguage?.isEmpty == true {
+                        if config.mainLanguage.lowercased().hasPrefix("zh") {
+                            promptParts.append("使用简体中文记录，保留口述中的英文专有名词。")
+                        } else {
+                            promptParts.append("Transcribe accurately in English.")
+                        }
+                    }
+                    if !config.dictionaryTerms.isEmpty {
+                        promptParts.append(config.dictionaryTerms.joined(separator: ", "))
+                    }
+                    let notes = compactDictionaryNotes(config.dictionaryNotes, maxChars: 360)
+                    if !notes.isEmpty {
+                        promptParts.append(notes)
+                    }
+                    let skipPrompt = isMOSSHosted || (lowerModel.contains("gpt-4o") && lowerModel.contains("diarize"))
+                    if isMOSSHosted {
+                        var seen = Set<String>()
+                        var terms: [String] = []
+                        for raw in config.dictionaryTerms {
+                            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { continue }
+                            let clipped = String(trimmed.prefix(30)).trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !clipped.isEmpty, seen.insert(clipped).inserted else { continue }
+                            terms.append(clipped)
+                            if terms.count >= 20 { break }
+                        }
+                        if !terms.isEmpty, let data = try? JSONSerialization.data(withJSONObject: terms),
+                           let jsonStr = String(data: data, encoding: .utf8) {
+                            addField("keyterms", jsonStr)
+                        }
+                    } else if !promptParts.isEmpty && !skipPrompt {
+                        let prompt = promptParts.joined(separator: " ").prefix(600)
+                        addField("prompt", String(prompt))
+                    }
+                }
             }
-            if !apiKey.isEmpty {
-                req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-            }
-        }
-        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        req.httpBody = body
+            body.append(contentsOf: "--\(boundary)\r\n".utf8)
+            body.append(contentsOf: "Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n".utf8)
+            body.append(contentsOf: "Content-Type: \(contentType)\r\n\r\n".utf8)
+            body.append(audio)
+            body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
 
-        let uploadTimeout: TimeInterval = audio.count > 256_000 ? 15 : 8
-        let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout, taskDelegate: metricsCollector)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else {
-            let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
-            if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
-                throw PipelineError.emptyTranscript
+            var req = URLRequest(url: url, timeoutInterval: useStream ? 60 : 25)
+            req.httpMethod = "POST"
+            if let plan {
+                for (k, v) in plan.resolvedHeaders(apiKey: apiKey) where k.lowercased() != "content-type" {
+                    if k.lowercased() == "accept" { continue }
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+            } else {
+                if let langHeader, let isoLang {
+                    req.setValue(isoLang, forHTTPHeaderField: langHeader)
+                }
+                if !apiKey.isEmpty {
+                    req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                }
             }
-            throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
+            req.setValue(
+                useStream ? "text/event-stream, application/json, text/plain" : "application/json, text/plain",
+                forHTTPHeaderField: "Accept"
+            )
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            return req
         }
-        let rawBody = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let rawText: String
-        if !rawBody.hasPrefix("{") {
-            rawText = rawBody
-        } else {
+
+        func decodeStandardReply(_ data: Data) throws -> String {
+            let rawBody = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rawBody.hasPrefix("{") {
+                return rawBody
+            }
             struct ASRSegment: Decodable { var text: String? }
             struct ASRReply: Decodable {
                 var text: String?
@@ -2257,16 +2280,89 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let decoded = try JSONDecoder().decode(ASRReply.self, from: data)
             let direct = decoded.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !direct.isEmpty {
-                rawText = direct
-            } else if let segs = decoded.segments, !segs.isEmpty {
-                rawText = segs
+                return direct
+            }
+            if let segs = decoded.segments, !segs.isEmpty {
+                return segs
                     .compactMap { $0.text?.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
                     .joined(separator: " ")
-            } else {
-                rawText = ""
             }
+            return ""
         }
+
+        func performMultipartAttempt(useStream: Bool) async throws -> String {
+            let req = buildMultipartRequest(useStream: useStream)
+            if useStream {
+                var first = req
+                first.timeoutInterval = 30
+                let (bytes, response) = try await ephemeralSession.bytes(for: first, delegate: metricsCollector)
+                let httpResp = response as? HTTPURLResponse
+                let status = httpResp?.statusCode ?? 0
+                let respCT = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                if !(200..<300).contains(status) {
+                    var errData = Data()
+                    for try await byte in bytes {
+                        errData.append(byte)
+                        if errData.count >= 4096 { break }
+                    }
+                    let msg = String(data: errData, encoding: .utf8) ?? ""
+                    if OpenAITranscriptionSSEParser.isUnsupportedStreamParameterError(statusCode: status, body: msg) {
+                        UnsupportedHTTPStreamCache.shared.markUnsupported(endpoint: url.absoluteString, model: model)
+                        return try await performMultipartAttempt(useStream: false)
+                    }
+                    if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
+                        throw PipelineError.emptyTranscript
+                    }
+                    throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
+                }
+                if respCT.contains("text/event-stream") {
+                    var parser = OpenAITranscriptionSSEParser()
+                    for try await line in bytes.lines {
+                        if let partial = try parser.feed(line: line), !partial.isEmpty {
+                            let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
+                            if !cleaned.isEmpty {
+                                await onPartialDelta?(cleaned)
+                            }
+                        }
+                    }
+                    return parser.finalText()
+                }
+                var fullData = Data()
+                for try await byte in bytes {
+                    fullData.append(byte)
+                    if fullData.count >= 8 * 1024 * 1024 { break }
+                }
+                let trimmed = String(data: fullData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if trimmed.hasPrefix("data:") || trimmed.hasPrefix("event:") {
+                    var parser = OpenAITranscriptionSSEParser()
+                    for line in trimmed.components(separatedBy: .newlines) {
+                        if let partial = try parser.feed(line: line), !partial.isEmpty {
+                            let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
+                            if !cleaned.isEmpty {
+                                await onPartialDelta?(cleaned)
+                            }
+                        }
+                    }
+                    return parser.finalText()
+                }
+                return try decodeStandardReply(fullData)
+            }
+
+            let uploadTimeout: TimeInterval = audio.count > 256_000 ? 15 : 8
+            let (data, response) = try await performRequestWithRetry(req, firstAttemptTimeout: uploadTimeout, taskDelegate: metricsCollector)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else {
+                let msg = String(data: data.prefix(4096), encoding: .utf8) ?? ""
+                if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
+                    throw PipelineError.emptyTranscript
+                }
+                throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
+            }
+            return try decodeStandardReply(data)
+        }
+
+        let rawText = try await performMultipartAttempt(useStream: shouldAttemptStream)
         let text = stripPostTagsIfNeeded(rawText, model: model, planRegex: plan?.postStripRegex)
         guard !text.isEmpty else { throw PipelineError.emptyTranscript }
         return text

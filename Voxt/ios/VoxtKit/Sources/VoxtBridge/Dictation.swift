@@ -264,6 +264,7 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
     public var asyncModel: String?
     public var transport: String
     public var stream: Bool
+    public var responseStream: Bool
     public var endpoint: String
     public var restBaseURL: String?
     public var realtimeURL: String?
@@ -294,6 +295,7 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
         asyncModel: String? = nil,
         transport: String,
         stream: Bool,
+        responseStream: Bool = false,
         endpoint: String,
         restBaseURL: String? = nil,
         realtimeURL: String? = nil,
@@ -317,6 +319,7 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
         self.asyncModel = asyncModel
         self.transport = transport
         self.stream = stream
+        self.responseStream = responseStream
         self.endpoint = endpoint
         self.restBaseURL = restBaseURL
         self.realtimeURL = realtimeURL
@@ -337,7 +340,7 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case preset, model, asyncModel, transport, stream, endpoint
+        case preset, model, asyncModel, transport, stream, responseStream, endpoint
         case restBaseURL, realtimeURL, headers, formFields, basic
         case languageHeader, languageHints, prompt, context, asrOptions
         case postStripRegex, silenceSubstrings, supportsContext, batchCodec
@@ -351,6 +354,7 @@ public struct ResolvedASRPlan: Codable, Equatable, Sendable {
         asyncModel = try c.decodeIfPresent(String.self, forKey: .asyncModel)
         transport = try c.decode(String.self, forKey: .transport)
         stream = try c.decodeIfPresent(Bool.self, forKey: .stream) ?? false
+        responseStream = try c.decodeIfPresent(Bool.self, forKey: .responseStream) ?? false
         endpoint = try c.decode(String.self, forKey: .endpoint)
         restBaseURL = try c.decodeIfPresent(String.self, forKey: .restBaseURL)
         realtimeURL = try c.decodeIfPresent(String.self, forKey: .realtimeURL)

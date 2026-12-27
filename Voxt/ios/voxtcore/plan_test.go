@@ -345,3 +345,65 @@ func TestResolveASRPlanRejectsEmptyPreset(t *testing.T) {
 		t.Fatalf("expected error for empty ASR preset")
 	}
 }
+
+func TestResolveASRPlanResponseStreamAcrossProvidersAndOverride(t *testing.T) {
+	// 1. MOSS hosted preset enables HTTP SSE response streaming by default.
+	mossPlan, err := ResolveASRPlan(ASRPlanRequest{Preset: "moss"})
+	if err != nil {
+		t.Fatalf("moss plan: %v", err)
+	}
+	if !mossPlan.ResponseStream || mossPlan.FormFields["stream"] != "true" || !strings.Contains(mossPlan.Headers["Accept"], "text/event-stream") {
+		t.Fatalf("moss plan should enable HTTP SSE stream: %+v", mossPlan)
+	}
+
+	// 2. OpenAI gpt-4o-mini-transcribe enables HTTP SSE, whisper-1 stays non-stream.
+	oai4o, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "gpt-4o-mini-transcribe"})
+	if err != nil {
+		t.Fatalf("openai 4o plan: %v", err)
+	}
+	if !oai4o.ResponseStream || oai4o.FormFields["stream"] != "true" {
+		t.Fatalf("openai gpt-4o-mini-transcribe should enable responseStream: %+v", oai4o)
+	}
+	oaiWhisper, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "whisper-1"})
+	if err != nil {
+		t.Fatalf("openai whisper-1 plan: %v", err)
+	}
+	if oaiWhisper.ResponseStream || oaiWhisper.FormFields["stream"] != "" {
+		t.Fatalf("openai whisper-1 should not enable responseStream: %+v", oaiWhisper)
+	}
+
+	// 3. Mistral Voxtral enables HTTP SSE response streaming.
+	mistralPlan, err := ResolveASRPlan(ASRPlanRequest{Preset: "mistral", Model: "voxtral-mini-transcribe-3-0"})
+	if err != nil {
+		t.Fatalf("mistral plan: %v", err)
+	}
+	if !mistralPlan.ResponseStream || mistralPlan.FormFields["stream"] != "true" {
+		t.Fatalf("mistral voxtral should enable responseStream: %+v", mistralPlan)
+	}
+
+	// 4. Explicit provider-declared override (from /v1/models capabilities) takes precedence.
+	trueVal := true
+	falseVal := false
+	customStream, err := ResolveASRPlan(ASRPlanRequest{
+		Preset:         "custom",
+		Endpoint:       "https://relay.example.com/v1",
+		Model:          "custom-stt-v2",
+		ResponseStream: &trueVal,
+	})
+	if err != nil {
+		t.Fatalf("custom override true: %v", err)
+	}
+	if !customStream.ResponseStream || customStream.FormFields["stream"] != "true" {
+		t.Fatalf("custom responseStream=true override failed: %+v", customStream)
+	}
+	mossDisabled, err := ResolveASRPlan(ASRPlanRequest{
+		Preset:         "moss",
+		ResponseStream: &falseVal,
+	})
+	if err != nil {
+		t.Fatalf("moss override false: %v", err)
+	}
+	if mossDisabled.ResponseStream || mossDisabled.FormFields["stream"] != "" {
+		t.Fatalf("moss responseStream=false override failed: %+v", mossDisabled)
+	}
+}

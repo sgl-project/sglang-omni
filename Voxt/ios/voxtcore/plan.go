@@ -38,6 +38,8 @@ type ASRPlanRequest struct {
 	LanguageHints []string `json:"languageHints,omitempty"`
 	Prompt        string   `json:"prompt,omitempty"`
 	Terms         []Term   `json:"terms,omitempty"`
+	// ResponseStream optionally overrides HTTP SSE streaming capability from `/v1/models` metadata.
+	ResponseStream *bool `json:"responseStream,omitempty"`
 	// Key is accepted for request-shape compatibility but NEVER copied into the plan.
 	Key string `json:"key,omitempty"`
 }
@@ -56,6 +58,7 @@ type ResolvedASRPlan struct {
 	AsyncModel        string            `json:"asyncModel,omitempty"`
 	Transport         string            `json:"transport"`
 	Stream            bool              `json:"stream"`
+	ResponseStream    bool              `json:"responseStream,omitempty"`
 	Endpoint          string            `json:"endpoint"`
 	RestBaseURL       string            `json:"restBaseURL,omitempty"`
 	RealtimeURL       string            `json:"realtimeURL,omitempty"`
@@ -281,6 +284,15 @@ func resolveOpenAICompatPlan(plan ResolvedASRPlan, pr providers.Speech, rawEP st
 	miniMax := openai.IsMiniMaxEndpoint(plan.Endpoint)
 	if !pr.Basic {
 		fields["response_format"] = "json"
+		useRespStream := pr.SupportsResponseStream(plan.Model) || openai.SupportsHTTPStream(plan.Endpoint, plan.Model)
+		if req.ResponseStream != nil {
+			useRespStream = *req.ResponseStream
+		}
+		if useRespStream {
+			plan.ResponseStream = true
+			headers["Accept"] = "text/event-stream, application/json, text/plain"
+			fields["stream"] = "true"
+		}
 	}
 	isoLang := openai.ISOLanguage(req.Language)
 	if miniMax {

@@ -1002,4 +1002,34 @@ import Testing
         #expect(legacy.hasCuratedEnabledModels == false)
         #expect(model.enabledModelCount(for: legacy) == 2)
     }
+
+    @Test func parsesProviderDeclaredStreamingCapabilitiesInModelsMetadata() {
+        let json = """
+        {"data":[
+          {"id":"moss-transcribe-diarize-pro","type":"audio","sub_type":"speech-to-text","capabilities":{"transcribe":true,"diarize":true,"http_stream":true,"realtime_ws":false}},
+          {"id":"custom-realtime-asr","capabilities":{"transcribe":true,"http_stream":false,"realtime_ws":true}},
+          {"id":"plain-asr","sub_type":"asr","supports_streaming":true},
+          {"id":"bare-model"}
+        ]}
+        """.data(using: .utf8)!
+
+        let parsed = ProviderModelDiscovery.parseModelsWithMetadata(json)
+        let byID = Dictionary(uniqueKeysWithValues: parsed.map { ($0.id, $0) })
+
+        #expect(byID["moss-transcribe-diarize-pro"]?.capability == .speech)
+        #expect(byID["moss-transcribe-diarize-pro"]?.supportsHTTPStream == true)
+        #expect(byID["moss-transcribe-diarize-pro"]?.supportsRealtimeWS == false)
+
+        #expect(byID["custom-realtime-asr"]?.capability == .speech)
+        #expect(byID["custom-realtime-asr"]?.supportsHTTPStream == false)
+        #expect(byID["custom-realtime-asr"]?.supportsRealtimeWS == true)
+
+        #expect(byID["plain-asr"]?.capability == .speech)
+        #expect(byID["plain-asr"]?.supportsHTTPStream == true)
+        #expect(byID["plain-asr"]?.supportsRealtimeWS == nil)
+
+        #expect(byID["bare-model"]?.capability == .unclassified)
+        #expect(byID["bare-model"]?.supportsHTTPStream == nil)
+        #expect(byID["bare-model"]?.supportsRealtimeWS == nil)
+    }
 }
