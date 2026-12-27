@@ -24,7 +24,9 @@ The four stages share one GPU. Measured on one H200 (143.8 GB) with the offline 
 
 The `session` variant accepts one connection by default. Set `--max_sessions` to change the limit. The thinker and talker each get `max_sessions + 1` request slots. The extra slot lets the engine retain session KV while it processes a request.
 
-The thinker defaults to `mem_fraction_static=0.40` and the talker to `0.25`. Each engine sets its own token budget. With its default fraction and neither `kv_cache_bytes` nor `max_total_tokens` set, the engine requests `(max_sessions + 1) × 6144` positions. An explicit `max_total_tokens` overrides that budget. Changing the fraction without setting a token limit leaves the stage default of 16,384 positions, below the formula for two or more sessions. To use a byte budget, clear the engine's fraction and leave `max_total_tokens` unset. The byte budget sizes the pool, and the stage still defaults to a token cap of 16,384. Actual capacity depends on available memory.
+The thinker defaults to `mem_fraction_static=0.40` and the talker to `0.25`. Each engine sets its own KV budget. With its default fraction and neither `kv_cache_bytes` nor `max_total_tokens` set, the engine requests `(max_sessions + 1) × 6144` positions. An explicit `max_total_tokens` overrides that budget. Changing the fraction without setting a token limit leaves the stage default of 16,384 positions, below the formula for two or more sessions. Actual capacity depends on available memory.
+
+The hybrid Nemotron-H thinker rejects `kv_cache_bytes`. To set a byte budget for the talker, clear its memory fraction and leave `max_total_tokens` unset. The talker still defaults to a token cap of 16,384.
 
 ## Server configuration
 
@@ -52,7 +54,7 @@ python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 
 Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**. The [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) has the same readiness check on `/v1/realtime/capabilities`, the settings and the protocol.
 
-On CUDA, the `session` variant enables decode graphs for both the thinker and the talker by default. The following two paragraphs describe the offline pipeline.
+On CUDA and Intel XPU, the `session` variant enables decode graphs for both the thinker and the talker by default. The following two paragraphs describe the offline pipeline.
 
 The offline talker enables decode graphs by default on CUDA and Intel XPU. The offline thinker decodes eagerly by default. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph's attention reduces in a different order, and the code sampler breaks near-ties differently. Set `--talker.engine.disable_cuda_graph true` to decode the talker eagerly.
 
