@@ -84,7 +84,7 @@ func TestSGLiveSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "Add an AI service…") || has(tt, "Not set") || has(tt, "First choose a model.") {
+	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "Add an LLM…") || has(tt, "Not set") || has(tt, "First choose a model.") {
 		t.Fatalf("off: %q", tt.Texts())
 	}
 	sgliveShipped = func() bool { return false }

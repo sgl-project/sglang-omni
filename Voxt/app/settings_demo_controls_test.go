@@ -29,7 +29,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "cancel shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Cancel Esc", steps: historySteps("Cancel Esc"), want: []string{"recordKeys cancel/0"}},
 		{name: "notes shortcut", fixture: "en/settings-shortcuts-normal", scroll: "Save a note Right ⌘", steps: historySteps("Save a note Right ⌘"), want: []string{"recordKeys note/0"}},
 		{name: "sglive bar switch", fixture: "en/settings-sglive-off", steps: historySteps("Use SGLive"), want: []string{"setSGLiveOn true"}},
-		{name: "sglive bar add a service", fixture: "en/settings-sglive-no-service", steps: historySteps("Add an AI service…"), want: []string{"navigate " + remotePath}},
+		{name: "sglive bar add a service", fixture: "en/settings-sglive-no-service", steps: historySteps("Add an LLM…"), want: []string{"navigate " + remotePath}},
 		{name: "sglive bar model", fixture: "en/settings-sglive-no-model", steps: []historyDemoStep{{label: "Model"}, {label: "Anthropic · claude-opus-5-5", click: true}}, want: []string{`setSGLiveModel "anthropic claude-opus-5-5"`}},
 		{name: "sglive bar check again", fixture: "en/settings-sglive-no-connection", steps: historySteps("Try again"), want: []string{"retryPictureCheck"}},
 		{name: "sglive bar speech model", fixture: "en/settings-sglive-no-speech-model", steps: historySteps("Open Models"), want: []string{"navigate " + modelsPath}},

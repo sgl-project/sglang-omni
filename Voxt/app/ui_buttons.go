@@ -22,7 +22,8 @@ func labelIcon(t *ui.Theme) float32 { return t.FontSize * 1.15 }
 //
 //	if primaryButton(c.Key("generate"), i18n.T("Generate")).Disabled(!ok).Clicked() { … }
 func primaryButton(c *ui.Context, label string) ui.Element {
-	return ui.PrimaryButton(c, label)
+	// Reserve the same hairline as ui.Button without adding a visible edge.
+	return ui.PrimaryButton(c, label).Border(1, ui.Transparent)
 }
 
 // recordButton is a record or destructive action (Record, Stop
@@ -34,7 +35,7 @@ func recordButton(c *ui.Context, label string) ui.Element {
 	rec.Accent, rec.AccentText = k.Danger, ui.Hex("#ffffff")
 	rec.AccentHover, rec.AccentPressed = k.Danger.Mix(ui.Hex("#000000"), 0.1), k.Danger.Mix(ui.Hex("#000000"), 0.2)
 	c.SetTheme(&rec)
-	b := ui.PrimaryButton(c, label)
+	b := primaryButton(c, label)
 	c.SetTheme(t)
 	return b
 }

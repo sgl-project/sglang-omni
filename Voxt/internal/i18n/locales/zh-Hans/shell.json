@@ -101,7 +101,7 @@
   "speech services\u0004None": "无",
   "Never switches": "不切换",
   "Rewrite and Translate need one. Voxt sends it text, never your audio": "改写和翻译需要它，Voxt 只发送文字，不发送录音",
-  "Every feature uses these: a speech model hears, an AI service polishes": "所有功能都用这些：语音识别模型听，AI 服务整理",
+  "A speech model transcribes your voice and an LLM polishes the text": "语音识别模型将语音转成文字，LLM 负责润色",
   "A key for each feature, and keys while you record": "每个功能的快捷键，和录音时用的按键",
   "What macOS lets Voxt do": "macOS 允许 Voxt 做什么",
   "The theme, the recording bar and how text looks": "主题、录音条和文字样式",

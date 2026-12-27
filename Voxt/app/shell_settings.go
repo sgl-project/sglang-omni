@@ -222,7 +222,7 @@ func settingsSectionNote(id string) string {
 	case "language-models":
 		return i18n.T("Connect one, and set the order to try them in")
 	case "models":
-		return i18n.T("Every feature uses these: a speech model hears, an AI service polishes")
+		return i18n.T("A speech model transcribes your voice and an LLM polishes the text")
 	case "general":
 		return i18n.T("How Voxt starts, and where it shows")
 	case "shortcuts":
@@ -421,7 +421,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		if len(services) == 0 {
 			note = i18n.T("Rewrite and Translate need one. Voxt sends it text, never your audio")
 		}
-		navRow(c, "models-add-service", i18n.T("Add an AI service…"), note, "", func() { actions.navigate("/settings/language-models") })
+		navRow(c, "models-add-service", i18n.T("Add an LLM…"), note, "", func() { actions.navigate("/settings/language-models") })
 	})
 	if models.NoRuntimeText != "" {
 		pageNotice(c, "models-no-runtime", noticeWarn, i18n.T("Speech models can’t run here"), models.NoRuntimeText, nil)

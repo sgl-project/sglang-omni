@@ -51,7 +51,7 @@ func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settings
 			actions.setSGLiveModel(settingsLanguageCode(model, state.Models))
 		}
 	})
-	navRow(c, "sglive-service", i18n.T("Add an AI service…"), "", "", func() { actions.navigate(remotePath) })
+	navRow(c, "sglive-service", i18n.T("Add an LLM…"), "", "", func() { actions.navigate(remotePath) })
 	if state.SpeechProblem != "" {
 		settingRowNote(c, "sglive-speech-row", i18n.T("Speech model"), state.SpeechProblem, func() {
 			if ui.Button(c.Key("sglive-speech-open"), i18n.T("Open Models")).Clicked() {
