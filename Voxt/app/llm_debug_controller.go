@@ -61,7 +61,7 @@ func (a *app) llmDebugPresets() []llmDebugPreset {
 	ps := []llmDebugPreset{
 		{title: i18n.T("Transcribe"), feature: hotkey.Transcribe},
 		{title: i18n.T("Translate"), feature: hotkey.Translate},
-		{title: i18n.X("voice feature", "Ask"), feature: hotkey.Rewrite},
+		{title: i18n.T("Rewrite"), feature: hotkey.Rewrite},
 	}
 	for _, g := range a.aeRules.Groups {
 		ps = append(ps, llmDebugPreset{title: i18n.T("App rules: %s", g.Name), feature: hotkey.Transcribe, group: g.ID})

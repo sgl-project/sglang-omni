@@ -10,7 +10,7 @@
       "All",
       "Transcribe",
       "Translate",
-      "Ask"
+      "Rewrite"
     ],
     "keep_history": true,
     "settings_available": true,
@@ -20,7 +20,7 @@
         "id": "history-rewritten",
         "title": "A formal answer",
         "failed_title": false,
-        "meta": "Ask in Notes, 5 min ago",
+        "meta": "Rewrite in Notes, 5 min ago",
         "selected": true,
         "copy_text": "A formal answer",
         "raw_copy_text": "Rewrite formally",
@@ -38,7 +38,7 @@
     ],
     "detail": {
       "id": "history-rewritten",
-      "meta": "Ask in Notes, 5 min ago",
+      "meta": "Rewrite in Notes, 5 min ago",
       "text_blocks": [
         {
           "key": "hist-result",

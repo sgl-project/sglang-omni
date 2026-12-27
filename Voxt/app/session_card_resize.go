@@ -66,7 +66,8 @@ func (a *app) sessionWidth(area mygo.Rectangle) int {
 	if w == 0 {
 		w = layout.CardSizes[f.CardSize(key)].Width(area, a.prefs.Overlay.Margin)
 	}
-	return min(w, layout.CardFillW(area, a.prefs.Overlay.Margin))
+	// Older task widths can be narrower than the answer card.
+	return min(max(w, layout.AnswerW), layout.CardFillW(area, a.prefs.Overlay.Margin))
 }
 
 // A saved minimum is a resize limit, not permission to clip the face

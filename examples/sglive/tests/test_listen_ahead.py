@@ -614,30 +614,39 @@ def test_refused_draft_leaves_the_speculative_step_in_place(
 
 
 @pytest.mark.parametrize(
-    "target,line",
+    "target,line,pays",
     [
-        ("#send", "click {x} {y} Send"),
-        ("#send", "enter"),
-        ("#send", "key Enter"),
-        ("#submit", "click {x} {y} Submit"),
+        ("#send", "click {x} {y} Send", False),
+        ("#send", "enter", False),
+        ("#send", "key Enter", False),
+        ("#submit", "click {x} {y} Submit", False),
+        ("#send", "click {x} {y} Pay now", True),
+        ("#send", "key Enter", True),
     ],
 )
-def test_draft_never_performs_a_risky_action(target: str, line: str) -> None:
+def test_draft_never_performs_a_risky_action(
+    target: str, line: str, pays: bool
+) -> None:
     state: dict = {}
 
     async def check(session: Session) -> None:
         x, y = await session.grid(target)
         state["line"] = line.format(x=x, y=y)
+        if pays:
+            await session.page.locator(target).evaluate(
+                "button => button.textContent = 'Pay now'"
+            )
         await session.page.focus(target)
         await session.draft("send it")
+        assert await session.clicks() == []
         await session.say_final("send it")
         assert not any(event.get("from_draft") for event in session.of("action"))
-        assert [
-            entry for entry in await session.clicks() if entry in ("send", "submit")
-        ] == []
-        assert await session.page.title() == ""
-        # The executor's own step still asks, and the declined confirmation stops it.
-        assert len(session.asked) == 1 and session.of("declined")
+        if pays:
+            assert await session.clicks() == []
+            # The executor's own step still asks, and the declined confirmation stops it.
+            assert len(session.asked) == 1 and session.of("declined")
+        else:
+            assert not session.asked
 
     run(check, lambda text: state["line"])
 

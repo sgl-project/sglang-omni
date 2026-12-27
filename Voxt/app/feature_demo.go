@@ -34,6 +34,9 @@ func (host *meetingDemoHost) setFeatureCleanup(on bool) { host.record("setFeatur
 func (host *meetingDemoHost) setFeatureStructure(on bool) {
 	host.record("setFeatureStructure %t", on)
 }
+func (host *meetingDemoHost) setFeatureCard(feature string, on bool) {
+	host.record("setFeatureCard %s %t", feature, on)
+}
 func (host *meetingDemoHost) setFeatureCleanWhen(when string) {
 	host.record("setFeatureCleanWhen %q", when)
 }
