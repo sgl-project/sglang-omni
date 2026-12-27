@@ -649,6 +649,175 @@ def test_only_conflicting_model_credits_wait(tmp_path: Path) -> None:
         assert not result.model_only_questions
 
 
+@pytest.mark.parametrize(
+    "source,execution,precision",
+    [
+        ("unknown", "failed", "not_computable"),
+        ("model_reviewer", "failed", 0.5),
+        ("deterministic_audit", "executed_with_findings", 1.0),
+        (None, "executed_with_findings", 1.0),
+    ],
+)
+@pytest.mark.parametrize("with_sources", [False, True])
+def test_rescore_keeps_raw_report_and_views(
+    tmp_path: Path,
+    source: str | None,
+    execution: str,
+    precision: float | str,
+    with_sources: bool,
+) -> None:
+    """Rescoring discarded native sources and audit failures and admitted an excluded case."""
+    case = make_case("s")
+    hit = model("DOCS_MATCH_CODE", 5, PORT_CLAIM)
+    findings = [hit] if source == "unknown" else [audit_pe(), hit]
+    raw = make_report(findings).model_dump(mode="json")
+    if source:
+        raw["findings"][0]["finding_source"] = source
+    else:
+        pass
+    if execution == "failed":
+        raw["audit_execution"] = execution
+    else:
+        pass
+    raw["future_metadata"] = {"notes": ["判断", "café"]}
+    original = write_run(tmp_path / "original", [(case, raw)])
+    report = Path("s/report.json")
+    evidence = json.dumps(raw, ensure_ascii=False).encode(
+        "utf-8-sig" if with_sources else "utf-8"
+    )
+    (original / report).write_bytes(evidence)
+    sources = recover_run_sources(original, ["s"]) if with_sources else None
+    before = score_views([case], original, THRESHOLDS, EVIDENCE_V2, sources)
+    figures = figure(before.figures, "model_only", "held_out")
+    assert figures.effective_case_count == (0 if source == "unknown" else 1)
+    assert figures.precision.value == precision
+    assert before.audit_execution == {execution: 1}
+    assert (
+        figure(before.figures, "audit_only", "held_out").precision.value
+        == "not_computable"
+    )
+    run = original
+    for name in ("first", "second"):
+        output = tmp_path / name
+        rescore_run([case], run, output, THRESHOLDS, scoring=EVIDENCE_V2)
+        assert (
+            (output / report).read_bytes()
+            == (original / report).read_bytes()
+            == evidence
+        )
+        after = score_views([case], output, THRESHOLDS, EVIDENCE_V2, sources)
+        assert after.cases == before.cases
+        assert after.figures == before.figures
+        assert after.case_coverage == before.case_coverage
+        assert after.common_sample == before.common_sample
+        assert after.source_records == before.source_records
+        assert after.audit_execution == before.audit_execution
+        assert after.model_only_questions == before.model_only_questions
+        run = output
+    if sources:
+        (run / report).write_bytes(evidence + b" ")
+        with pytest.raises(ValueError, match="report_sha256 differs"):
+            score_views([case], run, THRESHOLDS, EVIDENCE_V2, sources)
+    else:
+        pass
+
+
+def test_rescore_keeps_verified_empty_audit_and_decisions(tmp_path: Path) -> None:
+    """A source sidecar bound to the original bytes must also verify the rescored report."""
+    case = make_case("s")
+    port = model("DOCS_MATCH_CODE", 5, PORT_CLAIM)
+    other = model("DOCS_MATCH_CODE", 5, "This uses the passive voice.")
+    run = write_run(tmp_path / "original", [(case, make_report([port, other]))])
+    rows = json.loads((run / "cases.json").read_text(encoding="utf-8"))
+    rows[0]["judgements"] = {
+        finding_key(other): {
+            "verdict": "same_defect",
+            "defect_id": "old",
+            "reason": "old label",
+        }
+    }
+    (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    decisions = {("s", HEAD): {finding_key(port): "port"}}
+    groups = [
+        DuplicateGroup(
+            group_id="port",
+            sample_id="s",
+            head_commit_sha=HEAD,
+            finding_ids=[finding_key(port), finding_key(other)],
+            status="confirmed",
+            decided_by="reviewer",
+        )
+    ]
+    sources = recover_run_sources(
+        run,
+        ["s"],
+        lambda sample_id: lambda report: AuditRerun(
+            findings=[], input_hash_check="matched"
+        ),
+    )
+    before = score_views(
+        [case], run, THRESHOLDS, EVIDENCE_V2, sources, decisions, groups
+    )
+    assert before.audit_execution == {"executed_without_findings": 1}
+    assert before.model_only_questions
+    output = tmp_path / "rescored"
+    rescore_run(
+        [case], run, output, THRESHOLDS, scoring=EVIDENCE_V2, decisions=decisions
+    )
+    after = score_views(
+        [case], output, THRESHOLDS, EVIDENCE_V2, sources, decisions, groups
+    )
+    assert after.cases == before.cases
+    assert after.figures == before.figures
+    assert after.model_only_questions == before.model_only_questions
+    assert after.audit_execution == before.audit_execution
+
+
+@pytest.mark.parametrize("relative", ["s/report.md", "cases.json", "coverage.json"])
+def test_rescore_refuses_derived_aliases_before_writing(
+    tmp_path: Path, relative: str
+) -> None:
+    """A linked derived output could overwrite the source report or an answer file."""
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([]))])
+    original = run / "s/report.json"
+    evidence = original.read_bytes()
+    output = tmp_path / "out"
+    target = output / relative
+    target.parent.mkdir(parents=True)
+    target.hardlink_to(original)
+    with pytest.raises(ValueError, match="linked output"):
+        rescore_run([case], run, output, THRESHOLDS)
+    assert original.read_bytes() == evidence
+    assert not (output / "s/report.json").exists()
+    target.unlink()
+    target.write_bytes(b"[]")
+    with pytest.raises(ValueError, match="match decision"):
+        rescore_run([case], run, output, THRESHOLDS, decision_files=[target])
+    assert target.read_bytes() == b"[]"
+
+
+def test_rescore_never_replaces_raw_evidence(tmp_path: Path) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "run", [(case, make_report([]))])
+    original = run / "s/report.json"
+    saved = original.read_bytes()
+    output = tmp_path / "another"
+    target = output / "s/report.json"
+    target.parent.mkdir(parents=True)
+    target.hardlink_to(original)
+    modified = original.stat().st_mtime_ns
+    for directory in (output, output / ".." / "run"):
+        rescore_run([case], run, directory, THRESHOLDS)
+        assert original.read_bytes() == saved
+        assert original.stat().st_mtime_ns == modified
+    target.unlink()
+    target.write_bytes(b"other saved evidence")
+    with pytest.raises(ValueError, match="different report"):
+        rescore_run([case], run, output, THRESHOLDS)
+    assert target.read_bytes() == b"other saved evidence"
+
+
 def duplicate_fixture(tmp_path: Path) -> tuple[ReplayCase, Path, list[str]]:
     case = make_case("s", labels=[])
     pe = audit_pe(line=3)

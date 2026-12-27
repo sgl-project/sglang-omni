@@ -226,7 +226,7 @@ def recover_case_sources(
     finding it placed becomes unknown; a native source stays. Only reproduced
     findings with a matching input hash upgrade the marker's method to audit_rerun.
     """
-    raw: object = json.loads(report_path.read_text(encoding="utf-8"))
+    raw: object = json.loads(report_path.read_text(encoding="utf-8-sig"))
     if not isinstance(raw, dict):
         raise ValueError(f"{report_path}: not a report")
     else:

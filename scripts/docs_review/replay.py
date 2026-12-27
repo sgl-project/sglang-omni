@@ -1177,6 +1177,7 @@ def rescore_run(
     decisions: dict[tuple[str, str], dict[str, str]] | None = None,
     allow_unverified_inputs: bool = False,
     replaced_decisions: list[ReplacedDecision] | None = None,
+    decision_files: list[Path] | None = None,
 ) -> ReplayRun:
     """Score a finished run's reports against the current labels.
 
@@ -1245,6 +1246,34 @@ def rescore_run(
         raise ValueError(f"{run_directory}: cases.json repeats a sample id")
     else:
         pass
+    # A derived artifact must never write through a link to raw evidence or a decision file.
+    outputs = [
+        output_directory / name
+        for name in (
+            "dataset.json",
+            "evaluation.json",
+            "cases.json",
+            "matches.json",
+            "undecided.json",
+            "baseline.json",
+            "replay.md",
+            "coverage.json",
+        )
+    ]
+    outputs.extend(output_directory / case.sample_id / "report.md" for case in cases)
+    for path in outputs:
+        if path.is_symlink() or (
+            path.exists()
+            and (
+                path.stat().st_nlink > 1
+                or any(path.samefile(source) for source in decision_files or [])
+            )
+        ):
+            raise ValueError(
+                f"{path}: linked output or match decision, use a fresh directory"
+            )
+        else:
+            pass
     results: list[CaseResult] = []
     judged = False
     without_output: list[str] = []
@@ -1258,7 +1287,8 @@ def rescore_run(
             continue
         else:
             pass
-        report = Report.model_validate_json(report_path.read_text(encoding="utf-8"))
+        raw_report = report_path.read_bytes()
+        report = Report.model_validate_json(raw_report.decode("utf-8-sig"))
         recorded_input = entry.get("input_sha256")
         if (report.base_commit_sha, report.head_commit_sha) != (
             case.base_commit_sha,
@@ -1304,7 +1334,9 @@ def rescore_run(
         # Every saved verdict, also on findings that no longer need it, so that
         # scoring this output again equals scoring the run.
         result.judgements = judgements
-        write_case_output(output_directory / case.sample_id, result)
+        write_case_output(
+            output_directory / case.sample_id, result, raw_report=raw_report
+        )
         results.append(result)
     output_directory.mkdir(parents=True, exist_ok=True)
     settings = dict(baseline.get("model_settings") or {})
@@ -1521,11 +1553,24 @@ def model_config_fingerprint(settings: dict[str, object]) -> str:
     return hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
 
 
-def write_case_output(directory: Path, result: CaseResult) -> None:
+def write_case_output(
+    directory: Path, result: CaseResult, *, raw_report: bytes | None = None
+) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "report.json").write_text(
-        result.report.model_dump_json(indent=2) + "\n", encoding="utf-8"
-    )
+    report_path = directory / "report.json"
+    if raw_report is None:
+        report_path.write_text(
+            result.report.model_dump_json(indent=2) + "\n", encoding="utf-8"
+        )
+    elif report_path.exists():
+        if report_path.read_bytes() != raw_report:
+            raise ValueError(f"{report_path} already holds a different report")
+        else:
+            pass
+    else:
+        # Rescore preserves native fields and the exact bytes a source record hashes.
+        with report_path.open("xb") as output:
+            output.write(raw_report)
     (directory / "report.md").write_text(
         render_markdown(result.report), encoding="utf-8"
     )

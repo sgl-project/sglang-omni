@@ -896,6 +896,7 @@ def run_rescore_command(parsed: argparse.Namespace) -> int:
         decisions=decisions,
         allow_unverified_inputs=parsed.allow_unverified_inputs,
         replaced_decisions=replaced,
+        decision_files=parsed.match_decisions,
     )
     coverage = json.loads(
         (parsed.output_directory / "coverage.json").read_text(encoding="utf-8")
