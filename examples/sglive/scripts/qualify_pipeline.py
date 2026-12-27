@@ -24,12 +24,39 @@ import websockets
 import yaml
 
 GATEWAY_BOOTSTRAP = """
-import runpy, sys, time
+import asyncio, runpy, sys, time
 from gateway import config
 config.settings = config.from_command_line()
 from gateway.desktop.macos import DesktopPage
 from gateway.executor.requests import TURN
+from gateway.executor.prefill import FramePrefill
 import Quartz as Q
+def draft_event(state):
+    turn = TURN.get()
+    if turn:
+        asyncio.create_task(turn.emit({"type": "qualification_draft", "state": state}))
+def discarded(replies, adopted=None):
+    for reply in replies:
+        if reply is not adopted and reply.is_sent and not getattr(reply, "reported", False):
+            reply.reported = True
+            draft_event("discarded")
+close = FramePrefill.close
+def measured_close(self):
+    if self.drafts:
+        discarded(list(self.replies.values()))
+    return close(self)
+FramePrefill.close = measured_close
+take = FramePrefill.take
+def measured_take(self, body):
+    replies = list(self.replies.values())
+    reply = take(self, body)
+    if self.drafts:
+        discarded(replies, reply)
+        if reply is not None and not getattr(reply, "reported", False):
+            reply.reported = True
+            draft_event("used")
+    return reply
+FramePrefill.take = measured_take
 posted = []
 post = Q.CGEventPost
 def measured_post(tap, event):
@@ -269,6 +296,8 @@ async def trial(port: int, fixture: dict, fixture_dir: Path, directory: Path) ->
                                 "event_posted": event["event_posted"],
                             }
                         )
+                    elif kind == "qualification_draft":
+                        record["events"].append({"type": kind, "state": event["state"]})
                     elif kind in (
                         "capture_timing",
                         "ax_timing",
@@ -481,17 +510,26 @@ async def run(options) -> None:
             ),
             "timings": {key: percentiles(numbers) for key, numbers in metrics.items()},
             "draft_used": sum(
-                bool(e.get("drafted"))
+                e.get("state") == "used"
                 for row in rows
                 for e in row["events"]
-                if e["type"] == "action"
+                if e["type"] == "qualification_draft"
             ),
             "draft_discard": sum(
-                e.get("source") == "request"
+                e.get("state") == "discarded"
                 for row in rows
                 for e in row["events"]
-                if e["type"] == "decision_timing"
+                if e["type"] == "qualification_draft"
             ),
+            "wait_progress": {
+                state: sum(
+                    e.get("progress") == state
+                    for row in rows
+                    for e in row["events"]
+                    if e["type"] == "wait_timing"
+                )
+                for state in ("STRONG", "WEAK", "UNCHANGED")
+            },
             "peak_rss_kib": max(
                 (s["rss_kib"] for row in rows for s in row["process_samples"]),
                 default=None,

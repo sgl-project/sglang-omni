@@ -61,6 +61,7 @@ OS and model caches. The report includes source SHAs, raw events, timing
 percentiles and gateway process CPU and RSS samples. A dispatch without a
 posted Quartz event uses native action entry time as a fallback, including AX
 actions. Inspect `event_posted` before interpreting that measurement. Draft
-discard counts are request-source decisions, a proxy for cancelled drafts.
+counts track sent replies adopted or discarded by the instrumented prefill
+owner. Events delivered after a terminal response can be absent from the report.
 Test permission revocation, secure fields, display changes and clipboard
 restoration separately. Separate local and remote inference results.
