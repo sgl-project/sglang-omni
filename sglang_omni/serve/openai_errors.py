@@ -10,6 +10,7 @@ from sglang_omni.admission import QueueFullError
 _BAD_REQUEST_MARKERS = (
     "Invalid Index-Translate request.",
     "Unsupported language:",
+    "min_p must be in [0, 1], got ",
     "repetition_penalty must be in (0, 2]",
     "beam_width",
     "keyterms cannot extend a prompt",

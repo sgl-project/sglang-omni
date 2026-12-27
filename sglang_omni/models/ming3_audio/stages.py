@@ -297,6 +297,7 @@ def create_thinker_executor(
             temperature=parameters.get("temperature", 0.0),
             max_new_tokens=parameters.get("max_new_tokens", 512),
             top_p=parameters.get("top_p", 1.0),
+            min_p=parameters.get("min_p", 0.0),
             top_k=parameters.get("top_k", -1),
             repetition_penalty=parameters.get("repetition_penalty", 1.0),
             presence_penalty=parameters.get("presence_penalty", 0.0),

@@ -50,6 +50,15 @@ def test_an_oversized_stop_regex_is_a_bad_request() -> None:
     assert is_bad_request_error(error)
 
 
+@pytest.mark.parametrize("min_p", [-0.1, 1.1])
+def test_out_of_range_min_p_is_a_bad_request(min_p: float) -> None:
+    """Invalid min_p values surfaced as internal server errors."""
+    with pytest.raises(ValueError, match="min_p") as raised:
+        SamplingParams(min_p=min_p).verify(vocab_size=128)
+
+    assert generation_error_status_code(raised.value) == 400
+
+
 def test_cfg_capacity_rejection_is_a_bad_request() -> None:
     error = RuntimeError(
         "CFG request group requires 3 running requests, but max_running_requests=2"
