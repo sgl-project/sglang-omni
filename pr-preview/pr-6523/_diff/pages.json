@@ -1,0 +1,24 @@
+{
+  "changed": [
+    {
+      "page": "basic_usage/asr.html",
+      "title": "ASR Model Usage",
+      "added": 12,
+      "removed": 3
+    },
+    {
+      "page": "basic_usage/audio_translations.html",
+      "title": "Audio Translations",
+      "added": 2,
+      "removed": 0
+    },
+    {
+      "page": "basic_usage/tts.html",
+      "title": "TTS Model Usage",
+      "added": 13,
+      "removed": 1
+    }
+  ],
+  "added": [],
+  "removed": []
+}
