@@ -118,6 +118,8 @@
   "Saved in this PC's Credential Manager.": "保存在本机的凭据管理器中",
   "The sign-in is kept only in this PC's Credential Manager. Signing out deletes it.": "登录信息只保存在这台电脑的凭据管理器中，退出登录即删除",
   "App rules: %s": "应用规则：%s",
+  "App rules: %s (removed)": "应用规则：%s（已删除）",
+  "This rule was removed. Copy your draft or choose another request.": "这条规则已删除。可以复制你的草稿，或切换其他请求。",
   "Recognised text": "识别原文",
   "Replied in %s s": "%s 秒回复",
   "Connected, replied in %s s": "已连接，%s 秒回复",

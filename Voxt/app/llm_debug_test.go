@@ -183,6 +183,234 @@ func TestLLMDebugReloadsUneditedGroupPrompt(t *testing.T) {
 	}
 }
 
+// LLM Debug tracks group drafts and save targets by stable group ID across CLI
+// renames, replacements under the same name, removals, and duplicate names.
+func TestLLMDebugTracksGroupDraftByID(t *testing.T) {
+	newDebugApp := func(t *testing.T) (*app, func() []string, *ui.Tester, func(raw string)) {
+		t.Helper()
+		srv, requests := mockOpenAI(t, "Hello there.")
+		useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
+		a, _, tt := newTestApp(t)
+		tt.SetSize(windowWidth, 2400)
+		a.updateSettings(func(s *settings.Settings) {
+			s.Providers.LLM = []settings.Provider{{ID: llm.Custom, Endpoint: srv.URL + "/v1", Model: "mock-model"}}
+		})
+		a.readUnreadKeys()
+		setJSON := func(raw string) {
+			t.Helper()
+			if _, err := a.setRulesForCommand(context.Background(), []byte(raw), false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return a, requests, tt, setJSON
+	}
+
+	t.Run("renaming same ID preserves draft and saves to renamed group", func(t *testing.T) {
+		a, requests, tt, setJSON := newDebugApp(t)
+		setJSON(`{"version":1,"groups":[{"id":"g-chat","name":"Chat","enabled":true,"prompt":"Old prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		a.llmDbg.preset = "App rules: Chat"
+		frames(tt)
+
+		a.llmDbg.prompt = "Draft survives rename"
+		frames(tt)
+		a.navigate("/home")
+		frames(tt)
+
+		setJSON(`{"version":1,"groups":[{"id":"g-chat","name":"Team Chat","enabled":true,"prompt":"CLI prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		frames(tt)
+
+		model := a.llmDebugModel()
+		if model.TargetRemoved || a.llmDbg.preset != "App rules: Team Chat" || a.llmDbg.prompt != "Draft survives rename" || model.SavedPrompt != "CLI prompt" || !model.Edited {
+			t.Fatalf("after rename: model=%+v preset=%q prompt=%q", model, a.llmDbg.preset, a.llmDbg.prompt)
+		}
+		a.llmDbg.input = "hello"
+		a.runRemoteDebug()
+		frames(tt)
+		got := requests()
+		if len(got) != 1 || !strings.Contains(got[0], "Draft survives rename") || !strings.Contains(got[0], "Team Chat") {
+			t.Fatalf("requests %q, result %+v", got, a.llmDbg.res)
+		}
+		a.useRemoteDebugPrompt()
+		frames(tt)
+		if page, stored := a.aeRules.Groups[0].Prompt, storedRules(t, a).Groups[0].Prompt; page != "Draft survives rename" || stored != "Draft survives rename" {
+			t.Fatalf("after Use this prompt: page %q, stored %q", page, stored)
+		}
+		if a.llmDebugModel().Edited {
+			t.Fatal("still marked edited after saving to renamed group")
+		}
+
+		// An unedited prompt follows a same-ID rename and reloads the new saved prompt.
+		a.navigate("/home")
+		frames(tt)
+		setJSON(`{"version":1,"groups":[{"id":"g-chat","name":"Renamed Again","enabled":true,"prompt":"Fresh prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		frames(tt)
+		model = a.llmDebugModel()
+		if model.TargetRemoved || a.llmDbg.preset != "App rules: Renamed Again" || a.llmDbg.prompt != "Fresh prompt" || model.SavedPrompt != "Fresh prompt" || model.Edited {
+			t.Fatalf("after unedited rename: model=%+v preset=%q prompt=%q", model, a.llmDbg.preset, a.llmDbg.prompt)
+		}
+	})
+
+	t.Run("replacing with new ID under same name keeps draft recoverable without binding to namesake", func(t *testing.T) {
+		a, requests, tt, setJSON := newDebugApp(t)
+		setJSON(`{"version":1,"groups":[{"id":"g-old","name":"Chat","enabled":true,"prompt":"Old prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		a.llmDbg.preset = "App rules: Chat"
+		frames(tt)
+
+		a.llmDbg.prompt = "Old group draft"
+		frames(tt)
+		a.navigate("/home")
+		frames(tt)
+
+		setJSON(`{"version":1,"groups":[{"id":"g-new","name":"Chat","enabled":true,"prompt":"New group prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		frames(tt)
+
+		model := a.llmDebugModel()
+		if !model.TargetRemoved || a.llmDbg.prompt != "Old group draft" || a.llmDbg.preset != "App rules: Chat (removed)" {
+			t.Fatalf("after replacement: model=%+v preset=%q prompt=%q", model, a.llmDbg.preset, a.llmDbg.prompt)
+		}
+		if !has(tt, "This rule was removed. Copy your draft or choose another request.") {
+			t.Fatalf("missing removed-rule notice: %q", tt.Texts())
+		}
+
+		// Calling Use this prompt directly (or via UI) must never overwrite the namesake group.
+		a.useRemoteDebugPrompt()
+		frames(tt)
+		if page, stored := a.aeRules.Groups[0].Prompt, storedRules(t, a).Groups[0].Prompt; page != "New group prompt" || stored != "New group prompt" {
+			t.Fatalf("namesake group was overwritten: page=%q stored=%q", page, stored)
+		}
+		if a.llmDbg.prompt != "Old group draft" {
+			t.Fatalf("removed draft lost after blocked save: %q", a.llmDbg.prompt)
+		}
+
+		// The user can still test-run the detached draft.
+		a.llmDbg.input = "hello"
+		a.runRemoteDebug()
+		frames(tt)
+		got := requests()
+		if len(got) != 1 || !strings.Contains(got[0], "Old group draft") || !strings.Contains(got[0], "Chat") {
+			t.Fatalf("detached draft run requests %q, result %+v", got, a.llmDbg.res)
+		}
+
+		// Explicitly selecting the new namesake group loads its own saved prompt and targets g-new.
+		a.llmDbg.preset = "App rules: Chat"
+		frames(tt)
+		model = a.llmDebugModel()
+		if model.TargetRemoved || a.llmDbg.prompt != "New group prompt" || model.SavedPrompt != "New group prompt" || model.Edited {
+			t.Fatalf("after selecting namesake: model=%+v preset=%q prompt=%q", model, a.llmDbg.preset, a.llmDbg.prompt)
+		}
+		a.llmDbg.prompt = "Intentional edit for g-new"
+		frames(tt)
+		a.useRemoteDebugPrompt()
+		frames(tt)
+		if page, stored := a.aeRules.Groups[0].Prompt, storedRules(t, a).Groups[0].Prompt; page != "Intentional edit for g-new" || stored != "Intentional edit for g-new" {
+			t.Fatalf("after intentional save to g-new: page=%q stored=%q", page, stored)
+		}
+	})
+
+	t.Run("same-frame useRemoteDebugPrompt refuses to save into namesake replacement", func(t *testing.T) {
+		a, _, tt, setJSON := newDebugApp(t)
+		setJSON(`{"version":1,"groups":[{"id":"g-old","name":"Chat","enabled":true,"prompt":"Old prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		a.llmDbg.preset = "App rules: Chat"
+		frames(tt)
+		a.llmDbg.prompt = "Unsaved old draft"
+		frames(tt)
+
+		// CLI replaces g-old with a namesake g-new before the next frame renders.
+		setJSON(`{"version":1,"groups":[{"id":"g-new","name":"Chat","enabled":true,"prompt":"Fresh namesake prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.useRemoteDebugPrompt()
+		frames(tt)
+
+		if page, stored := a.aeRules.Groups[0].Prompt, storedRules(t, a).Groups[0].Prompt; page != "Fresh namesake prompt" || stored != "Fresh namesake prompt" {
+			t.Fatalf("same-frame save overwrote namesake: page=%q stored=%q", page, stored)
+		}
+		if a.llmDbg.prompt != "Unsaved old draft" || !a.llmDebugModel().TargetRemoved {
+			t.Fatalf("draft not kept detached: prompt=%q model=%+v", a.llmDbg.prompt, a.llmDebugModel())
+		}
+	})
+
+	t.Run("removed group draft stays recoverable and rebinds if same ID returns", func(t *testing.T) {
+		a, _, tt, setJSON := newDebugApp(t)
+		setJSON(`{"version":1,"groups":[{"id":"g-chat","name":"Chat","enabled":true,"prompt":"Old prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		a.llmDbg.preset = "App rules: Chat"
+		frames(tt)
+		a.llmDbg.prompt = "Keep me safe"
+		frames(tt)
+
+		a.navigate("/home")
+		frames(tt)
+		setJSON(`{"version":1,"groups":[]}`)
+		a.navigate(llmDebugPath)
+		frames(tt)
+		model := a.llmDebugModel()
+		if !model.TargetRemoved || a.llmDbg.prompt != "Keep me safe" {
+			t.Fatalf("removed group dropped draft: model=%+v prompt=%q", model, a.llmDbg.prompt)
+		}
+
+		// Restoring the same ID reattaches the draft cleanly.
+		a.navigate("/home")
+		frames(tt)
+		setJSON(`{"version":1,"groups":[{"id":"g-chat","name":"Chat Restored","enabled":true,"prompt":"Restored prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		frames(tt)
+		model = a.llmDebugModel()
+		if model.TargetRemoved || a.llmDbg.preset != "App rules: Chat Restored" || a.llmDbg.prompt != "Keep me safe" || model.SavedPrompt != "Restored prompt" {
+			t.Fatalf("restored group did not reattach draft: model=%+v preset=%q prompt=%q", model, a.llmDbg.preset, a.llmDbg.prompt)
+		}
+		a.useRemoteDebugPrompt()
+		frames(tt)
+		if got := storedRules(t, a).Groups[0].Prompt; got != "Keep me safe" {
+			t.Fatalf("saved restored draft = %q", got)
+		}
+	})
+
+	t.Run("unedited removed group does not bind to namesake", func(t *testing.T) {
+		a, _, tt, setJSON := newDebugApp(t)
+		setJSON(`{"version":1,"groups":[{"id":"g-old","name":"Chat","enabled":true,"prompt":"Old prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		a.llmDbg.preset = "App rules: Chat"
+		frames(tt)
+
+		a.navigate("/home")
+		frames(tt)
+		setJSON(`{"version":1,"groups":[{"id":"g-new","name":"Chat","enabled":true,"prompt":"New group prompt","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		frames(tt)
+
+		model := a.llmDebugModel()
+		if model.TargetRemoved || a.llmDbg.preset != "Transcribe" || a.llmDbg.prompt == "Old prompt" {
+			t.Fatalf("unedited removed group bound unexpectedly: model=%+v preset=%q prompt=%q", model, a.llmDbg.preset, a.llmDbg.prompt)
+		}
+	})
+
+	t.Run("duplicate live group names stay distinct by ID", func(t *testing.T) {
+		a, _, tt, setJSON := newDebugApp(t)
+		setJSON(`{"version":1,"groups":[{"id":"g-one","name":"Chat","enabled":true,"prompt":"First","features":{"transcribe":true,"translate":false,"rewrite":true}},{"id":"g-two","name":"Chat","enabled":true,"prompt":"Second","features":{"transcribe":true,"translate":false,"rewrite":true}}]}`)
+		a.navigate(llmDebugPath)
+		frames(tt)
+
+		a.llmDbg.preset = "App rules: Chat (g-two)"
+		frames(tt)
+		if a.llmDbg.prompt != "Second" {
+			t.Fatalf("selected g-two prompt = %q, want Second", a.llmDbg.prompt)
+		}
+		a.llmDbg.prompt = "Updated second"
+		frames(tt)
+		a.useRemoteDebugPrompt()
+		frames(tt)
+		stored := storedRules(t, a)
+		if stored.Groups[0].Prompt != "First" || stored.Groups[1].Prompt != "Updated second" {
+			t.Fatalf("duplicate-name save hit wrong group: %+v", stored.Groups)
+		}
+	})
+}
+
 func TestLLMDebugCloses(t *testing.T) {
 	srv, _ := mockOpenAI(t, "Hello there.")
 	useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})

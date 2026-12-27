@@ -39,11 +39,14 @@ func llmDebugView(c *ui.Context, state *llmDebugViewState, actions llmDebugActio
 				ui.Select(c.Key("llmdbg-preset"), &local.preset, state.Presets).Label(i18n.T("Request")).Width(px(t, 300))
 			})
 			ui.TextArea(c.Key("llmdbg-prompt"), &local.prompt).Label(state.PromptLabel).Lines(llmDebugPromptLines, math.MaxInt32)
+			if state.TargetRemoved {
+				caption(c, i18n.T("This rule was removed. Copy your draft or choose another request."))
+			}
 			ui.Row(c).Gap(px(t, sp2)).Children(func() {
-				if ui.Button(c.Key("llmdbg-use"), i18n.T("Use this prompt")).Disabled(!state.Edited).Clicked() {
+				if ui.Button(c.Key("llmdbg-use"), i18n.T("Use this prompt")).Disabled(!state.Edited || state.TargetRemoved).Clicked() {
 					actions.useRemoteDebugPrompt()
 				}
-				if ghostButton(c.Key("llmdbg-reset"), i18n.T("Back to the saved prompt")).Disabled(!state.Edited).Clicked() {
+				if ghostButton(c.Key("llmdbg-reset"), i18n.T("Back to the saved prompt")).Disabled(!state.Edited || state.TargetRemoved).Clicked() {
 					local.prompt = state.SavedPrompt
 				}
 			})
