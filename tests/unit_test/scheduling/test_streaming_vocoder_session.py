@@ -135,6 +135,40 @@ def test_an_appended_control_waits_for_the_units_before_it():
     assert vocoder.session_units == {} and vocoder.pending_session_controls == {}
 
 
+def test_a_queued_turn_end_preserves_progress_across_text_units():
+    """A turn end waiting for the last unit made its progress omit the earlier text and audio."""
+    vocoder = FakeStreamingVocoder()
+    vocoder.handle_new_request_batch(
+        [IncomingMessage("u1", "new_request", text_unit("u1", "One.", 1))]
+    )
+    vocoder.handle_stream_chunk("u1", item([1, 2]))
+    vocoder.handle_stream_done("u1")
+    drain(vocoder)
+
+    vocoder.handle_new_request_batch(
+        [
+            IncomingMessage("u2", "new_request", text_unit("u2", " Two.", 2)),
+            IncomingMessage("end", "new_request", control_unit("end", 3)),
+        ]
+    )
+    vocoder.handle_stream_chunk("u2", item([3]))
+    vocoder.handle_stream_done("end")
+    vocoder.handle_stream_done("u2")
+    controls = [
+        chunk.payload
+        for _, _, chunk in chunks(drain(vocoder))
+        if chunk is not None and chunk.format == SESSION_CONTROL
+    ]
+    assert controls == [
+        {
+            "type": REPLY_PROGRESS,
+            "text_end": len("One. Two."),
+            "audio_ms": 3 * 1000 / SAMPLE_RATE,
+        },
+        {"type": TURN_DONE},
+    ]
+
+
 def test_a_plain_request_still_streams_waveform_payloads():
     vocoder = FakeStreamingVocoder()
     payload = StagePayload("r", OmniRequest("", params={"stream": True}), {})

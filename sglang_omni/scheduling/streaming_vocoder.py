@@ -495,10 +495,6 @@ class StreamingVocoderBase(
         operation = self.session_appends[request_id]
         chunk = operation.chunk
         session_id = operation.session_identity.id
-        if self.reply_progress.get(session_id, (None,))[0] == chunk.turn:
-            del self.reply_progress[session_id]
-        else:
-            pass
         messages = [
             OutgoingMessage(
                 request_id=request_id,
@@ -530,7 +526,18 @@ class StreamingVocoderBase(
             return []
         else:
             pass
-        units = self.session_units[operation.session_identity.id]
+        session_id = operation.session_identity.id
+        progress = self.reply_progress.get(session_id)
+        if (
+            operation.chunk.format == SESSION_CONTROL
+            and progress is not None
+            and progress[0] == operation.chunk.turn
+            and not self.is_aborted(request_id)
+        ):
+            del self.reply_progress[session_id]
+        else:
+            pass
+        units = self.session_units[session_id]
         units.remove(request_id)
         released: list[OutgoingMessage] = []
         while units and units[0] in self.pending_session_controls:
@@ -539,7 +546,7 @@ class StreamingVocoderBase(
             self.record_completed_stream_request_id(control_id)
             released.extend(self.release_session_unit(control_id))
         if not units:
-            self.session_units.pop(operation.session_identity.id, None)
+            self.session_units.pop(session_id, None)
         else:
             pass
         return released
