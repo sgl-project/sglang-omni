@@ -360,6 +360,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         successful_actions = 0
         last_failure = ""
         send_needs_check = False
+        send_shot = None
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1735,9 +1736,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
-                            if send_needs_check and action["action"] in (
-                                "click",
-                                "enter",
+                            if send_needs_check and not looks_same(
+                                ScreenSample(shot), ScreenSample(send_shot)
+                            ):
+                                send_needs_check = False
+                            if send_needs_check and (
+                                action["action"] == "enter"
+                                or (
+                                    action["action"] == "click"
+                                    and SENDS.fullmatch(str(action.get("element", "")))
+                                )
                             ):
                                 raise PlaywrightError(
                                     "Send was not confirmed on the page; do not retry it"
@@ -1918,15 +1926,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             status == "succeeded"
                             and action["action"] == "click"
                             and execution_method == "accessibility"
-                            and any(
-                                token in str(action.get("element", "")).casefold()
-                                for token in ("send", "发送", "发出")
-                            )
+                            and SENDS.fullmatch(str(action.get("element", "")))
                         ):
                             # An accessibility press can report success without the
                             # page receiving it. Check before claiming anything about it.
-                            await asyncio.sleep(browser.SETTLE_S)
-                            after = await self.screenshot()
+                            after = shot
+                            deadline = monotonic() + 2.0
+                            while True:
+                                after = await self.screenshot()
+                                if not looks_same(
+                                    ScreenSample(after), ScreenSample(shot)
+                                ):
+                                    break
+                                if monotonic() >= deadline:
+                                    break
+                                await asyncio.sleep(0.05)
                             if looks_same(ScreenSample(after), ScreenSample(shot)):
                                 status = "failed"
                                 message = (
@@ -1935,6 +1949,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else "Not confirmed as sent; please check"
                                 )
                                 send_needs_check = True
+                                send_shot = shot
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"
                                 results[-1] = history[-1]

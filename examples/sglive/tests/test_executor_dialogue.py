@@ -376,6 +376,34 @@ def test_unconfirmed_send_is_not_retried_or_submitted_again(
     assert any(event.get("status") == "failed" for event in events)
 
 
+def test_slow_send_change_releases_the_block_for_other_clicks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page that changes after 1 s is confirmed; other clicks still run."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 600 Send\n",
+            "click 500 600 Next\n",
+            "done 已完成。\n",
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    base = agent.screenshot.return_value
+    changed = io.BytesIO()
+    Image.new("RGB", (16, 10), "red").save(changed, "PNG")
+    shots = [0]
+
+    def shot():
+        shots[0] += 1
+        return changed.getvalue() if shots[0] >= 3 else base
+
+    agent.screenshot = AsyncMock(side_effect=shot)
+    agent.may_act.set()
+    assert asyncio.run(agent.run("发送并打开下一页")) == "已完成。"
+    assert agent.execute.await_count == 2
+
+
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
