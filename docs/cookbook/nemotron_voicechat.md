@@ -22,7 +22,9 @@ If they are missing and the Hub is unreachable, start-up fails when it loads the
 
 The four stages share one GPU. Measured on one H200 (143.8 GB) with the offline example, the offline pipeline peaks at about 129 GB: the talker engine reserves `mem_fraction_static=0.35` (about 47 GB, most of it KV pool) and the thinker takes what remains (about 73 GB, 17.7 GB of it bf16 weights). Lower `--talker.engine.mem_fraction_static` if the GPU is smaller or shared; the perception encoder and codec need only a few GB each.
 
-The `session` variant reserves memory differently. Its thinker engine takes `mem_fraction_static=0.40` and its talker engine `0.25`, and each engine gets `max_sessions + 1` request slots. `max_sessions` is 1 by default; `--max_sessions` changes it. The KV pool is sized for each engine separately. While an engine's fraction equals its default (0.40 thinker, 0.25 talker) and it sets neither `kv_cache_bytes` nor `max_total_tokens`, its KV pool holds `(max_sessions + 1) × 6144` positions. Otherwise the engine uses its own `max_total_tokens`, or the session stage default of 16,384 positions if it sets none. With `max_sessions` of 2 or more, that default is smaller than `(max_sessions + 1) × 6144`.
+The `session` variant accepts one connection by default. Set `--max_sessions` to change the limit. The thinker and talker each get `max_sessions + 1` request slots. The extra slot lets the engine retain session KV while it processes a request.
+
+The thinker defaults to `mem_fraction_static=0.40` and the talker to `0.25`. Each engine sets its own token budget. With its default fraction and neither `kv_cache_bytes` nor `max_total_tokens` set, the engine requests `(max_sessions + 1) × 6144` positions. An explicit `max_total_tokens` overrides that budget. Changing the fraction without setting a token limit leaves the stage default of 16,384 positions, below the formula for two or more sessions. To use a byte budget, clear the engine's fraction and leave `max_total_tokens` unset. The byte budget sizes the pool, and the stage still defaults to a token cap of 16,384. Actual capacity depends on available memory.
 
 ## Server configuration
 
@@ -34,7 +36,9 @@ python -m sglang_omni.cli serve \
   --enable-realtime --port 8000
 ```
 
-Until the four stages have loaded, the port refuses connections. Then `/health` answers HTTP 503 until the server has run one silent warmup conversation, and HTTP 200 after. `SGLANG_OMNI_WARMUP_TIMEOUT` (seconds, default 600) bounds the warmup and `--skip-server-warmup` skips it; the first conversation then compiles its kernels on live audio and can fail with `session append timed out`. Wait in another terminal until this returns HTTP 200:
+The HTTP port opens after the stages load. During the silent warmup session, `/health` returns HTTP 503. It returns HTTP 200 when startup has finished and the coordinator reports running. This checks readiness only. Try the conversation below to verify inference.
+
+`SGLANG_OMNI_WARMUP_TIMEOUT` bounds warmup in seconds and defaults to 600. With `--skip-server-warmup`, the first conversation may compile kernels on live audio and fail with `session append timed out`. Run this check in another terminal and wait for HTTP 200.
 
 ```bash
 curl -fS http://localhost:8000/health
@@ -48,9 +52,9 @@ python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 
 Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**. The [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) has the same readiness check on `/v1/realtime/capabilities`, the settings and the protocol.
 
-The next two paragraphs describe the offline pipeline. On CUDA, the `session` variant captures both the thinker's and the talker's decode step as CUDA graphs by default.
+On CUDA, the `session` variant enables decode graphs for both the thinker and the talker by default. The following two paragraphs describe the offline pipeline.
 
-On CUDA the talker captures its decode step as a CUDA graph by default; the thinker, and the talker on other platforms, decode eagerly. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph's attention reduces in a different order, and the code sampler breaks near-ties differently. Set `--talker.engine.disable_cuda_graph true` to decode the talker eagerly.
+The offline talker enables decode graphs by default on CUDA and Intel XPU. The offline thinker decodes eagerly by default. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph's attention reduces in a different order, and the code sampler breaks near-ties differently. Set `--talker.engine.disable_cuda_graph true` to decode the talker eagerly.
 
 `--thinker.engine.disable_cuda_graph false` captures the thinker as well, roughly halving its decode step and the time to first text. Greedy reply text can then change where two candidate tokens tie in bf16 (7 of 44 test clips), so it is off by default.
 
@@ -118,7 +122,7 @@ The `session` variant serves live conversations on `/v1/realtime`. Its rules bey
 - Audio is 16 kHz mono PCM16 in and 22.05 kHz out, in 80 ms units; the server pads a trailing partial unit.
 - `instructions` are refused; the model keeps its checkpoint's system prompt.
 - `response.cancel` and `conversation.item.truncate` are not supported: the capabilities report `supports_cancel` and `supports_truncate` as `false`, and the [browser demo](../developer_reference/full_duplex_guide.md#browser-demo)'s stop button is a local mute.
-- `max_sessions` conversations run at a time, 1 by default; further connections get HTTP 503.
+- At the `max_sessions` connection limit (1 by default), the server rejects further WebSocket upgrades with HTTP 503 even if `/health` returns HTTP 200.
 - A conversation that fills its 6144 positions ends with `context_exhausted`; see [Known limitations](#known-limitations).
 
 VoiceChat also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat).
