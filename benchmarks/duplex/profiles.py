@@ -68,11 +68,12 @@ PROFILES: dict[ProfileName, DuplexProfile] = {
         continuous_output=False,
         protocol="native",
     ),
+    # note (haru): the model sends frame 0 before any user audio, so the output is one frame longer than the padded input and the oracle cannot check byte conservation.
     "haru-mlx": DuplexProfile(
         native_unit_ms=400,
         output_sample_rate=24000,
-        stop_requires_eos=False,
-        continuous_output=True,
+        stop_requires_eos=True,
+        continuous_output=False,
         protocol="native",
         input_sample_rate=24000,
     ),
