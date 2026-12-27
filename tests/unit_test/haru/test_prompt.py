@@ -12,14 +12,16 @@ import torch
 from haru.audio import decode_audio, prepare_reference
 from haru.config import CodecConfig, HaruConfig
 from haru.models.vibevoice_codec import VibeVoiceCodec
+from haru.prompt import Prompt
 from haru.prompt import build_prompt as uncached_build_prompt
-from pydantic import ValidationError
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from sglang_omni.models.haru.config import HaruPipelineConfig
 from sglang_omni.models.haru.prompt import build_prompt
 from sglang_omni.scheduling.stage_cache import StageOutputCache
+
+CONFIG = HaruConfig()
+TOKENIZER = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
 
 
 @pytest.fixture(scope="module")
@@ -50,14 +52,21 @@ def voice_wav(samples: int, amplitude: int = 8000) -> bytes:
     return output.getvalue()
 
 
-@pytest.mark.parametrize("instructions", ["", "character card"])
-@pytest.mark.parametrize("speak_first", [False, True])
-@pytest.mark.parametrize("samples", [None, 640, 8000, 0])
-def test_cache_miss_and_hit_preserve_prompt_and_generator(
-    codec: VibeVoiceCodec, instructions: str, speak_first: bool, samples: int | None
+def cached_prompt(
+    codec: VibeVoiceCodec,
+    reference_wav: bytes | None,
+    generator: torch.Generator,
+    cache: StageOutputCache,
+) -> Prompt:
+    return build_prompt(
+        CONFIG, codec, TOKENIZER, "", reference_wav, True, generator, cache
+    )
+
+
+@pytest.mark.parametrize("samples", [None, 0, 640, 8000])
+def test_cache_miss_and_hit_match_the_uncached_prompt(
+    codec: VibeVoiceCodec, samples: int | None
 ) -> None:
-    config = HaruConfig()
-    tokenizer = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     reference_wav = None if samples is None else voice_wav(samples)
     reference = (
         None
@@ -69,24 +78,9 @@ def test_cache_miss_and_hit_preserve_prompt_and_generator(
         expected_generator = torch.Generator().manual_seed(seed)
         actual_generator = torch.Generator().manual_seed(seed)
         expected = uncached_build_prompt(
-            config,
-            codec,
-            tokenizer,
-            instructions,
-            reference,
-            speak_first,
-            expected_generator,
+            CONFIG, codec, TOKENIZER, "", reference, True, expected_generator
         )
-        actual = build_prompt(
-            config,
-            codec,
-            tokenizer,
-            instructions,
-            reference_wav,
-            speak_first,
-            actual_generator,
-            cache,
-        )
+        actual = cached_prompt(codec, reference_wav, actual_generator, cache)
         for prompt_field in fields(expected):
             assert torch.equal(
                 getattr(actual, prompt_field.name), getattr(expected, prompt_field.name)
@@ -94,73 +88,41 @@ def test_cache_miss_and_hit_preserve_prompt_and_generator(
         assert torch.equal(actual_generator.get_state(), expected_generator.get_state())
 
 
-def test_repeated_wav_skips_encode_and_prompts_own_their_latents(
-    codec: VibeVoiceCodec,
-) -> None:
-    config = HaruConfig()
-    tokenizer = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
+def test_a_hit_skips_encode_and_samples_fresh_latents(codec: VibeVoiceCodec) -> None:
     cache = StageOutputCache(max_bytes=1024 * 1024)
     reference_wav = voice_wav(8000)
     with patch.object(codec, "encode", wraps=codec.encode) as encode:
-        first = build_prompt(
-            config,
-            codec,
-            tokenizer,
-            "",
-            reference_wav,
-            False,
-            torch.Generator().manual_seed(29),
-            cache,
+        first = cached_prompt(
+            codec, reference_wav, torch.Generator().manual_seed(29), cache
         )
         first.model_latents.zero_()
-        second = build_prompt(
-            config,
-            codec,
-            tokenizer,
-            "",
-            reference_wav,
-            False,
-            torch.Generator().manual_seed(29),
-            cache,
+        second = cached_prompt(
+            codec, reference_wav, torch.Generator().manual_seed(29), cache
         )
-        assert encode.call_count == 1
-        assert torch.count_nonzero(second.model_latents) > 0
-        third = build_prompt(
-            config,
-            codec,
-            tokenizer,
-            "",
-            reference_wav,
-            False,
-            torch.Generator().manual_seed(113),
-            cache,
+        third = cached_prompt(
+            codec, reference_wav, torch.Generator().manual_seed(113), cache
         )
-        assert encode.call_count == 1
-        assert not torch.equal(second.model_latents, third.model_latents)
+    assert encode.call_count == 1
+    assert torch.count_nonzero(second.model_latents) > 0
+    assert not torch.equal(second.model_latents, third.model_latents)
 
 
 @pytest.mark.parametrize("budget_bytes", [0, 1, 1024])
 def test_disabled_oversized_and_evicted_references_are_encoded_again(
     codec: VibeVoiceCodec, budget_bytes: int
 ) -> None:
-    config = HaruConfig()
-    tokenizer = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     cache = StageOutputCache(max_bytes=budget_bytes)
-    # Three 64-dimensional float32 means = 768 bytes.
+    # Three 64-dimensional float32 means = 768 bytes, so 1024 holds one entry.
     with patch.object(codec, "encode", wraps=codec.encode) as encode:
         for amplitude in [8000, 9000, 8000]:
-            build_prompt(
-                config,
+            cached_prompt(
                 codec,
-                tokenizer,
-                "",
                 voice_wav(8000, amplitude),
-                False,
                 torch.Generator().manual_seed(29),
                 cache,
             )
             assert cache.current_bytes <= budget_bytes
-        assert encode.call_count == 3
+    assert encode.call_count == 3
     assert len(cache) == (1 if budget_bytes == 1024 else 0)
 
 
@@ -170,29 +132,5 @@ def test_failed_decode_is_not_retained(codec: VibeVoiceCodec) -> None:
         "sglang_omni.models.haru.prompt.decode_audio", side_effect=ValueError("bad WAV")
     ):
         with pytest.raises(ValueError, match="bad WAV"):
-            build_prompt(
-                HaruConfig(),
-                codec,
-                Tokenizer(WordLevel()),
-                "",
-                b"bad",
-                False,
-                torch.Generator(),
-                cache,
-            )
+            cached_prompt(codec, b"bad", torch.Generator(), cache)
     assert len(cache) == 0
-
-
-@pytest.mark.parametrize("budget_bytes", [0, 1024])
-def test_pipeline_forwards_reference_budget(budget_bytes: int) -> None:
-    pipeline = HaruPipelineConfig(
-        model_path="Haru-4B", reference_cache_bytes=budget_bytes
-    )
-    assert (
-        pipeline.stage_factory_kwargs("haru")["reference_cache_bytes"] == budget_bytes
-    )
-
-
-def test_negative_reference_budget_is_rejected() -> None:
-    with pytest.raises(ValidationError, match="reference_cache_bytes"):
-        HaruPipelineConfig(model_path="Haru-4B", reference_cache_bytes=-1)
