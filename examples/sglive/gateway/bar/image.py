@@ -13,16 +13,23 @@ from gateway.bar.state import (
     BOX_HEIGHT,
     CARD_HEIGHT,
     CIRCLE,
+    CROSS_ROOM,
     GAP,
     GLASS,
     GLASS_OPACITY,
+    HINT_GAP,
+    LINE_HEIGHT,
     MUTED,
+    PADDING,
     PHASE_COLORS,
     PILL_HEIGHT,
     PILL_WIDTH,
     STEP_HEIGHT,
     STEP_WIDTH,
     TEXT,
+    TEXT_SIZE,
+    TITLE_GAP,
+    TITLE_SIZE,
     VOICE_COLOR,
     VOICE_TITLE,
     WAVE_BAR_GAP,
@@ -47,10 +54,9 @@ STATUS_LEFT = PILL_WIDTH + 19
 # The controls of the capsule, from its right end: one round button closes the session and one works the microphone or stops.
 CLOSE_LEFT = WIDTH - CIRCLE - 10
 BUTTON_LEFT = CLOSE_LEFT - CIRCLE - 6
-PADDING = 14
 NOT_AT_LINE_START = "，。、；：？！…—）》〉」』】〕”’％,.;:?!)]}%"
-# The cross of the box, in its top right corner.
-DISMISS_SIZE = 32
+# The cross of the box: the side of what a click reaches, and its middle from the top and the right.
+DISMISS_SIZE, DISMISS_MIDDLE = 32, 28
 # The state above the request: its middle under the top of the capsule, and where the request starts.
 BRIEF_MIDDLE, COMMAND_TOP = 13, 22
 # Muted text is too dark once the screen shows through.
@@ -84,8 +90,8 @@ def control_at(
     """The control at a point of a picture of this size, in points from its top left corner. The buttons are at the lower end of a high capsule."""
     if (
         view is not None
-        and width - DISMISS_SIZE <= x < width
-        and 0 <= y < DISMISS_SIZE
+        and abs(width - DISMISS_MIDDLE - x) <= DISMISS_SIZE / 2
+        and abs(DISMISS_MIDDLE - y) <= DISMISS_SIZE / 2
         and can_dismiss(view)
     ):
         return Control.DISMISS
@@ -166,7 +172,9 @@ class BarFonts:
 
     @cached_property
     def small(self) -> ImageFont.FreeTypeFont:
-        return self.body.font_variant(size=round(self.body.size * 0.82))
+        return self.body.font_variant(
+            size=round(self.body.size * TITLE_SIZE / TEXT_SIZE)
+        )
 
 
 def blend(hex_color: str, alpha: float) -> str:
@@ -319,8 +327,9 @@ def box_layout(
     if content is None:
         return None
     else:
-        width = (box_size[0] - 2 * PADDING) * scale
-        small_height = sum(fonts.small.getmetrics()) + round(6 * scale)
+        # The lines stay as they are when the title comes back over them.
+        right = PADDING if content.needs else CROSS_ROOM
+        width = (box_size[0] - PADDING - right) * scale
     before, latest = (
         content.text[: content.reply_start],
         content.text[content.reply_start :],
@@ -330,9 +339,10 @@ def box_layout(
         wrapped_lines(before.removesuffix("\n"), fonts.body, width) if before else []
     )
     lines = before_lines + (wrapped_lines(latest, fonts.body, width) if latest else [])
-    line_height = sum(fonts.body.getmetrics()) + math.ceil(3 * scale)
-    needs_height = small_height if content.needs else 0
-    around = 2 * PADDING * scale + small_height + needs_height
+    line_height = round(LINE_HEIGHT * scale)
+    header_height = round((LINE_HEIGHT + TITLE_GAP) * scale) if content.title else 0
+    needs_height = round((LINE_HEIGHT + HINT_GAP) * scale) if content.needs else 0
+    around = 2 * PADDING * scale + header_height + needs_height
     limit = box_size[1] * scale
     if max_height is not None:
         limit = min(limit, max_height - (GAP + BAR_HEIGHT) * scale)
@@ -344,7 +354,7 @@ def box_layout(
         width=round(box_size[0] * scale),
         reply_line=len(before_lines),
         line_height=line_height,
-        header_height=small_height,
+        header_height=header_height,
         needs_height=needs_height,
         height=(
             limit
@@ -366,30 +376,31 @@ def draw_box(
     content = box_content(view)
     padding = PADDING * scale
     width = layout.width - 2 * padding
+    half_line = LINE_HEIGHT * scale / 2
     pen.text(
-        (padding, padding),
-        fit(content.title, fonts.small, width - DISMISS_SIZE * scale),
+        (padding, padding + half_line),
+        fit(content.title, fonts.small, width - (CROSS_ROOM - PADDING) * scale),
         font=fonts.small,
         fill=STEP,
-        anchor="lt",
+        anchor="lm",
     )
     top = padding + layout.header_height
     shown = layout.lines[first_line : first_line + layout.visible_lines]
     for index, line in enumerate(shown):
         pen.text(
-            (padding, top + index * layout.line_height),
+            (padding, top + index * layout.line_height + half_line),
             drawable(line),
             font=fonts.body,
             fill=TEXT,
-            anchor="la",
+            anchor="lm",
         )
     if content.needs:
         pen.text(
-            (padding, layout.height - padding),
+            (padding, layout.height - padding - half_line),
             fit(content.needs, fonts.small, width),
             font=fonts.small,
             fill=PHASE_COLORS[Phase.CONFIRMING],
-            anchor="ld",
+            anchor="lm",
         )
     else:
         pass
@@ -522,10 +533,11 @@ def draw_base(
         )
 
     if question or view.voice or box is not None:
-        rounded(0, 0, width, drawn_height, 16, glass, blend(VOICE_COLOR, 0.72))
+        edge = blend(TEXT, 0.14) if box is not None else blend(VOICE_COLOR, 0.72)
+        rounded(0, 0, width, drawn_height, 16, glass, edge)
         if box is not None:
             if can_dismiss(view):
-                cross(pen, width - DISMISS_SIZE / 2, DISMISS_SIZE / 2, unit)
+                cross(pen, width - DISMISS_MIDDLE, DISMISS_MIDDLE, unit)
             else:
                 pass
         elif not question:

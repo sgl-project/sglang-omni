@@ -249,6 +249,9 @@ func normalize(s Settings) Settings {
 		f.SGLive.Shortcut = normalizeHotkey(f.SGLive.Shortcut)
 		f.SGLive.Shortcut.Trigger = TriggerTap
 	}
+	if !slices.Contains(SGLiveSteps, f.SGLive.MaxSteps) {
+		f.SGLive.MaxSteps = 0
+	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {
 			f.Sessions[i] = normalizeHotkey(f.Sessions[i])

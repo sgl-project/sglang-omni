@@ -11,6 +11,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+var sgliveStepChoices = settings.SGLiveSteps
+
 // settingsSGLiveViewState is Settings → SGLive. While it is off, only On counts.
 type settingsSGLiveViewState struct {
 	On      bool                        `json:"on"`
@@ -29,6 +31,7 @@ type settingsSGLiveViewState struct {
 	Key      keyButtonViewState `json:"key"`
 	KeysNote string             `json:"keys_note,omitempty"`
 	Problems []string           `json:"problems"` // of the shortcut
+	Steps    int                `json:"steps"`    // the most in one task
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
@@ -71,6 +74,7 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	state := settingsSGLiveViewState{
 		On: s.On, Models: in.Models, Model: translator.T("Choose a model"), Check: buildSGLiveCheckViewState(translator, in.Check),
 		Problems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLive)[0],
+		Steps:    s.Steps(),
 	}
 	keys := translator.T("Not set")
 	if s.Shortcut.Keys != "" {

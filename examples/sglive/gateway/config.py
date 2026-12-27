@@ -138,7 +138,7 @@ class Settings(BaseModel):
     executor_style: Literal["line", "tools"] = option(
         "line", "executor", "action lines or streamed function calls"
     )
-    max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    max_steps: int = option(25, "executor", "most steps in one request", ge=1, le=100)
     approve_all: bool = option(
         False,
         "executor",

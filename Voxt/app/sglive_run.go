@@ -51,6 +51,7 @@ type sgliveSetup struct {
 	model settings.TaskModel
 	key   string // its mask: enough to see that it is another one
 	cloud string // the cloud recognizer; the ones on this Mac can change under it
+	steps int
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -68,7 +69,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
 	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
-	setup := sgliveSetup{model: s.Model, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
+	setup := sgliveSetup{model: s.Model, steps: s.Steps(), key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
 	if cloud {
 		setup.cloud = id + " " + a.cloudRecognizerAddress(id)
 	}
@@ -121,7 +122,7 @@ func (a *app) openSGLive(mic bool) {
 		if before != nil {
 			<-before // two bars would both work the Mac
 		}
-		err := a.runSGLive(ctx, start, setup.model)
+		err := a.runSGLive(ctx, start, setup)
 		if ctx.Err() == nil {
 			a.post(func() {
 				if start == b.start {
