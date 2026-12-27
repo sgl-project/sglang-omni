@@ -387,6 +387,11 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(writer.cancelled())
         self.assertTrue(step.done())
         self.assertFalse(step.result())
+        prefill.warm(frame)
+        writer = next(iter(prefill.inflight.values()))
+        self.assertFalse(await prefill.claim(frame, wait_for_text=False))
+        await asyncio.wait([writer])
+        self.assertTrue(writer.cancelled())
 
     async def test_a_step_cancels_a_prefill_of_another_frame(self) -> None:
         gate = asyncio.Event()

@@ -548,6 +548,95 @@ class BrowserActions:
         await asyncio.sleep(max(0, deadline - time.monotonic()))
         return None
 
+    async def native_settle(
+        self,
+        capture,
+        origin,
+        region,
+        started,
+        deadline,
+        task,
+        history,
+        previous_shot,
+        clicked_at,
+        last_batch,
+        repetitions,
+        trailing_history,
+    ) -> ScreenSample | None:
+        """Share each native observation between release detection and draft admission."""
+        probe = started + ANSWERED_AT_S
+        if deadline <= probe + 0.05:
+            await self.emit({"type": "observation_timing", "outcome": "no_release"})
+            await asyncio.sleep(max(0, deadline - time.monotonic()))
+            return None
+        times = {probe} if origin is not None else set()
+        if self.prefill:
+            offsets = self.prefill.frames_at_s
+            if not self.prefill.waits_for_still_page:
+                offsets = () if origin is not None else offsets[:1]
+            times.update(
+                started + offset
+                for offset in offsets
+                if started + offset < deadline - 0.05
+            )
+        previous_preview = None
+        hosted_sent = False
+        for at in sorted(times):
+            await asyncio.sleep(max(0, at - time.monotonic()))
+            if time.monotonic() >= deadline - 0.05:
+                break
+            sample = await capture.capture(deadline)
+            if sample is None:
+                await self.emit(
+                    {"type": "observation_timing", "outcome": capture.last_outcome}
+                )
+                break
+            sample.inherit_features_from(previous_preview)
+            if (
+                origin is not None
+                and at >= probe
+                and ordinary_settle_ready(origin, sample, region)
+            ):
+                await self.emit(
+                    {
+                        "type": "observation_timing",
+                        "outcome": "released",
+                        "acquired_ns": int(capture.started_at * 1e9),
+                        "published_ns": int(capture.published_at * 1e9),
+                    }
+                )
+                return sample
+            if self.prefill and not hosted_sent and deadline - time.monotonic() >= 0.05:
+                stable = (
+                    previous_shot is not None
+                    and previous_shot.data != sample.data
+                    and previous_preview is not None
+                    and previous_preview.data == sample.data
+                )
+                if not self.prefill.waits_for_still_page or stable:
+                    note = await self.screen_note(
+                        sample,
+                        previous_shot,
+                        history,
+                        clicked_at,
+                        last_batch,
+                        repetitions,
+                    )
+                    seen = history.copy()
+                    if seen and note:
+                        seen[-1] += f"   {note}"
+                    seen.extend(trailing_history)
+                    body = await self.step_request(
+                        task, seen, sample.data, controls=capture.controls
+                    )
+                    if capture.reusable(capture.target, capture.permission):
+                        self.prefill.warm(body)
+                        hosted_sent = self.prefill.waits_for_still_page
+            previous_preview = sample
+        await asyncio.sleep(max(0, deadline - time.monotonic()))
+        await self.emit({"type": "observation_timing", "outcome": "no_release"})
+        return None
+
     async def stop_loading(self) -> bool:
         """The browser's own stop button; whether it was pressed. While a site does not answer, screenshots and page.evaluate wait for it."""
         page = self.page

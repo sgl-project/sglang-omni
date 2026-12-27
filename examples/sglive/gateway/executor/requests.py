@@ -118,6 +118,8 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "sent_ns": sent_ns,
                     "ended_ns": time.time_ns(),
                     "outcome": outcome,
+                    "sent_monotonic_ns": int(timing.started * 1e9),
+                    "ended_monotonic_ns": time.monotonic_ns(),
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
                     "usage": timing.usage,

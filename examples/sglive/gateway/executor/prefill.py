@@ -89,18 +89,20 @@ class DraftReply:
         self.has_news = asyncio.Event()
         self.outcome: str | None = None
         self.origin = "post_action"
-        self.report: Callable[[str], None] = lambda state: None
+        self.report: Callable[..., None] = lambda state, reason=None: None
 
-    def finish(self, state: str) -> None:
+    def finish(self, state: str, reason: str | None = None) -> None:
         if self.outcome is None:
             self.outcome = state
-            self.report(state)
+            self.report(state, reason)
 
     def add(self, line: str) -> None:
         self.lines.append(line)
         self.has_news.set()
         if not self.has_text.is_set() and carries_text(line):
             self.has_text.set()
+            if self.origin == "post_action":
+                self.report("first_text")
         else:
             pass
 
@@ -170,7 +172,7 @@ class FramePrefill:
         reply = self.replies[key] = DraftReply()
         reply.origin = origin
 
-        def report(state: str) -> None:
+        def report(state: str, reason: str | None = None) -> None:
             asyncio.create_task(
                 self.emit(
                     {
@@ -178,6 +180,7 @@ class FramePrefill:
                         "state": state,
                         "origin": origin,
                         "request_key": key.hex(),
+                        "reason": reason,
                     }
                 )
             )
@@ -294,6 +297,9 @@ class FramePrefill:
                     reply.raise_for_status()
                     async for raw in sse_lines(reply):
                         draft.add(raw)
+                        timing = MODEL_TIMING.get()
+                        if timing is not None and carries_text(raw):
+                            timing.text_received()
                         payload = sse_payload(raw)
                         if call_id is not None and payload.startswith("{"):
                             timing = MODEL_TIMING.get()
@@ -301,6 +307,8 @@ class FramePrefill:
                             if timing is not None and usage:
                                 timing.usage = usage
             self.warmed.append(key)
+            if self.drafts and origin == "post_action":
+                draft.report("completed")
         except httpx.HTTPError as error:
             draft.error = error
         finally:
@@ -331,9 +339,19 @@ class FramePrefill:
             else:
                 pass
 
-    async def claim(self, body: dict) -> bool:
+    async def claim(self, body: dict, *, wait_for_text: bool = True) -> bool:
         """Called before a step sends body: waits for the first text of its own draft and cancels the rest, which nobody will read."""
         key = request_key(body)
+        pending = self.replies.get(key)
+        if (
+            not wait_for_text
+            and pending is not None
+            and pending.origin == "post_action"
+            and not pending.is_sent
+        ):
+            pending.finish("cancelled", "admission_not_exercised")
+            self.close()
+            return False
         own = self.inflight.pop(key, None)
         draft = self.replies.get(key)
         was_warmed = key in self.warmed
@@ -347,7 +365,8 @@ class FramePrefill:
         else:
             self.inflight[key] = own
             self.replies[key] = draft
-        await draft.has_text.wait()
+        if wait_for_text:
+            await draft.has_text.wait()
         return key in self.warmed or key in self.replies
 
     def take(self, body: dict) -> DraftReply | None:
@@ -357,7 +376,10 @@ class FramePrefill:
         if self.drafts:
             for key, other in replies.items():
                 if other is not reply:
-                    other.finish("cancelled" if not other.is_ended else "discarded")
+                    other.finish(
+                        "cancelled" if not other.is_ended else "discarded",
+                        "request_mismatch",
+                    )
                     if task := self.inflight.pop(key, None):
                         task.cancel()
             if reply is not None and reply.is_sent:

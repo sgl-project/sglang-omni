@@ -91,7 +91,7 @@ def live(root: Path, options) -> int:
     phases = {
         "M1": ("immediate",),
         "M2": ("immediate", "delayed", "static"),
-        "M3": ("pure_wait", "mixed_wait", "workflow"),
+        "M3": ("pure_wait", "mixed_wait", "draft", "workflow"),
         "M4": ("workflow", "interrupt"),
     }
     with tempfile.TemporaryDirectory() as temporary:
@@ -163,7 +163,8 @@ def live(root: Path, options) -> int:
                         command.append("--listen-isolation")
                     result = subprocess.run(command, check=False)
                     data = json.loads(report.read_text()) if report.exists() else {}
-                    passed = result.returncode == 0 and bool(data.get("smoke_passed"))
+                    correct = result.returncode == 0 and bool(data.get("smoke_passed"))
+                    passed = correct and bool(data.get("exposure_passed"))
                     results.append(
                         {
                             "phase": phase,
@@ -176,13 +177,13 @@ def live(root: Path, options) -> int:
                         f"{phase} {scenario}: {'PASS' if passed else 'NOT_QUALIFIED'}",
                         flush=True,
                     )
-                    if not passed:
+                    if not correct:
                         (output / "summary.json").write_text(
                             json.dumps(results, indent=2) + "\n"
                         )
                         return 1
             (output / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
-            return 0
+            return 0 if all(result["passed"] for result in results) else 1
         finally:
             for path in reversed(added):
                 subprocess.run(

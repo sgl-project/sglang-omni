@@ -28,7 +28,7 @@ The launcher checks the PyObjC frameworks and permissions before starting. Runni
 Use the exact rebased baseline and final candidate SHAs from the completion report. Replace the candidate value below with the pushed SHA. These commands run synthetic PCM through the gateway WebSocket. They exclude the native microphone and Voxt bar.
 
 ```bash
-BASE=eae57c8cc0d6d6f0cc5002d67b7bc289f0899ac3
+BASE=9cccab93172c78e8db8705aa082d36ea3313a207
 CANDIDATE=$(git rev-parse HEAD)
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
@@ -54,7 +54,9 @@ python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --repeats 4 --output /tmp/sglive-M4-real
 ```
 
-M1 measures gateway startup. M2 covers immediate, delayed and unchanged screens. M3 covers pure and mixed WAIT and post-action draft adoption. M4 covers Listen Prefill, a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Scripted responses use the controls and history in the supplied request. Each repeat alternates arm order and runs first and warm tasks. The first repeat is the correctness and exposure smoke check. The launcher stops further repetitions on failure or NOT_EXERCISED. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
+M1 measures gateway startup. M2 covers immediate, 150 ms delayed and unchanged screens. M3 covers pure and mixed WAIT, a dedicated draft-eligible scenario and the workflow. The mixed WAIT fixture changes after approximately 800 ms. M4 covers Listen Prefill, a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Scripted responses use the controls and history in the supplied request. Each repeat alternates arm order and runs first and warm tasks. Correctness and exposure are reported separately. The launcher continues collecting repetitions when exposure is NOT_EXERCISED and stops on correctness or infrastructure failure. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
+
+The native stream uses a proposed maximum cadence of 30 FPS and a 50 ms fresh-frame wait. Record stream hits, misses, one-shot fallback, encoding, CPU and RSS alongside latency. The cadence is an experiment parameter and has not been established as optimal. Inspect per-turn diagnostic JSONL and reports for unavailable baseline metrics. Do not compare wall-clock model timestamps with monotonic local timestamps. For hosted models, latency is client-observed.
 
 Both arms are configuration-checked before launch. Baseline disables Listen-Ahead, Listen-Prefill and event-driven execution. Candidate enables event-driven execution in M3 and M4, and Listen Prefill in M4. Both arms enable `draft_steps` in M3 and M4 and router `speculate` in M4. Use a supported self-hosted vision endpoint for M4. Endpoint eligibility uses the existing private-address heuristic.
 

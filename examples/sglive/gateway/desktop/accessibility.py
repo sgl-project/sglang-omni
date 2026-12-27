@@ -851,6 +851,7 @@ def insert(element: AXUIElementRef, text: str) -> bool:
     error, writable = AX.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
     if error or not writable:
         return False
+    mark_dispatch()
     error = AX.AXUIElementSetAttributeValue(element, "AXSelectedText", text)
     if error == AX.kAXErrorSuccess:
         return True

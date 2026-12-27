@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import time
 from pathlib import Path
 
 import AppKit as A
@@ -11,6 +12,7 @@ import Quartz as Q
 SCENARIOS = (
     "immediate",
     "delayed",
+    "draft",
     "static",
     "workflow",
     "pure_wait",
@@ -21,6 +23,13 @@ SCENARIOS = (
 
 class Fixture(F.NSObject):
     def write(self):
+        if self.scenario not in ("static", "draft"):
+            color = (
+                A.NSColor.systemGreenColor()
+                if self.state["stage"]
+                else A.NSColor.systemBlueColor()
+            )
+            self.window.contentView().layer().setBackgroundColor_(color.CGColor())
         if self.scenario != "static":
             marker = (
                 "SGLivePending"
@@ -37,10 +46,15 @@ class Fixture(F.NSObject):
         if self.scenario in ("delayed", "mixed_wait", "interrupt"):
             self.state["pending"] = True
             F.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-                0.8, self, "complete:", None, False
+                0.15 if self.scenario == "delayed" else 0.8,
+                self,
+                "complete:",
+                None,
+                False,
             )
         else:
             self.state["stage"] += 1
+            self.state["transition_ns"] = time.monotonic_ns()
         if self.scenario == "workflow":
             self.window.makeFirstResponder_(self.field)
         elif self.scenario not in ("static", "delayed", "mixed_wait", "interrupt"):
@@ -50,6 +64,7 @@ class Fixture(F.NSObject):
     def complete_(self, timer):
         self.state["pending"] = False
         self.state["stage"] += 1
+        self.state["transition_ns"] = time.monotonic_ns()
         self.label.setStringValue_("Complete")
         self.write()
 
@@ -61,21 +76,24 @@ class Fixture(F.NSObject):
             and self.state["text"] == "hello"
         ):
             self.state["stage"] = 2
+            self.state["transition_ns"] = time.monotonic_ns()
             self.label.setStringValue_("Complete")
         self.write()
 
     def applicationDidFinishLaunching_(self, notification):
         self.window = A.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-            ((200, 200), (420, 220)),
+            ((100, 100), (900, 600)),
             A.NSWindowStyleMaskTitled | A.NSWindowStyleMaskClosable,
             A.NSBackingStoreBuffered,
             False,
         )
         self.window.setTitle_("SGLive qualification")
         view = self.window.contentView()
+        view.setWantsLayer_(True)
         instructions = {
             "immediate": "Press Advance once.",
             "delayed": "Press Advance and wait for completion.",
+            "draft": "Press Advance once.",
             "static": "Press Advance once. The display stays unchanged.",
             "workflow": "Press Advance, then type hello in the field.",
             "pure_wait": "Wait for completion.",

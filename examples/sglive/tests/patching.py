@@ -79,8 +79,11 @@ def unfocused_page() -> AsyncMock:
 class FakeObservation:
     def __init__(self, page, target, permission):
         self.page, self.target, self.permission = page, target, permission
+        self.session_generation = page.screen_stream.generation
         self.controls = None
         self.started_at = 0
+        self.published_at = 0
+        self.last_outcome = "invalidated"
 
     async def capture(self, deadline, *, required=False):
         tasks = [
@@ -99,3 +102,6 @@ class FakeObservation:
 
     def reusable(self, target, permission):
         return False
+
+    def reuse_outcome(self, target, permission):
+        return "invalidated"

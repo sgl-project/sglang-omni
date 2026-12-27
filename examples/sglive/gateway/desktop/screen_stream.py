@@ -14,6 +14,7 @@ import Quartz as Q
 import ScreenCaptureKit as SC
 
 FRAME_WAIT_S = 0.05
+STREAM_FPS = 30
 
 
 class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutput")]):
@@ -99,7 +100,13 @@ class ScreenStream:
             self.lock.release()
 
     def frame(
-        self, key: tuple, discover, not_before: float, deadline: float, generation: int
+        self,
+        key: tuple,
+        discover,
+        not_before: float,
+        deadline: float,
+        generation: int,
+        timings: dict | None = None,
     ):
         if not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
             raise TimeoutError("Capture busy")
@@ -107,6 +114,9 @@ class ScreenStream:
             if generation != self.generation or time.monotonic() >= deadline:
                 raise TimeoutError("Capture session ended")
             if self.key != key or self.stream_generation != generation:
+                initialization = time.monotonic()
+                if timings is not None:
+                    timings["stream_initializations"] = 1
                 self._stop(deadline)
                 capture, configuration = discover(deadline)
                 if generation != self.generation or time.monotonic() >= deadline:
@@ -138,17 +148,29 @@ class ScreenStream:
                     self._stop(deadline)
                     raise
                 self.starts += 1
+                if timings is not None:
+                    timings["stream_init_ms"] = (
+                        time.monotonic() - initialization
+                    ) * 1000
             output = self.output
+            waiting = time.monotonic()
             with self.condition:
                 until = min(deadline, time.monotonic() + FRAME_WAIT_S)
                 while output.latest is None or output.latest[1] < not_before:
                     remaining = until - time.monotonic()
                     if remaining <= 0 or generation != self.generation:
+                        if timings is not None:
+                            timings["stream_wait_ms"] = (
+                                time.monotonic() - waiting
+                            ) * 1000
                         raise TimeoutError("No fresh complete screen frame")
                     self.condition.wait(remaining)
                 if generation != self.generation:
                     raise TimeoutError("Capture session ended")
                 self.reads += 1
+                if timings is not None:
+                    timings["stream_frame_hit"] = 1
+                    timings["stream_wait_ms"] = (time.monotonic() - waiting) * 1000
                 return output.latest
         finally:
             self.lock.release()

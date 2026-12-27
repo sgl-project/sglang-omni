@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from collections import Counter
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -40,45 +41,104 @@ DIAGNOSTIC_EVENTS = frozenset(
 )
 
 GATEWAY_BOOTSTRAP = """
-import asyncio, json, os, runpy, sys, time
+import asyncio, contextvars, json, os, runpy, sys, time
+from contextlib import asynccontextmanager
 from gateway import config
 config.settings = config.from_command_line()
+from gateway.executor import requests as request_module
+model_call = request_module.model_call
+call_starts = {}
+first_text = {}
+current_call = contextvars.ContextVar("qualification_call", default=None)
+@asynccontextmanager
+async def measured_call(kind):
+    started = time.monotonic_ns()
+    call_id = None
+    try:
+        async with model_call(kind) as call_id:
+            call_starts[call_id] = started
+            token = current_call.set(call_id)
+            try:
+                yield call_id
+            finally:
+                current_call.reset(token)
+    finally:
+        call_starts.pop(call_id, None)
+        first_text.pop(call_id, None)
+request_module.model_call = measured_call
+lines = request_module.sse_lines
+async def measured_lines(reply):
+    async for line in lines(reply):
+        call_id = current_call.get()
+        if call_id and call_id not in first_text and line.startswith("data:"):
+            try:
+                data = json.loads(line[5:])
+                if any(choice.get("delta", {}).get("content") for choice in data.get("choices", [])):
+                    first_text[call_id] = time.monotonic_ns()
+            except (ValueError, AttributeError, TypeError):
+                pass
+        yield line
+request_module.sse_lines = measured_lines
 from gateway import server
 if hasattr(server.gateway, "observer"):
     diagnostic_log = open(os.environ["SGLIVE_QUALIFICATION_DIAGNOSTICS"], "a", buffering=1)
     def observe(event):
-        if event["type"] in DIAGNOSTIC_EVENTS:
-            diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(), "event": event}) + "\\n")
+        if event["type"] in DIAGNOSTIC_EVENTS or event["type"] in ("model_call", "qualification_dispatch"):
+            if event["type"] == "model_call":
+                started = call_starts.pop(event["id"], None)
+                if started is not None:
+                    event.setdefault("sent_monotonic_ns", started)
+                    event.setdefault("ended_monotonic_ns", time.monotonic_ns())
+                    if event.get("first_text_ms") is None and event["id"] in first_text:
+                        event["first_text_ms"] = (first_text[event["id"]] - started) / 1e6
+            turn = TURN.get()
+            diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),
+                "turn": event.get("turn") or (turn.id if turn else None), "event": event}) + "\\n")
     server.gateway.observer = observe
 from gateway.desktop.macos import DesktopPage
 from gateway.executor.requests import TURN
 import Quartz as Q
 import ApplicationServices as AX
-posted = []
+posted = contextvars.ContextVar("qualification_dispatch", default=None)
+def mark():
+    times = posted.get()
+    if times is not None and not times:
+        times.append(time.monotonic_ns())
 post = Q.CGEventPost
 def measured_post(tap, event):
-    if Q.CGEventGetType(event) in (Q.kCGEventLeftMouseDown, Q.kCGEventKeyDown, Q.kCGEventScrollWheel):
-        posted.append(time.monotonic_ns())
+    if Q.CGEventGetType(event) in (Q.kCGEventLeftMouseDown, Q.kCGEventRightMouseDown, Q.kCGEventKeyDown, Q.kCGEventScrollWheel):
+        mark()
     return post(tap, event)
 Q.CGEventPost = measured_post
 perform = AX.AXUIElementPerformAction
 def measured_perform(element, action):
     if action == "AXPress":
-        posted.append(time.monotonic_ns())
+        mark()
     return perform(element, action)
 AX.AXUIElementPerformAction = measured_perform
+set_attribute = AX.AXUIElementSetAttributeValue
+def measured_set(element, attribute, value):
+    if attribute == "AXSelectedText":
+        mark()
+    return set_attribute(element, attribute, value)
+AX.AXUIElementSetAttributeValue = measured_set
 original = DesktopPage.act
 async def measured(self, *args, **kwargs):
     started = time.monotonic_ns()
-    posted.clear()
+    times = []
+    token = posted.set(times)
+    status = "failed"
     try:
-        return await original(self, *args, **kwargs)
+        result = await original(self, *args, **kwargs)
+        status = "completed"
+        return result
     finally:
+        posted.reset(token)
         ended = time.monotonic_ns()
         turn = TURN.get()
         if turn:
             await turn.emit({"type": "qualification_dispatch", "action_entry_ns": started,
-                "os_dispatch_ns": posted[0] if posted else None, "ended_ns": ended})
+                "os_dispatch_ns": times[0] if times else None, "ended_ns": ended, "status": status})
 DesktopPage.act = measured
 runpy.run_module("gateway", run_name="__main__")
 """.replace(
@@ -424,7 +484,7 @@ def exposure(
         required += ["stream_reads"]
     elif scenario in ("delayed", "workflow"):
         required += ["observation_reuse", "stream_reuses"]
-    if scenario == "workflow" and phase == "M3":
+    if scenario == "draft" and phase == "M3":
         required += ["post_action_sent", "post_action_adopted"]
     if phase == "M4" and scenario == "workflow" and arm not in ("baseline", "A", "C"):
         required += ["listen_prefill_sent"]
@@ -509,6 +569,9 @@ def work_summary(rows: list) -> dict:
             first.append(min(committed, key=lambda e: e.get("sent_ns", 0)))
     return {
         "model_work": {
+            "requests_by_purpose": dict(
+                Counter(e.get("kind", "unknown") for e in calls)
+            ),
             "prefix_sent": count("listen_prefill", "sent"),
             "prefix_completed": count("listen_prefill", "completed"),
             "ahead_sent": count("listen_ahead", "sent"),
@@ -521,6 +584,8 @@ def work_summary(rows: list) -> dict:
                 else None
             ),
             "post_action_sent": count("post_action", "sent"),
+            "post_action_adopted": count("post_action", "adopted"),
+            "post_action_discarded": count("post_action", "discarded"),
             "committed_requests": sum(
                 e.get("kind") in ("step", "committed") for e in calls
             ),
@@ -531,7 +596,40 @@ def work_summary(rows: list) -> dict:
             "jpeg_encodings": measured_sum("capture_timing", "encoding_count"),
             "ax_traversals": measured_sum("ax_timing", "count"),
             "observation_reuses": measured_sum("observation_timing", "reused"),
+            "stream_frame_hits": measured_sum("capture_timing", "stream_frame_hit"),
+            "stream_misses": measured_sum("capture_timing", "stream_miss"),
+            "one_shots": measured_sum("capture_timing", "one_shot_count"),
         },
+        "router_executor_overlap_ms": [
+            (
+                sum(
+                    max(
+                        0,
+                        min(route["ended_monotonic_ns"], step["ended_monotonic_ns"])
+                        - max(route["sent_monotonic_ns"], step["sent_monotonic_ns"]),
+                    )
+                    / 1e6
+                    for route in row["events"]
+                    if route.get("kind") == "route"
+                    and "ended_monotonic_ns" in route
+                    and "sent_monotonic_ns" in route
+                    for step in row["events"]
+                    if step.get("kind") in ("step", "committed")
+                    and "ended_monotonic_ns" in step
+                    and "sent_monotonic_ns" in step
+                )
+                if any(
+                    "sent_monotonic_ns" in e and e.get("kind") == "route"
+                    for e in row["events"]
+                )
+                and any(
+                    "sent_monotonic_ns" in e and e.get("kind") in ("step", "committed")
+                    for e in row["events"]
+                )
+                else None
+            )
+            for row in rows
+        ],
         "total_model_usage": token_usage(calls),
         "first_committed_usage": token_usage(first),
         "request_usage": {
@@ -587,6 +685,28 @@ async def ready(port: int, process: subprocess.Popen, timeout: float) -> None:
     raise RuntimeError("Gateway did not become ready")
 
 
+def collect_diagnostics(path, collection, record, started_ns, ended_ns):
+    """Route late records to their original turn, including across warm trials."""
+    if not path or not path.exists():
+        return
+    with path.open("rb") as diagnostics:
+        diagnostics.seek(collection["offset"])
+        for line in diagnostics:
+            entry = json.loads(line)
+            turn = entry.get("turn")
+            owner = collection["turns"].get(turn) if turn else None
+            if owner is None and started_ns <= entry["observed_ns"] <= ended_ns:
+                owner = record
+                if turn:
+                    collection["turns"][turn] = owner
+            if owner is not None:
+                event = entry["event"]
+                if turn:
+                    event.setdefault("turn", turn)
+                owner["events"].append(event)
+        collection["offset"] = diagnostics.tell()
+
+
 async def trial(
     port: int,
     fixture: dict,
@@ -594,13 +714,9 @@ async def trial(
     directory: Path,
     mode="scripted",
     diagnostic_path: Path | None = None,
+    collection: dict | None = None,
 ) -> dict:
-    diagnostic_offset = (
-        diagnostic_path.stat().st_size
-        if diagnostic_path and diagnostic_path.exists()
-        else 0
-    )
-    requests = set()
+    started_ns = time.monotonic_ns()
     if "scenario" not in fixture and not fixture_command(fixture["prepare"], directory):
         raise RuntimeError("Fixture preparation failed")
     with wave.open(str(fixture_dir / fixture["wav"])) as audio:
@@ -640,10 +756,9 @@ async def trial(
                 async for raw in ws:
                     event = json.loads(raw)
                     kind = event["type"]
-                    if event.get("request") is not None:
-                        requests.add(event["request"])
                     if (
-                        kind in DIAGNOSTIC_EVENTS
+                        kind
+                        in DIAGNOSTIC_EVENTS | {"model_call", "qualification_dispatch"}
                         and diagnostic_path
                         and diagnostic_path.exists()
                     ):
@@ -748,17 +863,10 @@ async def trial(
         finally:
             sender.cancel()
             await asyncio.gather(sender, return_exceptions=True)
-    if diagnostic_path and diagnostic_path.exists():
-        with diagnostic_path.open(encoding="utf-8") as diagnostics:
-            diagnostics.seek(diagnostic_offset)
-            for line in diagnostics:
-                event = json.loads(line)["event"]
-                if (
-                    event.get("request") is None
-                    or not requests
-                    or event["request"] in requests
-                ):
-                    record["events"].append(event)
+    ended_ns = time.monotonic_ns()
+    if diagnostic_path and diagnostic_path.exists() and collection is not None:
+        await asyncio.sleep(0.2)
+        collect_diagnostics(diagnostic_path, collection, record, started_ns, ended_ns)
     if "scenario" in fixture:
         record["correct"] = verify_fixture(
             fixture["scenario"], ScriptedModel.state_path, record["cancelled"]
@@ -982,6 +1090,7 @@ async def run(options) -> None:
                         stderr=log,
                     )
                     resources = []
+                    collection = {"offset": 0, "turns": {}}
                     snapshot = {}
                     sampler = asyncio.create_task(sample_process(process, resources))
                     try:
@@ -1001,6 +1110,7 @@ async def run(options) -> None:
                                         directory,
                                         options.mode,
                                         diagnostic_path,
+                                        collection,
                                     )
                             else:
                                 result = await trial(
@@ -1010,6 +1120,7 @@ async def run(options) -> None:
                                     directory,
                                     options.mode,
                                     diagnostic_path,
+                                    collection,
                                 )
                             result["exposure"] = exposure(
                                 result["events"],
@@ -1045,10 +1156,7 @@ async def run(options) -> None:
                                     **result,
                                 }
                             )
-                            if not result["correct"] or (
-                                arm != "baseline"
-                                and result["exposure"]["status"] != "PASS"
-                            ):
+                            if not result["correct"]:
                                 smoke_failed = True
                     except Exception as exc:
                         smoke_failed = True
@@ -1075,6 +1183,22 @@ async def run(options) -> None:
                             await asyncio.to_thread(process.wait)
                         await sampler
                         log.close()
+                        collect_diagnostics(diagnostic_path, collection, None, 1, 0)
+                        snapshot = {}
+                        for row in records:
+                            if row["arm"] != arm or row["repeat"] != repeat:
+                                continue
+                            previous = row["exposure"]
+                            updated = exposure(
+                                row["events"],
+                                fixture.get("scenario"),
+                                options.phase,
+                                snapshot,
+                                arm,
+                                options.mode,
+                            )
+                            snapshot = updated["snapshot"]
+                            row["exposure"] = {**previous, **updated}
                 if smoke_failed:
                     break
     finally:
@@ -1238,10 +1362,10 @@ async def run(options) -> None:
         },
         "summary": summary,
         "records": records,
-        "smoke_passed": bool(records)
+        "smoke_passed": bool(records) and all(row["correct"] for row in records),
+        "exposure_passed": bool(records)
         and all(
-            row["correct"]
-            and (row["arm"] == "baseline" or row["exposure"]["status"] == "PASS")
+            row["arm"] == "baseline" or row["exposure"]["status"] == "PASS"
             for row in records
         ),
     }
@@ -1266,6 +1390,7 @@ if __name__ == "__main__":
         choices=(
             "immediate",
             "delayed",
+            "draft",
             "static",
             "workflow",
             "pure_wait",

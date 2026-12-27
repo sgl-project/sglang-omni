@@ -783,6 +783,7 @@ def empty_macos_page():
     page.dispatch_timing = {}
     page.last_dispatch = 0
     page.controls_work = None
+    page.building = set()
     page.screen_stream = Mock(generation=0, close=Mock())
     return page
 
@@ -5584,24 +5585,23 @@ def test_native_multi_action_drafts_without_an_origin(monkeypatch):
         page = ButtonDesktop()
         runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
         runner.may_act.set()
-        runner.prefill = Mock()
+        runner.prefill = Mock(waits_for_still_page=False, frames_at_s=(0,))
         runner.prefill.claim = AsyncMock(return_value=False)
-        previews = AsyncMock(return_value=None)
         settle = AsyncMock(side_effect=AssertionError("No action origin"))
-        monkeypatch.setattr(runner, "prefill_previews", previews)
         monkeypatch.setattr(runner, "observe_settle", settle)
+        monkeypatch.setattr(FakeObservation, "reusable", lambda *args: True)
         replies = iter(("click 100 100 blank\nclick 200 200 blank\n", "done ok"))
 
         async def deltas(*args):
             yield next(replies)
 
         monkeypatch.setattr(Executor, "deltas", deltas)
-        monkeypatch.setattr(executor, "settle_seconds", lambda action: 0)
+        monkeypatch.setattr(executor, "settle_seconds", lambda action: 0.4)
         patch_all(monkeypatch, "executor", "STYLE", "line")
         patch_all(monkeypatch, "executor", "DESKTOP", True)
         patch_all(monkeypatch, "executor", "MACOS", True)
         assert await runner.run("click twice") == "ok"
-        assert previews.await_count == 1
+        runner.prefill.warm.assert_called_once()
         settle.assert_not_awaited()
 
     asyncio.run(run())
@@ -5972,7 +5972,12 @@ def test_typing_after_an_app_drops_the_write(
     """Numbers accepted the write but left the cell unchanged. A late write must not be pasted twice."""
     page, target, events = quartz_page
     paste = MagicMock()
-    write = Mock(return_value=0)
+
+    def write_selected_text(*args):
+        assert macos_input.NATIVE_DISPATCH.get()
+        return 0
+
+    write = Mock(side_effect=write_selected_text)
     press = Mock(wraps=macos.keypress)
 
     def read(element: int, name: str, out: None) -> tuple[int, str | int | None]:

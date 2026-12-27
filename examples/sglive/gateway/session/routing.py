@@ -1317,13 +1317,15 @@ class Routing:
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
+                route_ready_ns = time.monotonic_ns()
                 route_ms = (time.perf_counter() - started) * 1000
                 self.record("route_ms", route_ms)
                 await self.broadcast(
                     {
                         "type": "routing_timing",
                         "elapsed_ms": route_ms,
-                        "completed_ns": time.monotonic_ns(),
+                        "started_ns": route_ready_ns - int(route_ms * 1e6),
+                        "completed_ns": route_ready_ns,
                     }
                 )
                 if progress is not None:

@@ -571,6 +571,7 @@ class ModelCalls:
                                 "turn": turn.id,
                                 "source": ("draft" if self.used_draft else "request"),
                                 "first_action_ms": (time.monotonic() - started) * 1000,
+                                "actionable_ns": time.monotonic_ns(),
                             }
                         )
                 yield action, call
@@ -968,10 +969,11 @@ class ModelCalls:
             offered,
         )
 
-    async def step_text(self, task: str, history: list[str]) -> str:
+    async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
+        table = self.table if controls is None else controls
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
+            for number, entry in enumerate(table, 1)
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
@@ -1015,9 +1017,15 @@ class ModelCalls:
             + ("\n".join(shown[-12:]) or "none")
         )
 
-    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+    async def step_request(
+        self, task: str, history: list[str], shot: bytes, *, controls=None
+    ) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        text = await self.step_text(task, history)
+        text = (
+            await self.step_text(task, history)
+            if controls is None
+            else await self.step_text(task, history, controls=controls)
+        )
         return self.request(
             line_body(self.model, data_url(shot), text, self.line_system_prompt())
         )

@@ -59,7 +59,10 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
 
     generation = capture.generation
     deadline = time.monotonic() + 1
-    assert capture.frame((1,), discover, 0, deadline, generation)[0] == "frame"
+    timings = {}
+    assert capture.frame((1,), discover, 0, deadline, generation, timings)[0] == "frame"
+    assert timings["stream_frame_hit"] == 1
+    assert timings["stream_initializations"] == 1
     assert capture.frame((1,), discover, 0, deadline, generation)[0] == "frame"
     with pytest.raises(TimeoutError):
         capture.frame(
@@ -94,6 +97,35 @@ def test_cancelled_capture_cannot_publish():
         capture = NativeCapture(page, object(), 1, lambda: True)
         assert await capture.capture(time.monotonic() + 0.01) is None
         assert capture.controls is None
+
+    asyncio.run(run())
+
+
+def test_short_native_settle_does_not_probe():
+    async def run():
+        agent = Executor(
+            "http://localhost/v1", "test", Tabs([Mock()]), AsyncMock(), AsyncMock()
+        )
+        capture = SimpleNamespace(capture=AsyncMock())
+        started = time.monotonic()
+        assert (
+            await agent.native_settle(
+                capture,
+                object(),
+                None,
+                started,
+                started + 0.12,
+                "task",
+                [],
+                None,
+                None,
+                [],
+                0,
+                [],
+            )
+            is None
+        )
+        capture.capture.assert_not_awaited()
 
     asyncio.run(run())
 
@@ -190,7 +222,7 @@ def test_native_preview_sends_and_only_exact_request_can_adopt(monkeypatch):
                 for call in events.await_args_list
                 if call.args[0]["type"] == "draft_timing"
             ]
-            assert states == ["scheduled", "sent", "adopted"]
+            assert states == ["scheduled", "sent", "first_text", "completed", "adopted"]
             owner.warm(body)
             for _ in range(10):
                 await asyncio.sleep(0)
@@ -419,6 +451,37 @@ def test_listen_qualification_exposure():
     )
     assert exposure(ahead, "workflow", "M4", {}, "C", "real")["status"] == "PASS"
     assert token_usage([{"usage": None}])["cached_tokens"]["total"] is None
+
+
+def test_late_diagnostics_remain_with_their_original_trial(tmp_path):
+    import json
+
+    from scripts.qualify_pipeline import collect_diagnostics
+
+    path = tmp_path / "diagnostics.jsonl"
+    collection = {"offset": 0, "turns": {}}
+    first, second = {"events": []}, {"events": []}
+
+    def append(turn, at, state):
+        with path.open("a") as output:
+            output.write(
+                json.dumps(
+                    {
+                        "turn": turn,
+                        "observed_ns": at,
+                        "event": {"type": "draft_timing", "state": state},
+                    }
+                )
+                + "\n"
+            )
+
+    append("first", 10, "sent")
+    collect_diagnostics(path, collection, first, 0, 20)
+    append("first", 30, "cancelled")
+    append("second", 35, "sent")
+    collect_diagnostics(path, collection, second, 25, 40)
+    assert [event["state"] for event in first["events"]] == ["sent", "cancelled"]
+    assert [event["state"] for event in second["events"]] == ["sent"]
 
 
 def test_scripted_requests_follow_fixture_state_not_request_count():

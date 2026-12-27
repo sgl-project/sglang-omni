@@ -43,7 +43,7 @@ from gateway.desktop.macos_input import (
     window_frames,
 )
 from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
-from gateway.desktop.screen_stream import ScreenStream
+from gateway.desktop.screen_stream import STREAM_FPS, ScreenStream
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
     DELETE,
@@ -450,20 +450,20 @@ def screenshot(
     )
     started = time.monotonic()
 
-    def wait(result):
+    def wait(result, until=deadline):
         try:
-            return result.result(timeout=max(0, deadline - time.monotonic()))
+            return result.result(timeout=max(0, until - time.monotonic()))
         except TimeoutError as exc:
             raise PlaywrightTimeoutError("Screen capture timed out") from exc
 
-    def discover(_deadline):
+    def discover(until):
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
             True,
             True,
             lambda content, error: content_result.set_result((content, error)),
         )
-        content, error = wait(content_result)
+        content, error = wait(content_result, until)
         if error:
             raise PlaywrightError(str(error))
         display = next(
@@ -485,7 +485,7 @@ def screenshot(
         config.setWidth_(width)
         config.setHeight_(height)
         config.setShowsCursor_(False)
-        config.setMinimumFrameInterval_(CM.CMTimeMake(1, 10))
+        config.setMinimumFrameInterval_(CM.CMTimeMake(1, STREAM_FPS))
         config.setQueueDepth_(3)
         return capture, config
 
@@ -493,6 +493,8 @@ def screenshot(
         image = None
         key = None
         if stream is not None:
+            if timings is not None:
+                timings.update(stream_frame_hit=0, stream_miss=0, one_shot_count=0)
             # Window IDs are cheap to query and determine the exclusion filter.
             hidden_ids = tuple(
                 sorted(
@@ -502,11 +504,17 @@ def screenshot(
                 )
             )
             key = target.display_id, target.display, target.image_size, hidden_ids
+            # Leave time for a single screenshot fallback if stream startup or reading misses.
+            stream_deadline = deadline - min(
+                0.25, max(0, deadline - time.monotonic()) / 2
+            )
             try:
                 image, acquired = stream.frame(
-                    key, discover, not_before, deadline, generation
+                    key, discover, not_before, stream_deadline, generation, timings
                 )
-            except (RuntimeError, TimeoutError, objc.error):
+            except (RuntimeError, TimeoutError, PlaywrightTimeoutError, objc.error):
+                if timings is not None:
+                    timings["stream_miss"] = 1
                 if generation != stream.generation or time.monotonic() >= deadline:
                     raise PlaywrightTimeoutError("Capture session ended or timed out")
         if image is None:
@@ -523,17 +531,29 @@ def screenshot(
                     "Capture session ended or timed out"
                 ) from exc
             capture, config = configuration or discover(deadline)
+            if timings is not None:
+                timings["one_shot_count"] = 1
+                timings["capture_source"] = "one_shot"
+            one_shot = time.monotonic()
             result = Future()
             acquired = time.monotonic()
-            SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
-                capture, config, lambda image, error: result.set_result((image, error))
-            )
-            image, error = wait(result)
+            try:
+                SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
+                    capture,
+                    config,
+                    lambda image, error: result.set_result((image, error)),
+                )
+                image, error = wait(result)
+            finally:
+                if timings is not None:
+                    timings["one_shot_ms"] = (time.monotonic() - one_shot) * 1000
             if error or image is None:
                 raise PlaywrightError(f"Screen capture failed: {error}")
             image_sample = NativeSample(image, acquired, quality, None)
         else:
             image_sample = NativeSample(image, acquired, quality, stream)
+            if timings is not None:
+                timings["capture_source"] = "stream"
         if timings is not None:
             timings["capture_ms"] = (time.monotonic() - started) * 1000
             timings[
@@ -672,7 +692,13 @@ class DesktopPage:
     def observation(
         self, target: Target, permission: int, is_current: Callable[[], bool]
     ) -> NativeCapture:
-        return NativeCapture(self, target, permission, is_current)
+        return NativeCapture(
+            self,
+            target,
+            permission,
+            is_current,
+            accessibility_ready=target.pid not in self.building,
+        )
 
     def stop_capture(self, generation: int | None = None):
         expired = self.screen_stream.invalidate(generation)
@@ -821,6 +847,7 @@ class DesktopPage:
                     timings=timings,
                 )
             except PlaywrightTimeoutError:
+                timings["capture_timeout"] = 1
                 if not tries:
                     raise
             else:
@@ -832,30 +859,48 @@ class DesktopPage:
                 else:
                     pass
                 return image
+            finally:
+                if "capture_timeout" in timings and TURN.get():
+                    await TURN.get().emit(
+                        {"type": "capture_timing", "count": 1, **timings}
+                    )
 
     async def capture_sample(self, target: Target, deadline: float) -> NativeSample:
         generation = self.screen_stream.generation
         action_generation = self.action_generation
         self.leave_system_prompts()
         timings = {}
-        async with asyncio.timeout_at(deadline):
-            sample = await asyncio.to_thread(
-                screenshot,
-                target,
-                70,
-                hidden_process_id=self.hidden_process_id,
-                stream=self.screen_stream,
-                not_before=self.last_dispatch,
-                deadline=deadline,
-                generation=generation,
-                sample=True,
-                timings=timings,
-            )
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout_at(deadline):
+                sample = await asyncio.to_thread(
+                    screenshot,
+                    target,
+                    70,
+                    hidden_process_id=self.hidden_process_id,
+                    stream=self.screen_stream,
+                    not_before=self.last_dispatch,
+                    deadline=deadline,
+                    generation=generation,
+                    sample=True,
+                    timings=timings,
+                )
+        except (TimeoutError, PlaywrightTimeoutError):
+            timings["capture_timeout"] = 1
+            raise
+        finally:
+            turn = TURN.get()
+            if turn:
+                await turn.emit(
+                    {
+                        "type": "capture_timing",
+                        "count": 1,
+                        "capture_ms": (time.monotonic() - started) * 1000,
+                        **timings,
+                    }
+                )
         if self.dispatching or action_generation != self.action_generation:
             raise NativeObservationInvalidated("Input changed during capture")
-        turn = TURN.get()
-        if turn:
-            await turn.emit({"type": "capture_timing", "count": 1, **timings})
         return sample
 
     async def capture_controls(
@@ -1924,6 +1969,8 @@ class NativeCapture:
     action_generation: int | None = None
     session_generation: int | None = None
     published_at: float = 0
+    accessibility_ready: bool = True
+    last_outcome: str = "invalidated"
 
     def __post_init__(self):
         self.session_generation = self.page.screen_stream.generation
@@ -1932,6 +1979,7 @@ class NativeCapture:
         self, deadline: float, *, required: bool = False
     ) -> ScreenSample | None:
         requested = time.monotonic_ns()
+        self.last_outcome = "invalidated"
         if (
             time.monotonic() >= deadline
             or not self.is_current()
@@ -1951,7 +1999,12 @@ class NativeCapture:
                 self.page.check(self.target)
         except NativeObservationInvalidated:
             return None
-        except (PlaywrightError, TimeoutError):
+        except (TimeoutError, PlaywrightTimeoutError):
+            self.last_outcome = "capture_timeout"
+            if required:
+                raise
+            return None
+        except PlaywrightError:
             if required:
                 raise
             return None
@@ -1969,6 +2022,7 @@ class NativeCapture:
         self.published_at = time.monotonic()
         self.action_generation = generation
         self.controls = controls
+        self.last_outcome = "released"
         turn = TURN.get()
         if turn:
             asyncio.create_task(
@@ -1993,13 +2047,14 @@ class NativeCapture:
             )
         return image
 
-    def reusable(self, target: Target, permission: int) -> bool:
+    def reuse_outcome(self, target: Target, permission: int) -> str:
         try:
             self.page.check(self.target)
         except PlaywrightError:
-            return False
-        return (
-            self.controls is not None
+            return "invalidated"
+        valid = (
+            self.accessibility_ready
+            and self.controls is not None
             and self.is_current()
             and self.session_generation == self.page.screen_stream.generation
             and not self.page.dispatching
@@ -2007,5 +2062,12 @@ class NativeCapture:
             and target == self.target
             and permission == self.permission
             and self.started_at >= self.page.last_dispatch
-            and 0 <= time.monotonic() - self.published_at <= 0.1
         )
+        if not valid:
+            return "invalidated"
+        return (
+            "reused" if 0 <= time.monotonic() - self.published_at <= 0.1 else "expired"
+        )
+
+    def reusable(self, target: Target, permission: int) -> bool:
+        return self.reuse_outcome(target, permission) == "reused"
