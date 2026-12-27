@@ -224,6 +224,9 @@ def test_talker_head_norm_accepts_split_heads() -> None:
     queries = torch.randn(5, 16, 72, dtype=torch.bfloat16)
 
     torch.testing.assert_close(norm.forward_cpu(queries), norm.forward_native(queries))
+    torch.testing.assert_close(
+        norm.forward_cpu(queries, queries), norm.forward_native(queries, queries)
+    )
 
 
 def test_function_head_reads_amx_packed_weights() -> None:

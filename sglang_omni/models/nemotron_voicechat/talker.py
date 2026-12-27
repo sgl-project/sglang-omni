@@ -237,8 +237,13 @@ class EarTtsTalker(nn.Module):
 class HeadRMSNorm(Gemma3RMSNorm):
     """Query and key norm whose [tokens, heads, head_dim] input fits SGLang's rank-2 CPU kernel."""
 
-    def forward_cpu(self, x: torch.Tensor) -> torch.Tensor:
-        return super().forward_cpu(x.flatten(0, 1)).view_as(x)
+    def forward_cpu(
+        self, x: torch.Tensor, residual: torch.Tensor | None = None
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        if residual is None:
+            return super().forward_cpu(x.flatten(0, 1)).view_as(x)
+        else:
+            return super().forward_cpu(x, residual)
 
 
 TALKER_ARCH = "NemotronVoiceChatTalker"
