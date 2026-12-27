@@ -128,7 +128,7 @@ class KaldiFeatures(nn.Module):
         super().__init__()
         size = WINDOW_LENGTH
         identity = torch.eye(size, dtype=torch.float64)
-        previous = torch.roll(identity, -1, 1)
+        previous = torch.roll(identity, 1, 1)
         previous[:, 0] = identity[:, 0]
         # note (XXXXRT): taking out the mean, preemphasis, window and transform as one matrix.
         prepare = (identity - 1 / size) @ (identity - PREEMPHASIS * previous)
