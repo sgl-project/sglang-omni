@@ -1383,8 +1383,8 @@ def test_side_talk_does_not_restart_a_task_whose_change_is_planned(
             await asyncio.wait_for(session.candidate_started.wait(), 2)
             candidate = gateway.pending_executor
             gateway.hold(source="speech", is_sound=True)
-            surely = AsyncMock(return_value=True)
-            monkeypatch.setattr(first_words, "is_surely_side_talk", surely)
+            judge = AsyncMock(return_value="ignore")
+            monkeypatch.setattr(first_words, "judge_for_task", judge)
             await gateway.first_words.seam.hear("你晚上吃什么", False)
             assert not owner.may_act.is_set() and not candidate.may_act.is_set()
             gateway.release()

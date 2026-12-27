@@ -46,8 +46,6 @@ else:
 PARTIAL_EVERY_S = 1.0
 # Heard twice where long speech is cut, so that a word on the cut is whole once.
 OVERLAP_S = 0.5
-# Sound this long without any word is taken for noise. A word may have only begun in a shorter one.
-NO_WORDS_S = 1.0
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
@@ -531,12 +529,6 @@ class ListenAhead:
             await executor.settle("", [], None, None)
         return f"\n(Already done for this request: {draft.line}. Carry on from the screenshot.)"
 
-    def miss(self) -> None:
-        """The newest speech has no transcript. A draft only follows words that were heard, so it stays."""
-
-    def hear_noise(self) -> None:
-        """There is nothing to draft from."""
-
     async def route(self, text: str, routing) -> tuple[Draft | None, dict]:
         """Routes the final transcript; a draft that still holds makes it a screen request without waiting."""
         routed = asyncio.ensure_future(routing)
@@ -601,10 +593,7 @@ class AsrPartials:
         self.job, self.heard_s = None, 0.0
 
     def feed(self, speech: list[bytes], spoken_s: float) -> None:
-        if spoken_s - self.heard_s < self.every_s:
-            return
-        elif self.job and not self.job.done():
-            self.seam.miss()
+        if spoken_s - self.heard_s < self.every_s or (self.job and not self.job.done()):
             return
         else:
             pass
@@ -617,10 +606,8 @@ class AsrPartials:
         try:
             text = await self.gateway.transcribe(pcm, sample="partial_asr_ms")
         except httpx.HTTPError:
-            text = None
-        if self.job is not asyncio.current_task():
             return
-        elif text:
+        if text and self.job is asyncio.current_task():
             text = f"{self.settled_text} {text}".strip()
             self.heard_text = text
             if len(pcm) >= self.longest_s * 2 * MIC_RATE:
@@ -629,11 +616,5 @@ class AsrPartials:
             else:
                 pass
             await self.seam.hear(text, False)
-        elif (
-            text is not None
-            and not self.heard_text
-            and len(pcm) >= NO_WORDS_S * 2 * MIC_RATE
-        ):
-            self.seam.hear_noise()
         else:
-            self.seam.miss()
+            pass

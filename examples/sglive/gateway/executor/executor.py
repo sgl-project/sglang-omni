@@ -7,7 +7,6 @@ import asyncio
 import itertools
 import json
 import logging
-import math
 import os
 import re
 import time
@@ -236,30 +235,21 @@ class StepMetric:
     drafted: bool | None = None
 
 
-# How many more steps that can be undone may start between the first sound of the user and the verdict on the words.
-# 0 holds the task at any sound.
-STEPS_WHILE_SPEAKING = 1
-
-
 class ActionPermission(asyncio.Event):
-    """Set while the executor may act. While words are not understood, only STEPS_WHILE_SPEAKING careless steps may start."""
+    """Set while the executor may act. While words are not understood, only a step that can be undone may start."""
 
     def __init__(self):
         super().__init__()
         self.generation = 0
         self.is_careful = False
-        self.steps_left: float = STEPS_WHILE_SPEAKING
+        # Whether anything but a careful step keeps the executor from acting.
+        self.is_held = True
         # Cleared from the first sound or typed letter until the words are judged or lost. A task reports its end only while this is set.
         self.understood = asyncio.Event()
         self.understood.set()
 
     def user_speaks(self) -> None:
-        """The user has begun to say something. More sound before the verdict allows no further step."""
-        if self.understood.is_set():
-            self.understood.clear()
-            self.steps_left = STEPS_WHILE_SPEAKING
-        else:
-            pass
+        self.understood.clear()
         self.be_careful(self.is_careful)
 
     def user_types(self) -> None:
@@ -270,31 +260,21 @@ class ActionPermission(asyncio.Event):
     def be_careful(self, is_careful: bool = True) -> None:
         """Says whether the next step may lose something or needs an answer, so that it waits for words that may be a stop."""
         self.is_careful = is_careful
-        if not self.understood.is_set() and (is_careful or self.steps_left <= 0):
+        if self.understood.is_set() or self.is_held:
+            pass
+        elif is_careful:
             self.clear()
+            self.is_held = False
         else:
-            pass
-
-    def side_talk(self, is_certain: bool) -> None:
-        """What the user has said so far is surely not for the task, or it may be after all."""
-        self.steps_left = math.inf if is_certain else 0
-        if not is_certain:
-            self.be_careful(self.is_careful)
-        elif not self.is_careful:
-            # The words are still not understood: a step that may lose something waits, and so does the end of the task.
             super().set()
-        else:
-            pass
-
-    def count_step(self) -> None:
-        """A step is being dispatched."""
-        self.steps_left -= 1
 
     def set(self) -> None:
+        self.is_held = False
         self.understood.set()
         super().set()
 
     def clear(self) -> None:
+        self.is_held = True
         if self.is_set():
             self.generation += 1
         super().clear()
@@ -1428,7 +1408,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if self.stopped.is_set():
                                     return None
                                 elif not moved:
-                                    self.may_act.count_step()
                                     kept = await self.enter_part(action, kept)
                                 else:
                                     pass
@@ -2282,10 +2261,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         execution_method = None
                         typed_in_rebuilt_field = False
                         observed_wait = False
-                        if action["action"] != "wait":
-                            self.may_act.count_step()
-                        else:
-                            pass
                         self.cut_off_action = action
                         try:
                             if send_needs_check and not looks_same(

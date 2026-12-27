@@ -23,11 +23,7 @@ from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX, is_own_server
 from gateway.model_profiles import model_profile
 from gateway.session.bar_control import BarControl
 from gateway.session.failures import ending_sentence, stopped_at
-from gateway.session.first_words import (
-    FIRST_WORDS_EVERY_S,
-    FIRST_WORDS_LONGEST_S,
-    FirstWords,
-)
+from gateway.session.first_words import FirstWords
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
 from gateway.session.memory import EventKind, SessionMemory, action_words
@@ -329,9 +325,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.listen_prefill, ahead = LISTEN_PREFILL, LISTEN_AHEAD
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
-        self.first_words = AsrPartials(
-            self, FirstWords(self), FIRST_WORDS_EVERY_S, FIRST_WORDS_LONGEST_S
-        )
+        self.first_words = FirstWords(self)
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:

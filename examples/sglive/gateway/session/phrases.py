@@ -158,10 +158,15 @@ def is_stop(text: str) -> bool:
     for name in [*re.finditer(OWN_NAME, text, re.IGNORECASE)][-1:]:
         lead = re.split(r"[^\w\s']", text[: name.start()])[-1]
         sentences.append(f"{lead} {text[name.end() :]}".strip(" ,，.。!！、:："))
-    return bool(MISHEARD_STOP.fullmatch(text)) or any(
-        STOP_WORDS.search(sentence)
-        or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
-        for sentence in sentences
+    return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
+
+
+def says_stop(sentence: str) -> bool:
+    """Whether a sentence, or every part of it between commas, is a stop: "先停一下，别点了"."""
+    sentence = sentence.rstrip(".!?。！？ ")
+    return any(
+        all(STOP_WORDS.search(part) or STOP_SENTENCE.fullmatch(part) for part in parts)
+        for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
     )
 
 

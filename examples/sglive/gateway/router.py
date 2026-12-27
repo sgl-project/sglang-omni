@@ -17,6 +17,7 @@ from gateway.executor.prompts import tool
 from gateway.executor.requests import (
     MODEL_TIMING,
     executor_headers,
+    least_reasoning,
     model_call,
     with_call_id,
     with_reasoning,
@@ -712,61 +713,6 @@ PAUSED_TASK_VERDICT = re.compile(
 )
 
 
-FIRST_WORDS_PROMPT = (
-    "You listen while an agent does one task on the user's {target}. The microphone hears everything in the room. Somebody "
-    "is still speaking: you get only the beginning of the sentence, as a speech transcript whose last word may be cut off. "
-    "Decide whether it is already certain that the sentence is not for the agent. Answer with exactly one word: people or "
-    "wait.\n"
-    "people: what is heard so far is clearly talk with a person who is there or on the phone, or a remark about something "
-    "that has nothing to do with the task, and no likely ending would make it an instruction to the agent.\n"
-    "wait: anything else. The sentence may still become a stop, a correction, a detail, a question about the task or a "
-    "request to the computer. A filler, a single name or a few words that could begin many sentences are wait."
-)
-
-
-async def is_surely_side_talk(
-    http: httpx.AsyncClient,
-    base_url: str,
-    model: str,
-    text: str,
-    task_words: list[str],
-    actions: list[str],
-    screen: str,
-    vocabulary: str,
-    reasoning: str | None = None,
-) -> bool:
-    """Whether the words so far, spoken during a screen task, are not for the agent however the sentence ends."""
-    # Note (Jiaxin Deng): each question alone lets some beginnings of a change or a stop through; on 42 such sentences
-    # both together let through none on Qwen3.8-27B and one on Qwen4-35B.
-    answers = await asyncio.gather(
-        *(
-            ask_about_task(
-                http,
-                base_url,
-                model,
-                prompt,
-                heard,
-                task_words,
-                actions,
-                screen,
-                vocabulary,
-                reasoning,
-                goes_first=False,
-            )
-            for prompt, heard in (
-                (TASK_PROMPT, f'Heard now: "{text}"'),
-                (FIRST_WORDS_PROMPT, f'Heard so far: "{text}"'),
-            )
-        )
-    )
-    # An empty, unclear or cut off answer is no evidence, unlike in judge_for_task.
-    return all(
-        re.findall(r"[a-z]+", content) == [expected]
-        and choices[0].get("finish_reason") != "length"
-        for (content, choices), expected in zip(answers, ("ignore", "people"))
-    )
-
-
 async def judge_for_task(
     http: httpx.AsyncClient,
     base_url: str,
@@ -845,7 +791,6 @@ async def ask_about_task(
     vocabulary: str,
     reasoning: str | None,
     *,
-    goes_first: bool = True,
     resume_question: bool = False,
 ) -> tuple[str, list[dict]]:
     """The model's answer without its reasoning, and the choices it came from."""
@@ -868,11 +813,7 @@ async def ask_about_task(
         "chat_template_kwargs": {"enable_thinking": False},
         **({} if model_profile(model).anthropic_api else {"temperature": 0}),
         # Note (Jiaxin Deng): the executor's steps carry no priority, and SGLang puts any number, even 0, before them.
-        **(
-            {"priority": 100}
-            if goes_first and not model_profile(model).anthropic_api
-            else {}
-        ),
+        **({"priority": 100} if not model_profile(model).anthropic_api else {}),
         "messages": [
             {"role": "system", "content": prompt},
             {
@@ -883,7 +824,8 @@ async def ask_about_task(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    reply = await ask_router(http, base_url, body)
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")

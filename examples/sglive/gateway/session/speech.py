@@ -218,7 +218,7 @@ class Speech:
             and not self.paused_change
             and not CLIENT
         ):
-            # It may be a cough or talk to someone else, so the task goes on for a step until the words are judged.
+            # It may be a cough or talk to someone else, so steps that can be undone go on until the words are judged.
             # A front that hears the user by itself gives no such verdict, so there the task waits for its decision.
             self.executor.may_act.user_speaks()
         else:
@@ -258,6 +258,7 @@ class Speech:
             pass
         if self.executor and not self.composing:
             # The words are judged or lost, also when the task still waits for something else.
+            self.first_words.drop_verdict()
             self.executor.may_act.understood.set()
         else:
             pass

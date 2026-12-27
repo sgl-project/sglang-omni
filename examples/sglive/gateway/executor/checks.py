@@ -27,6 +27,7 @@ from gateway.executor.actions import (
     presses_enter,
     presses_focused,
     risky_control,
+    shortcut_tokens,
 )
 from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
@@ -77,6 +78,12 @@ CHINESE_ROLE = re.compile(
 PLAIN_BUTTONS = (
     "button:not([role=checkbox],[role=radio],[role=switch]),[role=button],"
     "input[type=submit],input[type=button],input[type=image],input[type=reset]"
+)
+# Any other kind waits for the words, such as a drag, which can drop a file into the trash.
+UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
+# A single letter can be a shortcut: "e" archives a mail.
+CARET_KEYS = frozenset(
+    "tab shift arrowup arrowdown arrowleft arrowright up down left right pageup pagedown home end".split()
 )
 DIALOGS = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true]"
 
@@ -611,17 +618,19 @@ class PageChecks:
             return bool(matching or prior)
 
     async def may_lose(self, action: dict, hits: Sequence[tuple | None]) -> bool:
-        """Whether the action presses a button, Enter, or anything in a dialog: no label always says what is lost."""
+        """Whether the action may not be undone. No label always says what a button or a dialog loses."""
         activates = presses_focused(action)
+        kind = action["action"]
         if presses_enter(action):
             # Note (Jiaxin Deng): in a field it sends a message or presses the button of the form.
             return True
-        elif not activates and action["action"] not in (
-            "click",
-            "double_click",
-            "long_press",
-        ):
-            return False
+        elif kind in ("type", "append"):
+            # Note (Jiaxin Deng): a terminal runs a line that is pasted with its break. A page only inserts the break.
+            return DESKTOP and bool(re.search(r"[\r\n]", action["text"]))
+        elif kind in ("key", "press_key", "hold") and not activates:
+            return not CARET_KEYS.issuperset(shortcut_tokens(str(action.get("key"))))
+        elif not activates and kind not in ("click", "double_click", "long_press"):
+            return kind not in UNDONE
         elif MACOS:
             return any(self.page.may_lose(hit[0], activates) for hit in hits if hit)
         elif DESKTOP:
@@ -629,15 +638,17 @@ class PageChecks:
             return True
         else:
             try:
-                (is_found, *_) = await self.read_pressed(
+                (is_found, link, *_) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}return [!!up(e,'{PLAIN_BUTTONS}')||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
-                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}'))]}}",
+                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'']}}",
                     *(() if activates else self.pixel(action)),
                 )
             except PlaywrightError:
                 return True
             else:
-                return bool(is_found)
+                return bool(
+                    is_found or link and await self.leaving_loses(destination=link)
+                )
 
     async def addresses(self, action: dict) -> list[str]:
         """The email addresses typed next to the button that a browser action presses, if it presses one."""

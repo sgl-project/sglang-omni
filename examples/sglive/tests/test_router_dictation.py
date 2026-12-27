@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from gateway import router
+from gateway import config, router
 from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
@@ -290,42 +290,41 @@ def test_only_a_clear_answer_can_resume_a_paused_task(
 
 
 @pytest.mark.parametrize(
-    ("verdict", "first_words", "is_certain"),
+    ("model", "chosen", "extra_body", "effort"),
     [
-        ("ignore", "people", True),
-        ("ignore", "People.", True),
-        ("ignore", "wait", False),
-        ("ignore", "", False),
-        ("ignore", "people or wait", False),
-        ("change", "people", False),
-        ("stop", "people", False),
-        ("", "people", False),
-        ("I cannot tell.", "people", False),
-        ("ignore or stop", "people", False),
-        ("ignore...", "people", False),
+        ("kimi-k3.1", None, None, "low"),
+        ("kimi-k3.1", None, {}, "low"),
+        ("kimi-k3.1", None, {"thinking": {"type": "disabled"}}, "low"),
+        ("kimi-k3.1", "high", None, "high"),
+        ("kimi-k3.1", None, {"reasoning_effort": "max"}, "max"),
+        ("kimi-k3.1", None, {"thinking": {"type": "enabled"}}, None),
+        ("Qwen/Qwen3.8-27B", None, None, None),
     ],
 )
-def test_first_words_are_side_talk_only_if_both_questions_say_so(
-    verdict: str, first_words: str, is_certain: bool
+def test_the_judge_thinks_least_where_thinking_cannot_be_turned_off(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    chosen: str | None,
+    extra_body: dict | None,
+    effort: str | None,
 ) -> None:
+    """Kimi took over 20 s for its one-word verdict."""
+    shape = None if extra_body is None else config.RequestShape(extra_body=extra_body)
+    monkeypatch.setattr(config, "request_shape", shape)
+    sent: list[dict] = []
+
     def reply(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        assert "priority" not in body, "it must not go before the steps of the tasks"
-        asked = body["messages"][1]["content"]
-        content = first_words if 'Heard so far: "你把那个"' in asked else verdict
-        choice = {
-            "message": {"content": content},
-            "finish_reason": "length" if content.endswith("...") else "stop",
-        }
+        sent.append(json.loads(request.content))
+        choice = {"message": {"content": "ignore"}}
         return httpx.Response(200, json={"choices": [choice]})
 
     async def run() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
-            assert is_certain == await router.is_surely_side_talk(
-                http, "http://model/v1", "model", "你把那个", ["查机票"], [], "", ""
-            )
+            request = http, "http://model/v1", model, "你把那个", ["查机票"], [], "", ""
+            assert await router.judge_for_task(*request, chosen) == "ignore"
 
     asyncio.run(run())
+    assert sent[0].get("reasoning_effort") == effort
 
 
 @pytest.mark.parametrize(
