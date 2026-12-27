@@ -81,11 +81,11 @@ func voiceModeTile(c *ui.Context, icon icons.Icon, label string) {
 func voiceKindIcon(kind string) icons.Icon {
 	switch kind {
 	case "translate":
-		return icons.LineTranslate
+		return icons.VoxtTranslate
 	case "rewrite":
-		return icons.LineAsk
+		return icons.VoxtRewrite
 	}
-	return icons.LineMicrophone
+	return icons.VoxtTranscribe
 }
 
 // pillModeIcon is the mode's icon on a neutral chip (the end key is the
