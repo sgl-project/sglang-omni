@@ -16,6 +16,8 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
+from gateway.bar.colors import COLORS
+
 LINE_CHARACTERS = 120
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
@@ -47,7 +49,6 @@ BOX_EDGE, BOX_CORNER = 6, 12
 PILL_WIDTH, PILL_HEIGHT, CIRCLE = 112, 34, 28
 WAVE_BAR_WIDTH, WAVE_BAR_GAP = 2.4, 2.2
 WAVE_WEIGHTS = (0.55, 1.0, 0.82, 0.5)
-GLASS, TEXT, MUTED, VOICE_COLOR = "#1c1c1e", "#f5f5f7", "#a1a1aa", "#22d3ee"
 
 
 Rectangle = tuple[float, float, float, float]
@@ -56,7 +57,7 @@ ROW_NAME = re.compile(r"(.{1,40}?)(?:：|: )")
 # The two parts of an answer about the progress, in Chinese and in English.
 PROGRESS_PARTS = (("已汇报：", "当前尝试："), ("Reported: ", "Current attempt: "))
 FAILURE_ANSWERS = (
-    "The model wrote no command for this request.",
+    "The model gave no usable step. Say it again, or choose another model.",
     "The model stopped without completing the task.",
     "The action limit was reached before the task was completed.",
 )
@@ -75,13 +76,13 @@ class Phase(Enum):
 
 
 PHASE_COLORS = {
-    Phase.IDLE: "#10b981",
-    Phase.HEARING: VOICE_COLOR,
-    Phase.WORKING: "#818cf8",
-    Phase.CONFIRMING: "#f59e0b",
-    Phase.FAILED: "#fb7185",
-    Phase.DICTATING: "#c084fc",
-    Phase.STOPPED: MUTED,
+    Phase.IDLE: COLORS.accent,
+    Phase.HEARING: COLORS.accent,
+    Phase.WORKING: COLORS.accent,
+    Phase.CONFIRMING: COLORS.warning,
+    Phase.FAILED: COLORS.danger,
+    Phase.DICTATING: COLORS.dictation,
+    Phase.STOPPED: COLORS.secondary,
 }
 
 
@@ -117,6 +118,8 @@ class BarView:
     cursor_point: tuple[float, float] | None = None
     pointer_press_count: int = 0
     chinese: bool = False
+    # The shortcut that stops a task, if it is not Esc.
+    stop_keys: str = ""
     # What the line beside the pointer says, and whether that is the pointer of the agent and not yet the one of the user.
     step: str = ""
     has_acted: bool = False
@@ -682,6 +685,7 @@ class Bar:
         # How the last request ended, in a few words.
         self.outcome = ""
         self.reply_point: tuple[float, float] | None = None
+        self.stop_keys = ""
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
@@ -908,6 +912,8 @@ class Bar:
                 else ("正在准备任务…" if chinese else "Preparing your request…")
             )
             self.tell_step(1, self.status)
+        elif kind == "stop_keys":
+            self.stop_keys = event["keys"]
         elif kind == "phase":
             phase = event.get("phase")
             label = {
@@ -1263,6 +1269,7 @@ class Bar:
             cursor_point=self.cursor_point,
             pointer_press_count=pointer_press_count,
             chinese=self.chinese,
+            stop_keys=self.stop_keys,
             step=(
                 one_line(self.step)
                 if running and phase is Phase.WORKING and self.question_id is None

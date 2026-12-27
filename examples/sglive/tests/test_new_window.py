@@ -278,6 +278,31 @@ def test_a_window_goes_back_to_the_page_that_opened_it(
     asyncio.run(scenario())
 
 
+def test_a_popup_closed_before_the_next_look_does_not_steal_focus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A background popup that closed before it was shown switched the active tab to its opener."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            first, second = tabs.pages
+            async with first.expect_popup() as opening:
+                await first.evaluate("show()")
+            popup = await opening.value
+            tabs.select(1)
+            generation = tabs.generation
+            async with asyncio.timeout(5):
+                while popup not in tabs.opened:
+                    await asyncio.sleep(0)
+            await popup.close()
+            tabs.follow()
+            assert tabs.page is second
+            assert tabs.generation == generation
+            assert await tabs.titles() == ["opener", "second"]
+
+    asyncio.run(scenario())
+
+
 def test_a_window_opened_by_a_window_outlives_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

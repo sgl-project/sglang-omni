@@ -19,7 +19,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -118,7 +117,7 @@ func (b *barApp) phase(want sglivePhase) {
 }
 
 func (b *barApp) press() {
-	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLive, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: b.openID(), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 }
 
 // said waits until the last run got line, a number of times in all.
@@ -623,6 +622,30 @@ func TestSGLiveSteps(t *testing.T) {
 		}
 		if closed := b.sgliveNow().Phase == sgliveClosed; closed != (i == 0) {
 			t.Fatalf("run %d: closed is %t", i, closed)
+		}
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// TestSGLiveApproveAll: off until the user turns it on, and a gateway that asks less
+// does not outlive the switch.
+func TestSGLiveApproveAll(t *testing.T) {
+	b := newBarApp(t, "")
+	for i, want := range []bool{false, true, false} {
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		if args := b.gateway.Runs(t)[i].Args; slices.Contains(args, "--approve-all") != want {
+			t.Fatalf("run %d: arguments %q", i, args)
+		}
+		if state := b.sgliveSettingsModel(); state.ApproveAll != want || strings.Contains(state.Screen.Text, "when it is not sure") == want {
+			t.Fatalf("run %d: the settings say %+v", i, state)
+		}
+		if b.setSGLiveApproveAll(!want); b.settings.Get().Features.SGLive.ApproveAll == want {
+			t.Fatal("the switch is not saved")
+		}
+		if b.sgliveNow().Phase != sgliveClosed {
+			t.Fatalf("run %d goes on after the switch", i)
 		}
 	}
 	b.quit()

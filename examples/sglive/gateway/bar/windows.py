@@ -13,6 +13,7 @@ import tkinter
 from ctypes import wintypes
 from dataclasses import replace
 
+from gateway.bar.colors import COLORS
 from gateway.bar.image import (
     BUTTON_LEFT,
     STATUS_LEFT,
@@ -35,9 +36,7 @@ from gateway.bar.state import (
     CAPTION_GAP,
     CARD_HEIGHT,
     GAP,
-    GLASS,
     SCREEN_MARGIN,
-    TEXT,
     TEXT_SIZE,
     WIDTH,
     BarView,
@@ -229,21 +228,24 @@ class PictureWindow:
         window.update_idletasks()
         self.handle = user32.GetAncestor(window.winfo_id(), GA_ROOT)
         self.is_shown = is_shown
-        if not is_shown:
-            # Note (Jiaxin Deng): nothing is connected yet. Hidden only after it is layered, the window refuses every picture.
-            user32.ShowWindow(self.handle, SW_HIDE)
-        else:
-            pass
         user32.SetWindowLongW(
             self.handle,
             GWL_EXSTYLE,
             user32.GetWindowLongW(self.handle, GWL_EXSTYLE) | BAR_STYLE,
         )
+        # On Windows 10, SetWindowDisplayAffinity fails once a layered window is hidden or already updated via
+        # UpdateLayeredWindow, while hiding before the first UpdateLayeredWindow causes later updates to fail.
+        # Set capture exclusion first, seed a 1x1 transparent layered surface when starting hidden, and then hide.
         self.is_excluded = is_hidden_from_capture(self.handle)
         self.memory = gdi32.CreateCompatibleDC(None)
         self.pixels = ctypes.c_void_p()
         self.bitmap = self.original_bitmap = None
         self.size: tuple[int, int] | None = None
+        if not is_shown:
+            self.show(Image.new("RGBA", (1, 1), (0, 0, 0, 0)), 0, 0)
+            user32.ShowWindow(self.handle, SW_HIDE)
+        else:
+            pass
 
     def show(self, picture: Image.Image, left: int, top: int) -> None:
         width, height = picture.size
@@ -411,9 +413,9 @@ class TextField:
         self.entry = tkinter.Entry(
             self.window,
             font=("Microsoft YaHei UI", -round(TEXT_SIZE * scale)),
-            background=GLASS,
-            foreground=TEXT,
-            insertbackground=TEXT,
+            background=COLORS.face,
+            foreground=COLORS.text,
+            insertbackground=COLORS.text,
             borderwidth=0,
             highlightthickness=0,
         )
@@ -423,6 +425,7 @@ class TextField:
         self.is_open = False
         self.question_id: int | None = None
         self.return_to: int | None = None
+        self.escape_stops = True
         self.entry.bind("<Return>", lambda event: self.close(submit=True))
         self.entry.bind("<Escape>", lambda event: self.stop())
         self.entry.bind("<FocusOut>", lambda event: self.close(submit=False))
@@ -442,7 +445,10 @@ class TextField:
         self.entry.focus_force()
 
     def stop(self) -> None:
-        send_command("stop")
+        if self.escape_stops:
+            send_command("stop")
+        else:
+            pass
         self.close(submit=False)
 
     def close(self, submit: bool) -> None:
@@ -1001,6 +1007,7 @@ def main() -> None:
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})
             panel.set_visible(latest.connected)
+            field.escape_stops = not latest.stop_keys
             if not latest.interactive:
                 # A click of the agent must not land in the text field either.
                 field.close(submit=False)

@@ -446,13 +446,13 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
         uniform.decision("tab", white, remaining_steps=24)
         assert uniform.pressure == 0
         assert uniform.saved_wait_s == 0.5 and uniform.episode_saved_wait_s == 4.0
+        assert not uniform.progress_credit
+        uniform.pressure = 3
+        uniform.decision("tab", black, remaining_steps=24)
         assert (
             uniform.action_effect_sample is white
             and uniform.effect_needs_spatial_change
         )
-        assert not uniform.progress_credit
-        uniform.pressure = 3
-        uniform.decision("tab", black, remaining_steps=24)
         assert uniform.pressure == 3 and uniform.episode_saved_wait_s == 4.0
         assert uniform.action_effect_sample is white and not uniform.progress_credit
         entered = now()
@@ -1419,9 +1419,7 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
             pacing.action_succeeded(region, origin=origin, surface="tab")
             baseline = provisional if provisional_case else before
             pacing.decision("tab", baseline, remaining_steps=1)
-            assert pacing.action_effect_sample is (
-                provisional if provisional_case else None
-            )
+            assert pacing.action_effect_sample is None
             checks = []
             if aged:
                 baseline = with_ticker(provisional, 150)
@@ -1439,6 +1437,10 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
             async def capture(deadline):
                 assert now() < deadline
                 assert pacing.episode_saved_wait_s == initial_debt
+                if not captures:
+                    assert pacing.action_effect_sample is (
+                        provisional if provisional_case else None
+                    )
                 sample = (
                     baseline
                     if provisional_case and not aged and not captures
@@ -1503,16 +1505,16 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
                     surface="tab",
                 )
                 pacing.decision("tab", anchor, remaining_steps=23 - 2 * turn)
-                assert pacing.action_effect_sample is anchor
-                assert pacing.effect_needs_spatial_change == (
-                    action_kind != "remote-no-origin"
-                )
                 entered = now()
                 captures = []
 
                 async def capture(deadline):
                     captures.append(now() - entered)
                     assert now() < deadline
+                    assert pacing.action_effect_sample is anchor
+                    assert pacing.effect_needs_spatial_change == (
+                        action_kind != "remote-no-origin"
+                    )
                     return ready if now() >= entered + 0.08 else anchor
 
                 frame = await pacing.wait(capture)
@@ -1730,8 +1732,7 @@ def test_protected_wait_confirms_chroma_progress(
         pacing.action_succeeded((0.46, 0.58, 0.54, 0.70), origin=origin, surface="tab")
         pacing.decision("tab", baseline, remaining_steps=2)
 
-        assert pacing.action_effect_sample is baseline
-        assert pacing.effect_needs_spatial_change
+        assert pacing.action_effect_sample is None
         assert not pacing.progress_credit
 
         reset_times = []
@@ -1743,9 +1744,16 @@ def test_protected_wait_confirms_chroma_progress(
 
         monkeypatch.setattr(pacing, "_start_episode", observed_reset)
 
+        first_capture = True
+
         async def capture(deadline):
+            nonlocal first_capture
             assert now() < deadline
             assert pacing.episode_saved_wait_s == pytest.approx(0.74)
+            if first_capture:
+                first_capture = False
+                assert pacing.action_effect_sample is baseline
+                assert pacing.effect_needs_spatial_change
             if ready_s is not None and now() >= ready_s:
                 return ready
             else:
@@ -1766,5 +1774,67 @@ def test_protected_wait_confirms_chroma_progress(
         assert pacing.episode_saved_wait_s == pytest.approx(0)
         assert not pacing.progress_credit
         assert not pacing.late_wake_used
+
+    asyncio.run(run())
+
+
+def test_screen_sample_inherits_only_computed_features_for_identical_bytes():
+    source = plain_frame(20)
+    thumbnail = source.thumbnail
+    target = ScreenSample(source.data)
+    assert target.inherit_features_from(source) is target
+    assert target is not source and target.thumbnail is thumbnail
+    assert "pacing_thumbnail" not in vars(source)
+    assert "pacing_thumbnail" not in vars(target)
+
+    pacing_target = ScreenSample(source.data)
+    pacing_thumbnail = source.pacing_thumbnail
+    assert pacing_target.inherit_features_from(source) is pacing_target
+    assert pacing_target.pacing_thumbnail is pacing_thumbnail
+    existing = target.pacing_thumbnail
+    target.inherit_features_from(source)
+    assert target.pacing_thumbnail is existing
+    different = plain_frame(200)
+    different.inherit_features_from(source)
+    assert "thumbnail" not in vars(different)
+    assert "pacing_thumbnail" not in vars(different)
+
+
+def test_lazy_effect_is_discarded_or_consumed_at_observation_boundaries(
+    virtual_clock, monkeypatch
+):
+    before = plain_frame(20)
+    after = box_frame(20, TILE, (230, 230, 230))
+    calls = []
+
+    def observe_effect(origin, sample, region):
+        calls.append((origin, sample))
+        return action_visual_effect(origin, sample, region)
+
+    monkeypatch.setattr(wait, "action_visual_effect", observe_effect)
+
+    async def run():
+        pacing = wait.WaitPace()
+        pacing.decision("tab", before, remaining_steps=24)
+        pacing.action_succeeded(CENTER_REGION, origin=before, surface="tab")
+        pacing.decision("tab", after, remaining_steps=24)
+        assert not calls and pacing.action_effect_sample is None
+        assert not pacing.action_pending and pacing.baseline is after
+        pacing.action_attempted()
+        pacing.action_succeeded(CENTER_REGION, origin=before, surface="tab")
+        assert not calls
+        pacing.decision("tab", after, remaining_steps=24)
+
+        async def capture(deadline):
+            assert len(calls) == 1
+            assert pacing.action_effect_sample is after
+            return after
+
+        await pacing.wait(capture)
+        assert len(calls) == 1
+        pacing.action_succeeded(CENTER_REGION, origin=before, surface="tab")
+        pacing.decision("tab", after, remaining_steps=24)
+        pacing.decision("tab", after, remaining_steps=24)
+        assert len(calls) == 2 and pacing.action_effect_sample is after
 
     asyncio.run(run())

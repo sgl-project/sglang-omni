@@ -6,6 +6,7 @@ import math
 
 import AppKit
 import objc
+from gateway.bar.colors import COLORS
 from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.state import (
     BOX_HEIGHT,
@@ -27,6 +28,11 @@ from gateway.bar.state import (
     is_at_caption,
 )
 
+APPEARANCE = (
+    AppKit.NSAppearanceNameVibrantDark
+    if COLORS.is_dark
+    else AppKit.NSAppearanceNameVibrantLight
+)
 # NSCursorFrameResizePosition and NSCursorFrameResizeDirections of AppKit.
 RESIZE_TOP, RESIZE_LEFT, RESIZE_BOTTOM, RESIZE_RIGHT = 1, 2, 4, 8
 RESIZE_BOTH_WAYS = 3
@@ -137,9 +143,7 @@ class TaskBox:
         self.panel.setOpaque_(False)
         self.panel.setBackgroundColor_(AppKit.NSColor.clearColor())
         self.panel.setHasShadow_(False)
-        self.panel.setAppearance_(
-            AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
-        )
+        self.panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(APPEARANCE))
         self.background = background
         self.close_button = close_button
         self.content = content

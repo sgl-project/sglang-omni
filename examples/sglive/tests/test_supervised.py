@@ -455,7 +455,8 @@ def test_kimi_k3_thinks_at_low_effort_where_voxt_turns_thinking_off(
         body = with_reasoning(line_body(model, "image", "text"), reasoning, LOCAL_URL)
         assert body.get("reasoning_effort") == effort
         assert body.get("thinking") == ({"type": sent} if sent else None)
-        assert body["max_tokens"] == LINE_MAX_TOKENS + bool(effort) * REASONING_TOKENS
+        thinks = model != "kimi-k2.6"
+        assert body["max_tokens"] == LINE_MAX_TOKENS + thinks * REASONING_TOKENS
 
 
 def test_an_effort_set_in_voxt_wins_for_kimi_k3(

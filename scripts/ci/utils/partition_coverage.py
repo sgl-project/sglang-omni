@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict, get_args
 
-MANIFEST_FORMAT_VERSION = 1
+MANIFEST_FORMAT_VERSION = 2
 LISTED_NODE_ID_LIMIT = 50
 
 ManifestRole = Literal["reference", "shard"]
@@ -31,8 +31,7 @@ class CoverageManifest(TypedDict):
     finished: bool
     exit_status: int | None
     selected_node_ids: list[str]
-    execution_count_by_node_id: dict[str, int]
-    outcome_by_node_id: dict[str, TestOutcome]
+    executions_by_node_id: dict[str, list[TestOutcome | Literal["incomplete"]]]
 
 
 class JobRecord(TypedDict):
@@ -50,6 +49,19 @@ class CoverageReport:
     summary_lines: list[str] = field(default_factory=list)
 
 
+JsonValue = str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
+
+
+def unique_fields(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {}
+    for name, value in pairs:
+        if name in fields:
+            raise ValueError(f"duplicate JSON field {name!r}")
+        else:
+            fields[name] = value
+    return fields
+
+
 def load_manifests(
     manifest_directory: Path,
 ) -> tuple[list[CoverageManifest], list[str]]:
@@ -58,14 +70,18 @@ def load_manifests(
     for manifest_path in sorted(manifest_directory.rglob("*.json")):
         try:
             manifest: CoverageManifest = json.loads(
-                manifest_path.read_text(encoding="utf-8")
+                manifest_path.read_text(encoding="utf-8"),
+                object_pairs_hook=unique_fields,
             )
-        except (OSError, json.JSONDecodeError) as error:
+        except (OSError, ValueError) as error:
             errors.append(f"{manifest_path}: unreadable coverage manifest ({error}).")
             continue
         if not isinstance(manifest, dict):
             errors.append(f"{manifest_path}: coverage manifest is not a JSON object.")
-        elif manifest.get("format_version") != MANIFEST_FORMAT_VERSION:
+        elif (
+            type(manifest.get("format_version")) is not int
+            or manifest.get("format_version") != MANIFEST_FORMAT_VERSION
+        ):
             errors.append(
                 f"{manifest_path}: unsupported coverage manifest format {manifest.get('format_version')!r}."
             )
@@ -75,25 +91,56 @@ def load_manifests(
             errors.append(
                 f"{manifest_path}: coverage manifest has no {', '.join(missing_keys)}."
             )
-        elif not isinstance(manifest["commit"], str) or not manifest["commit"]:
-            errors.append(f"{manifest_path}: coverage manifest names no commit.")
-        elif not isinstance(manifest["outcome_by_node_id"], dict):
-            errors.append(f"{manifest_path}: coverage manifest has no outcome table.")
-        elif not all(
-            outcome in TEST_OUTCOMES
-            for outcome in manifest["outcome_by_node_id"].values()
+        elif type(manifest["finished"]) is not bool:
+            errors.append(f"{manifest_path}: finished must be a boolean.")
+        elif any(
+            type(manifest[key]) is not int or manifest[key] < 1
+            for key in ("run_attempt", "pytest_attempt")
         ):
             errors.append(
-                f"{manifest_path}: coverage manifest records an outcome other than {', '.join(TEST_OUTCOMES)} for "
-                + format_node_ids(
-                    "test(s)",
-                    Counter(
-                        node_id
-                        for node_id, outcome in manifest["outcome_by_node_id"].items()
-                        if outcome not in TEST_OUTCOMES
-                    ),
-                )
+                f"{manifest_path}: workflow and pytest attempts must be positive integers."
             )
+        elif type(manifest["exit_status"]) is not int and (
+            manifest["finished"] or manifest["exit_status"] is not None
+        ):
+            errors.append(
+                f"{manifest_path}: invalid exit_status for finished={manifest['finished']}."
+            )
+        elif not (
+            (manifest["role"] == "reference" and manifest["partition_id"] is None)
+            or (manifest["role"] == "shard" and type(manifest["partition_id"]) is int)
+        ):
+            errors.append(f"{manifest_path}: invalid role or partition_id.")
+        elif not isinstance(manifest["selected_node_ids"], list) or not all(
+            isinstance(node_id, str) and node_id.strip()
+            for node_id in manifest["selected_node_ids"]
+        ):
+            errors.append(f"{manifest_path}: invalid selected_node_ids.")
+        elif not isinstance(manifest["commit"], str) or not manifest["commit"].strip():
+            errors.append(f"{manifest_path}: coverage manifest names no commit.")
+        elif not isinstance(manifest["executions_by_node_id"], dict):
+            errors.append(f"{manifest_path}: coverage manifest has no execution table.")
+        elif invalid_nodes := Counter(
+            node_id
+            for node_id, executions in manifest["executions_by_node_id"].items()
+            if not node_id.strip()
+            or not isinstance(executions, list)
+            or not executions
+            or any(
+                outcome != "incomplete" and outcome not in TEST_OUTCOMES
+                for outcome in executions
+            )
+        ):
+            errors.append(
+                f"{manifest_path}: invalid execution outcomes for "
+                + format_node_ids("test(s)", invalid_nodes)
+            )
+        elif manifest["role"] == "reference" and manifest["executions_by_node_id"]:
+            errors.append(
+                f"{manifest_path}: collect-only reference records executions."
+            )
+        elif set(manifest) != set(CoverageManifest.__annotations__):
+            errors.append(f"{manifest_path}: unexpected coverage manifest fields.")
         else:
             loaded.append(manifest)
     return loaded, errors
@@ -104,12 +151,17 @@ def load_job_records(manifest_directory: Path) -> tuple[list[JobRecord], list[st
     errors: list[str] = []
     for record_path in sorted(manifest_directory.rglob("*.attempts")):
         try:
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
+            record = json.loads(
+                record_path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields
+            )
+        except (OSError, ValueError) as error:
             errors.append(f"{record_path}: unreadable job record ({error}).")
             continue
-        if isinstance(record, dict) and all(
-            isinstance(record.get(key), int) for key in JobRecord.__annotations__
+        if (
+            isinstance(record, dict)
+            and all(type(record.get(key)) is int for key in JobRecord.__annotations__)
+            and record["run_attempt"] > 0
+            and record["pytest_attempts"] > 0
         ):
             loaded.append(record)
         else:
@@ -211,7 +263,10 @@ def verify_coverage(
         shard = latest_attempt(candidates)
         final_shards[partition_id] = shard
         selected = Counter(shard["selected_node_ids"])
-        executed = Counter(shard["execution_count_by_node_id"])
+        executions = shard["executions_by_node_id"]
+        executed = Counter(
+            {node_id: len(results) for node_id, results in executions.items()}
+        )
         extra_runs = executed - selected
         if extra_runs:
             report.errors.append(
@@ -228,18 +283,24 @@ def verify_coverage(
             not_run = selected - executed
             failed = Counter(
                 node_id
-                for node_id, outcome in shard["outcome_by_node_id"].items()
+                for node_id, results in executions.items()
+                for outcome in results
                 if outcome in ("failed", "error")
             )
             no_outcome = Counter(
-                set(shard["selected_node_ids"]) - set(shard["outcome_by_node_id"])
+                node_id
+                for node_id, results in executions.items()
+                for outcome in results
+                if outcome == "incomplete"
             )
             if not_run:
                 report.errors.append(
                     f"Shard {partition_id} exited 0 without running "
                     + format_node_ids("selected test(s)", not_run)
                 )
-            elif no_outcome:
+            else:
+                pass
+            if no_outcome:
                 report.errors.append(
                     f"Shard {partition_id} exited 0 before "
                     + format_node_ids("started test(s) reported an outcome", no_outcome)
@@ -308,25 +369,30 @@ def verify_coverage(
         [
             "| Shard | Attempt | Exit | Selected | "
             + " | ".join(name.capitalize() for name in TEST_OUTCOMES)
-            + " | Not run |",
+            + " | Incomplete | Not run |",
             "| --- | ---: | ---: | ---: | "
             + " | ".join("---:" for _ in TEST_OUTCOMES)
-            + " | ---: |",
+            + " | ---: | ---: |",
         ]
     )
     for partition_id, shard in final_shards.items():
-        outcome_counts = Counter(shard["outcome_by_node_id"].values())
+        executions = shard["executions_by_node_id"]
+        outcome_counts = Counter(
+            outcome for results in executions.values() for outcome in results
+        )
         not_run_count = sum(
             (
                 Counter(shard["selected_node_ids"])
-                - Counter(shard["execution_count_by_node_id"])
+                - Counter(
+                    {node_id: len(results) for node_id, results in executions.items()}
+                )
             ).values()
         )
         report.summary_lines.append(
             f"| {partition_id} | {shard['run_attempt']}.{shard['pytest_attempt']} | {shard['exit_status']} | "
             f"{len(shard['selected_node_ids'])} | "
             + " | ".join(str(outcome_counts[name]) for name in TEST_OUTCOMES)
-            + f" | {not_run_count} |"
+            + f" | {outcome_counts['incomplete']} | {not_run_count} |"
         )
     report.summary_lines.append("")
     report.summary_lines.append(

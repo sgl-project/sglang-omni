@@ -9,6 +9,7 @@ from gateway.bar.state import Bar, Phase
 
 if sys.platform == "darwin":
     import AppKit
+    from gateway.bar import fonts
     from gateway.bar.confirmation import ConfirmationContent
     from gateway.bar.macos import confirmation_panel_frame
 
@@ -68,6 +69,31 @@ def test_the_scroller_is_beside_the_text_whatever_the_mouse(
             assert content.action_view.frame().size.width == 340 - 32
             assert content.scroll_view.contentSize().width == 340 - 32 + 12
             assert content.action_view.frame().size.height > 180
+
+
+@pytest.mark.parametrize("scale", [1, 1.25])
+@pytest.mark.parametrize("name", ["serif", "mono", "system"])
+def test_the_letters_keep_the_chosen_font_after_a_chinese_text(
+    monkeypatch: pytest.MonkeyPatch, name: str, scale: float
+) -> None:
+    """The next text was all in the font that macOS had put in for the first Chinese letter."""
+    monkeypatch.setattr(fonts, "FONT_NAME", name)
+    monkeypatch.setattr(fonts, "BAR_SCALE", scale)
+    font = fonts.bar_font(14)
+    white = AppKit.NSColor.whiteColor()
+    content = ConfirmationContent(
+        AppKit.NSView.alloc().initWithFrame_(((0, 0), (340, 1))), font, white, white
+    )
+    text = "甲 iiiiWWWW."
+    for title in ("", "整理报告", ""):
+        content.layout(text, 340, 180, title)
+        storage = content.action_view.textStorage()
+        for index in range(text.index("i"), len(text)):
+            shown, _ = storage.attribute_atIndex_effectiveRange_(
+                AppKit.NSFontAttributeName, index, None
+            )
+            assert shown.fontName() == font.fontName(), (title, index)
+            assert shown.pointSize() == 14 * scale
 
 
 def test_every_line_has_the_same_height_in_any_script(

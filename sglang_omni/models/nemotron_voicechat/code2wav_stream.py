@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import torch
 
+from sglang_omni.models.nemotron_voicechat.codec import RVQVAEDecoder
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
@@ -17,6 +18,16 @@ logger = logging.getLogger(__name__)
 OUTPUT_SAMPLE_RATE = 22_050
 DECODE_WINDOW_FRAMES = 16
 TAIL_HOLDBACK_SAMPLES = 256
+
+
+def decode_window_frames(
+    decoder: RVQVAEDecoder, device: str | torch.device, new_frames: int
+) -> int:
+    """Frames one decode covers: a fixed window for the device graphs, on CPU only what new_frames depend on."""
+    if torch.device(device).type == "cpu":
+        return new_frames + decoder.required_context_frames(TAIL_HOLDBACK_SAMPLES)
+    else:
+        return DECODE_WINDOW_FRAMES
 
 
 @dataclass(frozen=True)
@@ -35,6 +46,7 @@ class StreamingCodec:
         self.decoder = decoder
         self.device = device
         self.chunk_frames: tuple[int, ...] = chunk_frames
+        self.window_frames = decode_window_frames(decoder, device, max(chunk_frames))
         self.chunk_index: int = 0
         self.decoded_frames: int = 0
         self.window_codes_TQ: torch.Tensor = torch.empty(
@@ -59,7 +71,7 @@ class StreamingCodec:
         windows: list[DecodeWindow] = []
         for codes_Q in codes_TQ.to(self.device):
             self.window_codes_TQ = torch.cat((self.window_codes_TQ, codes_Q[None]))[
-                -DECODE_WINDOW_FRAMES:
+                -self.window_frames :
             ]
             self.pushed_frames += 1
             chunk_frames = self.chunk_frames[
@@ -141,7 +153,7 @@ class NemotronCode2WavScheduler(StreamingSimpleScheduler):
         # note (Junnan Li): a window ramp asks for ever larger blocks than the allocator has
         # cached; decoding the largest batch first leaves blocks every later decode can split.
         codes_TQ = torch.zeros(
-            DECODE_WINDOW_FRAMES,
+            decode_window_frames(self.decoder, self.device, max(self.chunk_frames)),
             self.decoder.num_quantizers,
             dtype=torch.long,
             device=self.device,

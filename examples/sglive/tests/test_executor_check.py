@@ -210,8 +210,16 @@ def test_a_check_can_echo_the_headings(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("last", ["done", "done Sent."])
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["- send it | no receipt | no\n"],
+        ["- send it | no receipt | no\n", "", "- title | Draft | yes\n", ""],
+        ["- Request | Observation | Answer\nsend it | no receipt | no\n", ""],
+    ],
+)
 def test_a_negative_check_does_not_confirm_the_guess(
-    monkeypatch: pytest.MonkeyPatch, last: str
+    monkeypatch: pytest.MonkeyPatch, last: str, parts: list[str]
 ) -> None:
     events: list[dict] = []
 
@@ -223,7 +231,7 @@ def test_a_negative_check_does_not_confirm_the_guess(
 
     run_script(
         monkeypatch,
-        ["done Sent.", "- send it | no receipt | no\n" + last],
+        ["done Sent.", *parts[:-1], parts[-1] + last],
         check,
         PAGE,
         events=events,
