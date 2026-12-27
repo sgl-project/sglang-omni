@@ -134,6 +134,7 @@ class SessionRuntime:
         # note (wenyao): A turn-based session ends turns with its own VAD, so holding audio until a unit fills would end turns up to a unit late.
         self.forwards_partial_units = capabilities.interaction == "turn_based"
         self.open_unit_samples = 0
+        self.open_unit_frame_count: int = 0
         self.open_unit_padding_samples = 0
         self.open_unit_start_sample = 0
         self.cleared_unit_receipt: Unit | None = None
@@ -489,6 +490,9 @@ class SessionRuntime:
             )
             unit_index = self.next_unit_index + pending_unit_offset
             pending_units = math.ceil(self.uncut_unit_bytes / self.unit_bytes)
+            unit_frame_count = len(self.pending_frames.get(unit_index, ())) + (
+                self.open_unit_frame_count if pending_unit_offset == 0 else 0
+            )
             if "image" not in self.capabilities.input_modalities:
                 raise ProtocolError("not_supported", "image input is not granted")
             elif self.is_input_ended:
@@ -504,7 +508,7 @@ class SessionRuntime:
             elif unit_index < self.next_unit_index:
                 raise ProtocolError("invalid_state", "frame unit already cut")
             elif (
-                len(self.pending_frames.get(unit_index, ()))
+                unit_frame_count
                 >= self.granted["input_image_format"]["max_frames_per_unit"]
             ):
                 raise ProtocolError("buffer_overflow", "unit frame count exceeds limit")
@@ -531,6 +535,7 @@ class SessionRuntime:
                 )
                 self.next_unit_index += 1
                 self.open_unit_samples = 0
+                self.open_unit_frame_count = 0
                 self.open_unit_padding_samples = 0
                 if self.is_unit_in_flight:
                     self.cleared_unit_receipt = receipt
@@ -728,12 +733,14 @@ class SessionRuntime:
         elif ends_unit:
             self.next_unit_index += 1
             self.open_unit_samples = 0
+            self.open_unit_frame_count = 0
             receipt = replace(
                 unit, start_sample=unit_start_sample, real_samples=unit_samples
             )
         else:
             self.open_unit_start_sample = unit_start_sample
             self.open_unit_samples = unit_samples
+            self.open_unit_frame_count += len(unit.images)
             receipt = None
         return unit, receipt
 

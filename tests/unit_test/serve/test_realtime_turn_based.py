@@ -499,3 +499,32 @@ async def test_an_image_binds_to_its_unit_after_part_of_that_unit_reached_the_se
         (1, (JPEG,)),
     ]
     await runtime.close("client_closed")
+
+
+@pytest.mark.asyncio
+async def test_partial_audio_does_not_renew_the_unit_frame_limit() -> None:
+    """A second image was accepted for a one-frame unit after its first audio span."""
+    with_images = replace(TURN_BASED, input_modalities=("audio", "image"))
+    adapter = ScriptedAdapter()
+    runtime = SessionRuntime("m", with_images, lambda: adapter, RuntimeLimits())
+    await runtime.update({"instructions": "Be brief."}, "e0")
+    try:
+        await runtime.append_image(JPEG, 10.0, "e1")
+        await runtime.append(b"\1\0" * 1280, 0, 0.0, "e2")
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert adapter.units[0].images == (JPEG,)
+        with pytest.raises(ProtocolError, match="unit frame count") as overflow:
+            await runtime.append_image(JPEG, 100.0, "e3")
+        assert overflow.value.code == "buffer_overflow"
+        await runtime.append_image(JPEG, 210.0, "e4")
+        await runtime.append(b"\1\0" * 3200, 1, 80.0, "e5")
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert [(unit.index, unit.images) for unit in adapter.units] == [
+            (0, (JPEG,)),
+            (0, ()),
+            (1, (JPEG,)),
+        ]
+    finally:
+        await runtime.close("client_closed")
