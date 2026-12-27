@@ -850,7 +850,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
         async with browser_page(html) as page:
             runner = runner_for(page)
             adaptive = wait.WaitPace.wait
-            expected_times = (0.0, 0.12, 0.32, 0.52)
+            expected_times = (0.0, 0.12, 0.22, 0.32, 0.42, 0.52)
             capture_times, samples, releases, frames = [], [], [], []
 
             async def observe(
@@ -865,7 +865,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                     elapsed_s = now() - entered
                     assert elapsed_s == pytest.approx(expected_times[probe])
                     capture_times.append(elapsed_s)
-                    if probe in (1, 2):
+                    if probe in (1, 2, 3, 4):
                         anchor = samples[0]
                         assert pacing.action_effect_sample is anchor
                         assert pacing.baseline is anchor
@@ -882,7 +882,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                             "(ticker, color) => ticker.style.background = color",
                             "#777" if probe == 1 else "#bbb",
                         )
-                    elif probe == 3:
+                    elif probe == 5:
                         await page.evaluate(
                             """() => {
                             document.querySelector('#panel').style.background = 'white';
@@ -891,12 +891,12 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                         )
                     sample = await capture(time.monotonic() + (deadline - now()))
                     assert sample is not None
-                    if probe in (1, 2):
+                    if probe in (1, 2, 3, 4):
                         assert (
                             classify_wait_change(samples[0], sample)
                             is VisualChange.WEAK
                         )
-                    elif probe == 3:
+                    elif probe == 5:
                         assert (
                             classify_wait_change(samples[0], sample)
                             is VisualChange.STRONG
@@ -914,7 +914,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                     pacing.last_wake_change is VisualChange.STRONG
                 ), f"Expected a STRONG wake, got {pacing.last_wake_change} at {now() - entered:.2f}s"
                 assert capture_times == pytest.approx(expected_times)
-                assert released is samples[3]
+                assert released is samples[5]
                 releases.append(released.data)
                 return released
 
@@ -938,7 +938,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
             assert await runner.run("Start, then finish when available") == "finished"
             assert await page.evaluate("[window.starts, window.finishes]") == [1, 1]
             assert len(frames) == 3 and len(releases) == 1
-            assert all(sample.data not in frames for sample in samples[1:3])
+            assert all(sample.data not in frames for sample in samples[1:5])
             assert [metric.action["action"] for metric in runner.metrics] == [
                 "click",
                 "wait",
@@ -1153,7 +1153,9 @@ def test_mixed_wait_without_dispatch_origin_ignores_stale_decision(monkeypatch):
             assert await runner.run("Press the right arrow and wait") == "finished"
             assert await page.evaluate("window.keys") == ["ArrowRight"]
             assert origins == [None]
-            assert probes == pytest.approx([0, 0.12, 0.32, 0.52, 0.72, 0.92, 1.12])
+            assert probes == pytest.approx(
+                [0, 0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.92, 1.02]
+            )
             assert len(captured) == 1 + len(probes)
             assert frames == [captured[0], captured[-1]]
             with Image.open(io.BytesIO(captured[1])) as anchor:

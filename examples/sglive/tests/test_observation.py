@@ -225,7 +225,7 @@ def virtual_clock(monkeypatch):
         pytest.param(
             "slow-weak", 0.30, 24, 0.20, False, [0, 0.24], id="aged-slow-fast"
         ),
-        pytest.param("slow-weak", 0.0, 24, 0.20, True, [0, 0.40], id="aged-slow-zero"),
+        pytest.param("slow-weak", 0.0, 24, 0.20, True, [0, 0.30], id="aged-slow-zero"),
         pytest.param(
             "higher-pressure", 0.0, 24, 0.20, False, [0.48], id="higher-pressure"
         ),
@@ -548,9 +548,9 @@ def test_mixed_wait_uses_anchor_without_consuming_delayed_progress(
         released = await pacing.wait(capture, **options)
         assert released is delayed
         expected = (
-            [0, 0.15, 0.35]
+            [0, 0.15, 0.25]
             if immediate_progress
-            else [0, 0.15, 0.35, 0.55] if mixed_reply else [0.12, 0.32, 0.52]
+            else [0, 0.15, 0.25, 0.35] if mixed_reply else [0.12, 0.22, 0.32]
         )
         assert starts == pytest.approx(expected)
         assert pacing.pressure == 1
@@ -930,7 +930,7 @@ def test_late_wake_is_replenished_only_by_progress_or_surface(virtual_clock, res
         entered = now()
 
         async def third_capture(deadline):
-            if now() - entered < 0.2:
+            if now() - entered < 0.25:
                 return second
             else:
                 assert (
@@ -957,7 +957,7 @@ def test_late_wake_is_replenished_only_by_progress_or_surface(virtual_clock, res
                 return first if now() - entered < 0.2 else second
 
             assert await pacing.wait(progress_capture) is second
-            assert now() - entered == pytest.approx(0.32)
+            assert now() - entered == pytest.approx(0.22)
             assert not pacing.late_wake_used and not pacing.progress_credit
             assert pacing.episode_saved_wait_s == 0
 
@@ -1059,7 +1059,7 @@ def test_low_budget_wait_bounds_ambient_wakes_and_repays_debt(
         (4.0, 1.5, False, 4.0, False),
         (4.25, 1.75, False, 4.0, False),
         (5.0, 2.0, False, 4.5, False),
-        (2.4, 0.32, True, 3.58, True),
+        (2.4, 0.22, True, 3.68, True),
     ],
 )
 def test_mixed_wait_probes_before_credit_allows_release(
@@ -1204,7 +1204,7 @@ def test_mixed_wait_preserves_unobserved_anchor_change(
         if elapsed_s < 1.5:
             assert released is captures[-1][1]
             assert [started for started, _ in captures] == pytest.approx(
-                [0, 0.12, 0.25]
+                [0, 0.12, 0.22, 0.25]
             )
             assert pacing.last_wake_change is VisualChange.STRONG
             assert pacing.episode_saved_wait_s == pytest.approx(1.25)
@@ -1265,7 +1265,7 @@ def test_mixed_wait_can_confirm_progress_after_anchor_recovery(
             return sample
 
         released = await pacing.wait(capture, post_action_surface="tab")
-        assert [started for started, _ in captures] == pytest.approx([0, 0.12, 0.32])
+        assert [started for started, _ in captures] == pytest.approx([0, 0.12, 0.22])
         assert released is captures[-1][1]
         assert pacing.last_wake_change is VisualChange.STRONG
         assert pacing.episode_saved_wait_s == 0
@@ -1307,7 +1307,7 @@ def test_mixed_wait_uses_only_the_last_action_origin(
 
         released = await pacing.wait(capture, post_action_surface="tab")
         expected = (
-            (0.25 if origin_mode == "last-action" else 1.5) if ready_at_anchor else 1.12
+            (0.25 if origin_mode == "last-action" else 1.5) if ready_at_anchor else 1.02
         )
         assert now() == pytest.approx(expected)
         assert captures[0][0] == 0
@@ -1326,7 +1326,7 @@ def test_mixed_wait_uses_only_the_last_action_origin(
         (0.0, 0.4, 0.0, 0.4, None),
         (0.25, 0.4, 0.0, 0.4, None),
         (0.6, 0.4, 0.0, 0.72, None),
-        (0.0, 0.4, 0.7, 0.8, None),
+        (0.0, 0.4, 0.7, 0.7, None),
         (0.0, 0.4, 0.0, 0.4, -1.0),
     ],
 )
@@ -1452,14 +1452,14 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
             released = await pacing.wait(capture)
             if capped:
                 assert released is None
-                assert captures[:2] == pytest.approx([0.12, 0.32])
+                assert captures[:2] == pytest.approx([0.12, 0.22])
                 assert now() - entered == pytest.approx(2.0)
                 assert pacing.episode_saved_wait_s == pytest.approx(3.5)
                 assert not pacing.late_wake_used and not pacing.progress_credit
             else:
                 assert released is ready
                 assert captures == pytest.approx(
-                    [0] if aged else [0.12, 0.32] if provisional_case else [0.12]
+                    [0] if aged else [0.12, 0.22] if provisional_case else [0.12]
                 )
                 assert pacing.last_wake_change is VisualChange.STRONG
                 if provisional_case:
@@ -1592,7 +1592,7 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
             assert frame is updated
             if delayed:
                 assert now() - entered == pytest.approx(0.52)
-                assert capture_times == pytest.approx([0, 0.12, 0.32, 0.52])
+                assert capture_times == pytest.approx([0, 0.12, 0.22, 0.32, 0.42, 0.52])
             else:
                 assert now() - entered == pytest.approx(0.12)
                 assert capture_times == pytest.approx(
@@ -1619,11 +1619,11 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
 @pytest.mark.parametrize(
     ("reply", "debt_s", "first_probe_cost_s", "expected_probes_s"),
     [
-        pytest.param("mixed", 0.0, 0.0, [0.12, 0.32, 0.52], id="coalesced"),
+        pytest.param("mixed", 0.0, 0.0, [0.12, 0.22, 0.32, 0.42, 0.52], id="coalesced"),
         pytest.param("mixed-no-effect", 0.0, 0.0, [0.12], id="no-effect"),
         pytest.param("pure", 0.0, 0.0, [0.12], id="pure-with-effect"),
         pytest.param(
-            "mixed", 2.0, 0.0, [0.12, 0.32, 0.52, 0.72, 0.92, 1.0], id="credit-limited"
+            "mixed", 2.0, 0.0, [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.92, 1.0], id="credit-limited"
         ),
         pytest.param(
             "mixed", 0.0, 0.45, [0.12, 0.57], id="fresh-probe-after-slow-capture"
@@ -1763,8 +1763,8 @@ def test_protected_wait_confirms_chroma_progress(
 
         if ready_s is not None:
             assert released is ready
-            assert now() == pytest.approx(2.72)
-            assert reset_times == pytest.approx([2.72])
+            assert now() == pytest.approx(2.62)
+            assert reset_times == pytest.approx([2.62])
             assert pacing.last_wake_change is VisualChange.STRONG
         else:
             assert released is None
