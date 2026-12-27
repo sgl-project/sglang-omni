@@ -5,8 +5,9 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import httpx
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import patched
 
 
 def chunk(content: str, usage: dict | None = None) -> str:
@@ -25,7 +26,7 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
         )
         emit = AsyncMock()
         agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), emit, AsyncMock()
+            "http://127.0.0.1:30000/v1", "test", Tabs([page]), emit, AsyncMock()
         )
         agent.may_act.set()
         usage = {
@@ -45,11 +46,12 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         with (
-            patch.object(executor, "STYLE", "line"),
-            patch.object(executor, "DESKTOP", False),
+            patched("executor", "STYLE", "line"),
+            patched("executor", "DESKTOP", False),
+            patched("executor", "DRAFT_STEPS", False),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
-            patch.object(executor, "looks_same", return_value=False),
+            patched("executor", "looks_same", return_value=False),
         ):
             await agent.run("Submit the form")
         self.assertEqual(

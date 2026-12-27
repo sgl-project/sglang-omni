@@ -13,23 +13,34 @@ type waitingTaskDraft struct {
 	selection taskSelection
 	target    proto.App
 	field     string
+	home      proto.App
 	spoken    bool
+	next      *waitingTaskDraft // Another new draft, if late speech was already waiting.
+}
+
+// taskSpeech is what the user said to a task.
+type taskSpeech struct {
+	text, selection string
+	target          proto.App // where the result can be inserted, with field
+	field           string
+	home            proto.App // the app that the user was in
 }
 
 func (a *app) currentTaskDraft() waitingTaskDraft {
-	return waitingTaskDraft{a.tasksUI.draft, a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.spoken}
+	return waitingTaskDraft{a.tasksUI.draft, a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken, nil}
 }
 
 func (a *app) showTaskDraft(d waitingTaskDraft) {
 	a.tasksUI.draft, a.tasksUI.draftSel = d.text, nil
-	a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.spoken = d.selection, d.target, d.field, d.spoken
+	a.tasks.selection, a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken = d.selection, d.target, d.field, d.home, d.spoken
+	a.syncTaskComposing()
 }
 
-func (d *waitingTaskDraft) appendSpeech(text, selection string, target proto.App, field string) {
-	d.text = strings.TrimSpace(strings.TrimSpace(d.text) + "\n" + text)
-	d.target, d.field, d.spoken = target, field, true
-	if selection = strings.TrimSpace(selection); selection != "" {
-		d.selection = taskSelection{Text: selection, App: target.Name}
+func (d *waitingTaskDraft) appendSpeech(said taskSpeech) {
+	d.text = strings.TrimSpace(strings.TrimSpace(d.text) + "\n" + said.text)
+	d.target, d.field, d.home, d.spoken = said.target, said.field, said.home, true
+	if selection := strings.TrimSpace(said.selection); selection != "" {
+		d.selection = taskSelection{Text: selection, App: said.target.Name}
 		if r := []rune(selection); len(r) > taskSelectionRunes {
 			d.selection.Text, d.selection.Cut = string(r[:taskSelectionRunes]), true
 		}
@@ -38,12 +49,12 @@ func (d *waitingTaskDraft) appendSpeech(text, selection string, target proto.App
 
 // Keep late recognition with the task selected at the start of recording.
 // Another task may be open even when its editor is still empty.
-func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field string) bool {
+func (a *app) keepLateSpeech(to string, said taskSpeech) bool {
 	if to == a.tasks.to {
 		return false
 	}
 	if to == "" {
-		a.parkTaskSpeech(&a.tasks.newDraft, text, selection, target, field)
+		a.parkTaskSpeech(&a.tasks.newDraft, said)
 		return true
 	}
 	item := a.task(to)
@@ -56,23 +67,25 @@ func (a *app) keepLateSpeech(to, text, selection string, target proto.App, field
 	}
 	draft := strings.TrimSpace(a.tasksUI.draft)
 	// During a send, keep adding to the parked draft instead of opening a second copy.
-	canFollowSend := draft == a.tasks.sendingDraft && item.waitingDraft == nil
-	if a.tasks.to == "" && (draft == "" || canFollowSend) {
+	canFollowSend := draft != "" && draft == a.tasks.sendingDraft && item.waitingDraft == nil
+	// An empty editor can still belong to the tab selected since recording.
+	switched := a.taskInFront() && a.panel.current != "" && a.panel.current != to
+	if a.tasks.to == "" && (draft == "" && !switched || canFollowSend) {
 		if item.waitingDraft != nil {
 			a.showTaskDraft(*item.waitingDraft)
 			a.tasks.to, item.waitingDraft = to, nil
 		}
 		return false
 	}
-	a.parkTaskSpeech(&item.waitingDraft, text, selection, target, field)
+	a.parkTaskSpeech(&item.waitingDraft, said)
 	return true
 }
 
-func (a *app) parkTaskSpeech(slot **waitingTaskDraft, text, selection string, target proto.App, field string) {
+func (a *app) parkTaskSpeech(slot **waitingTaskDraft, said taskSpeech) {
 	if *slot == nil {
 		*slot = &waitingTaskDraft{}
 	}
-	(*slot).appendSpeech(text, selection, target, field)
+	(*slot).appendSpeech(said)
 	a.showNotice(sessionNotice{text: i18n.T("Draft kept in Tasks"), info: true})
 }
 
@@ -80,6 +93,7 @@ func (a *app) parkTaskSpeech(slot **waitingTaskDraft, text, selection string, ta
 // without taking the keyboard from the source application on a result.
 func (a *app) editTaskDraft(to string) {
 	a.clearEmptyTaskDraft()
+	a.syncTaskComposing()
 	if to != "" && a.panel.open && !a.panel.draft && a.panel.current == to && a.panelVisible() {
 		// Typing in an auto-opened card selects it just like a manual open.
 		a.tasks.to, a.panel.draft, a.panel.selected = to, true, true
@@ -94,11 +108,16 @@ func (a *app) clearEmptyTaskDraft() {
 }
 
 func (a *app) reviewNewTask() {
-	if a.tasks.newDraft == nil || a.tasks.sending || !a.parkTaskDraft() {
+	next := a.tasks.newDraft
+	if next == nil || a.tasks.sending {
 		return
 	}
-	a.showTaskDraft(*a.tasks.newDraft)
-	a.tasks.newDraft = nil
+	a.tasks.newDraft = next.next
+	if !a.parkTaskDraft() {
+		a.tasks.newDraft = next
+		return
+	}
+	a.showTaskDraft(*next)
 	a.tasks.to, a.tasks.problem, a.tasksUI.focusDraft = "", nil, true
 }
 
@@ -107,12 +126,17 @@ func (a *app) parkTaskDraft() bool {
 	if a.tasksUI.draft == "" {
 		return true
 	}
+	current := a.currentTaskDraft()
+	if a.tasks.to == "" {
+		current.next = a.tasks.newDraft
+		a.tasks.newDraft = &current
+		return true
+	}
 	previous := a.task(a.tasks.to)
 	if previous == nil {
 		a.showNotice(sessionNotice{text: i18n.T("Send or clear the current draft first."), info: true})
 		return false
 	}
-	current := a.currentTaskDraft()
 	previous.waitingDraft = &current
 	return true
 }

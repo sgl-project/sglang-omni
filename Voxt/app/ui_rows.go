@@ -9,8 +9,24 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-// settingRow is a setting: its name, a ⓘ telling what it does (desc, ""
-// for none) and its control on the right (formRow in ui_layout.go).
+// settingText is a setting's name, a ⓘ beside it (tip, "" for none) and a line under it (note, "" for none).
+func settingText(c *ui.Context, title, tip, note string) ui.Element {
+	t := c.Theme()
+	return rowText(c).Gap(px(t, 2)).Children(func() {
+		ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
+			settingsName(c, title).MinWidth(0)
+			if tip != "" {
+				infoTip(c, tip)
+			}
+		})
+		if note != "" {
+			caption(c, note).LineHeight(1.4).Selectable()
+		}
+	})
+}
+
+// settingRow is a setting: its name over what it does (desc, "" for none)
+// and its control on the right (formRow in ui_layout.go).
 func settingRow(c *ui.Context, key, title, desc string, control func()) {
 	if !settingsSearchShows(title, desc) {
 		return
@@ -18,22 +34,9 @@ func settingRow(c *ui.Context, key, title, desc string, control func()) {
 	formRow(c, key, title, desc, control)
 }
 
-// settingRowUnder is settingRow with its control under the name, where
-// formRow puts it when the two do not fit on a line.
-func settingRowUnder(c *ui.Context, key, title, desc string, control func()) {
-	if !settingsSearchShows(title, desc) {
-		return
-	}
-	t := c.Theme()
-	ui.Column(c.Key(key)).Gap(px(t, 6)).MinHeight(px(t, 32)).Children(func() {
-		ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
-			settingsName(c, title).MinWidth(0)
-			if desc != "" {
-				infoTip(c, desc)
-			}
-		})
-		ui.Row(c).Wrap().Gap(px(t, sp2)).AlignItems(ui.Center).Children(control)
-	})
+// settingRowTip is settingRow with its help always behind the ⓘ.
+func settingRowTip(c *ui.Context, key, title, tip string, control func()) {
+	settingRowNoteTip(c, key, title, tip, "", control)
 }
 
 // settingRowNote is a setting whose description is a state to read at
@@ -45,22 +48,20 @@ func settingRowNote(c *ui.Context, key, title, note string, control func()) {
 // settingRowNoteTip is settingRowNote with a ⓘ beside the name telling
 // what the setting does (tip, "" for none).
 func settingRowNoteTip(c *ui.Context, key, title, tip, note string, control func()) {
+	settingRowWith(c, key, title, tip, note, nil, control)
+}
+
+// settingRowWith is settingRowNoteTip with what under builds below the note.
+func settingRowWith(c *ui.Context, key, title, tip, note string, under, control func()) {
 	if !settingsSearchShows(title, tip, note) {
 		return
 	}
 	t := c.Theme()
-	ui.Row(c.Key(key)).Wrap().GapX(px(t, sp4)).GapY(px(t, 6)).AlignItems(ui.Center).MinHeight(px(t, 32)).Children(func() {
+	inGroup(c, ui.Row(c.Key(key)).Wrap().GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center)).Children(func() {
 		ui.Column(c).Grow(1).Basis(px(t, 200)).MinWidth(px(t, 140)).Gap(px(t, 2)).Children(func() {
-			if tip == "" {
-				settingsName(c, title)
-			} else {
-				ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
-					settingsName(c, title).MinWidth(0)
-					infoTip(c, tip)
-				})
-			}
-			if note != "" {
-				caption(c, note).Selectable()
+			settingText(c, title, tip, note)
+			if under != nil {
+				under()
 			}
 		})
 		ui.Row(c).Wrap().Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(control)
@@ -78,7 +79,7 @@ func sectionTitle(c *ui.Context, title string) {
 
 func sectionTitleText(c *ui.Context, title string) ui.Element {
 	t := c.Theme()
-	return settingsName(c, title).FontSize(px(t, fsCaption)).FontWeight(600).TextColor(tok(t).Text2)
+	return settingsName(c, title).FontWeight(600).TextColor(tok(t).Ink(.55))
 }
 
 // sectionTitleTip is sectionTitle with a ⓘ beside it: the margin goes on
@@ -91,30 +92,40 @@ func sectionTitleTip(c *ui.Context, title, tip string) {
 	})
 }
 
-// sectionTitleAdd is sectionTitleTip with a small Add button on the
-// right of its row, for a card of items below it (shortcuts, apps), so
-// the card holds only its items (tip "" for no ⓘ). It reports a click.
-//
-// The row is as wide as the card. As the title starts on the card's left
-// edge, the button's label ends on its right edge: the button's right
-// padding and hairline hang past it (its hover face shows in the page's
-// margin). Its height past the ⓘ's 18 hangs out above and below, so the
-// row stands as tall as sectionTitleTip's and the title does not move.
-func sectionTitleAdd(c *ui.Context, key, title, tip, add string) bool {
-	t := c.Theme()
-	clicked := false
-	ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Margin(px(t, sp2), 0, 0, 0).Children(func() {
-		sectionTitleText(c, title).SingleLine().Shrink(0)
-		if tip != "" {
-			infoTip(c, tip).Shrink(0)
-		}
-		ui.Spacer(c)
-		b := quietButton(c.Key(key), icons.Add, add).Margin(px(t, -3.5), -titleAddHang(t), px(t, -3.5), 0)
-		clicked = b.Clicked()
-	})
-	return clicked
+// navRow is a row of a group that leads somewhere: value ("" for none) and a chevron at its right.
+func navRow(c *ui.Context, key, title, note, value string, open func()) {
+	if !settingsSearchShows(title, note) {
+		return
+	}
+	navRowMark(c, key, title, note, value, nil, open)
 }
 
-// titleAddHang is how far sectionTitleAdd's button hangs past the card's
-// right edge: quietButton's right padding and its hairline.
-func titleAddHang(t *ui.Theme) float32 { return px(t, 10) + 1 }
+// navRowMark is navRow with mark, when it is set, after the title.
+func navRowMark(c *ui.Context, key, title, note, value string, mark *ui.Color, open func()) {
+	t := c.Theme()
+	k := tok(t)
+	row := inGroup(c, ui.ButtonBase(c.Key(key)).Label(title).Gap(px(t, sp3)).AlignItems(ui.Center).Justify(ui.Start))
+	if row.Hovered() {
+		row.Background(k.RowHover)
+	}
+	row.Children(func() {
+		rowText(c).Grow(1).Gap(px(t, 2)).Children(func() {
+			ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).MinWidth(0).Children(func() {
+				settingsName(c, title).SingleLine().Ellipsis("…").MinWidth(0)
+				if mark != nil {
+					statusDot(c, *mark)
+				}
+			})
+			if note != "" {
+				caption(c, note).LineHeight(1.4)
+			}
+		})
+		if value != "" {
+			ui.Text(c, value).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0).MaxWidth(px(t, 260))
+		}
+		ui.Icon(c, icons.LineForward.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Text3).Shrink(0)
+	})
+	if row.Clicked() {
+		open()
+	}
+}

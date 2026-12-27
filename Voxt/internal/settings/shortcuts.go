@@ -10,12 +10,18 @@ const (
 	// PresetFn is fn's set: Auralink's defaults, Voxt 1.x's fn combo
 	// and settings version 3's defaults. Auralink reacts to the same keys.
 	PresetFn = "fn"
-	// PresetCommand is Voxt 1.x's commandCombo without meeting and note.
+	// PresetCommand is Voxt 1.x's commandCombo without meeting; right
+	// Option takes the note there (CommandNote).
 	PresetCommand = "command"
 	// PresetMouseMiddle is Voxt 1.x's mouseMiddleFnShift: middle click
-	// transcribe, fn⇧ translate, double middle click rewrite.
+	// transcribe, fn⇧ translate; fn⌃ asks (it was the middle button's
+	// double click: a key is one feature's).
 	PresetMouseMiddle = "mouseMiddle"
 )
+
+// CommandNote is the note's shortcut where right Command, its default, is
+// another feature's: Voxt 1.x's commandCombo.
+const CommandNote = "RightOption"
 
 // Presets are the shortcut presets, in the order the settings offer them.
 var Presets = []string{PresetOption, PresetFn, PresetCommand, PresetMouseMiddle}
@@ -26,20 +32,7 @@ var presetKeys = map[string][4]string{
 	PresetOption:      {DefaultTranscribe, DefaultTranslate, DefaultRewrite, DefaultPasteLast},
 	PresetFn:          {"Fn", "Fn+Shift", "Fn+Control", "Control+Command+V"},
 	PresetCommand:     {"RightCommand", "RightCommand+Shift", "RightCommand+Option", "Control+Command+V"},
-	PresetMouseMiddle: {"Mouse3", "Fn+Shift", "Mouse3", "Control+Command+V"},
-}
-
-// presetTriggers are non-tap triggers for a preset slot; missing entries
-// use TriggerTap.
-var presetTriggers = map[string][4]string{
-	PresetMouseMiddle: {TriggerTap, TriggerTap, TriggerDouble, TriggerTap},
-}
-
-func presetTrigger(p string, i int) string {
-	if trs, ok := presetTriggers[p]; ok && trs[i] != "" {
-		return trs[i]
-	}
-	return TriggerTap
+	PresetMouseMiddle: {"Mouse3", "Fn+Shift", "Fn+Control", "Control+Command+V"},
 }
 
 func hotkeyTrigger(h Hotkey) string {
@@ -61,10 +54,12 @@ func presetAt(i int, hs []Hotkey) string {
 	if len(hs) != 1 {
 		return ""
 	}
-	tr := hotkeyTrigger(hs[0])
+	if hotkeyTrigger(hs[0]) != TriggerTap {
+		return ""
+	}
 	var match string
 	for _, p := range Presets {
-		if presetKeys[p][i] == hs[0].Keys && presetTrigger(p, i) == tr {
+		if presetKeys[p][i] == hs[0].Keys {
 			if match != "" {
 				return "" // paste last is shared between fn and command
 			}
@@ -86,7 +81,7 @@ func PresetOf(f Features) string {
 				match = false
 				break
 			}
-			if hs[0].Keys != presetKeys[p][i] || hotkeyTrigger(hs[0]) != presetTrigger(p, i) {
+			if hs[0].Keys != presetKeys[p][i] || hotkeyTrigger(hs[0]) != TriggerTap {
 				match = false
 				break
 			}
@@ -101,7 +96,7 @@ func PresetOf(f Features) string {
 func slotMatchesPreset(i int, hs []Hotkey, preset string) bool {
 	return len(hs) == 1 &&
 		hs[0].Keys == presetKeys[preset][i] &&
-		hotkeyTrigger(hs[0]) == presetTrigger(preset, i)
+		hotkeyTrigger(hs[0]) == TriggerTap
 }
 
 // ApplyPreset gives preset's keys, tapped, to each of f's shortcuts still
@@ -141,8 +136,20 @@ func ApplyPreset(f *Features, preset string) bool {
 		if slotMatchesPreset(i, hs, preset) {
 			continue
 		}
-		slots[i], changed = []Hotkey{{Keys: keys[i], Trigger: presetTrigger(preset, i)}}, true
+		slots[i], changed = []Hotkey{{Keys: keys[i], Trigger: TriggerTap}}, true
 	}
 	f.Transcribe.Hotkeys, f.Translate.Hotkeys, f.Rewrite.Hotkeys, f.PasteLast = slots[0], slots[1], slots[2], slots[3][0]
+	if note := presetNote(preset); changed && hotkeyTrigger(f.Note) == TriggerTap &&
+		(f.Note.Keys == DefaultNote || f.Note.Keys == CommandNote) && !tapsKeys(*f, note) {
+		f.Note = Hotkey{Keys: note, Trigger: TriggerTap}
+	}
 	return changed
+}
+
+// presetNote is the note's shortcut with preset.
+func presetNote(preset string) string {
+	if preset == PresetCommand {
+		return CommandNote
+	}
+	return DefaultNote
 }

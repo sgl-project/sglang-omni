@@ -14,6 +14,14 @@ namespace mx = mlx::core;
 
 namespace {
 
+#if defined(_WIN32)
+// Note (Jiaxin Deng): the Windows runtime ships without cuFFT (236 MB), so the
+// log-mel's small FFT runs on the CPU.
+const mx::StreamOrDevice kFftDevice = mx::Device::cpu;
+#else
+const mx::StreamOrDevice kFftDevice = {};
+#endif
+
 constexpr float kPcm16FullScale = 32768.0f;
 // The CUDA server's encode_pcm scales by 32767, not 32768.
 constexpr float kPcm16OutputScale = 32767.0f;
@@ -252,8 +260,9 @@ mx::array LogMel(const std::vector<float> &samples,
   const mx::array frames =
       mx::as_strided(padded, {frame_count, kFftSize}, {kHopLength, 1}, 0);
   const mx::array window(PeriodicHannWindow().data(), {kFftSize}, mx::float32);
-  mx::array power =
-      mx::square(mx::abs(mx::fft::rfft(mx::multiply(frames, window), 1)));
+  mx::array power = mx::square(
+      mx::abs(mx::fft::rfft(mx::multiply(frames, window), 1,
+                            mx::fft::FFTNorm::Backward, kFftDevice)));
   if (final_frame == FinalStftFrame::kDropped) {
     power = mx::slice(power, {0, 0}, {power.shape(0) - 1, power.shape(1)});
   } else {

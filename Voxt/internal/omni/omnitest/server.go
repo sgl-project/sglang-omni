@@ -46,7 +46,7 @@ func Main() {
 		fmt.Fprintln(os.Stderr, "unknown argument --draft-model-path")
 		os.Exit(2)
 	}
-	record(o, Record{Event: "launch", Args: args, Binary: filepath.Base(os.Args[0])})
+	record(o, Record{Event: "launch", Args: args, Binary: strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")})
 	emit := func(v map[string]any) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(os.Stdout, "%s\n", b)
@@ -54,6 +54,9 @@ func Main() {
 	switch o.Mode {
 	case ModeFail:
 		emit(map[string]any{"event": "failed", "reason": "model load failed: fake"})
+		os.Exit(1)
+	case ModeNoGPU:
+		emit(map[string]any{"event": "failed", "reason": "model load failed: no usable NVIDIA GPU: none found"})
 		os.Exit(1)
 	case ModeHang:
 		for {
@@ -155,6 +158,15 @@ func final(o Opts, w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 		return
 	case ModeCrashFinal:
+		if o.ExitDelay > 0 {
+			// Error the Final to the client so its lease releases (idle)
+			// before the process exits (unloaded): the in-use crash's
+			// otherwise racy idle-first order then happens every run.
+			_, _ = io.WriteString(w, `data: {"type":"error","error":{"type":"server_error","code":"transcription_failed","message":"Transcription failed."}}`+"\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			flush()
+			time.Sleep(o.ExitDelay)
+		}
 		os.Exit(3)
 	}
 	for end := time.Now().Add(o.Delay); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {

@@ -94,6 +94,10 @@ func (m *Manager) newTrackTranscriber(ctx context.Context, src Source, job strin
 	if err != nil {
 		return nil, err
 	}
+	m.mu.Lock()
+	id := m.id
+	m.mu.Unlock()
+	ta = ta.withContext(m.cfg.ownContext(ctx, id))
 	if ta.Stereo != nil {
 		return nil, m.openMerged(ctx, ta, owner)
 	}
@@ -416,8 +420,13 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 		m.snap.Segments = m.snap.Segments[len(m.snap.Segments)-maxSnapshotSegments:]
 	}
 	seq := m.seq
-	target := m.snap.Translate
 	tr := m.translator
+	var generation uint64
+	if tr != nil && strings.TrimSpace(m.snap.Translate) != "" {
+		generation = tr.Gen()
+	} else {
+		tr = nil
+	}
 	if m.captions != nil {
 		m.queueCaption(seg)
 	}
@@ -446,11 +455,13 @@ func (m *Manager) commitSegment(seg Segment, expected *track) {
 				}
 			}
 		}
-		m.mu.Unlock()
-		m.writeSpeakerLabels(seq, labels)
-		if tr != nil && strings.TrimSpace(target) != "" {
+		// A target change during the insert already backfilled this line.
+		// A switch-off or a new meeting must not restart the old request.
+		if tr != nil && m.seq == seq && m.translator == tr && tr.Gen() == generation {
 			tr.Enqueue([]Segment{seg})
 		}
+		m.mu.Unlock()
+		m.writeSpeakerLabels(seq, labels)
 	}()
 }
 

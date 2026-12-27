@@ -393,13 +393,14 @@ func (*cleanupBackend) Info() llm.BackendInfo { return llm.BackendInfo{ID: "clea
 
 // TestCleanupProtocolFallback: tool serialization must never be pasted, while ordinary short words remain unchanged.
 func TestCleanupProtocolFallback(t *testing.T) {
-	for _, test := range []struct{ name, raw, reply, result, problem string }{
-		{"tool reply", "As.", `<|open|>tools<|sep|><|open|>call tool="thinking"<|sep|>discard`, "As.", ProblemLLM},
-		{"response tool", "你好", `<|open|>tools<|sep|><|open|>call tool="response"<|sep|>`, "你好", ProblemLLM},
-		{"single word", "As.", "<output>As.</output>", "As.", ""},
+	for _, test := range []struct{ name, raw, reply, finish, result, problem string }{
+		{"tool reply", "As.", `<|open|>tools<|sep|><|open|>call tool="thinking"<|sep|>discard`, llm.FinishStop, "As.", ProblemLLM},
+		{"response tool", "你好", `<|open|>tools<|sep|><|open|>call tool="response"<|sep|>`, llm.FinishStop, "你好", ProblemLLM},
+		{"single word", "As.", "<output>As.</output>", llm.FinishStop, "As.", ""},
+		{"truncated reasoning", "Keep this transcript.", "<think>unfinished", llm.FinishLength, "Keep this transcript.", ProblemLLM},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			backend := &cleanupBackend{&fakeLLM{text: test.reply, finish: llm.FinishStop, chunk: 1}}
+			backend := &cleanupBackend{&fakeLLM{text: test.reply, finish: test.finish, chunk: 1}}
 			h := newHarness(t, &fakeFile{text: test.raw}, &llm.Client{Backend: backend}, nil)
 			h.speak(h.start(), 5)
 			end := h.rec.wait(t)

@@ -17,11 +17,16 @@ asr/ane asr
 asr/doubao asr
 asr/gemini asr
 asr/mimo asr
+asr/muse asr
+asr/muse lang
 asr/openai asr
 asr/openai core
+asr/soniox asr
 compose lang
 compose snippet
+datadir core
 datadir settings
+datadir snippet
 datadir store
 datadir store/sqlitestore
 deliver helper/proto
@@ -29,6 +34,7 @@ dict store
 dictation asr
 dictation helper/proto
 dictation local
+dsp dsp/gtcrn
 dsp vad
 fileasr asr
 fileasr historyapi
@@ -47,6 +53,7 @@ llm/llmtest llm
 local asr
 local llm
 local vad
+local omni
 meeting asr
 meeting compose
 meeting core
@@ -82,6 +89,7 @@ session settings
 session snippet
 session store
 session vad
+sglive helper/proto
 snippet lang
 store/sqlitestore core
 store/sqlitestore store
@@ -113,7 +121,9 @@ providers asr/aliyun
 providers asr/doubao
 providers asr/gemini
 providers asr/mimo
+providers asr/muse
 providers asr/openai
+providers asr/soniox
 providers codexauth
 providers core
 providers llm
@@ -125,6 +135,7 @@ learn core
 learn deliver
 learn dict
 learn helper/proto
+learn lang
 learn store
 learn compose
 learn llm

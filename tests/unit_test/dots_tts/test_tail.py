@@ -6,7 +6,8 @@ from __future__ import annotations
 import copy
 import subprocess
 import sys
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from typing import Literal
 from unittest.mock import patch
@@ -32,6 +33,7 @@ from dots_tts.modules.backbone.layers import RotaryEmbedding
 
 from sglang_omni.models.dots_tts import tail
 from sglang_omni.models.dots_tts.flow_head import DotsTTSFlowHead
+from tests.unit_test.fixtures.accelerator import require_device_streams
 from tests.unit_test.fixtures.torch_backend_flags import (  # noqa: F401  # fixture
     CublasFlagSetter,
     cublas_flags,
@@ -58,7 +60,8 @@ def test_attention_context_preserves_policy_outside_npu(
     monkeypatch: pytest.MonkeyPatch, platform_type: str, device_type: str
 ) -> None:
     monkeypatch.setattr(
-        "sglang_omni.platforms.current_platform",
+        tail,
+        "current_platform",
         SimpleNamespace(
             is_npu=lambda: platform_type == "npu", device_type=platform_type
         ),
@@ -199,6 +202,7 @@ def build_tail(
     optimize: bool = False,
     mode: Literal["meanflow", "flow_matching"] = "meanflow",
     null_hidden_row: torch.Tensor | None = None,
+    max_graph_batch: int | None = None,
 ) -> tail.DotsTtsAcousticTail:
     encoder = patch_encoder().to(device=device, dtype=dtype)
     with torch.no_grad():
@@ -223,6 +227,7 @@ def build_tail(
             latent_dim=LATENT_DIM,
             fm_hidden_size=FM_HIDDEN,
             mode=mode,
+            max_graph_batch=max_graph_batch,
         ),
         device=device,
         dtype=dtype,
@@ -486,11 +491,7 @@ def test_cpu_tail_skips_graph_padding_slot() -> None:
 def test_cuda_tail_reserves_padding_only_for_batch_gaps(
     slots: int, state_slots: int
 ) -> None:
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is required")
-    else:
-        pass
-    device = torch.device("cuda")
+    device = require_device_streams(tail.GRAPH_CAPTURE_DEVICE_TYPES)
     acoustic_tail = build_tail(
         TailModel().eval().to(device),
         slots=slots,
@@ -504,6 +505,28 @@ def test_cuda_tail_reserves_padding_only_for_batch_gaps(
         latent = torch.randn(rows, PATCH_SIZE, LATENT_DIM, device=device)
         acoustic_tail.encode_feedback(list(reversed(range(rows))), latent)
     assert acoustic_tail.graph_replays["semantic_encoder"] == 2
+
+
+@pytest.mark.accelerator
+def test_graph_batch_cap_skips_the_full_width_direct_graph() -> None:
+    device = require_device_streams(tail.GRAPH_CAPTURE_DEVICE_TYPES)
+    acoustic_tail = build_tail(
+        TailModel().eval().to(device),
+        slots=4,
+        device=device,
+        patch_capacity=17,
+        optimize=True,
+        max_graph_batch=1,
+    )
+    assert not acoustic_tail.use_cached_attention
+    assert acoustic_tail.padding_slot_id is None
+    assert acoustic_tail.dit_k.size(2) == acoustic_tail.encoder_k.size(1) == 4
+    assert acoustic_tail.has_captured_graphs
+    graphs = (*acoustic_tail.dit_graphs, *acoustic_tail.encoder_graphs)
+    assert {batch for batch, _, _ in graphs} == {1}
+    latent = torch.randn(4, PATCH_SIZE, LATENT_DIM, device=device)
+    acoustic_tail.encode_feedback(list(range(4)), latent)
+    assert acoustic_tail.graph_misses["semantic_encoder"] == 1
 
 
 def test_validate_acoustic_pool_memory_rejects_when_vram_is_tight(
@@ -686,14 +709,10 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
     monkeypatch: pytest.MonkeyPatch,
     cublas_flags: CublasFlagSetter,
 ) -> None:
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is required")
-    else:
-        pass
+    device = require_device_streams(tail.GRAPH_CAPTURE_DEVICE_TYPES)
     cublas_flags("allow_tf32", False)
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     torch.manual_seed(1234)
-    device = torch.device("cuda")
     eager_model = TailModel(mode).eval().to(device=device, dtype=dtype)
     graph_model = copy.deepcopy(eager_model)
     null_row = torch.randn(1, FM_HIDDEN, device=device, dtype=dtype)
@@ -844,6 +863,59 @@ def test_batched_tail_cuda_graph_matches_eager_for_dynamic_slot_order(
     assert graph.graph_misses == {mode: 2, "semantic_encoder": 2}
     check_step([1], [2.0])
     assert graph.graph_replays == {mode: 11, "semantic_encoder": 11}
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
+def test_failed_tail_capture_keeps_later_captures_and_eager_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = require_device_streams(tail.GRAPH_CAPTURE_DEVICE_TYPES)
+    dtype = torch.bfloat16
+    backend_type = type(current_platform.get_device_graph_backend(device))
+    capture = backend_type.capture
+    failures: list[int] = []
+
+    @contextmanager
+    def fail_first_capture(self: object, **kwargs: object) -> Iterator[object]:
+        with capture(self, **kwargs) as graph:
+            yield graph
+            if not failures:
+                failures.append(1)
+                raise RuntimeError("injected capture failure")
+            else:
+                pass
+
+    monkeypatch.setattr(backend_type, "capture", fail_first_capture)
+    torch.manual_seed(42)
+    acoustic_tail = build_tail(
+        TailModel("flow_matching").eval().to(device=device, dtype=dtype),
+        slots=8,
+        device=device,
+        dtype=dtype,
+        patch_capacity=36,
+        mode="flow_matching",
+        optimize=True,
+    )
+    expected_graphs = 4 if acoustic_tail.use_cached_attention else 10
+    assert failures == [1]
+    assert (
+        len(acoustic_tail.dit_graphs) + len(acoustic_tail.encoder_graphs)
+        == 2 * expected_graphs - 1
+    )
+    slots = list(range(8))
+    for slot in slots:
+        assert acoustic_tail.acquire_slot() == slot
+        acoustic_tail.fm_sequence_lengths[slot] = 4 * acoustic_tail.spec.unit_len
+        acoustic_tail.encoder_seq_len[slot] = 3 * acoustic_tail.encoder_block
+        acoustic_tail.initialize_slot_rng(slot, slot)
+    hidden = torch.randn(len(slots), FM_HIDDEN, device=device, dtype=dtype)
+    latent = acoustic_tail.sample_patches(
+        slots, fm_hidden_rows=hidden, guidance_scales=hidden.new_ones(len(slots))
+    )
+    feedback = acoustic_tail.encode_feedback(slots, latent)
+    torch.get_device_module(device).synchronize(device)
+    assert torch.isfinite(feedback).all()
 
 
 def test_validate_acoustic_pool_memory_gates_xpu_through_xpu_memory_only(
@@ -1043,6 +1115,7 @@ def test_tail_import_does_not_require_triton_or_dots_package() -> None:
             sys.executable,
             "-c",
             "import sys\n"
+            "import sglang_omni.platforms\n"
             "sys.modules['triton'] = sys.modules['dots_tts'] = None\n"
             "from sglang_omni.models.dots_tts import tail\n"
             "assert sys.modules['triton'] is None and sys.modules['dots_tts'] is None",
@@ -1202,13 +1275,12 @@ def test_cached_attention_rejects_incompatible_layouts_before_launch() -> None:
 
 
 @pytest.mark.accelerator
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("previous", [3, 6])
 @pytest.mark.parametrize("capacity", [63, 66, 137])
 def test_triton_skips_allocated_scratch_and_masked_slots(
     previous: int, capacity: int
 ) -> None:
-    device = torch.device("cuda")
+    device = require_device_streams()
     if not supports_cached_attention(device, torch.bfloat16, (64, 64), 6):
         pytest.skip("Requires Ampere or newer and Triton")
     else:
@@ -1242,7 +1314,7 @@ def test_triton_skips_allocated_scratch_and_masked_slots(
 def test_cached_cfg_replay_keeps_padding_state_untouched_past_128_patches(
     capacity: int, live_rows: int
 ) -> None:
-    device = torch.device("cuda")
+    device = require_device_streams()
     dtype = torch.bfloat16
     if not supports_cached_attention(device, dtype, (16, 16), 6):
         pytest.skip("Requires Ampere or newer and Triton")

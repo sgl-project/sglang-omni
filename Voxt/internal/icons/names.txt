@@ -84,6 +84,7 @@ upload-minimalistic      # the Snippets import dialog's drop area
 
 # Home and the setup guide (home_page.go, onboarding.go).
 compass                  # open the setup guide
+map-point                # place results
 alt-arrow-left           # Back
 
 # History (history_settings.go).

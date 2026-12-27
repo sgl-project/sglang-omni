@@ -22,7 +22,8 @@ from sglang_omni.models.amphionlive.perception_audio import (
     MelWindowState,
     StreamingMelExtractor,
 )
-from sglang_omni.platforms.device_graph import CudaDeviceGraphBackend, ReplayableGraph
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.vendor.nemotron3_5_asr.configuration_nemotron3_5_asr import (
     Nemotron3_5AsrConfig,
 )
@@ -36,6 +37,7 @@ from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming import (
 logger = logging.getLogger(__name__)
 
 GRAPH_BATCH_BUCKETS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24, 32, 48, 64)
+GRAPH_CAPTURE_DEVICE_TYPES = frozenset({"cuda", "xpu"})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -135,7 +137,9 @@ class EncoderGraphRunner:
             self.max_batch_size
         )
         self.captured_batches: dict[int, CapturedEncoderBatch] = {}
-        capture = EncoderGraphCapture(self.device, CudaDeviceGraphBackend())
+        graph_backend = current_platform.get_device_graph_backend(self.device)
+        assert graph_backend is not None, f"{self.device} has no graph backend"
+        capture = EncoderGraphCapture(self.device, graph_backend)
         with pool.capture_slots(self.max_batch_size) as capture_slots:
             for batch_size in reversed(self.batch_buckets):
                 input_features = torch.zeros(
@@ -200,7 +204,7 @@ class EncoderGraphRunner:
         )
 
     def close(self) -> None:
-        torch.cuda.synchronize(self.device)
+        torch.get_device_module(self.device).synchronize(self.device)
         self.captured_batches.clear()
 
 

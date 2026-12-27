@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -22,23 +26,13 @@ func (a *app) tasksBusy() bool {
 	return false
 }
 
-func (a *app) setTasksOn(on bool) {
-	if on == a.prefs.Features.TasksOn || (!on && a.tasksBusy()) {
-		return
+// recheckTaskTold forgets what the user agreed to when it was said about the
+// other one of DeepSeek Harness and SGLive.
+// shortcut: one agreement is kept, so going back asks again; keep two if people switch often.
+func (a *app) recheckTaskTold() {
+	if f := a.prefs.Features; f.TaskTold && f.TaskToldSGLive != a.tasks.sglive {
+		a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = on })
-	if on {
-		a.openTasks()
-	} else {
-		if a.router.Path() == tasksPath {
-			a.router.Replace("/home")
-			a.pageShown("/home")
-		}
-		a.panel.selected = false
-		a.closeIdleTaskRuns()
-		a.syncTaskPanel()
-	}
-	a.overlaySync()
 }
 
 func (a *app) closeIdleTaskRuns() {
@@ -54,7 +48,18 @@ func (a *app) closeIdleTaskRuns() {
 func (a *app) tasksSettingsModel() settingsTasksViewState {
 	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
 	state.Busy = a.tasksBusy()
-	state.Model = taskModelLabel(a.prefs.Features.TaskModel)
+	if state.Computer {
+		setup := a.computerSetup
+		state.Setup = &setup
+	}
+	for _, item := range a.tasks.items {
+		p := item.permissions
+		if !item.sglive && item.snap.State.Busy() && (p.browser != "" || p.page != "" || len(p.grants) > 0 || p.mode == settings.TaskAll || p.mode == settings.TaskCritical) {
+			state.CanRevoke = true
+			break
+		}
+	}
+	state.Model = a.taskModelDisplayLabel(a.prefs.Features.TaskModel)
 	state.Address = a.prefs.Features.TaskModel.BaseURL
 	state.Models = a.taskModelOptions(false)
 	return state
@@ -72,13 +77,24 @@ func (a *app) chooseTasksFolder() {
 	})
 }
 
-// setTaskAsk chooses whether tasks ask before they go beyond their
-// folder. It is read as a task's process starts.
-func (a *app) setTaskAsk(on bool) {
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = on })
+func (a *app) setTaskPermission(mode string) {
+	a.revokeTaskPermissions()
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskPermission = settings.TaskMode(mode) })
+}
+
+// Changing the preset never broadens a running turn's permissions.
+func (a *app) revokeTaskPermissions() {
+	for _, item := range a.tasks.items {
+		item.permissions = taskPermissions{}
+	}
 }
 
 func (a *app) taskBackupDir() string { return filepath.Join(a.harnessDir(), "Backups") }
+
+func (a *app) setTaskCapsule(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskCapsule = on })
+	a.syncTaskPanel()
+}
 
 func (a *app) setTaskBackup(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskBackup = on })
@@ -102,8 +118,110 @@ func (a *app) showTaskBackups(versions bool) {
 	})
 }
 
-func (a *app) setTaskKeys(keys string) {
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Task = settings.Hotkey{Keys: keys, Trigger: settings.TriggerTap}
+func (s taskComputerSetup) nextPane() string {
+	if s.Checking || !s.Checked {
+		return ""
+	}
+	if !s.Access {
+		return privacyAccessibility
+	}
+	if !s.Screen {
+		return privacyScreenCapture
+	}
+	return ""
+}
+
+func (a *app) showTaskComputerHelper() { a.checkTaskComputer(true) }
+
+// The helper owns these permissions. Only continue a user-started sequence
+// after returning from System Settings and verifying the previous grant.
+func (a *app) resumeTaskPermissions() {
+	pane := a.computerSetup.awaiting
+	a.computerSetup.awaiting = ""
+	if pane != "" && a.shownPath() == tasksSettingsPath {
+		a.probeTaskComputer(true, pane)
+	}
+}
+
+func (s taskComputerSetup) nextAfter(previous string) string {
+	if previous != "" && (previous != privacyAccessibility || !s.Access) {
+		return ""
+	}
+	return s.nextPane()
+}
+
+// Passive checks must never bring Finder or System Settings to the front.
+func (a *app) checkTaskComputer(interactive bool) { a.probeTaskComputer(interactive, "") }
+
+func (a *app) probeTaskComputer(interactive bool, previous string) {
+	if a.computerSetup.Checking || !a.prefs.Features.TaskComputer {
+		return
+	}
+	a.computerSetup.awaiting = ""
+	a.computerSetup.serial++
+	serial := a.computerSetup.serial
+	a.computerSetup.Checking = true
+	a.async(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		bin, err := a.harnessBinary()
+		var status harness.ComputerAccess
+		if err == nil {
+			status, err = harness.ComputerHelper(ctx, bin)
+		}
+		a.post(func() {
+			if !a.computerSetup.Checking || a.computerSetup.serial != serial {
+				return
+			}
+			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
+			if !interactive || a.shownPath() != tasksSettingsPath {
+				return
+			}
+			if err != nil {
+				a.toast(i18n.T("Could not verify the DeepSeek Harness helper. Check that the desktop app is installed."))
+				return
+			}
+			pane := a.computerSetup.nextAfter(previous)
+			if pane == "" && (!status.Accessibility || !status.ScreenRecording) {
+				return
+			}
+			if pane == "" {
+				a.toast(i18n.T("The DeepSeek Harness helper has Accessibility and Screen Recording access."))
+				return
+			}
+			if a.win != nil && a.shownPath() == tasksSettingsPath {
+				a.computerSetup.awaiting = pane
+				mygo.Shell.ShowItemInFolder(status.Path)
+				go mygo.Shell.OpenExternal(pane)
+			}
+		})
 	})
+}
+
+func (a *app) setTaskExtension(on bool) {
+	if a.tasksBusy() || a.prefs.Features.TaskExtension == on {
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskExtension = on })
+	a.closeIdleTaskRuns()
+}
+
+func (a *app) setTaskRememberMail(on bool) {
+	if a.tasksBusy() || a.prefs.Features.TaskRememberMail == on {
+		return
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskRememberMail = on })
+	a.closeIdleTaskRuns()
+}
+
+func (a *app) setTaskComputer(on bool) {
+	if a.tasksBusy() || a.prefs.Features.TaskComputer == on {
+		return
+	}
+	a.computerSetup = taskComputerSetup{serial: a.computerSetup.serial + 1}
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskComputer = on })
+	if on {
+		a.checkTaskComputer(false)
+	}
+	a.closeIdleTaskRuns()
 }
