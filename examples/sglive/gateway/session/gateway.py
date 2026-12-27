@@ -209,6 +209,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.conversation: str | None = None
         self.other_memories: dict[str | None, SessionMemory] = {}
         self.tts: SpeechSynthesizer | None = self.build_tts()
+        self.reply_generation = 0
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
         # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
@@ -370,6 +371,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.bar.send(event)
         else:
             pass
+        # A slow client can finish sending progress after a newer confirmation has already started speaking.
+        if self.tts is None or (
+            event.get("requested") and self.pending is not asyncio.current_task()
+        ):
+            spoken = None
+        else:
+            spoken = speech_text_for_event(event)
+        if spoken is not None:
+            self.reply_generation += 1
+        else:
+            pass
+        reply_generation = self.reply_generation
+        input_generation = self.input_generation
         blocked: list[asyncio.Event] = []
         for client in list(self.clients):
             if event["type"] == "frame" and client in self.without_frames:
@@ -390,21 +404,23 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
         for writable in blocked:
             await writable.wait()
-        if self.tts is not None and self.clients and not self.speech:
-            if event.get("requested") and (
-                self.pending is not asyncio.current_task()
-                or self.held_progress is not self.current_progress()
-            ):
-                return
-            else:
-                spoken = speech_text_for_event(event)
-            if spoken is not None:
-                kind, speech_text = spoken
-                await self.tts.speak(speech_text, kind)
-            else:
-                pass
+        if (
+            spoken is None
+            or self.tts is None
+            or not self.clients
+            or self.speech
+            or reply_generation != self.reply_generation
+            or input_generation != self.input_generation
+        ):
+            return
+        elif event.get("requested") and (
+            self.pending is not asyncio.current_task()
+            or self.held_progress is not self.current_progress()
+        ):
+            return
         else:
-            pass
+            kind, speech_text = spoken
+            await self.tts.speak(speech_text, kind)
 
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)

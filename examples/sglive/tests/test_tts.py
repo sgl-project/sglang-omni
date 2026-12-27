@@ -768,6 +768,95 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "  conversation: Assistant speech interrupted before playback (button)"
         ]
 
+    async def delay_progress(self) -> tuple[asyncio.Event, asyncio.Task[None]]:
+        sending, resume = asyncio.Event(), asyncio.Event()
+
+        async def send(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1].get("text") == "Checking":
+                sending.set()
+                await resume.wait()
+            else:
+                pass
+
+        self.socket.send_text.side_effect = send
+        pending = asyncio.create_task(
+            self.gateway.broadcast(
+                {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+            )
+        )
+        await asyncio.wait_for(sending.wait(), timeout=5)
+        return resume, pending
+
+    async def test_slow_progress_cannot_interrupt_a_newer_confirmation(self) -> None:
+        resume, pending = await self.delay_progress()
+        confirm = {
+            "type": "confirm_request",
+            "id": 1,
+            "action": {"action": "click", "target": "Send"},
+        }
+        await self.gateway.broadcast(confirm)
+        await self.finish_stream()
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        assert self.synthesizer.next_speech_id == 1
+        assert "Send" in json.loads(self.requests[0].content)["input"]
+        assert not any(event["type"] == "tts_stop" for event in self.events)
+
+    async def test_stop_during_delivery_drops_the_unspoken_progress(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.stop("button")
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        assert self.synthesizer.next_speech_id == 0
+
+    async def test_silent_events_leave_delayed_progress_alone(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.broadcast({"type": "phase", "phase": "observing"})
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        await self.finish_stream()
+        assert json.loads(self.requests[0].content)["input"] == "Checking"
+
+    async def test_old_requested_progress_cannot_displace_a_pending_reply(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.broadcast(
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "text": "Old",
+                "requested": True,
+            }
+        )
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        await self.finish_stream()
+        assert json.loads(self.requests[0].content)["input"] == "Checking"
+
+    async def test_only_the_latest_reply_starts_while_stopping_a_previous_one(
+        self,
+    ) -> None:
+        await self.synthesizer.speak("Starting", "progress")
+        await self.finish_stream()
+        stopping, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold_first_stop(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1]["type"] == "tts_stop":
+                stopping.set()
+                await resume.wait()
+            else:
+                pass
+
+        self.socket.send_text.side_effect = hold_first_stop
+        older = asyncio.create_task(self.synthesizer.speak("Checking", "progress"))
+        await asyncio.wait_for(stopping.wait(), timeout=5)
+        latest = asyncio.create_task(self.synthesizer.speak("Confirm Send?", "confirm"))
+        await asyncio.sleep(0)
+        resume.set()
+        assert await asyncio.wait_for(older, timeout=5) is None
+        assert await asyncio.wait_for(latest, timeout=5) == 2
+
     async def test_final_reply_supersedes_progress_without_a_false_interruption(
         self,
     ) -> None:
