@@ -352,8 +352,9 @@ def test_chinese_send_button_also_requires_a_page_change(
     assert any(event.get("status") == "failed" for event in events)
 
 
+@pytest.mark.parametrize("retry", ["enter\n", "key cmd+Enter\n"])
 def test_unconfirmed_send_is_not_retried_or_submitted_again(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, retry: str
 ) -> None:
     """After an accessibility Send has no effect, retrying can send three times."""
     agent, prompts, closed = line_executor(
@@ -361,7 +362,7 @@ def test_unconfirmed_send_is_not_retried_or_submitted_again(
         [
             "click 500 600 Send\n",
             "click 500 600 Send\n",
-            "enter\n",
+            retry,
             "done 页面没有变化，没有发送。\n",
         ],
     )

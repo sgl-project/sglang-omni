@@ -24,6 +24,7 @@ from gateway.executor.actions import (
     AIMED,
     ENDS_STEP,
     SENDS,
+    presses_enter,
     presses_focused,
     same_action,
 )
@@ -1778,7 +1779,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ):
                                 send_needs_check = False
                             if send_needs_check and (
-                                action["action"] == "enter"
+                                presses_enter(action)
                                 or (
                                     action["action"] == "click"
                                     and SENDS.fullmatch(str(action.get("element", "")))
@@ -1967,7 +1968,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             # An accessibility press can report success without the
                             # page receiving it. Check before claiming anything about it.
-                            after = shot
                             deadline = monotonic() + 2.0
                             while True:
                                 after = await self.screenshot()
