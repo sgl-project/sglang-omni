@@ -16,7 +16,10 @@ import websockets
 from gateway import server
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import start_turn
 from gateway.executor.tabs import Tabs
+from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
 from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
@@ -2065,6 +2068,40 @@ async def model_servers(
 
 def chunk(level: int) -> bytes:
     return array("h", [level] * 2048).tobytes()
+
+
+def test_a_cancelled_draft_keeps_its_turn_after_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with model_servers(monkeypatch, tmp_path) as (gateway, listener, _):
+            started = asyncio.Event()
+
+            async def handle(request: httpx.Request) -> httpx.Response:
+                started.set()
+                await asyncio.Event().wait()
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handle)
+            ) as client:
+                REQUEST_ID.set("a")
+                start_turn(gateway.broadcast, "a")
+                prefill = FramePrefill("http://localhost/v1", client, gateway.broadcast)
+                prefill.busy = AsyncMock(return_value=False)
+                prefill.warm({"model": "local", "messages": []})
+                writer = next(iter(prefill.inflight.values()))
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await gateway.broadcast({"type": "ended", "request": "a"})
+                REQUEST_ID.set("b")
+                start_turn(gateway.broadcast, "b")
+                prefill.close()
+                await asyncio.wait_for(asyncio.wait([writer]), timeout=2)
+            assert writer.cancelled()
+            [call] = listener.calls().values()
+            assert (call["turn"], call["kind"]) == ("a", "draft")
+            assert "request" not in call
+
+    asyncio.run(run())
 
 
 def test_each_model_request_carries_the_id_of_its_record(
