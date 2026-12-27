@@ -20,6 +20,7 @@ from sglang_omni.models.ming3_tts.model_runner import (
     LaunchedAcousticStep,
     Ming3TTSModelRunner,
     Ming3TTSRequestData,
+    StopPolicy,
 )
 from sglang_omni.models.ming3_tts.sglang_model import (
     Ming3DenseTTSConfig,
@@ -154,6 +155,49 @@ def test_a_replayed_row_survives_a_later_replay_of_its_bucket() -> None:
     for field, retained in kept.items():
         assert not torch.equal(getattr(second, field), retained)
         assert torch.equal(getattr(first, field), retained)
+
+
+def test_acoustic_history_releases_other_requests_rows() -> None:
+    """A continuing request kept whole batches alive through its latents and feedback."""
+    runner = Ming3TTSModelRunner.__new__(Ming3TTSModelRunner)
+    runner.device = torch.device("cpu")
+    runner.model = TinySpeechHeads(runner.device)
+    runner.model.enable_fused_flow_head = False
+    runner.stop_policy = StopPolicy(
+        stop_probability_threshold=0.5,
+        minimum_decode_steps=1,
+        audio_patch_token_id=2,
+        audio_end_token_id=3,
+    )
+    runner.step_input_host_bufs = []
+    runner.step_input_host_slot = 0
+    requests = [
+        SchedulerRequest(
+            request_id=str(index),
+            data=Ming3TTSRequestData(
+                speaker_embedding=torch.zeros(192),
+                speaker_position=0,
+                sampling_temperature=0.7,
+                noise_generator=torch.Generator().manual_seed(index),
+                latent_history=torch.zeros(1, LATENT_DIM),
+                req=SimpleNamespace(),
+            ),
+        )
+        for index in range(2)
+    ]
+    result = SimpleNamespace(logits_output=make_inputs(2, runner.device))
+    first = runner.launch_acoustic_step(result, requests, None)
+    running = requests[0].data
+    latent = running.latent_history
+    feedback = running.next_feedback
+    runner.launch_acoustic_step(result, requests[::-1], None)
+    runner.commit_acoustic_step(first, requests, [0])
+    for saved, launched in (
+        (running.latents[0], latent),
+        (running.feedback_embeddings[0], feedback),
+    ):
+        assert saved.data_ptr() == launched.data_ptr()
+        assert saved.untyped_storage().nbytes() == saved.nbytes
 
 
 def test_a_device_with_no_graph_backend_stays_eager() -> None:

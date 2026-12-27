@@ -87,6 +87,18 @@ def build_stream_output(
     return messages
 
 
+def acoustic_request_rows(batch: torch.Tensor) -> list[torch.Tensor]:
+    """Keep one request's history from retaining other rows of the batch."""
+    rows = [batch.new_empty(batch.shape[1:]) for _ in range(len(batch))]
+    torch.split_with_sizes_copy(
+        batch.contiguous(),
+        [1] * len(batch),
+        dim=0,
+        out=[row.unsqueeze(0) for row in rows],
+    )
+    return rows
+
+
 @dataclass(kw_only=True)
 class LaunchedAcousticStep:
     """One launched step's rows; host_token_ids is the lookahead's pinned copy."""
@@ -96,6 +108,13 @@ class LaunchedAcousticStep:
     is_middle_chunk: list[bool]
     host_token_ids: torch.Tensor | None
     before_launch: list[LaunchState] = field(default_factory=list)
+    request_rows: list[tuple[torch.Tensor, torch.Tensor]] = field(default_factory=list)
+
+    def request_row(self, row: int) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.request_rows:
+            return self.request_rows[row]
+        else:
+            return self.latents[row], self.feedback_embeddings[row]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -390,6 +409,22 @@ class Ming3TTSModelRunner(ModelRunner):
         result.next_token_ids = torch.where(
             is_stopped, stop_policy.audio_end_token_id, stop_policy.audio_patch_token_id
         )
+        launched = LaunchedAcousticStep(
+            latents=acoustic_step.latents,
+            feedback_embeddings=acoustic_step.feedback_embeddings,
+            is_middle_chunk=is_middle_chunk,
+            host_token_ids=None,
+        )
+        if len(request_states) > 1:
+            launched.request_rows.extend(
+                zip(
+                    acoustic_request_rows(launched.latents),
+                    acoustic_request_rows(launched.feedback_embeddings),
+                    strict=True,
+                )
+            )
+        else:
+            pass
         for row, (request_state, middle_chunk) in enumerate(
             zip(request_states, is_middle_chunk, strict=True)
         ):
@@ -397,15 +432,11 @@ class Ming3TTSModelRunner(ModelRunner):
                 continue
             else:
                 pass
-            request_state.latent_history = acoustic_step.latents[row]
-            request_state.next_feedback = acoustic_step.feedback_embeddings[row]
+            request_state.latent_history, request_state.next_feedback = (
+                launched.request_row(row)
+            )
             request_state.launched_latents += 1
-        return LaunchedAcousticStep(
-            latents=acoustic_step.latents,
-            feedback_embeddings=acoustic_step.feedback_embeddings,
-            is_middle_chunk=is_middle_chunk,
-            host_token_ids=None,
-        )
+        return launched
 
     def commit_acoustic_step(
         self,
@@ -420,5 +451,6 @@ class Ming3TTSModelRunner(ModelRunner):
             else:
                 pass
             request_state: Ming3TTSRequestData = requests[row].data
-            request_state.latents.append(launched.latents[row])
-            request_state.feedback_embeddings.append(launched.feedback_embeddings[row])
+            latent, feedback = launched.request_row(row)
+            request_state.latents.append(latent)
+            request_state.feedback_embeddings.append(feedback)
