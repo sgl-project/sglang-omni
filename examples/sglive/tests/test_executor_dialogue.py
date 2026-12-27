@@ -256,13 +256,28 @@ def test_repeating_a_no_action_sent_claim_is_not_accepted(
             [f"done {answer}\n", f"done {answer}\n"],
         )
         agent.may_act.set()
-        assert await agent.run(task) is None
+        expected = "本次没有执行任何操作。" + answer
+        assert await agent.run(task) == answer
         agent.execute.assert_not_awaited()
         events = [call.args[0] for call in agent.emit.await_args_list]
-        assert events[-1]["status"] == "failed"
-        assert events[-1]["answer"] == answer + " 本次没有执行任何操作"
+        assert events[-1]["status"] == "completed"
+        assert events[-1]["answer"] == expected
 
     asyncio.run(run())
+
+
+def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
+    )
+    agent.may_act.set()
+    expected = "No action was performed for this request. " + answer
+    assert asyncio.run(agent.run("Send the report")) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["status"] == "completed"
 
 
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(

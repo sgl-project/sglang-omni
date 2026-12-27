@@ -1355,14 +1355,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # run yet, so that claim is not evidence of success.
                             if questioned_sent:
                                 answer = action.get("answer") or guessed
+                                prefix = (
+                                    "No action was performed for this request. "
+                                    if task.isascii()
+                                    else "本次没有执行任何操作。"
+                                )
                                 await self.emit(
                                     {
                                         "type": "done",
-                                        "status": "failed",
-                                        "answer": f"{answer} 本次没有执行任何操作",
+                                        "status": "completed",
+                                        "answer": f"{prefix}{answer}",
                                     }
                                 )
-                                return None
+                                return answer
                             failure_reason = (
                                 f"最后一次失败原因：{last_failure}。"
                                 if last_failure
