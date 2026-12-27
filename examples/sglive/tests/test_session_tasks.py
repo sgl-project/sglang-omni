@@ -2240,29 +2240,43 @@ def test_browser_dictation_can_type_in_an_already_focused_frame() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("next_step", ["resume", "continue", "reload"])
 def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, next_step: str
 ) -> None:
     async def run() -> None:
         content = "<script>window.keys=[];onkeydown=e=>keys.push(e.key)</script>"
-        async with session(content) as (gateway, client, page):
+        async with session("") as (gateway, client, page):
+            gateway.tabs.watch(page.context)
+            await page.goto("data:text/html," + content)
             read_pressed = Executor.read_pressed
-            checks = 0
+            paused = asyncio.Event()
 
             async def resume_speech(self: Executor, script: str, *point: float) -> list:
-                nonlocal checks
                 result = await read_pressed(self, script, *point)
-                checks += 1
-                if checks == 1:
+                if not paused.is_set():
                     gateway.hold()
+                    paused.set()
                 return result
 
             monkeypatch.setattr(Executor, "read_pressed", resume_speech)
-            await ask(gateway, "Start dictation. Hello")
-            gateway.release()
-            await ask(gateway, ", world. Stop dictation.")
-            assert await page.evaluate("keys.join('')") == "Hello, world."
-            assert len(client.of("done")) == 2
+            gateway.start_text("Start dictation. Hello", 0)
+            first = gateway.pending
+            await asyncio.wait_for(paused.wait(), timeout=5)
+            if next_step == "resume":
+                gateway.release()
+                await asyncio.wait_for(first, timeout=5)
+            elif next_step == "reload":
+                await page.reload()
+            else:
+                pass
+            gateway.transcribe = AsyncMock(return_value=", world. Stop dictation.")
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            expected = ", world." if next_step == "reload" else "Hello, world."
+            assert await page.evaluate("keys.join('')") == expected
+            assert len(client.of("done")) == (2 if next_step == "resume" else 1)
+            assert not gateway.dictating
 
     asyncio.run(run())
 
