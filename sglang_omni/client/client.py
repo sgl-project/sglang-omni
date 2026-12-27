@@ -423,7 +423,12 @@ class Client:
                     pass
 
                 text = chunk.text
-                if chunk.modality == "text" and text:
+                is_text_output = chunk.modality == "text" or (
+                    chunk.finish_reason is not None
+                    and audio_b64 is not None
+                    and bool(text)
+                )
+                if is_text_output and text:
                     if chunk.finish_reason is None:
                         streamed_text += text
                     elif streamed_text and text.startswith(streamed_text):
@@ -434,7 +439,7 @@ class Client:
                     pass
                 if (
                     stop_trimmer is not None
-                    and chunk.modality == "text"
+                    and is_text_output
                     and text
                     and not isinstance(chunk, UMMGenerateChunk)
                 ):
@@ -445,7 +450,7 @@ class Client:
                 held_text = (
                     stop_trimmer.finish()
                     if stop_trimmer is not None
-                    and chunk.modality == "text"
+                    and is_text_output
                     and chunk.finish_reason is not None
                     else ""
                 )

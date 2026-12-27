@@ -32,6 +32,7 @@ from sglang_omni.client.types import (
 from sglang_omni.config import ResolvedAudioChunking
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
+from sglang_omni.proto.messages import SubmitMessage
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 from sglang_omni.serve import create_app, transcriptions
 from sglang_omni.serve.openai_api import (
@@ -62,6 +63,7 @@ from sglang_omni.serve.transcriptions import (
     build_transcription_generate_request,
     transcribe_audio_chunks,
 )
+from sglang_omni.utils.audio_payload import audio_waveform_payload
 from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
 
@@ -1468,6 +1470,84 @@ def test_chat_returns_token_logprobs_in_message_order() -> None:
     choice = response.json()["choices"][0]
     assert choice["message"]["content"] == "Hello!"
     assert choice["logprobs"] == {"content": entries}
+
+
+@pytest.mark.parametrize(
+    ("modalities", "prefix", "stop", "expected"),
+    [
+        (["text", "audio"], "", [], "Hello world"),
+        (["text", "audio"], "Hello", [], "Hello world"),
+        (["text", "audio"], "Hello world", [], "Hello world"),
+        (["text", "audio"], "Hello w", ["world"], "Hello "),
+        (["text"], "", [], "Hello world"),
+        (["audio"], "", [], ""),
+    ],
+)
+def test_chat_stream_keeps_text_returned_with_terminal_audio(
+    modalities: list[str], prefix: str, stop: list[str], expected: str
+) -> None:
+    """A terminal waveform hid the answer generated alongside it."""
+    coordinator = Coordinator(
+        "inproc://complete",
+        "inproc://abort",
+        entry_stage="decode",
+        terminal_stages=["decode"],
+    )
+
+    class VoiceReply(RecordingCoordinatorControlPlane):
+        async def submit_to_stage(
+            self, stage: str, endpoint: str, msg: SubmitMessage
+        ) -> None:
+            await super().submit_to_stage(stage, endpoint, msg)
+            if prefix:
+                await coordinator.handle_stream(
+                    StreamMessage(
+                        msg.request_id, stage, {"text": prefix}, modality="text"
+                    )
+                )
+            else:
+                pass
+            await coordinator.handle_completion(
+                CompleteMessage(
+                    msg.request_id,
+                    stage,
+                    True,
+                    result={
+                        "text": "Hello world",
+                        **audio_waveform_payload([0.5, -0.5], sample_rate=24000),
+                        "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+                    },
+                )
+            )
+
+    coordinator.control_plane = VoiceReply()
+    coordinator.register_stage("decode", "inproc://decode")
+    client = TestClient(create_app(Client(coordinator), model_name="ming3-audio"))
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "Greet me"}],
+            "modalities": modalities,
+            "audio": {"format": "pcm"},
+            "stop": stop,
+            "stream": True,
+        },
+    )
+    assert response.status_code == 200
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in response.iter_lines()
+        if line.startswith("data: {")
+    ]
+    deltas = [event["choices"][0]["delta"] for event in events]
+    assert "".join(delta.get("content", "") for delta in deltas) == expected
+    audio = [
+        base64.b64decode(delta["audio"]["data"]) for delta in deltas if "audio" in delta
+    ]
+    assert audio == ([bytes.fromhex("ff3f01c0")] if "audio" in modalities else [])
+    assert events[-1]["choices"][0]["finish_reason"] == "stop"
+    assert events[-1]["usage"]["total_tokens"] == 5
+    assert response.text.count("data: [DONE]") == 1
 
 
 def test_chat_answer_excludes_the_matched_stop_string() -> None:

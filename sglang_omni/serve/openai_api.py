@@ -1315,6 +1315,19 @@ async def chat_stream_events(
                 spec_tokens_details = chunk.spec_tokens_details
             else:
                 pass
+            send_text = (
+                bool(chunk.text)
+                and "text" in requested_modalities
+                and (
+                    chunk.modality == "text"
+                    or (chunk.finish_reason is not None and chunk.audio_b64 is not None)
+                )
+            )
+            audio_data = (
+                chunk.audio_b64
+                if chunk.modality == "audio" and "audio" in requested_modalities
+                else None
+            )
             if chunk.finish_reason is not None:
                 finish_reason = chunk.finish_reason
                 if chunk.usage is not None:
@@ -1325,16 +1338,7 @@ async def chat_stream_events(
                     )
                 else:
                     pass
-                has_payload = (
-                    chunk.modality == "text"
-                    and bool(chunk.text)
-                    and "text" in requested_modalities
-                ) or (
-                    chunk.modality == "audio"
-                    and chunk.audio_b64 is not None
-                    and "audio" in requested_modalities
-                )
-                if not has_payload:
+                if not send_text and audio_data is None:
                     continue
                 else:
                     pass
@@ -1356,25 +1360,17 @@ async def chat_stream_events(
                 pass
 
             # Text chunk
-            if (
-                chunk.modality == "text"
-                and chunk.text
-                and "text" in requested_modalities
-            ):
+            if send_text:
                 delta.content = chunk.text
                 emit = True
             else:
                 pass
 
             # Audio chunk
-            if (
-                chunk.modality == "audio"
-                and chunk.audio_b64 is not None
-                and "audio" in requested_modalities
-            ):
+            if audio_data is not None:
                 delta.audio = ChatCompletionAudio(
                     id=f"audio-{request_id}",
-                    data=chunk.audio_b64,
+                    data=audio_data,
                 )
                 emit = True
             else:
