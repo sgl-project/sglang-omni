@@ -168,6 +168,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_SNAPSHOTS_OUT` | File where `TestRealSnapshots` in `internal/models` writes its list. | Unset: the test skips |
 | `VOXTNEW_SNAPSHOTS_SIZE` | Window size for the snapshots, as `WxH` or `min`. | Unset: the default window size |
 | `VOXTNEW_SNAPSHOT_ICONS` | Directory of app icon PNGs that the fake helper of the snapshot tests returns. | Unset: no icons |
+| `VOXTNEW_START_SHOTS` | Directory where `TestSGLiveStartOverlayScreenshots` saves PNGs of the SGLive startup notice in English and Simplified Chinese. | Unset: the test still checks the overlay without saving PNGs |
 | `VOXTNEW_SWIFT_DISABLE_SANDBOX` | `1` makes `scripts/build-helper.sh` pass `--disable-sandbox` to SwiftPM, for a caller that already isolates the build. | Unset: SwiftPM's own sandbox |
 | `VOXTNEW_TEXTFIT_AUDIT` | `1` lists text that does not fit. `strict` fails on any. | Unset: no audit |
 | `VOXTNEW_TEXTFIT_AUDIT_OUT` | File where the text fit audit writes its list. | Unset: log only |
