@@ -57,6 +57,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
 - SGLive now clears its permission reminder when you grant access or close the bar, even if you pressed the shortcut again while waiting.
 - **Scroll back in the live preview**: the preview starts with one line of space and expands smoothly to eight lines by default. The status above the transcript is centered after you stop recording. Hover over longer text to see and drag the scrollbar. New words wait below while you read earlier lines.

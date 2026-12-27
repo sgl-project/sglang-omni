@@ -1035,8 +1035,26 @@ class BrowserActions:
                 )
             else:
                 pass
-            wanted = action["option"].lower()
-            match = next((label for label in labels if label.lower() == wanted), None)
+            # A label can hold a space that the model cannot write: with two no-break spaces before "Laptops" in a
+            # tree of options, select Laptops failed, and the listed '\xa0\xa0Laptops' could not be copied either.
+            plain = [" ".join(label.split()) for label in labels]
+            written = " ".join(action["option"].split())
+            # The label as it is written comes first: with the options Mb and MB, select MB chose Mb.
+            match = next(
+                (label for label, shown in zip(labels, plain) if shown == written), None
+            )
+            wanted = written.lower()
+            if match is None:
+                match = next(
+                    (
+                        label
+                        for label, shown in zip(labels, plain)
+                        if shown.lower() == wanted
+                    ),
+                    None,
+                )
+            else:
+                pass
             if match is None:
                 # Note (Jiaxin Deng): the transcript "赛道选Training。" made Qwen write "Training.", and it repeated
                 # that failed select until the run timed out.
@@ -1056,8 +1074,8 @@ class BrowserActions:
                     (
                         label
                         for option in [bare, *filter(None, named)]
-                        for label in labels
-                        if label.lower().rstrip(".。") == option
+                        for label, shown in zip(labels, plain)
+                        if shown.lower().rstrip(".。") == option
                     ),
                     None,
                 )
@@ -1067,7 +1085,7 @@ class BrowserActions:
                 else:
                     pass
                 raise PlaywrightError(
-                    f"no option {action['option']!r}; the options are {labels}"
+                    f"no option {action['option']!r}; the options are {plain}"
                 )
             if greyed[1 + labels.index(match)]:
                 if picker_open:

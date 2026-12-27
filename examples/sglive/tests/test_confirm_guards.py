@@ -841,6 +841,99 @@ def test_select_next_to_something_greyed_out_still_chooses(dropdown: str) -> Non
     run_on_page(dropdown.format(f'style="{PLACE}"'), check)
 
 
+@pytest.mark.parametrize(
+    "choices,option,chosen",
+    [
+        ("<option>All<option value=b>&nbsp;&nbsp;Laptops", "Laptops", "b"),
+        ("<option>Choose<option value=b>New&nbsp;York", "New York", "b"),
+        ("<option>Choose<option value=b>10&#8201;kg", "10 kg.", "b"),
+        ("<option>Choose<option value=b>東京&#12288;都", "東京 都", "b"),
+        ("<option>Choose<option value=b label='  New   York '>", "new york", "b"),
+        ("<option>Choose<option value=b>New York", "New \xa0York", "b"),
+        ("<option>All<option value=b>&nbsp;Laptops", "Kind: Laptops", "b"),
+        ("<option>Choose<option value=a>Mb<option value=b>MB", "MB", "b"),
+        ("<option>Choose<option value=a>&nbsp;m<option value=b>&nbsp;M", "M", "b"),
+        (
+            "<option>Choose<option value=a>&nbsp;Inc<option value=b>&nbsp;Inc.",
+            "inc.",
+            "b",
+        ),
+        # The last two chose the first label before the change as well, and must go on doing so.
+        ("<option>Choose<option value=a>Mb<option value=b>MB", "mb", "a"),
+        (
+            "<option>Choose<option value=a>New York<option value=b>New&nbsp;York",
+            "New York",
+            "a",
+        ),
+    ],
+    ids=[
+        "indented",
+        "no-break space",
+        "thin space and a full stop",
+        "ideographic space",
+        "spaces in a label attribute",
+        "spaces written by the model",
+        "name of the dropdown",
+        "capitals as written",
+        "capitals as written, indented",
+        "full stop kept, indented",
+        "no label written this way",
+        "same label twice",
+    ],
+)
+def test_select_reads_a_label_as_it_is_shown(
+    choices: str, option: str, chosen: str
+) -> None:
+    """A label with a no-break space could not be chosen, and of two labels that differ in capitals only the first could."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        await runner.execute(action)
+        assert await page.locator("select").input_value() == chosen
+
+    run_on_page(f'Kind <select style="{PLACE}">{choices}</select>', check)
+
+
+@pytest.mark.parametrize("option", ["missing", "NewYork", "New-York", "B"])
+def test_select_lists_the_labels_as_they_can_be_written(option: str) -> None:
+    """The list showed a no-break space as \\xa0, which the model cannot copy into the next line."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        failure = (
+            "the option '\\xa0B' is greyed out"
+            if option == "B"
+            else f"no option '{option}'; the options are ['A', 'New York', 'B']"
+        )
+        with pytest.raises(PlaywrightError) as error:
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert str(error.value).startswith(failure)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>&nbsp;New&nbsp;York<option disabled>&nbsp;B</select>',
+        check,
+    )
+
+
+def test_select_does_not_choose_another_label_for_a_greyed_one() -> None:
+    """With Mb and a greyed-out MB, select MB chose Mb."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "MB"}
+        with pytest.raises(PlaywrightError, match="the option 'MB' is greyed out"):
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>Mb<option disabled>MB</select>',
+        check,
+    )
+
+
 def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
     async def check(page) -> None:
         # The page greys the dropdown out after the gateway has looked at it.

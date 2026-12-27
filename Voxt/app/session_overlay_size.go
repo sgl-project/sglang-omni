@@ -9,10 +9,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func (a *app) overlaySize(mode overlayMode) (width, height int, exact bool) {
-	if mode == ovAnswer {
-		return a.cardSize()
-	}
+func (a *app) overlaySize(_ overlayMode) (width, height int, exact bool) {
 	return a.sessionOverlaySize(&a.ov.projection.view)
 }
 
@@ -23,9 +20,8 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	}
 	a.trimBubblePreviews(previewCount)
 	overlay := a.prefs.Overlay
-	if a.sess.State == session.Reading {
-		// Reading a selection has no live text yet: keep the compact
-		// recording bar, not the one-line preview.
+	if state.Mode == ovRecording && state.State == string(session.Reading) {
+		// Reading a selection has no live text to reserve a preview for.
 		overlay.HideLiveText = true
 	}
 	if a.measure == nil {
@@ -127,5 +123,5 @@ func (a *app) overlayDisplay() (mygo.Rectangle, string) {
 }
 
 func (a *app) cardSize() (width, height int, exact bool) {
-	return a.sessionOverlaySize(&a.ov.projection.view)
+	return a.overlaySize(ovAnswer)
 }
