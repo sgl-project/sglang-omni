@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 from fastapi import WebSocket
 from gateway import front_hooks
-from gateway.bar.state import BarProcess, one_line
+from gateway.bar.state import BarProcess
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
@@ -520,7 +520,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
         elif event["type"] == "assistant_message":
             if self.task_progress is not None and event.get("kind") == "progress":
-                self.task_progress.update = one_line(event["text"])
+                self.task_progress.record_update(event["text"])
             else:
                 pass
             self.memory.record(EventKind.DIALOGUE, f"Assistant: {event['text']}")
