@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import BinaryIO, Literal
+from unittest.mock import AsyncMock
 from urllib.parse import unquote, urlparse
 
 import pytest
@@ -391,6 +393,60 @@ def test_chat_media_follows_the_server_media_policy(
             from sglang.srt.multimodal.media_io import get_video_bytes
 
             assert get_video_bytes(url) == (allowed / outcome).read_bytes()
+
+
+def test_aborted_chat_does_not_recreate_downloaded_media(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A delayed worker used to recreate the temporary media file after abort cleanup."""
+    monkeypatch.setattr(native_chat_scheduler.tempfile, "tempdir", str(tmp_path))
+    connector = MultiModalResourceConnector(allowed_media_domains=["example.com"])
+    monkeypatch.setattr(
+        connector,
+        "load_http_bytes_async",
+        AsyncMock(return_value=(b"video", "video/mp4")),
+    )
+    monkeypatch.setattr(
+        native_chat_scheduler, "get_global_resource_connector", lambda: connector
+    )
+    pending: queue.Queue[Path] = queue.Queue()
+    release = threading.Event()
+    cleaned = threading.Event()
+    finished = threading.Event()
+
+    class DelayedMediaPath(type(tmp_path)):
+        def open(self, mode: Literal["wb", "r+b"]) -> BinaryIO:
+            pending.put(self)
+            try:
+                assert release.wait(5)
+                return super().open(mode)
+            finally:
+                finished.set()
+
+        def unlink(self, missing_ok: bool = False) -> None:
+            super().unlink(missing_ok=missing_ok)
+            cleaned.set()
+
+    item = payload(
+        inputs={
+            "messages": [{"role": "user", "content": "x"}],
+            "videos": ["https://example.com/video.mp4"],
+        }
+    )
+    with running() as (scheduler, _, chat):
+        monkeypatch.setattr(native_chat_scheduler, "Path", DelayedMediaPath)
+        enqueue(scheduler, item)
+        try:
+            path = pending.get(timeout=3)
+            scheduler.abort(item.request_id)
+            assert cleaned.wait(3)
+            assert not path.exists()
+        finally:
+            release.set()
+        assert finished.wait(3)
+        assert not path.exists()
+        assert not chat.calls
 
 
 @pytest.mark.parametrize(

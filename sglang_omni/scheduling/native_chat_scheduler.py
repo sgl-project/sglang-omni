@@ -97,9 +97,16 @@ async def police_media_reference(
             raise RuntimeError(str(exc)) from exc
         handle, name = tempfile.mkstemp(prefix="sglang-omni-chat-media-")
         os.close(handle)
-        fetched.append(Path(name))
-        await asyncio.to_thread(Path(name).write_bytes, data)
-        return Path(name).as_uri()
+        path = Path(name)
+        fetched.append(path)
+
+        def write_fetched_media() -> None:
+            # note (shichangs): A cancelled request may have already unlinked the file.
+            with path.open("r+b") as media:
+                media.write(data)
+
+        await asyncio.to_thread(write_fetched_media)
+        return path.as_uri()
     elif url.scheme == "file" and connector.allowed_local_media_path is None:
         raise MediaPolicyError(
             "File URLs require --allowed-local-media-path on the server"
