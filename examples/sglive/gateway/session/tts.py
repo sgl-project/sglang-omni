@@ -23,6 +23,8 @@ PCM_BIT_DEPTH = 16
 PCM_BYTES_PER_SAMPLE = 2
 STREAM_CHUNK_BYTES = 4096
 TTS_API_KEY_ENV_VAR = "TTS_API_KEY"
+# The speaker holds about 0.2 s, so a reply is heard a little longer than the gateway estimates.
+PLAYBACK_TAIL_SECONDS = 0.3
 ESTIMATED_CJK_CHARS_PER_SECOND = 4.5  # conversational Mandarin speaking rate
 ESTIMATED_LATIN_CHARS_PER_SECOND = 14.0  # conversational English speaking rate
 CJK_CHARACTER = re.compile(r"[\u4e00-\u9fff]")
@@ -133,7 +135,8 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     elif event_type == "assistant_message":
         kind, message = event.get("kind"), event.get("text")
         text = message.strip() if isinstance(message, str) else ""
-        if not text or kind not in ("question", "progress"):
+        # The task can ask for confirmation next. A spoken side answer like "yes" could be heard as consent.
+        if event.get("side_answer") or not text or kind not in ("question", "progress"):
             return None
         else:
             return kind, text
@@ -232,15 +235,28 @@ class SpeechSynthesizer:
         self.next_speech_id: int = 0
         self.active_state: SpeechPlaybackState | None = None
         self.active_task: asyncio.Task[None] | None = None
-        self.cancel_generation: int = 0
+        self.speech_generation: int = 0
         self.speech_lock: asyncio.Lock = asyncio.Lock()
+
+    def audible_speech_id(self) -> int | None:
+        """The reply whose sound the microphone may be picking up now."""
+        state = self.active_state
+        if state is None or state.playback_origin_seconds is None:
+            return None
+        else:
+            elapsed_seconds = self.clock() - state.playback_origin_seconds
+            is_audible = (
+                elapsed_seconds < state.streamed_seconds + PLAYBACK_TAIL_SECONDS
+            )
+            return state.speech_id if is_audible else None
 
     async def speak(self, text: str, kind: SpeechKind) -> int | None:
         text = text.strip()
         if not text:
             return None
         else:
-            started_generation = self.cancel_generation
+            self.speech_generation += 1
+            started_generation = self.speech_generation
             async with self.speech_lock:
                 await self.cancel_locked(
                     "superseded",
@@ -248,8 +264,8 @@ class SpeechSynthesizer:
                     record_interruption=False,
                     stop_queued_audio=True,
                 )
-                # Note (sglive): a barge-in or stop that arrived while superseding wins over the new reply.
-                if self.cancel_generation != started_generation:
+                # A newer reply, barge-in or stop can arrive while we wait for the previous audio to stop.
+                if self.speech_generation != started_generation:
                     return None
                 else:
                     self.next_speech_id += 1
@@ -339,7 +355,7 @@ class SpeechSynthesizer:
         stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         """Serialize starts and stops so a barge-in during supersession also stops the replacement."""
-        self.cancel_generation += 1
+        self.speech_generation += 1
         async with self.speech_lock:
             return await self.cancel_locked(
                 reason,

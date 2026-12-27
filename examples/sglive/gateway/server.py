@@ -22,7 +22,7 @@ from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
-from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
+from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -104,15 +104,7 @@ async def cancel_task(task: asyncio.Task[None] | None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if NATIVE_CLIENT and TTS_BASE_URL:
-        raise RuntimeError(
-            "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
-        )
-    elif NATIVE_CLIENT and FRONT_WS:
-        raise RuntimeError(
-            "Native audio playback is unsupported; use --front-ws off with --native-client."
-        )
-    elif gateway.http.is_closed:
+    if gateway.http.is_closed:
         gateway.http = ModelClient()
         gateway.tts = gateway.build_tts()
     else:

@@ -896,6 +896,12 @@ ws.onmessage = (message) => {
       showText($("voiceState"), () => texts.waitingForCommand);
     }
     if (e.offer) { setResult(() => e.text); return; }
+    // An independent answer can arrive after the last action. Keep the task result in its own row.
+    if (e.side_answer && !taskActive && $("taskState").dataset.state === "completed") {
+      showSubtitle(e.text, "final");
+      caption(() => texts.modelSaid(e.text), "front");
+      return;
+    }
     if (e.kind === "progress" || e.kind === "question") {
       showSubtitle(e.text, e.kind, e.id);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");

@@ -80,7 +80,7 @@ class TickExecutor(Executor):
         @asynccontextmanager
         async def step_request(body: dict) -> AsyncIterator[dict]:
             async with model_call("step") as call_id:
-                yield with_call_id(body, call_id)
+                yield with_call_id(body, call_id, self.base_url)
 
         async def gate(action: dict) -> bool:
             nonlocal judged
@@ -132,6 +132,7 @@ class TickExecutor(Executor):
             client=self.http,
         )
         self.phone = episode.phone
+        self.phone.first_tap = lambda: self.first_click(judged)
         async with screen_upload(self.emit), released_on_cancel(self.page):
             await episode.play()
         if self.stopped.is_set() or episode.held:

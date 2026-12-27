@@ -77,6 +77,36 @@ def test_speech_without_a_request_leaves_the_capsule_as_it_was(ending: str) -> N
         assert capsule_lines(view, view.status) == ("整理三份报告", expected)
 
 
+@pytest.mark.parametrize("route", ["look", "press_key"])
+def test_only_another_task_replaces_the_accepted_command(route: str) -> None:
+    command = "核对日期和编号，" * 24 + "保留最后一条"
+    bar, _ = follow(TASK | {"text": command, "route": route})
+    for event, shown in (
+        ({"type": "speech_started"}, command),
+        ({"type": "ignored", "reason": "no_speech"}, command),
+        ({"type": "speech_stopped"}, command),
+        ({"type": "user_text", "text": "我在打电话"}, command),
+        ({"type": "ignored", "text": "我在打电话"}, command),
+        ({"type": "user_text", "text": "进度怎么样"}, command),
+        (progress("还在核对。", requested=True), command),
+        ({"type": "done", "answer": "已核对。"}, command),
+        ({"type": "speech_started"}, command),
+        ({"type": "user_text", "text": "打开", "partial": True}, "打开"),
+        ({"type": "speech_stopped"}, "打开"),
+        ({"type": "user_text", "text": "打开列表"}, "打开列表"),
+    ):
+        assert bar.apply(event).command == shown, event
+        assert bar.command == command
+    assert bar.apply(TASK | {"text": "打开列表"}).command == "打开列表"
+    assert bar.apply(CONNECTED | {"connected": False}).command == ""
+
+
+def test_the_first_transcript_is_a_preview_until_accepted() -> None:
+    bar, view = follow({"type": "user_text", "text": "有人说话", "partial": True})
+    assert view.command == "有人说话"
+    assert not bar.apply({"type": "ignored", "text": "有人说话"}).command
+
+
 def test_a_reply_without_a_task_is_in_the_box_only() -> None:
     _, view = follow({"type": "done", "answer": "今天晴。"})
     assert capsule_lines(view, view.status) == ("✓ 已完成", "")
@@ -136,6 +166,10 @@ def test_each_thing_has_one_line_that_changes_in_place() -> None:
         ([], "等待确认：点击 发送"),
         ([{"type": "action_started", "action": SEND}], "等待确认：点击 发送"),
         ([{"type": "action", "step": 0, "action": SEND}], "✓ 点击 发送"),
+        (
+            [{"type": "action", "step": 0, "action": SEND, "status": "uncertain"}],
+            "结果待确认：点击 发送",
+        ),
         (
             [{"type": "action", "step": 0, "action": SEND, "status": "failed"}],
             "执行失败：点击 发送",
@@ -628,3 +662,40 @@ def test_the_windows_bar_is_hidden_before_it_is_layered(
     windows.run(lambda: None)
     calls = [name for name, *_ in windows.user.method_calls]
     assert calls.index("ShowWindow") < calls.index("SetWindowLongW")
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_side_answer_and_the_task_result_can_arrive_in_either_order(
+    late: bool,
+) -> None:
+    side = progress("43", requested=True, side_answer=True)
+    done = {"type": "done", "answer": "蓝组有七项。"}
+    events = (done, side) if late else (side, done)
+    bar, view = follow(TASK, progress("甲：好了"), *events)
+    text = box_content(view).text
+    assert "43" in text and "蓝组有七项。" in text
+    assert view.is_box_over and view.rows == ("甲：好了",)
+    assert capsule_lines(view, view.status) == ("整理三份报告", "✓ 已完成")
+    assert "43" not in box_content(bar.apply(TASK)).text
+
+
+def test_a_side_answer_survives_updates_but_does_not_answer_a_question() -> None:
+    side = progress("43", requested=True, side_answer=True)
+    bar, view = follow(
+        TASK, progress("进行中", requested=True), side, progress("甲：好了")
+    )
+    assert box_content(view).text == "甲：好了\n\n43"
+    question = {
+        "type": "assistant_message",
+        "kind": "question",
+        "id": 1,
+        "text": "谁？",
+    }
+    bar.apply(question)
+    view = bar.apply(side)
+    assert view.question_id == 1 and "43" not in box_content(view).text
+    assert box_content(view).text.endswith("谁？")
+    bar, view = follow(TASK, {"type": "confirm_request", "action": SEND}, side)
+    assert view.confirming and box_content(view) is None
+    bar, view = follow(TASK, {"type": "stopped", "reason": "bar"}, side)
+    assert box_content(view) is None

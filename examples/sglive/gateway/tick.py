@@ -361,6 +361,7 @@ class Phone:
 
     def __init__(self, page: Page, config: TickConfig = TickConfig()) -> None:
         self.page, self.screen = page, config.screen
+        self.first_tap: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
         self.page_scale = 1.0
         self.pan = (0.0, 0.0)
 
@@ -463,8 +464,9 @@ class Phone:
             await self.tap(*self.css(action.get("point")))
         elif name == "DOUBLE_TAP":
             point = self.css(action.get("point"))
-            await self.tap(*point)
-            await asyncio.sleep(0.1)
+            async with self.first_tap():
+                await self.tap(*point)
+                await asyncio.sleep(0.1)
             await self.tap(*point)
         elif name == "LONGPRESS":
             await self.long_press(*self.css(action.get("point")))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import logging
 import os
 import time
 import wave
@@ -95,6 +96,8 @@ class TaskChange:
 class Speech:
     """The part of the gateway that listens."""
 
+    held_audio: list[bytes]
+    held_transcription: asyncio.Task[None] | None
     current_progress: CurrentProgress
     input_generation: int
     conversation_generation: int
@@ -205,15 +208,18 @@ class Speech:
         if self.executor:
             self.executor.may_act.clear()
 
-    def release(self) -> None:
-        if self.speech or self.pending:
+    def release(self, *, answering: bool = False) -> None:
+        if self.speech or (self.pending and not answering):
             return
         elif self.partials:
             # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
             self.partials.reset()
         else:
             pass
-        self.held_progress = None
+        if not answering:
+            self.held_progress = None
+        else:
+            pass
         if self.held_change is not None and self.hooks.may_release():
             self.pending = self.held_change.planning
             self.pending_text = self.held_change.typed_text
@@ -350,9 +356,44 @@ class Speech:
             trace(f"asr {text!r}")
         return "" if only_vocabulary(text) else text
 
+    def drop_held_audio(self) -> None:
+        self.held_audio = []
+        self.is_held_audio_unheard = False
+        transcription, self.held_transcription = self.held_transcription, None
+        if transcription and transcription is not asyncio.current_task():
+            transcription.cancel()
+        else:
+            pass
+
+    async def hear_held_audio(self, held_audio: list[bytes], since: float) -> None:
+        """Acts on a stop word in the held sound. Any other text is taken for the echo of the reply."""
+        chunk_count = len(held_audio)
+        try:
+            text = await self.transcribe(b"".join(held_audio))
+        except (httpx.HTTPError, ValueError) as error:
+            logging.warning(
+                f"Could not check a short sound for a stop word ({type(error).__name__})"
+            )
+            text = ""
+        if is_stop(text):
+            await self.broadcast({"type": "user_text", "text": text, "partial": False})
+            self.mark_speech_consumed("Task stopped (voice).")
+            await self.stop("voice", since)
+        else:
+            self.held_transcription = None
+            # A chunk held meanwhile still has to be heard.
+            if self.is_held_audio_unheard:
+                held_audio[:chunk_count] = []
+            else:
+                held_audio.clear()
+
     async def discard_speech(self, is_recognizing_discarded: bool) -> None:
         """Forgets what is being said, and, if asked, a finished utterance that has not become a request yet."""
         had_speech = bool(self.speech)
+        if is_recognizing_discarded or self.held_transcription is None:
+            self.drop_held_audio()
+        else:
+            pass
         self.drop_speech()
         self.preroll.clear()
         self.carried = self.pending_audio = b""
@@ -377,7 +418,9 @@ class Speech:
                 )
         self.release()
         if had_speech:
-            await self.broadcast({"type": "speech_stopped"})
+            await self.broadcast(
+                {"type": "speech_stopped", "discarded": bool(is_partial)}
+            )
 
     async def hold_microphone(self, held: bool) -> None:
         """While the supervisor records for itself, the microphone may stay open, but nothing of it is heard."""
@@ -414,6 +457,45 @@ class Speech:
             is_speech = rms >= max(VAD_RMS, speech_to_noise_ratio * noise_rms)
         else:
             is_speech = rms >= VAD_RMS
+        audible_speech_id = self.tts.audible_speech_id() if self.tts else None
+        if self.is_first_reply_awaited and audible_speech_id is not None:
+            self.is_first_reply_awaited = False
+            self.first_reply_speech_id = audible_speech_id
+        else:
+            pass
+        # Note (Zihao Wang): macOS echo cancellation adapts during the first reply, whose echo passed VAD_RMS for one chunk at a time. Such a chunk neither pauses the task nor cuts the reply, but it can be a spoken stop.
+        self.is_loud_chunk_held = (
+            is_speech
+            and not self.speech
+            and not self.is_loud_chunk_held
+            and audible_speech_id is not None
+            and audible_speech_id == self.first_reply_speech_id
+        )
+        if self.is_loud_chunk_held:
+            is_speech = False
+            self.held_audio = self.held_audio or list(self.preroll)
+            self.held_audio.append(pcm)
+            self.held_silence_seconds = 0.0
+            self.is_held_audio_unheard = True
+        elif self.held_audio and not is_speech:
+            self.held_audio.append(pcm)
+            self.held_silence_seconds += seconds
+            if (
+                self.is_held_audio_unheard
+                and self.held_silence_seconds >= VAD_EARLY_S
+                and self.held_transcription is None
+            ):
+                self.is_held_audio_unheard = False
+                self.held_transcription = asyncio.create_task(
+                    self.hear_held_audio(
+                        self.held_audio,
+                        time.perf_counter() - self.held_silence_seconds,
+                    )
+                )
+            else:
+                pass
+        else:
+            pass
         self.cancel_pending = self.cancel_pending and not is_speech
         if VAD_TRACE:
             trace(f"rms {rms:.0f}")
@@ -438,10 +520,10 @@ class Speech:
                 self.open_screen()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
+                leading_audio = self.held_audio or list(self.preroll)
+                self.drop_held_audio()
                 self.speech = (
-                    [self.carried, *self.preroll]
-                    if self.carried
-                    else list(self.preroll)
+                    [self.carried, *leading_audio] if self.carried else leading_audio
                 )
                 self.carried_bytes = len(self.carried)
                 self.carried = b""

@@ -385,10 +385,29 @@ def test_the_gateway_plays_a_request_and_reports_its_action() -> None:
     asyncio.run(run())
 
 
+def test_a_hosted_tick_step_is_recorded_without_sending_its_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    patch_all(monkeypatch, "session", "VISION_URL", "https://example.org/v1")
+
+    async def run() -> None:
+        async with session([COMPLETE]) as (gateway, client, page):
+            gateway.start_text("Answer the call", 0.0, request_id="phone-8")
+            await finished(gateway)
+        assert client.step_ids == [None]
+        [call] = client.of("model_call")
+        assert call["turn"] == "phone-8" and call["kind"] == "step"
+        assert call["id"]
+        assert client.of("error") == []
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "action",
     [
         '{"action": "CLICK", "point": [500, 300]}',
+        '{"action": "DOUBLE_TAP", "point": [500, 300]}',
         '{"action": "LONGPRESS"}',
         '{"action": "DRAG"}',
         '{"action": "ENTER"}',
@@ -447,6 +466,29 @@ def test_only_a_change_replaces_the_running_task(
     asyncio.run(run())
 
 
+def test_a_double_tap_does_not_continue_after_an_interruption() -> None:
+    async def run() -> None:
+        reply = '<ANSWER>{"action":"DOUBLE_TAP"}</ANSWER>'
+        async with session([reply, COMPLETE], label="Review") as (
+            gateway,
+            client,
+            page,
+        ):
+
+            def interrupt(x: float, y: float) -> None:
+                gateway.executor.may_act.clear()
+                gateway.executor.may_act.set()
+
+            page.touchscreen.tap.side_effect = interrupt
+            gateway.start_text("Double tap Review", 0.0)
+            await finished(gateway)
+        page.touchscreen.tap.assert_awaited_once()
+        [action] = client.of("action")
+        assert action["failed"] and "Skipped the second click" in action["message"]
+
+    asyncio.run(run())
+
+
 def test_a_stop_ends_the_typing_of_an_unfinished_reply() -> None:
     """The action used to go on after a stop, and typed the rest of its text."""
 
@@ -501,6 +543,37 @@ def on_a_phone(content: str, check: PhoneCheck) -> None:
             await browser.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("after", ["Review", "Next", "Pay", "Send"])
+def test_a_double_tap_checks_the_second_button(after: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        replies = iter(
+            ['<ANSWER>{"action":"DOUBLE_TAP","point":[500,500]}</ANSWER>', COMPLETE]
+        )
+        confirm = AsyncMock(return_value=False)
+        executor = TickExecutor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), confirm
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream(next(replies)))
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(5):
+                await executor.run("Double tap Review")
+        assert await page.evaluate("hits") == (
+            ["Review", "Review"] if after == "Review" else ["Review"]
+        )
+        confirm.assert_not_awaited()
+
+    on_a_phone(
+        f"""<script>window.hits=[]</script>
+        <button style="position:fixed;inset:0"
+            onclick="hits.push(this.textContent);this.textContent='{after}'">Review</button>""",
+        check,
+    )
 
 
 @pytest.mark.parametrize("pinch", [False, True])
