@@ -5,9 +5,9 @@ import VoxtBridge
 import VoxtDesign
 import VoxtKit
 
-/// The Voice screen: minimalist monochrome canvas with one primary record button,
-/// a single compact latest-note row linking to History, and secondary Translate /
-/// Paste & rewrite actions tucked into the top-right `•••` menu.
+/// The Voice screen: minimalist monochrome canvas with a persistent Transcribe /
+/// Translate / Rewrite mode switcher, one primary record button, and a single
+/// compact latest-note row linking to History.
 struct VoiceView: View {
     @ObservedObject var model: AppModel
     let session: VoiceSession
@@ -34,11 +34,14 @@ struct VoiceView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            ScrollView {
-                VStack(spacing: VoxtSpacing.sp4) {
-                    if session.feature != .transcribe {
-                        composerSection
-                    }
+            VStack(spacing: 0) {
+                modeSwitcherRail
+
+                ScrollView {
+                    VStack(spacing: VoxtSpacing.sp4) {
+                        if session.feature != .transcribe {
+                            composerSection
+                        }
 
                     if session.feature == .rewrite && !session.turns.isEmpty {
                         turnsStrip
@@ -101,7 +104,8 @@ struct VoiceView: View {
                         },
                         onHandoff: { targetFeature in
                             let output = session.result
-                            session.feature = targetFeature
+                            editing = false
+                            session.switchFeature(to: targetFeature)
                             model.settings.lastFeature = targetFeature
                             session.clearConversation()
                             session.source = output
@@ -123,7 +127,7 @@ struct VoiceView: View {
                         }
                     )
 
-                    if case .failed(let problem) = session.state {
+                    if let problem = session.activeFailureForCurrentFeature {
                         VoxtNotice(tone: .error, message: problem.message, messageIdentifier: "voice.status")
                     }
 
@@ -134,13 +138,14 @@ struct VoiceView: View {
                             minimalIdleCanvas
                         }
                     }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 168)
+                    .voxtReadableColumn()
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 168)
-                .voxtReadableColumn()
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
 
             floatingVoiceStage
                 .voxtReadableColumn()
@@ -176,13 +181,12 @@ struct VoiceView: View {
             ToolbarItem(placement: .automatic) {
                 if session.isBusy {
                     Button(L("Cancel"), role: .cancel) { session.cancel() }
-                } else if session.feature != .transcribe || !session.result.isEmpty {
+                } else if session.hasClearableContentForCurrentFeature {
                     Button(L("Clear")) {
-                        resetToTranscribe()
+                        editing = false
+                        session.clearCurrentMode()
                     }
                     .accessibilityIdentifier("voice.clear")
-                } else {
-                    moreToolbarMenu
                 }
             }
         }
@@ -210,7 +214,10 @@ struct VoiceView: View {
     }
 
     private var shouldShowLatestCard: Bool {
-        session.feature == .transcribe && session.state == .idle && session.result.isEmpty
+        session.feature == .transcribe
+            && !session.isBusy
+            && !session.showsResultForCurrentFeature
+            && session.activeFailureForCurrentFeature == nil
     }
 
     private func startVoiceTake() {
@@ -225,25 +232,38 @@ struct VoiceView: View {
         Task { await session.start() }
     }
 
-    private func resetToTranscribe() {
-        session.feature = .transcribe
-        model.settings.lastFeature = .transcribe
-        session.clearConversation()
+    private func selectFeature(_ next: Feature) {
+        guard !session.isBusy, next != session.feature else { return }
+        editing = false
+        session.switchFeature(to: next)
+        model.settings.lastFeature = next
     }
 
-    private func openTranslateMode() {
-        session.feature = .translate
-        model.settings.lastFeature = .translate
-        session.clearConversation()
-    }
+    private var modeSwitcherRail: some View {
+        VStack(spacing: 0) {
+            VoxtSegmentedControl(
+                options: [
+                    VoxtSegmentOption(.transcribe, title: L("Transcribe"), accessibilityIdentifier: "voice.feature.transcribe"),
+                    VoxtSegmentOption(.translate, title: L("Translate"), accessibilityIdentifier: "voice.feature.translate"),
+                    VoxtSegmentOption(.rewrite, title: L("Rewrite"), accessibilityIdentifier: "voice.feature.rewrite"),
+                ],
+                selection: Binding(
+                    get: { session.feature },
+                    set: { selectFeature($0) }
+                ),
+                style: .pill,
+                isEnabled: !session.isBusy,
+                fillsWidth: true
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+            .voxtReadableColumn()
 
-    private func openPasteRewriteMode() {
-        session.feature = .rewrite
-        model.settings.lastFeature = .rewrite
-        session.clearConversation()
-        if let clip = Clipboard.text?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
-            session.source = clip
+            Divider()
+                .overlay(theme.colors.divider.color)
         }
+        .background(theme.colors.groupedCanvas.color)
     }
 
     private var compactPipelineBar: some View {
@@ -302,25 +322,6 @@ struct VoiceView: View {
         .overlay(
             Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
         )
-    }
-
-    private var moreToolbarMenu: some View {
-        Menu {
-            Button(action: openTranslateMode) {
-                Label(L("Translate"), systemImage: "globe")
-            }
-            .accessibilityIdentifier("voice.feature.translate")
-            Button(action: openPasteRewriteMode) {
-                Label(L("Rewrite"), systemImage: "wand.and.stars")
-            }
-            .accessibilityIdentifier("voice.feature.rewrite")
-        } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(theme.colors.textSecondary.color)
-        }
-        .accessibilityLabel(L("More"))
-        .accessibilityIdentifier("voice.more")
     }
 
     // MARK: - Minimal Breathable Idle Canvas (Empty State Only — No Fake Button Icon)
@@ -938,6 +939,7 @@ final class VoiceSessionStructureObserver: ObservableObject {
             session.$warningField.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$turns.dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$feature.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$resultFeature.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$source.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
@@ -1032,7 +1034,7 @@ struct ResultCard: View {
     var body: some View {
         let _ = locale
         Group {
-            if session.state == .done, !session.result.isEmpty {
+            if session.state == .done, session.showsResultForCurrentFeature {
                 VoxtCard(surface: .elevated) {
                 VStack(alignment: .leading, spacing: VoxtSpacing.sp3) {
                     if shouldShowMeetingDualTab {

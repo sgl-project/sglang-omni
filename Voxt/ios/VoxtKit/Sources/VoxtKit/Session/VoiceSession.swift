@@ -357,6 +357,14 @@ public struct SessionEnvironment: Sendable {
 public final class VoiceSession: ObservableObject {
     @Published public private(set) var state = SessionState.idle {
         didSet {
+            switch state {
+            case .done, .failed:
+                resultFeature = feature
+            case .idle:
+                resultFeature = nil
+            case .starting, .recording, .paused, .recognizing, .composing:
+                break
+            }
             // M2: a memory warning held back during the take lets go of the models once it ends, on every path.
             TakeLog.shared?.moved(to: state, speech: settings().speech, feature: feature, seconds: latestRecordingSeconds, outcome: local)
             if Self.busy(oldValue) && !isBusy { LocalEngines.takeEnded() }
@@ -408,8 +416,11 @@ public final class VoiceSession: ObservableObject {
     public private(set) var local: LocalOutcome?
     @Published public private(set) var turns: [CoreTurn] = []
     @Published public var feature: Feature
+    /// Which mode produced the current `.done` or `.failed` state, so switching modes stays non-destructive.
+    @Published public private(set) var resultFeature: Feature?
     /// The text Translate or Rewrite works on when it is typed or pasted.
     @Published public var source = ""
+    private var draftSources: [Feature: String] = [:]
 
     /// The settings a session starts with (read when it starts its steps).
     public var settings: () -> AppSettings
@@ -1634,6 +1645,56 @@ public final class VoiceSession: ObservableObject {
         if (try? takes.mark(id, status, feature: feature, source: takeSource, turns: turns, problem: problem)) != nil {
             kept = id
             onHistoryChange?()
+        }
+    }
+
+    /// Switches between Transcribe, Translate, and Rewrite without discarding an existing result or draft.
+    public func switchFeature(to next: Feature) {
+        guard !isBusy, next != feature else { return }
+        draftSources[feature] = source
+        feature = next
+        source = draftSources[next] ?? ""
+    }
+
+    /// Clears draft text, turns, and any result belonging to the active mode while staying in that mode.
+    public func clearCurrentMode() {
+        guard !isBusy else { return }
+        source = ""
+        draftSources[feature] = ""
+        if feature == .rewrite {
+            turns = []
+        }
+        if resultFeature == nil || resultFeature == feature {
+            clearConversation()
+        }
+    }
+
+    /// Whether the current `.done` result belongs to the active mode and should be shown on screen.
+    public var showsResultForCurrentFeature: Bool {
+        state == .done && !result.isEmpty && (resultFeature == nil || resultFeature == feature)
+    }
+
+    /// The failure notice belonging to the active mode, if any.
+    public var activeFailureForCurrentFeature: SessionProblem? {
+        guard case .failed(let problem) = state,
+              resultFeature == nil || resultFeature == feature else {
+            return nil
+        }
+        return problem
+    }
+
+    /// Whether the active mode currently has a result, error, typed source, or rewrite turns to clear.
+    public var hasClearableContentForCurrentFeature: Bool {
+        if showsResultForCurrentFeature || activeFailureForCurrentFeature != nil {
+            return true
+        }
+        switch feature {
+        case .transcribe:
+            return false
+        case .translate:
+            return !source.isEmpty
+        case .rewrite:
+            return !source.isEmpty || !turns.isEmpty
         }
     }
 

@@ -427,6 +427,29 @@ final class VoxtUITests: XCTestCase {
         XCTAssertEqual(result.label, Self.answer)
         snap("translate-result")
 
+        // Mode switcher must remain visible and usable while a translation result is displayed.
+        let transcribeSegment = app.buttons["voice.feature.transcribe"]
+        let translateSegment = app.buttons["voice.feature.translate"]
+        let rewriteSegment = app.buttons["voice.feature.rewrite"]
+        XCTAssertTrue(transcribeSegment.waitForExistence(timeout: 5) && transcribeSegment.isHittable)
+        XCTAssertTrue(rewriteSegment.exists && rewriteSegment.isHittable)
+
+        // Switching to Transcribe without tapping Clear hides Translate's result cleanly.
+        transcribeSegment.tap()
+        XCTAssertTrue(until(5) { !result.exists }, "switching to Transcribe should show clean Transcribe canvas")
+
+        // Switching back to Translate restores the translation result intact.
+        translateSegment.tap()
+        XCTAssertTrue(result.waitForExistence(timeout: 5), "switching back to Translate should restore the result")
+        XCTAssertEqual(result.label, Self.answer)
+
+        // Clear clears Translate while staying in Translate mode.
+        let clear = app.buttons["voice.clear"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 5))
+        clear.tap()
+        XCTAssertTrue(until(5) { !result.exists }, "Clear should remove the translation result")
+        XCTAssertTrue(app.textViews["voice.source"].waitForExistence(timeout: 5), "Clear should stay in Translate mode")
+
         tab(1)
         let entry = app.staticTexts[Self.answer].firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "the session is kept in the history")
@@ -696,25 +719,9 @@ final class VoxtUITests: XCTestCase {
     }
 
     private func selectFeature(_ rawValue: String) {
-        let clear = app.buttons["voice.clear"]
-        if rawValue == "transcribe" {
-            if clear.waitForExistence(timeout: 1) {
-                clear.tap()
-            }
-            return
-        }
-        if clear.waitForExistence(timeout: 1) {
-            clear.tap()
-        }
-        let more = app.buttons["voice.more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 5), "voice.more menu should exist")
-        more.tap()
-        let fallbackTitle = rawValue == "translate" ? t("Translate", "翻译") : t("Paste & rewrite", "粘贴并改写")
-        let item = app.buttons["voice.feature.\(rawValue)"].exists
-            ? app.buttons["voice.feature.\(rawValue)"]
-            : app.buttons[fallbackTitle]
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "voice feature \(rawValue) menu item should exist")
-        item.tap()
+        let segment = app.buttons["voice.feature.\(rawValue)"]
+        XCTAssertTrue(segment.waitForExistence(timeout: 5), "voice.feature.\(rawValue) segment should exist")
+        segment.tap()
     }
 
     private var retryButtons: XCUIElementQuery { app.buttons.matching(identifier: t("Retry", "重试")) }
@@ -1022,6 +1029,9 @@ final class VoxtUITests: XCTestCase {
 
     private func rewrite(source text: String?) {
         selectFeature("rewrite")
+        if text == nil, app.buttons["voice.clear"].waitForExistence(timeout: 1) {
+            app.buttons["voice.clear"].tap()
+        }
         let source = app.textViews["voice.source"]
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         if let text {

@@ -302,4 +302,23 @@ struct UIContractEvalTests {
         #expect(history.contains("let created = await model.retry(take)"))
         #expect(history.contains("model.pendingHistoryDeepLink = .recording(created.id)"))
     }
+
+    @Test func voiceViewShowsAlwaysVisibleModeSwitcherAndInModeClear() throws {
+        let uiDir = Self.uiSourcesURL()
+        let voice = try String(contentsOf: uiDir.appendingPathComponent("VoiceView.swift"), encoding: .utf8)
+
+        #expect(voice.contains("VoxtSegmentedControl("))
+        #expect(voice.contains("\"voice.feature.transcribe\""))
+        #expect(voice.contains("\"voice.feature.translate\""))
+        #expect(voice.contains("\"voice.feature.rewrite\""))
+        #expect(voice.contains("isEnabled: !session.isBusy"))
+        #expect(!voice.contains("moreToolbarMenu"))
+        #expect(!voice.contains("\"voice.more\""))
+        #expect(!voice.contains("resetToTranscribe()"))
+        #expect(voice.contains("session.switchFeature(to:"))
+        #expect(voice.contains("session.clearCurrentMode()"))
+        #expect(voice.contains("session.$resultFeature"))
+        #expect(voice.contains("session.showsResultForCurrentFeature"))
+        #expect(voice.contains("session.activeFailureForCurrentFeature"))
+    }
 }
