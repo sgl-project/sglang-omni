@@ -298,9 +298,13 @@ const (
 	// SGLive is Features.SGLive.Shortcut's: it opens SGLive's bar, then turns
 	// its microphone on and off.
 	SGLive = "sglive"
-	// SGLiveStop is Features.SGLive.StopShortcut's: it stops the gateway's
-	// running task, or shares SGLive's open shortcut.
+	// SGLiveStop is Features.SGLive.StopShortcut's: it stops what SGLive does. Build
+	// includes it only when the app asks for it, and not for Esc, which the
+	// gateway sees itself.
 	SGLiveStop = "sglive-stop"
+	// SGLiveHold is the same for modifiers alone that are held: a tap ends with
+	// their release, and a long one is none.
+	SGLiveHold = SGLiveStop + "/hold"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
@@ -448,6 +452,12 @@ func Build(f settings.Features, enabled []string) Plan {
 	}
 	if f.SGLive.On && f.SGLive.Shortcut.Keys != "" { // last: every other feature keeps its keys
 		add(SGLive, f.SGLive.Shortcut, proto.BehaviorTap)
+	}
+	if keys := SGLiveStopKeys(f); keys != settings.DefaultCancel && slices.Contains(enabled, SGLiveStop) {
+		add(SGLiveStop, settings.Hotkey{Keys: keys}, proto.BehaviorTap) // left out if SGLive's own shortcut has these keys
+		if c, err := Parse(keys); err == nil && c.ModifierOnly() {
+			add(SGLiveHold, settings.Hotkey{Keys: keys}, proto.BehaviorLongPress)
+		}
 	}
 	if slices.Contains(enabled, FinishID) {
 		c, _ := Parse("Return")

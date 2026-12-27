@@ -173,27 +173,13 @@ func TestGatewayGetsSecretsOnlyOnItsInput(t *testing.T) {
 			}
 		}
 		want := []string{"-I", "-B", "-m", "gateway", "--supervised", "--desktop", "--native-client", "--executor-notes",
-			"--executor-base-url", testModel.BaseURL, "--executor-model", testModel.Name, "--session-log-dir", "/tmp/logs", "--stop-shortcut", "Escape"}
+			"--executor-base-url", testModel.BaseURL, "--executor-model", testModel.Name, "--session-log-dir", "/tmp/logs"}
 		if !slices.Equal(run.Args[1:], want) {
 			t.Errorf("arguments %q", run.Args)
 		}
 	}
 	if len(tokens) != 2 || tokens[0] == tokens[1] {
 		t.Error("two runs have one token")
-	}
-}
-
-// TestGatewayStopShortcutArgument: the gateway gets the user's key at launch.
-func TestGatewayStopShortcutArgument(t *testing.T) {
-	fake := sglivetest.NewGateway(t, "")
-	startGateway(t, Gateway{Program: fake.Program, StopShortcut: "Option+Escape"}).Stop()
-	runs := fake.Runs(t)
-	if len(runs) != 1 {
-		t.Fatalf("%d runs", len(runs))
-	}
-	args := runs[0].Args
-	if !slices.Equal(args[len(args)-2:], []string{"--stop-shortcut", "Option+Escape"}) {
-		t.Errorf("arguments %q", args)
 	}
 }
 

@@ -14,8 +14,6 @@ from pathlib import PureWindowsPath
 
 import comtypes
 from gateway.bar.state import BarProcess
-from gateway.config import settings
-from gateway.desktop import stop_shortcut
 from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
@@ -75,36 +73,6 @@ KEYS = {
     "menu": keyboard.Key.menu,
     **{f"f{n}": getattr(keyboard.Key, f"f{n}") for n in range(1, 25)},
 }
-
-STOP_KEY_CODES = {}
-for _name, _key in KEYS.items():
-    _vk = getattr(getattr(_key, "value", None), "vk", None) or getattr(_key, "vk", None)
-    if _vk is not None:
-        STOP_KEY_CODES[_name] = _vk
-STOP_MODIFIER_VKS = {
-    "control": (0x11,),
-    "option": (0x12,),
-    "shift": (0x10,),
-    "command": (0x5B, 0x5C),
-}
-
-
-def stop_matches(combo: str, key_code: int, key_down) -> bool:
-    _, key = split_shortcut(combo)
-    codes = STOP_KEY_CODES
-    if key not in codes and len(key) == 1:
-        try:
-            vk = keyboard.KeyCode.from_char(key).vk
-        except ValueError:
-            vk = None
-        if vk is not None:
-            codes = {**codes, key: vk}
-    pressed = {
-        family
-        for family, virtual_keys in STOP_MODIFIER_VKS.items()
-        if any(key_down(vk) for vk in virtual_keys)
-    }
-    return stop_shortcut.matches(combo, key_code, pressed, codes)
 
 
 kernel32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
@@ -1280,6 +1248,8 @@ class DesktopPage:
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
+# Shift, Control, Alt and both Windows keys.
+MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
 # Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
 # (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
@@ -1333,6 +1303,8 @@ class InputListeners(tuple):
 
     client_process_id: int | None
     bar: BarProcess | None
+    # False while the user has another shortcut for stopping.
+    escape_stops = True
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
@@ -1350,14 +1322,16 @@ def on_physical_input(callback) -> InputListeners:
 
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
-            is_escape = stop_matches(
-                getattr(settings, "stop_shortcut", "escape"),
-                data.vkCode,
-                lambda vk: user32.GetAsyncKeyState(vk) & 0x8000,
-            )
-            if data.vkCode == 0x1B and not is_escape:
-                # Escape is not a second stop key once another combination is configured.
-                return True
+            is_escape = data.vkCode == 0x1B
+            if is_escape and not listeners.escape_stops:
+                if not any(
+                    user32.GetAsyncKeyState(key) & 0x8000 for key in MODIFIER_KEY_CODES
+                ):
+                    return True
+                else:
+                    is_escape = False
+            else:
+                pass
             if exempt := listeners.exempt_process_ids():
                 is_client = (
                     not is_escape

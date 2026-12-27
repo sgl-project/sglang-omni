@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 const sgliveSetupPath = "/settings/sglive"
@@ -36,8 +38,10 @@ type sgliveBar struct {
 		process *sglive.Run // while it is open
 		// wantMic is what the user asked of the microphone last.
 		wantMic bool
-		stop    context.CancelFunc // ends the start or the process
-		gone    chan struct{}      // closed when nothing of the last start is left
+		// stopKeys is the shortcut that the process was told of; "": Esc.
+		stopKeys string
+		stop     context.CancelFunc // ends the start or the process
+		gone     chan struct{}      // closed when nothing of the last start is left
 		// needsSpeech: the problem in view is that no speech model is ready.
 		needsSpeech bool
 		startNotice int // the starting notice's sequence; 0: none
@@ -56,14 +60,6 @@ type sgliveSetup struct {
 	steps      int
 	approveAll bool
 	polish     bool
-	stop       string // the gateway-only stop shortcut
-}
-
-// sgliveSameShortcut compares two shortcuts after the grammar's normalization.
-func sgliveSameShortcut(left, right string) bool {
-	a, aErr := hotkey.Parse(left)
-	b, bErr := hotkey.Parse(right)
-	return aErr == nil && bErr == nil && a.String() == b.String()
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -81,7 +77,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
 	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
-	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)], stop: settings.SGLiveStopShortcut(s)}
+	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
 	if cloud {
 		setup.cloud = id + " " + a.cloudRecognizerAddress(id)
 	}
@@ -154,7 +150,7 @@ func (a *app) sgliveOpened(start int, process *sglive.Run) {
 		return
 	}
 	a.clearSGLiveStartNotice()
-	b.process = process
+	b.process, b.stopKeys = process, ""
 	a.showSGLive(sgliveView{Phase: sgliveOpen})
 	if b.wantMic {
 		b.wantMic = false
@@ -199,27 +195,56 @@ func (a *app) sgliveTyping(start int, on bool) {
 
 // sgliveKeyPressed is SGLive's shortcut.
 func (a *app) sgliveKeyPressed() {
-	if a.bar.view.Phase == sgliveOpen {
-		s := a.prefs.Features.SGLive
-		if a.bar.process != nil && sgliveSameShortcut(settings.SGLiveStopShortcut(s), s.Shortcut.Keys) {
-			// The gateway knows whether a task is running: stop it, or toggle the microphone.
-			a.bar.process.PressOpenShortcut()
-			return
-		}
-		a.setSGLiveMic(!a.bar.wantMic)
-	} else {
+	b := &a.bar
+	switch on := !b.wantMic; {
+	case b.view.Phase != sgliveOpen:
 		a.openSGLive(true)
+	case !hotkey.SGLiveSharesKeys(a.prefs.Features):
+		a.setSGLiveMic(on)
+	case on && a.sgliveHolds.held():
+		b.process.StopTask() // the microphone stays off, as in setSGLiveMic
+	default:
+		b.wantMic = on // if it stops a task instead, the gateway says how the microphone is
+		b.process.StopTaskOrSetMic(on)
 	}
 }
 
-// stopSGLiveTask passes on a cancel shortcut that Voxt swallows: the gateway
-// does not see it. Only the configured SGLive stop shortcut gets through.
-func (a *app) stopSGLiveTask() {
-	if a.bar.process == nil {
+// sgliveStopPressed takes a press of the shortcut that stops SGLive. If it also
+// opens SGLive, only a press that is too late for that is one here.
+func (a *app) sgliveStopPressed(e proto.HotkeyEventParams) bool {
+	late := e.Generation > 0 && e.Generation < a.hotkeyGen
+	stops := e.Binding == hotkey.SGLiveStop || e.Binding == hotkey.SGLiveHold ||
+		e.Binding == hotkey.SGLive && late && hotkey.SGLiveSharesKeys(a.prefs.Features)
+	if stops && e.Phase != proto.PhaseUp && a.bar.process != nil {
+		a.bar.process.StopTask()
+	}
+	return stops
+}
+
+// tellSGLiveStopKeys keeps the gateway's idea of the stop shortcut the same as the
+// helper's. While the helper watches no keys, it is Esc, which the gateway sees.
+func (a *app) tellSGLiveStopKeys() {
+	b := &a.bar
+	if b.process == nil {
 		return
 	}
-	stop := settings.SGLiveStopShortcut(a.prefs.Features.SGLive)
-	if sgliveSameShortcut(a.prefs.Features.Cancel.Keys, stop) {
+	name := ""
+	if keys := hotkey.SGLiveStopKeys(a.prefs.Features); keys != settings.DefaultCancel && a.helperReady() && a.hotkeys.Installed {
+		name = uitext.HotkeyText(keys)
+	}
+	if name != b.stopKeys {
+		b.stopKeys = name
+		b.process.SetStopKeys(name)
+	}
+}
+
+// stopSGLiveTask passes on an Esc that Voxt swallows as its cancel shortcut: the
+// gateway does not see it, and Esc stops what SGLive does.
+func (a *app) stopSGLiveTask() {
+	if a.bar.process == nil || a.bar.stopKeys != "" {
+		return
+	}
+	if chord, err := hotkey.Parse(a.prefs.Features.Cancel.Keys); err == nil && chord.Key == "Escape" {
 		a.bar.process.StopTask()
 	}
 }

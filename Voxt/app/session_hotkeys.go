@@ -113,6 +113,9 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Binding == proto.HotkeyCancel {
 		a.stopSGLiveTask() // whatever else it does here
 	}
+	if a.sgliveStopPressed(e) { // also while a shortcut is recorded, or under an older configuration
+		return
+	}
 	if a.keyRec.ID != "" {
 		return // sent before the helper heard of the pause
 	}
@@ -354,6 +357,9 @@ func (a *app) hotkeyPlan() hotkey.Plan {
 	if a.returnFinishes() {
 		shown = append(shown, hotkey.FinishID)
 	}
+	if a.bar.view.Phase == sgliveOpen { // else its keys are the other apps'
+		shown = append(shown, hotkey.SGLiveStop)
+	}
 	return hotkey.Build(a.prefs.Features, shown)
 }
 
@@ -365,6 +371,7 @@ func (a *app) syncHotkeys() {
 	cardGeneration := a.cardHotkeyGeneration()
 	modeGeneration := a.modeHotkeyGeneration()
 	a.syncCarbon(plan)
+	a.tellSGLiveStopKeys()
 	if !a.helperReady() {
 		a.hotkeysSent = ""
 		return
@@ -424,6 +431,7 @@ func (a *app) syncHotkeys() {
 		was := a.hotkeys.Installed
 		a.hotkeys = st
 		if st.Installed != was {
+			a.tellSGLiveStopKeys()
 			a.syncCarbon(a.hotkeyPlan())
 		}
 	})

@@ -118,6 +118,9 @@ func (a *app) pressKeys(keys string, known bool) {
 	switch {
 	case !known || err != nil:
 		refusal = i18n.T("Can’t use that key")
+	case keys == escapeKeys && feature == hotkey.SGLiveStop:
+		a.saveKeys(feature, index, "") // Esc is what it is without another one
+		return
 	case keys == escapeKeys && !cancel:
 		a.stopKeys()
 		return
