@@ -138,6 +138,35 @@ def test_coalesced_streams_keep_request_audio_and_respect_slot_limit(
             )
 
 
+@pytest.mark.parametrize("request_count", [1, 3])
+def test_stream_retains_only_its_own_overlap_frames(
+    decoder: RedAEAudioDecoder, request_count: int
+) -> None:
+    """A stream kept the entire decoded chunk and its peers' frames alive until the next step."""
+    vocoder = make_streaming_vocoder(decoder, redae_scale=1.0, sample_rate=24000)
+    latents = torch.randn(
+        request_count, 32, 64, generator=torch.Generator().manual_seed(42)
+    )
+    participants = []
+    for index in range(request_count):
+        state = vocoder.create_stream_state(str(index))
+        state.pending_latents.append(latents[index : index + 1])
+        participants.append((str(index), state))
+    audio = vocoder.run_step(participants, vocoder.build_step_plan(participants))
+    with torch.inference_mode():
+        expected, _ = decoder.forward_stream(latents, last_chunk=True)
+        for index, (request_id, state) in enumerate(participants):
+            assert state.decoder_state is not None
+            overlap = state.decoder_state.istft_cache
+            assert overlap is not None
+            assert overlap.untyped_storage().nbytes() == overlap.nbytes
+            tail = decoder.flush_stream(state.decoder_state)
+            assert torch.equal(
+                torch.cat([audio[request_id], tail], dim=-1),
+                expected[index : index + 1],
+            )
+
+
 def test_coalesced_stream_dispatches_vocoder_overrides(
     decoder: RedAEAudioDecoder,
 ) -> None:

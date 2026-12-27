@@ -283,6 +283,11 @@ class RedAEAudioDecoder(nn.Module):
         waveform, istft_cache = self.istft_head.forward_stream(
             hidden_states, cache.istft_cache, last_chunk
         )
+        # note (shichangs): The overlap views the full chunk. Batched streams copy it per request in split_state.
+        if not last_chunk and xs.shape[0] == 1:
+            istft_cache = istft_cache.clone()
+        else:
+            pass
         new_cache = RedAEDecoderState(model_output.past_key_values, istft_cache)
         new_cache.frames_seen = cache.frames_seen + int(hidden_states.shape[1])
         return waveform, new_cache
@@ -333,7 +338,7 @@ class RedAEAudioDecoder(nn.Module):
                 row_layer.values = layer.values[row : row + 1]
                 row_cache.layers[layer_index] = row_layer
             row_state = RedAEDecoderState(row_cache)
-            row_state.istft_cache = state.istft_cache[row : row + 1]
+            row_state.istft_cache = state.istft_cache[row : row + 1].clone()
             row_state.frames_seen = state.frames_seen
             states.append(row_state)
         return states
