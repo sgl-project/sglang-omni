@@ -668,6 +668,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and observed_wait_index == last_screen_history_index
                     ),
                 )
+                # Before the first action, a dialog is from before this request and not about it.
+                asked = "" if DESKTOP else self.tabs.dialog_note()
+                if last_screen_history_index is not None:
+                    note = "   ".join(filter(None, (note, asked)))
+                else:
+                    pass
                 page_lines = await self.read_page_lines()
                 change = page_change(self.page_lines, page_lines)
                 self.page_lines = page_lines
