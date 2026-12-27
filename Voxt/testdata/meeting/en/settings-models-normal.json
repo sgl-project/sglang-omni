@@ -399,6 +399,11 @@
                 "name": "OpenAI Transcribe",
                 "model": "gpt-4o-mini-transcribe",
                 "where": "Remote",
+                "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -414,6 +419,10 @@
                 "model": "stt-rt-v6",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -429,6 +438,9 @@
                 "model": "volc.seedasr.sauc.duration",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -458,6 +470,9 @@
                 "model": "fun-asr-realtime",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -557,6 +572,9 @@
                 "model": "gemini-3.5-transcribe-live",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -572,6 +590,10 @@
                 "model": "muse-voice-transcribe-1.0",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",

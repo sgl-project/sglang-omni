@@ -73,22 +73,28 @@ type remoteServiceGroupState struct {
 }
 
 type remoteProviderCardState struct {
-	Kind         string               `json:"kind"`
-	ID           string               `json:"id"`
-	Account      string               `json:"account"`
-	Name         string               `json:"name"`
-	Model        string               `json:"model"`
-	Used         string               `json:"used,omitempty"`
-	Where        string               `json:"where"`
-	Realtime     bool                 `json:"realtime,omitempty"`
-	Configured   bool                 `json:"configured"`
-	Missing      string               `json:"missing,omitempty"`
-	Status       string               `json:"status"`
-	StatusText   string               `json:"status_text"`
-	KeyText      string               `json:"key_text,omitempty"`
-	KeyStatus    string               `json:"key_status,omitempty"`
-	Test         *remoteTestViewState `json:"test,omitempty"`
-	TestDisabled bool                 `json:"test_disabled,omitempty"`
+	Kind         string                    `json:"kind"`
+	ID           string                    `json:"id"`
+	Account      string                    `json:"account"`
+	Name         string                    `json:"name"`
+	Model        string                    `json:"model"`
+	Used         string                    `json:"used,omitempty"`
+	Where        string                    `json:"where"`
+	Realtime     bool                      `json:"realtime,omitempty"`
+	Streaming    *remoteStreamingViewState `json:"streaming,omitempty"`
+	Configured   bool                      `json:"configured"`
+	Missing      string                    `json:"missing,omitempty"`
+	Status       string                    `json:"status"`
+	StatusText   string                    `json:"status_text"`
+	KeyText      string                    `json:"key_text,omitempty"`
+	KeyStatus    string                    `json:"key_status,omitempty"`
+	Test         *remoteTestViewState      `json:"test,omitempty"`
+	TestDisabled bool                      `json:"test_disabled,omitempty"`
+}
+
+type remoteStreamingViewState struct {
+	On        bool `json:"on"`
+	CanChange bool `json:"can_change,omitempty"`
 }
 
 type remoteTestViewState struct {
@@ -200,7 +206,16 @@ func buildRemoteProviderCardState(translator *i18n.Translator, input remoteServi
 		card.Model = translator.T("Model not chosen")
 	}
 	card.Where = whereTextFor(translator, sv, input.Setup)
-	card.Realtime = sv.kind == local.ASR && sv.speech.Streams(setupModel(sv.kind, input.Setup))
+	realtime := sv.speech.Streams(setupModel(sv.kind, input.Setup))
+	if _, known := providers.LookupSpeech(input.Setup.ID); known {
+		realtime = providers.SpeechStreaming(input.Setup)
+	}
+	card.Realtime = sv.kind == local.ASR && realtime
+	if sv.kind == local.ASR {
+		if stream, file := providers.SpeechRoutes(input.Setup); stream {
+			card.Streaming = &remoteStreamingViewState{On: providers.SpeechStreaming(input.Setup), CanChange: file}
+		}
+	}
 	if !input.Configured {
 		card.Status, card.StatusText = remoteStatusNeutral, translator.T("Not set up")
 	}

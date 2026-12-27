@@ -126,7 +126,10 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 				if state.Used != "" {
 					meta = i18n.T("%s. %s", meta, state.Used)
 				}
-				caption(c, meta).MinWidth(0)
+				ui.Row(c.Key("remote-asr-model")).Gap(px(t, sp2)).AlignItems(ui.Center).MinWidth(0).Children(func() {
+					caption(c, meta).MinWidth(0).Grow(1)
+					remoteStreamingControl(c, state, actions)
+				})
 				if state.Configured {
 					keyRow()
 				}
@@ -161,6 +164,25 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 	})
 	if button.Clicked() {
 		actions.openRemoteProvider(state.Kind, state.ID)
+	}
+}
+
+// remoteStreamingControl is the shared dictation/meeting streaming choice.
+// It joins the card's model line; a stream-only service has it disabled.
+func remoteStreamingControl(c *ui.Context, state remoteProviderCardState, actions remoteCardsActions) {
+	if state.Streaming == nil {
+		return
+	}
+	t := c.Theme()
+	on := state.Streaming.On
+	label := i18n.T("Streaming")
+	if !state.Streaming.CanChange {
+		label = i18n.T("Only streaming")
+	}
+	ui.Text(c, label).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).SingleLine().Shrink(0)
+	if toggle(c.Key("remote-streaming-"+state.Account), &on).Label(i18n.T("Streaming for %s", state.Name)).
+		Disabled(!state.Streaming.CanChange).Changed() {
+		actions.setRemoteSpeechStreaming(state.ID, on)
 	}
 }
 

@@ -447,6 +447,7 @@ A provider is an object. Set the key on the page. Services that require a key fa
 | `apiFormat` | string | `""` | `""` chat completions, `responses` the Responses API (OpenAI and custom only), `messages` the Messages API (Anthropic only) |
 | `appID` | string | `""` | Doubao's App ID (speech, older console) |
 | `recognitionPrompt` | string | `""` | A speech service's recognition hint, with `{{USER_MAIN_LANGUAGE}}`, `{{USER_OTHER_LANGUAGES}}`, `{{DICTIONARY_TERMS}}` |
+| `stream` | bool or absent | absent: the service's default | Speech services only: `true` streams, `false` uploads the finished recording; language models do not use it |
 | `generation` | object | absent | A language model's request settings, below |
 
 In `generation`, an absent field leaves Voxt's or the service's default. A field marked "or absent" distinguishes absent from `0`: `0` is sent as `0`. Voxt does not check the numbers: it sends them as they are, the service decides which values it accepts, and a value it rejects can make requests fail. `jsonSchema` and `extraBodyJSON` that are not a JSON object are left out of the request without an error (the page checks them only when you save there).
