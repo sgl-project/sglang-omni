@@ -9,77 +9,48 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func TestHomeCustomizeSidebar(t *testing.T) {
+func TestSettingsSidebarVisibility(t *testing.T) {
 	shipSGLive(t)
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 800)
-	choose := func(label string) {
-		t.Helper()
-		frames(tt)
-		clickControl(t, tt, "Customize sidebar")
-		if err := tt.ChooseMenuItem(label); err != nil {
-			t.Fatal(err)
-		}
-		frames(tt)
+	tt.SetSize(windowWidth, 3000)
+	frames(tt)
+	if slices.Contains(tt.AccessLabels(), "Customize sidebar") {
+		t.Fatal("unexpected Home menu")
 	}
-	groupOf := func(path string) string {
-		for _, g := range a.navModel().Groups {
-			for _, p := range g.Pages {
-				if p.Path == path {
-					return g.ID
-				}
+	a.navigate("/notes")
+	a.navigate("/settings/appearance")
+	frames(tt)
+	original := a.prefs.Features
+	if len(a.settingsForm.sidebar) != 9 {
+		t.Fatal("missing sidebar controls")
+	}
+	for _, item := range a.settingsForm.sidebar {
+		if !item.Visible {
+			t.Fatalf("%s hidden by default", item.Path)
+		}
+		for _, show := range []bool{false, true} {
+			clickControl(t, tt, "Show "+item.Title+" in sidebar")
+			frames(tt)
+			if slices.Contains(a.settings.Get().Appearance.SidebarHidden, item.Path[1:]) == show || !reflect.DeepEqual(a.prefs.Features, original) || a.router.Path() != "/notes" {
+				t.Fatalf("changing %s to %v affected features, navigation or did not persist", item.Path, show)
+			}
+			if !slices.ContainsFunc(a.commandList(), func(c command) bool { return c.id == "go/notes" }) {
+				t.Fatal("lost Notes command")
 			}
 		}
-		return ""
 	}
-	original := a.prefs.Features
-	for _, path := range []string{"/transcribe", "/translate", "/rewrite"} {
-		label := pageTitle(path)
-		choose(label)
-		if groupOf(path) != "" || !slices.Contains(a.settings.Get().Appearance.SidebarHidden, path[1:]) || !reflect.DeepEqual(a.prefs.Features, original) {
-			t.Fatalf("hiding %s changed the feature or did not persist", path)
-		}
-		choose(label)
-		if groupOf(path) != "Features" {
-			t.Fatalf("%s did not return", path)
-		}
-		clickControl(t, tt, label)
-		frames(tt)
-		if a.shownPath() != "/settings"+path {
-			t.Fatalf("%s opened %s", path, a.shownPath())
-		}
-		a.navigate("/home")
-	}
-	choose("Notes")
-	if groupOf("/notes") != "" || !slices.Contains(a.settings.Get().Appearance.SidebarHidden, "notes") ||
-		!slices.ContainsFunc(a.commandList(), func(c command) bool { return c.id == "go/notes" }) || !reflect.DeepEqual(a.prefs.Features, original) {
-		t.Fatal("hiding a sidebar link changed the feature or did not persist")
-	}
-	choose("Notes")
-	if groupOf("/notes") != "Features" {
-		t.Fatal("Notes did not return")
-	}
-	choose("Tasks")
-	if groupOf(tasksPath) != "" || !a.prefs.Features.TasksOn {
-		t.Fatal("hiding Tasks disabled the feature")
-	}
-	choose("Tasks")
-	choose("SGLive settings")
-	if a.shownPath() != sgliveSetupPath || a.prefs.Features.SGLive.On {
-		t.Fatal("SGLive needs an explicit setup action")
-	}
-	a.navigate("/home")
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.TasksOn = false
 		s.Features.Hidden = []string{"notes", "meetings"}
 	})
-	choose("Enable Notes")
-	if !slices.Equal(a.prefs.Features.Hidden, []string{"meetings"}) || groupOf("/notes") != "Features" {
-		t.Fatal("enabling Notes changed other features")
+	frames(tt)
+	clickControl(t, tt, "Show Notes in sidebar")
+	if !slices.Equal(a.prefs.Features.Hidden, []string{"meetings"}) || a.prefs.Features.TasksOn {
+		t.Fatal("restoring Notes changed other disabled features")
 	}
-	choose("Enable Tasks")
-	if !a.prefs.Features.TasksOn || groupOf(tasksPath) != "Features" {
-		t.Fatal("Tasks still missing after enabling")
+	clickControl(t, tt, "Show Tasks in sidebar")
+	if !a.prefs.Features.TasksOn {
+		t.Fatal("could not restore Tasks")
 	}
 }
 

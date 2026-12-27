@@ -4,7 +4,6 @@ package main
 // results and the activity calendar.
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,11 +15,7 @@ import (
 
 func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	c.After(time.Minute) // the rolling usage windows change at local midnight
-	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, func() {
-		dropButton(c.Key("home-sidebar"), icons.SidebarMinimalistic, i18n.T("Customize sidebar")).Menu(func(menu *ui.Menu) {
-			homeSidebarMenu(menu, state.Sidebar, actions)
-		})
-	})
+	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, nil)
 	pageScroll(c, "home-scroll").Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(c.Theme(), sp4)).Children(func() {
 			if state.Error != "" {
@@ -34,37 +29,6 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 			homeNext(c, state, actions)
 		})
 	})
-}
-
-func homeSidebarMenu(menu *ui.Menu, state homeSidebarState, actions homeActions) {
-	item := func(path, label string) {
-		id := path[1:]
-		if slices.Contains(state.Disabled, id) {
-			if menu.Item(i18n.T("Enable %s", label)).Chosen() {
-				actions.setHomeLink(path, true, true)
-			}
-			return
-		}
-		hidden := slices.Contains(state.Hidden, id)
-		if menu.Item(label).Checked(!hidden).Chosen() {
-			actions.setHomeLink(path, hidden, false)
-		}
-	}
-	item("/notes", i18n.T("Notes"))
-	menu.Separator()
-	item("/transcribe", i18n.T("Transcribe"))
-	item("/translate", i18n.T("Translate"))
-	item("/rewrite", i18n.T("Rewrite"))
-	item("/meetings", i18n.T("Meetings"))
-	item(tasksPath, i18n.T("Tasks"))
-	if state.SGLiveOn {
-		item(sglivePath, "SGLive")
-	} else if state.SGLiveAvailable && menu.Item(i18n.T("SGLive settings")).Chosen() {
-		actions.navigate(sgliveSetupPath)
-	}
-	menu.Separator()
-	item("/dictionary", i18n.T("Dictionary"))
-	item("/snippets", i18n.T("Snippets"))
 }
 
 // homeSection is a card under its title, with trailing at the title's right.

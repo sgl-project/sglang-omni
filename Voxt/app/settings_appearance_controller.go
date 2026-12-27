@@ -41,18 +41,33 @@ func (a *app) setReduceMotion(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.ReduceMotion = on })
 }
 
-func (a *app) setNotesOn(on bool)    { a.setFeatureOn(settings.HideNotes, on) }
-func (a *app) setMeetingsOn(on bool) { a.setFeatureOn(settings.HideMeetings, on) }
-
-// setFeatureOn turns Notes or Meetings on or off: its page, shortcut and the rest.
-func (a *app) setFeatureOn(id string, on bool) {
-	a.updateSettings(func(current *settings.Settings) {
-		hidden := slices.DeleteFunc(slices.Clone(current.Features.Hidden), func(have string) bool { return have == id })
-		if !on {
-			hidden = append(hidden, id)
+// Hiding a link never disables a feature. Restore legacy disabled pages
+// only when explicitly switched back on in Appearance.
+func (a *app) setSidebarVisible(path string, show bool) {
+	if !sidebarOptional(path) {
+		return
+	}
+	id := path[1:]
+	enable := show && a.prefs.Features.IsHidden(id)
+	a.updateSettings(func(s *settings.Settings) {
+		without := func(ids []string) []string {
+			return slices.DeleteFunc(slices.Clone(ids), func(item string) bool { return item == id })
 		}
-		current.Features.Hidden = hidden
+		if enable {
+			if path == tasksPath {
+				s.Features.TasksOn = true
+			} else {
+				s.Features.Hidden = without(s.Features.Hidden)
+			}
+		}
+		s.Appearance.SidebarHidden = without(s.Appearance.SidebarHidden)
+		if !show {
+			s.Appearance.SidebarHidden = append(s.Appearance.SidebarHidden, id)
+		}
 	})
+	if enable && path == tasksPath {
+		a.openTasks()
+	}
 }
 
 // syncSavedPalette puts the saved accent in appearance, unless one is

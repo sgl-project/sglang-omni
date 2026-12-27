@@ -173,8 +173,53 @@
         "mono"
       ],
       "reduce_motion": false,
-      "notes": true,
-      "meetings": true,
+      "sidebar": [
+        {
+          "path": "/notes",
+          "title": "Notes",
+          "visible": true
+        },
+        {
+          "path": "/transcribe",
+          "title": "Transcribe",
+          "visible": true
+        },
+        {
+          "path": "/translate",
+          "title": "Translate",
+          "visible": true
+        },
+        {
+          "path": "/rewrite",
+          "title": "Rewrite",
+          "visible": true
+        },
+        {
+          "path": "/meetings",
+          "title": "Meetings",
+          "visible": true
+        },
+        {
+          "path": "/tasks",
+          "title": "Tasks",
+          "visible": true
+        },
+        {
+          "path": "/sglive",
+          "title": "SGLive",
+          "visible": true
+        },
+        {
+          "path": "/dictionary",
+          "title": "Dictionary",
+          "visible": true
+        },
+        {
+          "path": "/snippets",
+          "title": "Snippets",
+          "visible": true
+        }
+      ],
       "palette": "#0d9384",
       "default_palette": "#0d9384"
     }
