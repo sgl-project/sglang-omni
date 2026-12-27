@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -31,6 +32,7 @@ const (
 type Gateway struct {
 	Program   string
 	LogDir    string        // for SGLive's session logs; "": where it likes
+	MaxSteps  int           // of one task; 0: the limit of the gateway
 	ReadyWait time.Duration // 0: gatewayReadyWait
 	// Started and Ended run before the gateway can act and after its process
 	// is gone, Mic when the microphone goes on or off or did not, Typing when the user
@@ -114,6 +116,9 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	args := append(slices.Clone(gatewayMode), "--executor-base-url", model.BaseURL, "--executor-model", model.Name)
 	if g.LogDir != "" {
 		args = append(args, "--session-log-dir", g.LogDir)
+	}
+	if g.MaxSteps != 0 {
+		args = append(args, "--max-steps", strconv.Itoa(g.MaxSteps))
 	}
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {

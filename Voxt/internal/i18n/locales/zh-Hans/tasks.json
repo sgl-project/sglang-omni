@@ -139,7 +139,6 @@
   "Check what finished and what is still running. Continue only the remaining work. Ask me if unsure.": "先检查哪些步骤已经完成，哪些还在运行。只做剩下的部分，不确定就问我。",
   "%d of %d answered": "已答 %d/%d",
   "%d step": "%d 步",
-  "%d steps": "%d 步",
   "%d tasks · %d failed": "%d 个任务 · %d 个失败",
   "%d tasks · %d needs you": "%d 个任务 · %d 个等你",
   "%d tasks · %d need you": "%d 个任务 · %d 个等你",

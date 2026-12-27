@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import time
 from unittest.mock import AsyncMock
 
 import httpx
@@ -1859,8 +1860,9 @@ def test_a_mark_counts_when_the_cost_is_not_in_the_page_text(checkout: str) -> N
     )
 
 
-def test_a_mark_counts_on_a_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_mark_counts_on_a_windows_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
     patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
     runner = Executor("", "local", Tabs([object()]), no_events, decline)
     runner.table = [{"name": "Continue"}]
     action = {"action": "click", "x": 1, "y": 1, "element": "Continue", "ask": True}
@@ -1882,10 +1884,21 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
     )
 
 
-@pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
+@pytest.mark.parametrize(
+    "label,second",
+    [
+        ("Send", "click 620 500 Send"),
+        ("Send", "enter"),
+        ("Send", "key Space"),
+        ("Submit claim", "click 620 500 Submit claim"),
+        ("Submit registration", "enter"),
+        ("提交申请", "key Space"),
+        ("確認送出申請", "click 620 500 確認送出申請"),
+    ],
+)
 @pytest.mark.parametrize("first", ["click", "ask click", "double"])
-def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
-    replies = [f"{first} 380 500 Send\n", second, "done"]
+def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, label, second):
+    replies = [f"{first} 380 500 {label}\n", second, "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -1905,13 +1918,37 @@ def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
         await runner.run("Send it once.")
         assert await page.evaluate("window.sends") == 1
         assert not runner.send_buttons
-        assert asked == ([False, True] if first == "ask click" else [True])
+        asked_first = first == "ask click" and label == "Send"
+        assert asked == ([False, True] if asked_first else [True])
 
     run_on_page(
-        '<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">Send</button>'
+        f'<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">{label}</button>'
         "<script>window.sends=0</script>",
         check,
     )
+
+
+@pytest.mark.parametrize("label", ["Submit claim", "Send"])
+def test_a_failed_press_does_not_count_as_a_send(monkeypatch, label):
+    replies = [f"click 500 500 {label}", f"click 500 500 {label}", "done"]
+
+    async def deltas(self, client, image, text):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        runner.execute = AsyncMock(side_effect=[PlaywrightError("missed"), None])
+        await runner.run("Send it once.")
+        assert runner.execute.await_count == 2
+        confirm.assert_not_awaited()
+        assert not runner.send_buttons
+
+    run_on_page(f'<button style="position:fixed;inset:0">{label}</button>', check)
 
 
 @pytest.mark.parametrize("ask", [False, True])
@@ -1955,16 +1992,19 @@ PULL_REQUEST = (
         ("Pull request 1", "location.hash='pull/2'", 0),
     ],
 )
+@pytest.mark.parametrize("label", ["Submit review", "Submit claim"])
 def test_a_button_drawn_anew_is_no_repeat_on_another_item(
-    heading, change, asks, is_loaded
+    heading, change, asks, is_loaded, label
 ):
+    content = PULL_REQUEST.replace("Submit review", label)
+
     async def check(page):
         confirm = AsyncMock(return_value=True)
         runner = Executor("", "local", Tabs([page]), no_events, confirm)
         runner.may_act.set()
         await page.route(
             "http://review.test/**",
-            lambda route: route.fulfill(content_type="text/html", body=PULL_REQUEST),
+            lambda route: route.fulfill(content_type="text/html", body=content),
         )
         async with runner.reading():
             for shown, then in (("Pull request 1", ""), (heading, change)):
@@ -1979,10 +2019,13 @@ def test_a_button_drawn_anew_is_no_repeat_on_another_item(
                 await page.evaluate(then)
                 action = {"action": "click", "x": 500, "y": 500}
                 assert await runner.allowed(action, None)
-                assert action in runner.irreversible
+                # A submit verb alone must not tell the model that a write succeeded.
+                assert (action in runner.irreversible) == (
+                    label == "Submit review" or confirm.await_count > 0
+                )
         assert confirm.await_count == asks
 
-    run_on_page(PULL_REQUEST, check)
+    run_on_page(content, check)
 
 
 @pytest.mark.parametrize(
@@ -2032,3 +2075,52 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         "<script>window.sent=[]</script>",
         check,
     )
+
+
+@pytest.mark.parametrize(
+    "around,needless",
+    [
+        (("Continue", "Pull requests\nOpen"), True),
+        (("OK", "Your changes were saved"), True),
+        (("确定", "已保存"), True),
+        (("Continue", "You are about to delete 3 repositories."), False),
+        (("I agree", "This removes all members from the team."), False),
+        (("Proceed", "Transfer ownership to bob"), False),
+        (("继续", "即将删除 3 个仓库"), False),
+        (("Next", "You can remove filters here"), True),
+        (("Continue", "Amount due $36.00"), False),
+        (("确定", "此操作无法撤销"), False),
+        (("Send", "Draft to Kai"), False),
+        (("Yes, delete", "Delete your account? All data will be removed."), False),
+        (("Confirm", "删除账号？"), False),
+        (("Confirm", "Are you sure?"), False),
+        (("Charge card", ""), False),
+        (("Continue", "Your card will be charged."), False),
+        (("Continue", "Delete your account?"), False),
+        (("Next", "All your files will be deleted."), False),
+        (("继续", "所有数据将被清除"), False),
+        (("继续", "将从你的卡扣款"), False),
+        (("Approve", "Files changed\nConfirm the data was removed"), True),
+        (("Confirmed bugs", "Issues"), True),
+        (None, False),
+    ],
+)
+def test_a_mark_on_a_mac_depends_on_the_text_around_the_click(
+    monkeypatch: pytest.MonkeyPatch, around: tuple[str, str] | None, needless: bool
+) -> None:
+    class Page:
+        async def surrounding_text(self, action: dict) -> tuple[str, str] | None:
+            return around
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    runner = Executor("", "local", Tabs([Page()]), no_events, decline)
+    action = {"action": "click", "x": 1, "y": 1, "element": "To Kai", "ask": True}
+    assert asyncio.run(runner.is_mark_needless(action)) is needless
+
+
+def test_a_long_label_is_judged_at_once() -> None:
+    begun = time.perf_counter()
+    assert not SENDS.fullmatch("Send (⌘Enter) " * 200 + "x")
+    assert SENDS.fullmatch("Send (⌘Enter) 发送消息")
+    assert time.perf_counter() - begun < 1

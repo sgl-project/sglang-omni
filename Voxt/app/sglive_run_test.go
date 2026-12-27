@@ -607,6 +607,28 @@ func TestSGLiveChanges(t *testing.T) {
 	b.noneLeft()
 }
 
+// TestSGLiveSteps: the limit is saved and goes to the next gateway, and a new one
+// does not leave the old one running.
+func TestSGLiveSteps(t *testing.T) {
+	b := newBarApp(t, "")
+	for i, want := range []string{"25", "50"} {
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		args := b.gateway.Runs(t)[i].Args
+		if at := slices.Index(args, "--max-steps"); at < 0 || args[at+1] != want {
+			t.Fatalf("run %d: arguments %q, want %s steps", i, args, want)
+		}
+		if b.setSGLiveSteps(50); b.settings.Get().Features.SGLive.MaxSteps != 50 {
+			t.Fatal("the limit is not saved")
+		}
+		if closed := b.sgliveNow().Phase == sgliveClosed; closed != (i == 0) {
+			t.Fatalf("run %d: closed is %t", i, closed)
+		}
+	}
+	b.quit()
+	b.noneLeft()
+}
+
 // TestSGLiveNewHelper: a new helper does not know of the process that runs.
 func TestSGLiveNewHelper(t *testing.T) {
 	b := newBarApp(t, "")

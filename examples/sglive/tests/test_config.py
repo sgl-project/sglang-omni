@@ -198,6 +198,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         (["--cdp-port", "65536"], "cdp_port"),
         (["--max-steps", "0"], "max_steps"),
         (["--max-steps", "-2"], "max_steps"),
+        (["--max-steps", "101"], "max_steps"),
         (["--vad-rms", "0"], "vad_rms"),
         (["--vad-rms", "-10"], "vad_rms"),
         (["--vad-rms", "nan"], "vad_rms"),
@@ -228,6 +229,7 @@ def test_invalid_numeric_arguments_are_rejected(
         ("cdp_port: true", "cdp_port"),
         ("cdp_port: on", "cdp_port"),
         ("max_steps: 0", "max_steps"),
+        ("max_steps: 101", "max_steps"),
         ("max_steps: true", "max_steps"),
         ("max_steps: yes", "max_steps"),
         ("vad_rms: 0", "vad_rms"),
@@ -264,8 +266,10 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )
     assert (low.port, low.cdp_port, low.max_steps, low.vad_rms) == (1, 65535, 1, 0.5)
-    high = config.from_command_line(["--port", "65535", "--cdp-port", "1"])
-    assert (high.port, high.cdp_port) == (65535, 1)
+    high = config.from_command_line(
+        ["--port", "65535", "--cdp-port", "1", "--max-steps", "100"]
+    )
+    assert (high.port, high.cdp_port, high.max_steps) == (65535, 1, 100)
 
 
 @pytest.mark.parametrize(
