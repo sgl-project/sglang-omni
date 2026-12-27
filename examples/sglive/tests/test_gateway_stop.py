@@ -524,7 +524,12 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                 await gateway.on_mic(array("h", [2000] * 2048).tobytes())
                 await asyncio.wait_for(pending, timeout=5)
             self.assertFalse(running.done())
-            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            # The record of the cancelled routing call follows.
+            events = [
+                call.args[0]
+                for call in gateway.broadcast.await_args_list
+                if call.args[0]["type"] != "model_call"
+            ]
             self.assertEqual(
                 [e["type"] for e in events[-2:]], ["ignored", "speech_started"]
             )

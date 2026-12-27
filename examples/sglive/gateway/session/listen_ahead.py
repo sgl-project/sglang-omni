@@ -320,7 +320,9 @@ class ListenAhead:
         try:
             reply = await self.gateway.http.post(
                 f"{options.EXECUTOR_URL}/chat/completions",
-                json=with_reasoning(body, options.EXECUTOR_REASONING),
+                json=with_reasoning(
+                    body, options.EXECUTOR_REASONING, options.EXECUTOR_URL
+                ),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]

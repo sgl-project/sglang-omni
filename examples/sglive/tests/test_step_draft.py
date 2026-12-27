@@ -178,7 +178,10 @@ def test_same_request_uses_the_draft(
     monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     run = Run(
         [FIRST, "done drafted"],
-        loads=[{"num_running_reqs": 1}, {"num_running_reqs": 0}],
+        loads=[
+            {"num_running_reqs": 1},
+            {"num_running_reqs": 0, "num_waiting_reqs": 0, "num_total_tokens": 0},
+        ],
     )
     assert asyncio.run(run.answer()) == "drafted"
     assert [body["max_tokens"] for body in run.bodies] == [
@@ -192,6 +195,29 @@ def test_same_request_uses_the_draft(
     assert run.load_checks == 2 and run.draft_posts == 1
     assert [event["action"]["action"] for event in run.actions] == ["click"]
     assert run.clicks == 1
+
+
+@pytest.mark.parametrize("event_driven", [False, True])
+@pytest.mark.parametrize("skipped", [False, True])
+def test_draft_keeps_history_after_the_last_screen_action(
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool, skipped: bool
+) -> None:
+    """Dropping progress or a skipped click made the step send the same image twice."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
+    tail = "click 90 90 next\n" if skipped else "progress Checking the field\n"
+    run = Run([FIRST + tail, "done fresh"], draft="done drafted")
+    if skipped:
+        run.agent.place = AsyncMock(side_effect=[(True, False), (False, False)])
+    else:
+        pass
+    assert asyncio.run(run.answer()) == "drafted"
+    assert run.clicks == 1
+    assert len(run.bodies) == 2
+    text = run.bodies[1]["messages"][-1]["content"][1]["text"]
+    click, update = text.splitlines()[-2:]
+    assert click.startswith("click 10 10 field   NO EFFECT:")
+    assert update.startswith("SKIPPED:" if skipped else tail.strip())
+    assert [event["drafted"] for event in run.events("done")] == [True]
 
 
 @pytest.mark.parametrize("drafted", [False, True])
@@ -452,10 +478,10 @@ def test_enter_ends_a_drafted_step() -> None:
     assert run.clicks == 1
 
 
-def test_drafted_send_still_asks() -> None:
-    run = Run([FIRST, "click 90 90 Send\n"])
+def test_drafted_payment_still_asks() -> None:
+    run = Run([FIRST, "click 90 90 Pay now\n"])
     assert asyncio.run(run.answer()) is None
-    assert run.confirm.await_args.args[0]["element"] == "Send"
+    assert run.confirm.await_args.args[0]["element"] == "Pay now"
     assert run.clicks == 1
     assert len(run.bodies) == 2
 
