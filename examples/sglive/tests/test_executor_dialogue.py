@@ -14,7 +14,7 @@ import httpx
 import pytest
 from gateway.executor import actions
 from gateway.executor import browser as executor_browser
-from gateway.executor import executor, model
+from gateway.executor import executor, model, wait as executor_wait
 from gateway.executor import prompts as executor_prompts
 from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.tabs import Tabs
@@ -101,6 +101,30 @@ def line_executor(
             closed[index].set()
 
     monkeypatch.setattr(agent, "deltas", deltas)
+    return agent, prompts, closed
+
+
+def fake_browser_executor(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str]
+) -> tuple[Executor, list[str], list[asyncio.Event]]:
+    """A browser-mode run whose adaptive waits never show a visible change."""
+    agent, prompts, closed = line_executor(monkeypatch, replies)
+    page = agent.page
+    page.url = "http://fake.test/calendar"
+    page.is_closed = Mock(return_value=False)
+    handle = Mock()
+    handle.dispose = AsyncMock()
+    page.evaluate_handle = AsyncMock(return_value=handle)
+    page.evaluate = AsyncMock(return_value=None)
+    patch_all(monkeypatch, "executor", "DESKTOP", False)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    patch_all(monkeypatch, "executor", "EVENT_DRIVEN", True)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 25)
+
+    async def no_visible_change(self, capture, **kwargs):
+        return None
+
+    monkeypatch.setattr(executor_wait.WaitPace, "wait", no_visible_change)
     return agent, prompts, closed
 
 
@@ -514,6 +538,41 @@ def test_progress_cannot_hide_three_repeated_dead_screen_actions(
         events = [call.args[0] for call in agent.emit.await_args_list]
         assert events[-1]["status"] == "stuck"
         assert "has no effect" in events[-1]["answer"]
+
+    asyncio.run(run())
+
+
+def test_observed_wait_repeated_calendar_round_does_not_reach_step_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        reply = "progress Checking whether the event was created\nclick 500 450 Create event\nwait\n"
+        agent, prompts, closed = fake_browser_executor(monkeypatch, [reply] * 30)
+        agent.may_act.set()
+        assert await agent.run("Create a calendar event") is None
+        assert len(prompts) < 25
+        assert len(agent.metrics) < 50
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+def test_repeated_unopenable_website_does_not_reach_step_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = fake_browser_executor(
+            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 30
+        )
+        agent.execute = AsyncMock(
+            side_effect=PlaywrightError("net::ERR_CONNECTION_REFUSED")
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the website") is None
+        assert len(prompts) < 25
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "stuck"
 
     asyncio.run(run())
 
