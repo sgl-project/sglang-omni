@@ -93,25 +93,27 @@ SGLANG_USE_CPU_ENGINE=1 python examples/run_nemotron_voicechat.py \
   --out reply.wav
 ```
 
-The thinker and talker backbones run in bf16, without graphs; perception, the talker's sampling head and the codec stay in fp32. Each stage runs in its own process with a quarter of a NUMA node's cores as OpenMP threads, at most 32. Set `--thinker.env.OMP_NUM_THREADS`, or the same flag for `perception`, `talker` or `code2wav`, to change it. An engine runs two OpenMP pools, so keep its thread count at no more than half of the cores it may use: beyond that OpenMP threads sleep at every barrier, and a 14 s clip took 82 s with 96 thinker threads against 24 s with 32. The same limit applies to a core list you set in `SGLANG_CPU_OMP_THREADS_BIND`.
+The thinker and talker backbones run in bf16, without graphs; perception, the talker's sampling head and the codec stay in fp32. In the `session` and tool-calling variants the thinker's linear layers run in INT8 instead, converted from the checkpoint at startup, because a live frame leaves no time to read the bf16 weights from memory. `--thinker.engine.quantization unquant` restores bf16 there, and `--thinker.engine.quantization w8a8_int8` selects INT8 for offline runs.
+
+Each stage runs in its own process with a quarter of a NUMA node's cores as OpenMP threads, at most 32. Set `--thinker.env.OMP_NUM_THREADS`, or the same flag for `perception`, `talker` or `code2wav`, to change it. An engine runs two OpenMP pools, so keep its thread count at no more than half of the cores it may use: beyond that OpenMP threads sleep at every barrier, and a 14 s clip took 82 s with 96 thinker threads against 24 s with 32. The same limit applies to a core list you set in `SGLANG_CPU_OMP_THREADS_BIND`.
 
 Only `tp_size=1` is supported, on every device.
 
 The KV pools hold `max_running_requests` contexts of 6144 tokens rather than a share of host memory. An explicit `--talker.engine.max_total_tokens` or `--talker.engine.kv_cache_bytes` takes precedence, and the same flags work for `thinker`.
 
-Measured on an Intel Xeon 6980P (2 sockets, 256 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0, on an otherwise idle host. Offline values cover three runs each of `interruptions.wav` (30 s) and `turn_taking.wav` (41 s), session values one 14 s conversation and two at once:
+Measured on an Intel Xeon 6980P (2 sockets, 256 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0, on an otherwise idle host. Offline values cover three runs each of `interruptions.wav` (30 s) and `turn_taking.wav` (41 s):
 
-| Metric | Value |
-|---|---:|
-| Offline pipeline ready | 38 s |
-| Offline RTF | 1.67-1.75 |
-| Offline time to first audio | 13.7-15.3 s (30 s clip), 18.8-21.4 s (41 s clip) |
-| Realtime session, time per 80 ms unit | 268-276 ms |
-| Peak resident memory | 30 GiB |
+| Metric | bf16 thinker | INT8 thinker |
+|---|---:|---:|
+| Offline RTF | 1.62-1.68 | 1.17-1.22 |
+| Offline time to first audio, 30 s clip | 14.2-15.3 s | 13.1-14.3 s |
+| Offline time to first audio, 41 s clip | 18.9-20.6 s | 17.4-18.7 s |
+| Realtime session, time per 80 ms unit | 104 ms | 71 ms |
+| Resident memory while serving | 30 GiB | 23 GiB |
 
-The reply text of the three sample recordings is identical to the Intel XPU pipeline's.
+With the INT8 thinker one live conversation keeps up on this host: over recordings of 14 to 84 s the reply stayed about 285 ms behind the input. It uses about 75 cores. Two conversations at once take 1.7 times as long as the speech they cover, and one conversation with the server limited to 48 cores 1.4 times, so both fall steadily behind.
 
-The `session` and tool-calling variants serve `/v1/realtime` correctly on CPU, with one or two conversations at a time, but each 80 ms unit takes about 3.4 times as long as the speech it covers, 4.5 times with the server limited to 48 cores. Reading the thinker's 17.8 GB of weights for every frame takes most of an 80 ms unit by itself, so live conversation needs an accelerator.
+INT8 changes the reply where bf16 has two nearly equal choices for the next token: given the same history, the two differ on 9 of 875 frames, all with bf16 logits at most 0.25 apart. The replies are then worded differently.
 
 ## Realtime conversation
 
