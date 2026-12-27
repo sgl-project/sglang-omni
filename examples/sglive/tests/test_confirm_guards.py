@@ -1935,6 +1935,27 @@ def test_separate_send_buttons_are_not_repeats(ask):
     )
 
 
+@pytest.mark.parametrize("heading,asks", [("Pull request 2", 0), ("Pull request 1", 1)])
+def test_a_button_drawn_anew_is_no_repeat_on_another_item(heading, asks):
+    async def check(page):
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        async with runner.reading():
+            for shown in ("Pull request 1", heading):
+                await page.evaluate("draw", shown)
+                action = {"action": "click", "x": 500, "y": 500}
+                assert await runner.allowed(action, None)
+                assert action in runner.irreversible
+        assert confirm.await_count == asks
+
+    run_on_page(
+        "<script>function draw(t){document.body.innerHTML="
+        "`<h2>${t}</h2><button style='position:fixed;inset:20% 0 0'>Submit review</button>`}</script>",
+        check,
+    )
+
+
 @pytest.mark.parametrize(
     "text,second,again",
     [

@@ -464,17 +464,18 @@ class PageChecks:
                     "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
                     "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
                     "const field=fields?.length===1?fields[0]:null;"
-                    "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
+                    "const item=[location.href,document.title,...[...document.querySelectorAll('h1,h2,h3')].map(h=>h.innerText)].join('\\n');"
+                    "return {b,field,item,text:(field?.value??field?.innerText??'').trim()}}"
                 )
             )
             self.send_buttons.append((action, button))
             if not prior or len(prior) != len(matching):
                 return bool(matching)
-            # A button drawn anew can still send the same draft.
+            # A button drawn anew can still send the same draft, unless the page now shows another item.
             return await self.answered(
                 button.evaluate(
-                    "(now,old)=>!now||old.some(s=>!s?.b.isConnected||s.b===now.b&&"
-                    "(!now.text||s.field!==now.field||s.text===now.text))",
+                    "(now,old)=>!now||old.some(s=>!s||(s.b.isConnected?s.b===now.b&&"
+                    "(!now.text||s.field!==now.field||s.text===now.text):s.item===now.item))",
                     prior,
                 )
             )
