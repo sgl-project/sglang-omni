@@ -30,7 +30,7 @@ The default pipeline answers one recording per request on `POST /generate` and `
 python -m sglang_omni.cli serve --model-path nvidia/personaplex-7b-v1 --port 8000
 ```
 
-Wait in another terminal until `/health` returns HTTP 200; the port opens once the stages have loaded:
+Run the following check in another terminal. Wait for HTTP 200, which means the server reports ready. Send the request below to check inference.
 
 ```bash
 curl -fS http://localhost:8000/health
