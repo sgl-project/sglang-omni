@@ -882,9 +882,12 @@ class Paste:
             saved = AppKit.NSPasteboardItem.new()
             for kind in item.types():
                 data = item.dataForType_(kind)
-                if data is None or not saved.setData_forType_(data, kind):
-                    raise PlaywrightError("Cannot safely preserve the clipboard")
-            self.previous.append(saved)
+                if data is None:
+                    continue
+                # One unreadable format must not discard the readable clipboard.
+                saved.setData_forType_(data, kind)
+            if saved.types():
+                self.previous.append(saved)
         pasted = AppKit.NSPasteboardItem.new()
         pasted.setString_forType_(self.text, AppKit.NSPasteboardTypeString)
         for kind in UNRECORDED_PASTE_TYPES:

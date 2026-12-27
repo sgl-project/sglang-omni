@@ -3920,6 +3920,41 @@ def test_paste_keeps_the_clipboard_contents_checked_before_dispatch(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_skips_unreadable_format_and_restores_readable_contents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One unreadable declared format must not abort Chinese input or lose readable data."""
+    string_type = AppKit.NSPasteboardTypeString
+    readable_text = "copied by user"
+    readable = AppKit.NSData.dataWithBytes_length_(
+        readable_text.encode(), len(readable_text.encode())
+    )
+    original = Mock()
+    original.types.return_value = [string_type, "com.example.unreadable"]
+    original.dataForType_.side_effect = lambda kind: readable if kind == string_type else None
+
+    board = Mock()
+    board.pasteboardItems.return_value = [original]
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = True
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好"):
+        pass
+
+    writes = board.writeObjects_.call_args_list
+    assert len(writes) == 2
+    assert writes[0].args[0][0].stringForType_(string_type) == "你好"
+    restored = writes[1].args[0]
+    assert len(restored) == 1
+    assert restored[0].stringForType_(string_type) == readable_text
+    assert "com.example.unreadable" not in restored[0].types()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
 def test_clipboard_managers_are_told_to_skip_pasted_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
