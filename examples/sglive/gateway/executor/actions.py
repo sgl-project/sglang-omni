@@ -454,8 +454,7 @@ def is_generic(name: str) -> bool:
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
     return bool(LEAVES.search(name)) or not (
-        SENDS.fullmatch(name)
-        or CHARGES.match(name)
+        CHARGES.match(name)
         or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))
         # A longer name is a title, such as "Remove the old browser client #103".
         or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))

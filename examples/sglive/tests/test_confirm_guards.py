@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from gateway.executor import browser as executor_browser
+from gateway.executor import checks as executor_checks
 from gateway.executor import options
 from gateway.executor.actions import (
     SENDS,
@@ -1194,6 +1195,55 @@ def test_a_marked_enter_is_judged_by_the_button_and_the_page(text, asks) -> None
     run_on_page(f"<p>{text}</p><button>Continue</button>", check)
 
 
+@pytest.mark.parametrize(
+    "lines,approve_all,asked,sent",
+    [
+        # The model decides again before the user is asked: the user wanted it, or only the page did.
+        (["ask click 500 500 Post", "click 500 500 Post"], False, 0, 1),
+        (["ask click 500 500 Post"], False, 0, 0),
+        (["ask click 500 500 Post", "ask click 500 500 Post"], False, 1, 0),
+        (["ask click 500 500 Post"], True, 0, 1),
+    ],
+)
+def test_a_marked_send_goes_back_to_the_model_first(
+    monkeypatch, lines, approve_all, asked, sent
+) -> None:
+    replies = [*lines, "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_checks, "APPROVE_ALL", approve_all)
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await runner.run("Post it.")
+        assert (confirm.await_count, await page.evaluate("sends")) == (asked, sent)
+
+    run_on_page(
+        '<button style="position:fixed;inset:0" onclick="sends++">Send post</button><script>window.sends=0</script>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("label", ["Pay now", "Delete forever", "Place order"])
+def test_approving_everything_still_asks_before_a_loss(monkeypatch, label) -> None:
+    monkeypatch.setattr(executor_checks, "APPROVE_ALL", True)
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "click", "x": 500, "y": 500}, None)
+        assert confirm.await_count == 1
+
+    run_on_page(f'<button style="position:fixed;inset:0">{label}</button>', check)
+
+
 @pytest.mark.parametrize("line", ["ask type hello", "ask done", "ask question Which?"])
 def test_a_mark_on_a_line_that_presses_nothing_is_refused(line: str) -> None:
     # As a command that cannot be read, the model gets it back; as prose it would be dropped without a word.
@@ -2014,7 +2064,7 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         (("Cancel", "Amount due $36.00"), True),
         (("Cancel subscription", "Amount due $36.00"), False),
         (("确定", "此操作无法撤销"), False),
-        (("Send", "Draft to Kai"), False),
+        (("Send", "Draft to Kai"), True),
         (("Yes, delete", "Delete your account? All data will be removed."), False),
         (("Confirm", "删除账号？"), False),
         (("Confirm", "Are you sure?"), False),

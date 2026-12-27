@@ -276,9 +276,10 @@ def surrounding_text(element: AXUIElementRef) -> str | None:
             # The title may be the only place that says Checkout.
             window = read(element, "AXWindow")
             title = read(window, "AXTitle") if window is not None else None
-            texts = [" ".join(str(title or "").split())]
             if not pages and window is None:
                 return None
+            # The walk through a native window begins with its title.
+            texts = [" ".join(str(title or "").split())] if pages else []
             # Last in, first out, so that the texts keep the order of the page.
             queue = [pages[-1] if pages else window]
             deadline = time.monotonic() + TEXT_BUDGET_SECONDS
@@ -305,7 +306,8 @@ def surrounding_text(element: AXUIElementRef) -> str | None:
                     for name in names
                     if isinstance(text := read(node, name), str) and text.strip()
                 ]
-                has_text = has_text or (role == "AXStaticText" and bool(found))
+                is_text = role == "AXStaticText" or not pages
+                has_text = has_text or (is_text and bool(found))
                 texts.extend(found)
         except Unreadable:
             return None
