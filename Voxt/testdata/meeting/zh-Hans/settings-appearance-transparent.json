@@ -129,20 +129,23 @@
         "居中",
         "靠左"
       ],
-      "palette": "#b25280"
+      "palette": "#b25280",
+      "font": "Charter, Songti SC"
     },
     "appearance": {
-      "theme": 3,
+      "theme": 4,
       "theme_options": [
         "自动",
         "浅色",
         "深色",
+        "纯黑",
         "半透明"
       ],
       "theme_values": [
         "system",
         "light",
         "dark",
+        "black",
         "transparent"
       ],
       "scale": 1,
@@ -158,7 +161,7 @@
         1.1,
         1.25
       ],
-      "font": 0,
+      "font": 1,
       "font_options": [
         "无衬线",
         "衬线",

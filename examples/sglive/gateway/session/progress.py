@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
-from gateway.bar.state import describe, feedback_label, one_line
+from gateway.bar.state import ROW_NAME, describe, feedback_label, one_line
+
+MAX_REPORTED_UPDATES = 3
+SENTENCE_END_CHINESE = "。！？"
+SENTENCE_END_LATIN = ".!?"
+TRIMMED_TRAILING_PUNCTUATION = "。；.;"
 
 
 class CurrentProgress(Protocol):
     def __call__(self) -> TaskProgress | None: ...
+
+
+def store_update(updates: dict[str, str], item_key: str, text: str) -> None:
+    if item_key in updates:
+        updates.pop(item_key)
+    else:
+        pass
+    updates[item_key] = text
+    while len(updates) > MAX_REPORTED_UPDATES:
+        updates.pop(next(iter(updates)))
 
 
 @dataclass
@@ -17,11 +32,30 @@ class TaskProgress:
     """Keep a short description, never the typed text, URL or error message."""
 
     desktop: bool = False
-    update: str = ""
+    settled_updates: dict[str, str] = field(default_factory=dict)
+    pending_updates: dict[str, str] = field(default_factory=dict)
+    has_action_after_update: bool = False
     action_id: int | None = None
     action: dict[str, str | int | float] | None = None
     step: int = -1
     status: str = ""
+
+    def record_update(self, text: str) -> None:
+        update_line = one_line(text)
+        if not update_line:
+            return
+        else:
+            pass
+        match = ROW_NAME.match(update_line)
+        item_key = match[1] if match else update_line
+        # Note (Zihao Wang): updates reported while the latest action is still unconfirmed are retracted if feedback contradicts that action.
+        target_updates = (
+            self.pending_updates
+            if self.action_id is not None and self.status == "succeeded"
+            else self.settled_updates
+        )
+        store_update(target_updates, item_key, update_line)
+        self.has_action_after_update = False
 
     def record_action(
         self,
@@ -38,10 +72,18 @@ class TaskProgress:
         ):
             return
         elif action_id is not None and action_id == self.action_id:
-            self.status, self.update = status, ""
+            self.status = status
+            if status != "succeeded":
+                self.pending_updates.clear()
+                self.has_action_after_update = True
+            else:
+                pass
         elif not action or action["action"] == "wait" or status == "no_effect":
             return
         else:
+            for item_key, update_text in self.pending_updates.items():
+                store_update(self.settled_updates, item_key, update_text)
+            self.pending_updates.clear()
             # Note (Zihao Wang): a window change can produce only a skipped action, with no preceding click.
             # A macOS accessibility label can contain the value of a text field.
             fields = {"action", "dy", "key", "ms", "index"}
@@ -53,12 +95,31 @@ class TaskProgress:
                 name: value for name, value in action.items() if name in fields
             }
             self.step, self.action_id = step, action_id
-            self.status, self.update = status, ""
+            self.status = status
+            self.has_action_after_update = True
 
     def answer(self, chinese: bool) -> str:
-        if self.update:
-            return self.update
-        elif not self.action:
+        merged_updates: dict[str, str] = {}
+        for item_key, update_text in self.settled_updates.items():
+            store_update(merged_updates, item_key, update_text)
+        for item_key, update_text in self.pending_updates.items():
+            store_update(merged_updates, item_key, update_text)
+        reported_lines = list(merged_updates.values())
+        if reported_lines:
+            prefix_lines = [
+                line.rstrip(TRIMMED_TRAILING_PUNCTUATION) or line
+                for line in reported_lines[:-1]
+            ]
+            reported_summary = ("；" if chinese else "; ").join(
+                [*prefix_lines, reported_lines[-1]]
+            )
+        else:
+            reported_summary = ""
+        if reported_summary and (
+            not self.has_action_after_update or self.action is None
+        ):
+            return reported_summary
+        elif self.action is None:
             return (
                 "还在查看屏幕，暂时没有操作结果。"
                 if chinese
@@ -84,4 +145,20 @@ class TaskProgress:
             result = "还没确认结果" if chinese else "Result unconfirmed"
         else:
             result = feedback_label(self.status, chinese)
-        return f"{step} · {action} · {result}"
+        attempt_summary = f"{step} · {action} · {result}"
+        if not reported_summary:
+            return attempt_summary
+        elif chinese:
+            if reported_summary[-1] in SENTENCE_END_CHINESE:
+                separator = ""
+            elif reported_summary[-1] in SENTENCE_END_LATIN:
+                separator = " "
+            else:
+                separator = "。"
+            return f"已汇报：{reported_summary}{separator}当前尝试：{attempt_summary}"
+        else:
+            if reported_summary[-1] in SENTENCE_END_CHINESE + SENTENCE_END_LATIN:
+                separator = " "
+            else:
+                separator = ". "
+            return f"Reported: {reported_summary}{separator}Current attempt: {attempt_summary}"

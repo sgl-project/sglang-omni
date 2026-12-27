@@ -452,7 +452,7 @@ def is_generic(name: str) -> bool:
 
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
-    return not (
+    return bool(LEAVES.search(name)) or not (
         SENDS.fullmatch(name)
         or CHARGES.match(name)
         or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))

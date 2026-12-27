@@ -14,7 +14,12 @@ from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
-from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.executor.requests import (
+    executor_headers,
+    model_call,
+    with_call_id,
+    with_reasoning,
+)
 from gateway.model_profiles import model_profile
 from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
@@ -561,15 +566,84 @@ async def ask_router(
     http: httpx.AsyncClient, base_url: str, body: dict[str, object]
 ) -> object:
     try:
-        async with asyncio.timeout(ROUTE_LIMIT_S):
+        async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
             response = await http.post(
-                f"{base_url}/chat/completions", json=body, headers=executor_headers()
+                f"{base_url}/chat/completions",
+                json=with_call_id(body, call_id, base_url),
+                headers=executor_headers(),
             )
     except TimeoutError as exc:
         raise httpx.ReadTimeout(
             f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
         ) from exc
     return response.raise_for_status().json()
+
+
+DIRECT_QUESTION = re.compile(
+    r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
+    r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)\s*[,，:：!！、.。]?\s*"
+    r"((?!\s)(?:[^,，、;；:：。.!！?？“”\"「」\n]|(?<=\d)\.(?=\d))+[。.!！?？]?)\s*$",
+    re.IGNORECASE,
+)
+QUESTION_PROMPT = (
+    "Classify the whole utterance before answering. Output PASS if it is more than one question, "
+    "addresses anyone else (even by a title without punctuation), quotes someone or asks you to do "
+    "anything, including what to say or how to format an answer. Output PASS if an answer could "
+    "depend on a particular person, task, screen, place or "
+    "current facts. Otherwise, for a single self-contained arithmetic or general knowledge question, "
+    "output ANSWER: followed by just the value, name or short fact in the question's language. Never "
+    "report an action or speak as the assistant. If uncertain output PASS."
+)
+
+
+async def answer_side_question(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    question: str,
+    reasoning: str | None,
+) -> str | None:
+    """Answer from the question alone. This request gets no tools, screen or task history."""
+    body = {
+        "model": model,
+        "max_tokens": 80,
+        "temperature": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": QUESTION_PROMPT},
+            {"role": "user", "content": question},
+        ],
+    }
+    try:
+        reply = await ask_router(
+            http, base_url, with_reasoning(body, reasoning, base_url)
+        )
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            match = re.fullmatch(r"ANSWER:[ \t]*([^\r\n<>{}]{1,192})", content.strip())
+            answer = match[1].strip() if match else ""
+            # A requested phrase echoed back could look like a report that the task stopped or succeeded.
+            phrase = answer.rstrip("。.!！").casefold()
+            if (
+                not answer
+                or answer.upper() == "PASS"
+                or answer.endswith(("?", "？"))
+                or (not phrase.isdecimal() and phrase in question.casefold())
+            ):
+                return None
+            else:
+                return answer
+        case _:
+            return None
 
 
 WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
@@ -645,7 +719,7 @@ async def judge_for_task(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -753,7 +827,7 @@ async def route_request(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")

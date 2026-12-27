@@ -83,6 +83,8 @@ class BarView:
     question_id: int | None = None
     assistant_revision: int = 0
     task: str = ""
+    command: str = ""
+    interruption: str = ""
     box_task: str = ""
     rows: tuple[str, ...] = ()
     # The status is the reply itself, which the box shows in full.
@@ -580,15 +582,17 @@ class Bar:
     def __init__(self, chinese: bool = False) -> None:
         self.chinese = chinese
         self.heard = ""
+        self.pending_status = ""
         self.is_hearing = False
         self.status = "等待指令" if chinese else READY
         self.phase = Phase.IDLE
         self.confirmation_action = ""
         self.assistant_text = ""
+        self.side_answer = ""
         self.assistant_kind: Literal["progress", "question"] | None = None
         self.question_id: int | None = None
         self.assistant_revision = 0
-        self.task = ""
+        self.task = self.command = self.pending_command = ""
         self.box_task = ""
         self.rows: dict[str, str] = {}
         # What an ended task left in the box stays until there is something to put in its place.
@@ -633,11 +637,27 @@ class Bar:
     def apply(self, event: dict[str, object]) -> BarView:
         kind = event["type"]
         chinese = self.chinese
+        unclear = "结果待确认：" if chinese else "Result unclear: "
         press_count = 0
+        if kind in (
+            "task",
+            "done",
+            "stopped",
+            "declined",
+            "ignored",
+            "error",
+            "dictation",
+        ) or (kind == "assistant_message" and event.get("requested")):
+            self.pending_command = self.pending_status = ""
+        else:
+            pass
         if kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
             question_id = event.get("id")
-            if (
+            side = message_kind == "progress" and event.get("side_answer") is True
+            if side and (not self.task or self.phase is Phase.STOPPED):
+                return self.view()
+            elif (
                 self.phase is not Phase.CONFIRMING
                 and isinstance(text, str)
                 and text.strip()
@@ -650,13 +670,25 @@ class Bar:
                     )
                 )
             ):
-                self.open_box()
+                # A side answer and the task result may arrive in either order.
+                if side and self.is_task_over():
+                    self.box_task = self.task
+                    self.is_box_over = True
+                else:
+                    self.open_box()
                 if message_kind == "progress" and not event.get("requested"):
                     row = one_line(text)
                     name = ROW_NAME.match(row)
                     self.rows[name[1] if name else row] = row
                 else:
-                    self.assistant_text = text.encode("utf-8", "ignore").decode()
+                    reply = text.encode("utf-8", "ignore").decode()
+                    self.side_answer = reply if side else ""
+                    if not side:
+                        self.assistant_text = reply
+                    elif not self.is_box_over:
+                        self.assistant_text = ""
+                    else:
+                        pass
                     self.assistant_kind = message_kind
                     self.question_id = (
                         question_id if message_kind == "question" else None
@@ -703,6 +735,7 @@ class Bar:
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = self.task = self.asked_row = ""
+                self.command = self.pending_command = self.pending_status = ""
                 self.rows = {}
                 self.is_box_over = False
                 self.assistant_revision += 1
@@ -717,12 +750,36 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
+            self.pending_command = self.pending_status = ""
         elif kind == "user_text":
             self.heard = event["text"]
+            # Until the router accepts a task these words can still be side talk or a progress question.
+            if (
+                not self.is_dictating
+                and self.question_id is None
+                and self.phase is not Phase.CONFIRMING
+            ):
+                self.pending_command = (
+                    self.heard.encode("utf-8", "ignore").decode().strip()
+                )
+            else:
+                pass
         elif kind == "speech_stopped":
             self.is_hearing = False
+            # Muting cancels a partial transcript. Otherwise keep it until the router answers.
+            if event.get("discarded"):
+                self.pending_command = ""
+            elif self.pending_status and self.is_task_over():
+                self.task = ""
+                self.phase, self.status = Phase.WORKING, self.pending_status
+            else:
+                pass
+            self.pending_status = ""
         elif kind == "task":
-            self.task = one_line(str(event.get("text") or ""))
+            self.command = (
+                str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
+            )
+            self.task = one_line(self.command)
             self.has_acted = False
             self.is_looking = event["route"] == "look"
             self.phase = Phase.WORKING
@@ -747,6 +804,15 @@ class Bar:
                 and self.question_id is None
                 and (not self.is_looking or phase in ("observing", "verifying"))
             ):
+                # An unfinished utterance can be discarded without starting a request.
+                if (
+                    self.is_hearing
+                    and self.is_task_over()
+                    and not self.is_dictating
+                    and phase in ("recognizing", "routing")
+                ):
+                    self.pending_status = label
+                    return self.view()
                 if self.is_task_over():
                     self.task = ""
                 else:
@@ -761,9 +827,10 @@ class Bar:
             self.status = f"{'准备' if chinese else 'Preparing to'} {describe(event['action'], chinese)}"
         elif kind == "action":
             action = event["action"]
+            status = event.get("status", "succeeded")
             if (
                 self.connected
-                and event.get("status", "succeeded") == "succeeded"
+                and status == "succeeded"
                 and action["action"] in ("click", "double_click", "drag", "scroll")
             ):
                 point = desktop_action_point(event.get("desktop_point"))
@@ -775,14 +842,15 @@ class Bar:
                     self.cursor_point, self.has_acted = point, True
                     if action["action"] in ("click", "double_click"):
                         press_count = 2 if action["action"] == "double_click" else 1
-            description = describe(event["action"], chinese)
-            status = event.get("status", "succeeded")
+            description = describe(action, chinese)
             self.is_asked_done = True
-            self.tell_asked(
-                ("执行失败：" if chinese else "Failed: ")
-                if status == "failed"
-                else "✓ "
-            )
+            if status == "uncertain":
+                mark = unclear
+            elif status == "failed":
+                mark = "执行失败：" if chinese else "Failed: "
+            else:
+                mark = "✓ "
+            self.tell_asked(mark)
             if status == "failed":
                 self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
                 self.status = (
@@ -792,9 +860,9 @@ class Bar:
                     self.status += f" · {event['message']}"
             elif self.is_looking:
                 self.phase = Phase.WORKING
-                self.status = f"{'步骤' if chinese else 'Step'} {event['step'] + 1} · ✓ {description}"
+                self.status = f"{'步骤' if chinese else 'Step'} {event['step'] + 1} · {mark}{description}"
             else:
-                self.phase, self.status = Phase.IDLE, f"✓ {description}"
+                self.phase, self.status = Phase.IDLE, f"{mark}{description}"
         elif kind == "action_feedback":
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
@@ -817,7 +885,9 @@ class Bar:
             self.is_looking, self.phase = False, Phase.IDLE
             self.status = f"{'已取消：' if chinese else 'Cancelled: '}{describe(event['action'], chinese)}"
         elif kind == "done":
-            completed_by_action = not self.is_looking and self.status.startswith("✓ ")
+            completed_by_action = not self.is_looking and self.status.startswith(
+                ("✓ ", unclear)
+            )
             self.is_looking, self.phase = False, Phase.IDLE
             answer = event.get("answer", "")
             outcome = event.get("status", "completed")
@@ -838,6 +908,7 @@ class Bar:
         elif kind == "ignored" and (
             (
                 not self.is_looking
+                and not (self.task and self.phase is Phase.WORKING)
                 and self.phase is not Phase.CONFIRMING
                 and self.question_id is None
             )
@@ -861,7 +932,7 @@ class Bar:
                     self.status = f"■ Stopped ({event['reason']})"
         elif kind == "dictation":
             self.is_dictating, self.is_looking = event["on"], False
-            self.phase, self.task = Phase.IDLE, ""
+            self.phase, self.task, self.command = Phase.IDLE, "", ""
             if event["on"]:
                 self.status = (
                     "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
@@ -901,7 +972,13 @@ class Bar:
             else:
                 pass
             was_box_over = self.is_box_over
-            self.is_box_over = bool(self.rows or self.assistant_text)
+            if kind != "done":
+                self.side_answer = ""
+            else:
+                pass
+            self.is_box_over = bool(
+                self.rows or self.assistant_text or self.side_answer
+            )
             answer = (
                 event.get("answer")
                 if kind == "done" and event.get("status", "completed") == "completed"
@@ -939,19 +1016,35 @@ class Bar:
             voice, phase = one_line(self.heard), Phase.DICTATING
         else:
             voice, phase = one_line(self.heard), self.phase
-        status = one_line(self.status)
+        hide_task = self.is_hearing and self.is_task_over()
+        status = (
+            self.pending_status
+            if hide_task and self.pending_status
+            else one_line(self.status)
+        )
+        # While a task runs, changing the width of its command would move Stop under the pointer.
+        running = bool(self.task) and not self.is_task_over()
+        command = self.command if running else self.pending_command or self.command
         return BarView(
             voice=voice,
             status=status,
             phase=phase,
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
-            assistant_text=self.assistant_text,
+            assistant_text="\n\n".join(
+                filter(None, (self.side_answer, self.assistant_text))
+            ),
             assistant_kind=self.assistant_kind,
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,
             # The user may be asking for something new, but noise asks for nothing and brings the name back.
-            task="" if self.is_hearing and self.is_task_over() else self.task,
+            task="" if hide_task else self.task,
+            command="" if self.is_dictating else command,
+            interruption=(
+                one_line(self.pending_command)
+                if running and self.phase is Phase.WORKING and self.question_id is None
+                else ""
+            ),
             is_status_reply=bool(self.assistant_text)
             and status == one_line(f"✓ {self.assistant_text}"),
             is_box_over=self.is_box_over,

@@ -58,7 +58,7 @@ func linesWrap(pill *sessionPillViewState, w int) float32 {
 }
 
 // linesFace is the bar's size with text in lines, its row rowW wide: as
-// high as the text, up to ten whole lines or the size the user dragged it
+// high as the text, up to eight whole lines or the size the user dragged it
 // to.
 func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionOverlayLayoutInput) (int, int, bool) {
 	w, most := max(layout.LinesW, rowW), layout.LinesHeight(layout.LinesMax*layout.LineH)
@@ -185,14 +185,16 @@ const pillRowMax = 440 + langArrowW
 func noticeText(text string) ovSized { return ovSized{text, layout.NoticeSize, 0, 0, "", 0} }
 
 type sessionOverlayLayoutStyle struct {
-	Position    string  `json:"position"`
-	Opacity     float64 `json:"opacity"`
-	Radius      float64 `json:"radius"`
-	Margin      float64 `json:"margin"`
-	ShowTime    bool    `json:"show_time"`
-	LiveLines   bool    `json:"live_lines"`
-	Dark        bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
-	ReadingFont string  `json:"reading_font,omitempty"`
+	Position     string  `json:"position"`
+	Opacity      float64 `json:"opacity"`
+	Radius       float64 `json:"radius"`
+	Margin       float64 `json:"margin"`
+	ShowTime     bool    `json:"show_time"`
+	LiveLines    bool    `json:"live_lines"`
+	HideLiveText bool    `json:"hide_live_text,omitempty"`
+	Black        bool    `json:"black,omitempty"`
+	Dark         bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
+	ReadingFont  string  `json:"reading_font,omitempty"`
 }
 
 type sessionOverlayLayoutMemory struct {
@@ -220,7 +222,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 	model := sessionOverlayLayout{
 		Radius: float32(input.Overlay.Radius), Alpha: layout.FaceAlpha(input.Overlay.Opacity),
 		ReadingFont: input.Overlay.ReadingFont,
-		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
+		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark, BlackFace: input.Overlay.Black,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
 		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, LiveHeight: input.Memory.LiveHeight, LiveFaceW: input.Memory.LiveFaceW, StreamHeight: input.Memory.StreamHeight,
 	}
@@ -309,7 +311,12 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			var exact bool
 			model.Width, model.Height, exact = linesFace(pill, text, rowW, input)
 			if text == "" || hint {
-				model.Height = layout.PillH // the row alone, until the first word
+				// Reserve the first line while waiting, unless live text is off.
+				if input.Overlay.HideLiveText {
+					model.Height = layout.PillH
+				} else if !input.Resizing {
+					model.Height = layout.LiveH
+				}
 				break
 			}
 			model.Exact = model.Exact && exact
