@@ -1783,6 +1783,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 needs_settle = True
                             history.append(line)
                             results.append(f"{line}   ok")
+                        except browser.SecondClickSkipped as exc:
+                            status = "uncertain"
+                            message = str(exc)
+                            history.append(f"{line}   UNSURE: {message}")
+                            results.append(history[-1])
                         except Unanswered:
                             status = "uncertain"
                             message = "The app did not answer in time."

@@ -221,6 +221,75 @@ def test_an_order_is_sent_once_across_a_reconnect(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("replace", [False, True])
+def test_double_click_on_review_does_not_pay(
+    monkeypatch: pytest.MonkeyPatch, replace: bool
+) -> None:
+    """The second click on Review order used to press Pay without asking."""
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    redraw = "this.replaceWith(this.cloneNode(true))" if replace else ""
+    content = f"""<button style="position:fixed;inset:0" onclick="
+        if (this.textContent === 'Pay $20') orders++;
+        else {{ this.textContent = 'Pay $20'; {redraw} }}
+    ">Review order</button><script>let orders = 0</script>"""
+
+    async def run() -> None:
+        async with session(content, [False]) as (gateway, client, page):
+            action = "double 500 500 Review order"
+
+            async def reply(prompt: str, step: int) -> str:
+                return action if step == 1 else "done"
+
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Show the order for review.")
+            assert await page.inner_text("button") == "Pay $20"
+            assert await page.evaluate("orders") == 0
+            assert not client.of("confirm_request")
+            assert client.of("action")[0]["status"] == "uncertain"
+
+            action = "click 500 500 Pay $20"
+            await ask(gateway, "Pay for the order.")
+            assert len(client.of("confirm_request")) == 1
+            assert client.of("declined")
+            assert await page.evaluate("orders") == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "role,before,after,clicks,questions",
+    [
+        ("row", "Documents", "Documents (selected)", [1, 2], 0),
+        ("button", "Open", "Open", [1, 2], 0),
+        ("button", "Review", "Confirm", [1], 0),
+        ("button", "Pay $20", "Pay $20", [1], 1),
+    ],
+)
+def test_double_click_on_a_redrawn_target(
+    monkeypatch: pytest.MonkeyPatch, role, before, after, clicks, questions
+) -> None:
+    """Selection can redraw a file row. A new button needs its own action."""
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    content = f"""<div role="{role}" style="position:fixed;inset:0">{before}</div>
+<script>const clicks = []; document.onclick = e => {{
+    clicks.push(e.detail);
+    e.target.textContent = "{after}";
+    e.target.replaceWith(e.target.cloneNode(true));
+}}</script>"""
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"double 500 500 {before}" if step == 1 else "done"
+
+    async def run() -> None:
+        async with session(content, [True]) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            await ask(gateway, f"Double-click {before}.")
+            assert await page.evaluate("clicks") == clicks
+            assert len(client.of("confirm_request")) == questions
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_progress_between_two_clicks(
     monkeypatch: pytest.MonkeyPatch, enabled: bool
