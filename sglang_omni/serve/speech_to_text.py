@@ -389,7 +389,11 @@ async def complete_unless_disconnected(
         await client.abort(request_id)
         raise ClientError(f"Client disconnected; aborted request {request_id}")
     except asyncio.CancelledError:
-        await client.abort(request_id)
+        # note (shichangs): A finished completion may have freed its ID for reuse.
+        if completion_task.done():
+            discard_cancelled_task_result(completion_task)
+        else:
+            await client.abort(request_id)
         raise
     finally:
         if not completion_task.done():

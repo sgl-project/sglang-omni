@@ -2714,6 +2714,39 @@ def test_speech_response_disconnect_aborts_active_request() -> None:
     asyncio.run(drive())
 
 
+def test_cancelled_buffered_chat_spares_a_reused_request_id() -> None:
+    """Cancelling a finished chat's HTTP handler aborted the next chat with its ID."""
+
+    async def drive() -> None:
+        client, coordinator, control_plane = streaming_client()
+        app = create_app(client, model_name="qwen3-omni")
+        path = "/v1/chat/completions"
+        body = {"request_id": "shared", "messages": [{"role": "user", "content": "hi"}]}
+        async with asgi_client(app) as http, asyncio.timeout(5):
+            first = asyncio.create_task(http.post(path, json=body))
+            while not control_plane.submitted:
+                await asyncio.sleep(0)
+            await coordinator.handle_completion(
+                CompleteMessage("shared", "decode", True, result={"text": "first"})
+            )
+
+            second = asyncio.create_task(http.post(path, json=body))
+            while len(control_plane.submitted) < 2:
+                await asyncio.sleep(0)
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+
+            assert not control_plane.aborts
+            await coordinator.handle_completion(
+                CompleteMessage("shared", "decode", True, result={"text": "second"})
+            )
+            response = await second
+            assert response.json()["choices"][0]["message"]["content"] == "second"
+
+    asyncio.run(drive())
+
+
 def test_buffered_chat_aborts_its_request_on_client_disconnect() -> None:
     async def drive() -> None:
         client = BlockingCompletionClient()
