@@ -356,7 +356,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
-        run_metrics_start = len(self.metrics)
+        successful_actions = 0
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1345,7 +1345,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if (
                             action["action"] == "done"
                             and not questioned_sent
-                            and len(self.metrics) == run_metrics_start
+                            and successful_actions == 0
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
                             )
@@ -1880,6 +1880,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
                         if status == "succeeded" and action["action"] != "wait":
+                            successful_actions += 1
                             terminal_result_count = len(results)
                         if status == "succeeded" and (
                             clicked or (not DESKTOP and action["action"] == "enter")
