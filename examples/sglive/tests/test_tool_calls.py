@@ -393,9 +393,39 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(respond)
         async with httpx.AsyncClient(transport=transport) as client:
             await route_request(
-                client, "https://example.org/v1", "test", "hi", [], "", ""
+                client, "http://127.0.0.1:30000/v1", "test", "hi", [], "", ""
             )
         self.assertGreater(bodies[0].get("priority", 0), 0)
+
+    async def test_a_custom_hosted_service_gets_no_sglang_options(self) -> None:
+        """Voxt supplies no request shape for a custom service, even on a public address."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            if body.get("stream"):
+                return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+            else:
+                message = {"content": "ignore"}
+                return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        url = "https://example.org/v1"
+        agent = Executor(
+            url, "test", Tabs([unfocused_page()]), AsyncMock(), AsyncMock()
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await route_request(client, url, "test", "compare these", [], "", "")
+            await router.judge_for_task(
+                client, url, "test", "hi", ["compare"], [], "", ""
+            )
+            _ = [part async for part in agent.deltas(client, "image", "test")]
+        self.assertEqual(len(bodies), 3)
+        for body in bodies:
+            self.assertNotIn("priority", body)
+            self.assertNotIn("chat_template_kwargs", body)
+            self.assertIn("max_tokens", body)
+        self.assertEqual(bodies[-1]["stream_options"], {"include_usage": True})
 
     async def test_chat_credentials_stay_on_chat_requests(self) -> None:
         """The router shares its HTTP client with ASR. Only the chat requests use the executor key."""
@@ -513,7 +543,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actions, ["click"])
 
     async def test_reasoning_effort(self) -> None:
-        """A reasoning effort replaces the thinking switch and widens max_tokens, with none for long typed text."""
+        """A hosted service gets the requested effort and space for reasoning or long typed text."""
         bodies = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -550,18 +580,12 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         plain = bodies[:2]
         efforts = ("low", "low", "none", "none")
         for before, after, effort in zip(plain * 2, bodies[2:], efforts):
-            self.assertIn("chat_template_kwargs", before)
+            self.assertNotIn("chat_template_kwargs", before)
             self.assertNotIn("reasoning_effort", before)
-            expected = {
-                key: value
-                for key, value in before.items()
-                if key != "chat_template_kwargs"
-            }
-            expected.update(
-                reasoning_effort=effort,
-                max_tokens=before["max_tokens"] + executor_requests.REASONING_TOKENS,
+            limit = before["max_tokens"] + executor_requests.REASONING_TOKENS
+            self.assertEqual(
+                after, before | {"reasoning_effort": effort, "max_tokens": limit}
             )
-            self.assertEqual(after, expected)
 
     async def test_openai_hosted_model_drops_sglang_extensions(self) -> None:
         """A gpt-* vision model gets no chat_template_kwargs, continuous_usage_stats or rid: OpenAI's hosted
@@ -575,9 +599,14 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             bodies.append(body)
             return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
 
-        for model in ("gpt-4o", "openai/gpt-oss-120b", "test"):
+        own = "http://127.0.0.1:30000/v1"
+        for url, model in (
+            ("https://api.openai.com/v1", "gpt-4o"),
+            (own, "openai/gpt-oss-120b"),
+            (own, "test"),
+        ):
             agent = Executor(
-                "https://api.openai.com/v1",
+                url,
                 model,
                 Tabs([unfocused_page()]),
                 AsyncMock(),

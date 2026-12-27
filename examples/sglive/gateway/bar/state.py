@@ -582,6 +582,7 @@ class Bar:
     def __init__(self, chinese: bool = False) -> None:
         self.chinese = chinese
         self.heard = ""
+        self.pending_status = ""
         self.is_hearing = False
         self.status = "等待指令" if chinese else READY
         self.phase = Phase.IDLE
@@ -647,7 +648,7 @@ class Bar:
             "error",
             "dictation",
         ) or (kind == "assistant_message" and event.get("requested")):
-            self.pending_command = ""
+            self.pending_command = self.pending_status = ""
         else:
             pass
         if kind == "assistant_message":
@@ -734,7 +735,7 @@ class Bar:
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = self.task = self.asked_row = ""
-                self.command = self.pending_command = ""
+                self.command = self.pending_command = self.pending_status = ""
                 self.rows = {}
                 self.is_box_over = False
                 self.assistant_revision += 1
@@ -749,7 +750,7 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
-            self.pending_command = ""
+            self.pending_command = self.pending_status = ""
         elif kind == "user_text":
             self.heard = event["text"]
             # Until the router accepts a task these words can still be side talk or a progress question.
@@ -768,8 +769,12 @@ class Bar:
             # Muting cancels a partial transcript. Otherwise keep it until the router answers.
             if event.get("discarded"):
                 self.pending_command = ""
+            elif self.pending_status and self.is_task_over():
+                self.task = ""
+                self.phase, self.status = Phase.WORKING, self.pending_status
             else:
                 pass
+            self.pending_status = ""
         elif kind == "task":
             self.command = (
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
@@ -799,6 +804,15 @@ class Bar:
                 and self.question_id is None
                 and (not self.is_looking or phase in ("observing", "verifying"))
             ):
+                # An unfinished utterance can be discarded without starting a request.
+                if (
+                    self.is_hearing
+                    and self.is_task_over()
+                    and not self.is_dictating
+                    and phase in ("recognizing", "routing")
+                ):
+                    self.pending_status = label
+                    return self.view()
                 if self.is_task_over():
                     self.task = ""
                 else:
@@ -1002,7 +1016,12 @@ class Bar:
             voice, phase = one_line(self.heard), Phase.DICTATING
         else:
             voice, phase = one_line(self.heard), self.phase
-        status = one_line(self.status)
+        hide_task = self.is_hearing and self.is_task_over()
+        status = (
+            self.pending_status
+            if hide_task and self.pending_status
+            else one_line(self.status)
+        )
         # While a task runs, changing the width of its command would move Stop under the pointer.
         running = bool(self.task) and not self.is_task_over()
         command = self.command if running else self.pending_command or self.command
@@ -1019,7 +1038,7 @@ class Bar:
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,
             # The user may be asking for something new, but noise asks for nothing and brings the name back.
-            task="" if self.is_hearing and self.is_task_over() else self.task,
+            task="" if hide_task else self.task,
             command="" if self.is_dictating else command,
             interruption=(
                 one_line(self.pending_command)

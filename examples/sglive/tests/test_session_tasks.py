@@ -225,6 +225,10 @@ def test_an_order_is_sent_once_across_a_reconnect(
     "words,verdict,answer,late",
     [
         ("SGLive, what is 17 plus 26?", "ignore", "43", False),
+        ("SGLive, is Paris in France?", "ignore", "Yes", False),
+        ("SGLive, what is 2.5 times four?", "ignore", "10", False),
+        ("小助手，巴黎在法国吗？", "other", "是的。", False),
+        ("小助手，水的沸点是多少", "ignore", "100 摄氏度", False),
         ("小助手，两个小时是多少分钟？", "other", "120 分钟", False),
         ("SGLive, how many days are in a week?", "other", "Seven", True),
         ("SG Live. What is ten plus five?", "ignore", "15", True),
@@ -233,6 +237,8 @@ def test_an_order_is_sent_once_across_a_reconnect(
         ("S G Live, what is ten plus five?", "ignore", "15", False),
         ("小助手。三小时是多少分钟？", "other", "180 分钟", False),
         ("Nora, what is 17 plus 26?", "ignore", None, False),
+        ("SGLive.", "ignore", None, False),
+        ("小助手，", "ignore", None, False),
         ("小助手，师傅，一小时多少秒？", "ignore", None, False),
     ],
 )

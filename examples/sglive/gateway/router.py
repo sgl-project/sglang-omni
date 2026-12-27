@@ -582,15 +582,14 @@ async def ask_router(
 DIRECT_QUESTION = re.compile(
     r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
     r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)\s*[,，:：!！、.。]?\s*"
-    r"((?:(?:who|what|when|where|why|which|how|can you tell me)\b|什么|谁|哪|多少|几|怎么|如何|"
-    r"(?:请问|[零一二两三四五六七八九十百千万0-9])(?=.*(?:什么|谁|哪|多少|几|怎么|如何)))"
-    r"[^,，、;；:：。.!！?？“”\"「」\n]*[。.!！?？]?)\s*$",
+    r"((?!\s)(?:[^,，、;；:：。.!！?？“”\"「」\n]|(?<=\d)\.(?=\d))+[。.!！?？]?)\s*$",
     re.IGNORECASE,
 )
 QUESTION_PROMPT = (
     "Classify the whole utterance before answering. Output PASS if it is more than one question, "
-    "addresses another person or asks you to do anything, including what to say or how to format an "
-    "answer. Output PASS if an answer could depend on a particular person, task, screen, place or "
+    "addresses anyone else (even by a title without punctuation), quotes someone or asks you to do "
+    "anything, including what to say or how to format an answer. Output PASS if an answer could "
+    "depend on a particular person, task, screen, place or "
     "current facts. Otherwise, for a single self-contained arithmetic or general knowledge question, "
     "output ANSWER: followed by just the value, name or short fact in the question's language. Never "
     "report an action or speak as the assistant. If uncertain output PASS."
@@ -616,7 +615,9 @@ async def answer_side_question(
         ],
     }
     try:
-        reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+        reply = await ask_router(
+            http, base_url, with_reasoning(body, reasoning, base_url)
+        )
     except (httpx.HTTPError, ValueError):
         return None
     match reply:
@@ -718,7 +719,7 @@ async def judge_for_task(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -826,7 +827,7 @@ async def route_request(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")

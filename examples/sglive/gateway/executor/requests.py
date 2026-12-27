@@ -122,7 +122,7 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def with_reasoning(body: dict, reasoning: str | None) -> dict:
+def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     shape = config.request_shape
     profile = model_profile(body["model"])
@@ -138,7 +138,8 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    if shape or not profile.sglang_extensions:
+    # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
+    if shape or not profile.sglang_extensions or not is_own_server(base_url):
         if not reasoning:
             body.pop("chat_template_kwargs", None)
         body.pop("priority", None)

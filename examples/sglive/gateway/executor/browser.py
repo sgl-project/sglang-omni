@@ -1075,6 +1075,7 @@ class BrowserActions:
         last_batch: Sequence[tuple[int, int]],
         repetitions: int,
         started: float,
+        trailing_history: Sequence[str] = (),
     ) -> bytes | None:
         """Send native previews on the settle schedule and return the last image."""
         shot = None
@@ -1113,6 +1114,8 @@ class BrowserActions:
                 seen[changed_line(seen)] += f"   {change}"
             else:
                 pass
+            # Feedback belongs to the screen action, but the next step also sees later progress and skips.
+            seen.extend(trailing_history)
             body = await self.step_request(task, seen, shot)
             if self.prefill.drafts:
                 key = request_key(body)
@@ -1146,11 +1149,19 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
+        trailing_history: Sequence[str] = (),
     ) -> bytes | None:
         """Waits SETTLE_S after an action, or less if the page has already answered."""
         started = time.monotonic()
         shot = await self.prefill_previews(
-            task, history, previous_shot, clicked_at, last_batch, repetitions, started
+            task,
+            history,
+            previous_shot,
+            clicked_at,
+            last_batch,
+            repetitions,
+            started,
+            trailing_history,
         )
         if (
             self.prefill
