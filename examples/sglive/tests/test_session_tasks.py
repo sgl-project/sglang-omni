@@ -1147,9 +1147,6 @@ def test_browser_types_into_a_date_field_after_a_click_on_its_picker(
 ) -> None:
     """The click on the icon at the right opens the picker, which is closed again so that it does not cover what is below."""
 
-    async def silent(event: dict) -> None:
-        pass
-
     async def run() -> None:
         content = f"<input type={kind} style='font-size:20px'>"
         async with session(content) as (_, _, page):
@@ -1261,6 +1258,163 @@ def test_browser_keeps_the_chosen_date_when_the_typed_one_does_not_exist(
             (action, *_) = client.of("action")
             assert action["status"] == "failed"
             assert await page.input_value("input") == chosen
+
+    asyncio.run(run())
+
+
+NUMBER_FIELD = "<input id=n type=number value=5 style='position:sticky;top:0;display:block;width:200px;height:40px'><div style='height:3000px'></div>"
+# Where a number field is, as the page, how to reach the field and what the wheel scrolls there.
+NUMBER_FIELD_PLACES = {
+    "page": (NUMBER_FIELD, "n", "document.scrollingElement"),
+    "shadow root": (
+        f'<div id=host></div><script>host.attachShadow({{mode:"open"}}).innerHTML="{NUMBER_FIELD}"</script>',
+        "host.shadowRoot.querySelector('input')",
+        "document.scrollingElement",
+    ),
+    "frame": (
+        f"""<iframe id=inner style="border:0;width:400px;height:300px" srcdoc="<body style='margin:0'>{NUMBER_FIELD}"></iframe>""",
+        "inner.contentWindow.n",
+        "inner.contentDocument.scrollingElement",
+    ),
+    "scroll area": (
+        f"<div id=area style='width:400px;height:300px;overflow:auto'>{NUMBER_FIELD}</div><div style='height:3000px'></div>",
+        "n",
+        "area",
+    ),
+}
+
+
+async def silent(event: dict) -> None:
+    pass
+
+
+@pytest.mark.parametrize("dy", [500, -200])
+@pytest.mark.parametrize("place", NUMBER_FIELD_PLACES)
+def test_browser_scroll_after_typing_a_number_scrolls_and_keeps_the_number(
+    place: str, dy: int
+) -> None:
+    """The wheel turned over the field that the click had left the pointer on: Chromium stepped the 3 to 2 (to 4 on the way up), nothing scrolled, and the step was reported as done."""
+    content, field, scroller = NUMBER_FIELD_PLACES[place]
+
+    async def run() -> None:
+        async with session(f"<body style='margin:0'>{content}") as (_, _, page):
+            await page.wait_for_function(f"{scroller}.scrollHeight>3000")
+            await page.evaluate(f"{scroller}.scrollTop=300")
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": dy})
+            state = await page.evaluate(f"[{field}.value,{scroller}.scrollTop]")
+            assert state == ["3", 300 + dy]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("field", "is_under_pointer"),
+    [("type=number readonly", True), ("type=text", True), ("type=number", False)],
+)
+def test_browser_scroll_leaves_a_field_alone_that_the_wheel_does_not_change(
+    field: str, is_under_pointer: bool
+) -> None:
+    """Only a writable number field under the pointer takes the wheel. Any other field is not touched."""
+
+    async def run() -> None:
+        content = (
+            f"<body style='margin:0'><input id=n {field} value=5 style='width:200px;height:40px'><div style='height:3000px'></div>"
+            "<script>new MutationObserver(()=>window.touched=true).observe(n,{attributes:true})</script>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            if is_under_pointer:
+                await runner.execute({"action": "click", "x": 31, "y": 25})
+            else:
+                await page.mouse.move(600, 400)
+                await page.focus("#n")
+            await runner.execute({"action": "scroll", "dy": 500})
+            # A scroll that is not held returns before the page has moved.
+            await page.wait_for_function("scrollY===500")
+            state = (
+                "[n.value,document.activeElement.id,window.touched??null,n.readOnly]"
+            )
+            assert await page.evaluate(state) == ["5", "n", None, "readonly" in field]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("line", "state"),
+    [
+        ({"action": "type", "text": "7"}, ["7", None, "n"]),
+        ({"action": "append", "text": "1"}, ["31", None, "n"]),
+        ({"action": "enter"}, ["3", "3", "n"]),
+    ],
+)
+def test_browser_number_field_takes_what_follows_the_scroll(
+    line: dict, state: list
+) -> None:
+    """The field keeps the focus and is writable again after the wheel, so a type or Enter right after the scroll reaches it."""
+
+    async def run() -> None:
+        content = (
+            "<body style='margin:0'><form onsubmit='window.sent=n.value;return false'>"
+            "<input id=n type=number value=5 style='display:block;width:200px;height:40px'></form>"
+            "<div style='height:3000px'>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": 500})
+            assert await page.evaluate("[n.value,scrollY]") == ["3", 500]
+            await runner.execute(line)
+            got = "[n.value,window.sent??null,document.activeElement.id]"
+            assert await page.evaluate(got) == state
+
+    asyncio.run(run())
+
+
+def test_browser_scroll_over_a_number_field_is_not_heard_as_leaving_it() -> None:
+    """A page that acts when the field is left, such as a popup that closes or a check of the value, is not set off by the scroll."""
+
+    async def run() -> None:
+        content = (
+            "<body style='margin:0'><div id=popup onfocusout='this.hidden=true'>"
+            "<input id=n type=number value=5 style='display:block;width:200px;height:40px'></div><div style='height:3000px'></div>"
+            "<script>window.heard=[];for(const kind of ['blur','change','focus'])n.addEventListener(kind,()=>heard.push(kind))</script>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": 500})
+            state = "[n.value,scrollY,popup.hidden,heard,document.activeElement.id,n.readOnly]"
+            assert await page.evaluate(state) == [
+                "3",
+                500,
+                False,
+                ["focus"],
+                "n",
+                False,
+            ]
+
+    asyncio.run(run())
+
+
+def test_browser_number_field_is_writable_again_when_the_page_hides_the_wheel() -> None:
+    """A page whose own listener keeps the wheel from every later one would leave the field read-only for good."""
+
+    async def run() -> None:
+        content = (
+            "<body style='margin:0'><script>addEventListener('wheel',event=>event.stopImmediatePropagation(),true)</script>"
+            "<input id=n type=number value=5 style='display:block;width:200px;height:40px'><div style='height:3000px'>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": 500})
+            assert await page.evaluate("[n.value,n.readOnly]") == ["3", False]
 
     asyncio.run(run())
 
