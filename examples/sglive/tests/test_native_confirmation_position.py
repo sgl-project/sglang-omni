@@ -14,7 +14,9 @@ import pytest
 from gateway.bar.state import (
     BOX_HEIGHT,
     BOX_WIDTH,
+    CROSS_ROOM,
     MAX_TEXT_CHARACTERS,
+    PADDING,
     Bar,
     BoxContent,
 )
@@ -50,6 +52,7 @@ class NativePanelSession:
         self.bar = Bar(chinese=True)
         self.panel = Mock(editing=False)
         self.box, self.reply = Mock(is_shown=False), Mock(is_shown=False)
+        self.box.is_in_hand.return_value = self.reply.is_in_hand.return_value = False
         self.step = Mock()
         self.panel.frame.side_effect = lambda: self.frame
         self.panel.isVisible.return_value = False
@@ -752,6 +755,52 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
     session.run(scenario)
 
 
+def test_the_native_caption_changes_its_window_at_the_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first click of the agent hid the window that the user dragged."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    task = {"type": "task", "text": "整理报告", "route": "look"}
+    progress = {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
+    action = {"action": "click", "target": "发送"}
+    act = {"type": "action", "step": 0, "action": action, "desktop_point": [500, 9]}
+
+    def show(*events: dict[str, object]) -> None:
+        for shown in (session.box, session.reply):
+            shown.reset_mock()
+        for event in events:
+            session.event(event)
+
+    def check(shown: Mock, hidden: Mock) -> None:
+        shown.show.assert_called()
+        shown.hide.assert_not_called()
+        hidden.show.assert_not_called()
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        show(task, progress)
+        session.box.is_in_hand.return_value = True
+        show(act)
+        check(session.box, session.reply)
+        session.box.is_in_hand.return_value = False
+        show()
+        session.tick()
+        check(session.reply, session.box)
+        # The next task has not acted yet, so its caption belongs over the capsule.
+        session.reply.is_in_hand.return_value = True
+        session.reply.follows.return_value = False
+        session.reply.placed = (518, 9), (340, 100)
+        session.reply.display_mark.return_value = 518, 9, 340, 100
+        show(task | {"text": "下一个"}, progress)
+        check(session.reply, session.box)
+        session.reply.is_in_hand.return_value = False
+        show()
+        session.tick()
+        check(session.box, session.reply)
+
+    session.run(scenario)
+
+
 @pytest.mark.parametrize("has_acted", [False, True])
 def test_a_native_failure_can_be_read_in_the_caption(
     monkeypatch: pytest.MonkeyPatch, has_acted: bool
@@ -1205,6 +1254,10 @@ def test_the_native_box_scrolls_to_a_reply_and_keeps_the_place_of_the_reader() -
     assert offset() == start
 
 
+# The size that the user has given the box in these tests.
+WIDTH, HEIGHT = 340, 240
+
+
 class NativeBox:
     """The box on real views, in a window that is never shown."""
 
@@ -1233,10 +1286,6 @@ class NativeBox:
             NSTrackingArea=AppKit.NSTrackingArea,
         )
         monkeypatch.setattr(bar_box, "AppKit", appkit)
-        monkeypatch.setattr(
-            "gateway.bar.confirmation.scroller_style",
-            lambda: AppKit.NSScrollerStyleOverlay,
-        )
         monkeypatch.setattr(bar_box, "BoxPanel", factory)
         white = AppKit.NSColor.whiteColor()
         glass = Mock(wraps=AppKit.NSView.alloc().initWithFrame_(((0, 0), (1, 1))))
@@ -1245,7 +1294,15 @@ class NativeBox:
         self.content = ConfirmationContent(
             view, AppKit.NSFont.systemFontOfSize_(13.5), white, white
         )
-        self.box = TaskBox(0, glass, button, self.content, is_free)
+        self.bar = Mock(
+            frame=lambda: AppKit.NSMakeRect(*self.capsule),
+            setFrameOrigin_=lambda origin: setattr(
+                self, "capsule", (*origin, *self.capsule[2:])
+            ),
+        )
+        bar = None if is_free else self.bar
+        self.box = TaskBox(0, glass, button, self.content, bar)
+        self.box.size = WIDTH, HEIGHT
 
     def show(
         self,
@@ -1280,14 +1337,10 @@ def test_dragging_an_edge_of_the_native_box_resizes_it_for_the_session(
 ) -> None:
     box = NativeBox(monkeypatch, (610, 12, 220, 44))
     long_text = "很长的回复 " * 600
-    assert box.show(long_text) == (550, 64, BOX_WIDTH, BOX_HEIGHT)
-    # The middle of the text, the edge at the capsule and the cross are no edges.
-    for point in ((720, 200), (720, 65), (875, 290)):
-        assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, *point)
-        assert not box.mouse(AppKit.NSEventTypeLeftMouseDragged, 0, 0)
+    assert box.show(long_text) == (550, 64, WIDTH, HEIGHT)
     box.pull((552, 200), (502, 220))
-    assert box.show(long_text) == (500, 64, 440, BOX_HEIGHT)
-    assert box.content.action_view.frame().size.width == 440 - 28
+    assert box.show(long_text) == (500, 64, 440, HEIGHT)
+    assert box.content.action_view.frame().size.width == 440 - PADDING - CROSS_ROOM
     box.pull((720, 302), (720, 402))
     assert box.show(long_text) == (500, 64, 440, 340)
     # A short text leaves no empty space, and the next reply gets the chosen size.
@@ -1298,7 +1351,122 @@ def test_dragging_an_edge_of_the_native_box_resizes_it_for_the_session(
     assert box.show(long_text, 4) == (500, 64, 440, 340)
 
 
-def test_a_native_reply_without_a_title_ends_its_lines_before_the_cross(
+def test_a_drag_of_the_native_box_over_the_capsule_moves_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only its edges could be dragged, and a press on its text did nothing."""
+    box = NativeBox(monkeypatch, (610, 12, 220, 44))
+    text = "很长的回复 " * 600
+    for point in ((720, 200), (720, 65), (850, 200)):
+        box.capsule = 610, 12, 220, 44
+        assert box.show(text) == (550, 64, WIDTH, HEIGHT)
+        box.pull(point, (point[0] - 100, point[1] + 200))
+        assert box.capsule == (510, 212, 220, 44)
+        assert box.show(text) == (450, 264, WIDTH, HEIGHT)
+    # The press ends with the box, and the cross drags nothing.
+    assert not box.box.is_in_hand()
+    assert box.mouse(AppKit.NSEventTypeLeftMouseDown, 600, 400)
+    assert box.box.is_in_hand()
+    box.box.hide()
+    assert not box.box.is_in_hand()
+    assert not box.mouse(AppKit.NSEventTypeLeftMouseDragged, 0, 0)
+    box.show(text)
+    box.panel.contentView.return_value.hitTest_.return_value = box.box.close_button
+    assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 765, 480)
+    assert box.capsule == (510, 212, 220, 44)
+
+
+def press_at(window: AppKit.NSWindow, x: float, y: float) -> AppKit.NSEvent:
+    return AppKit.NSEvent.mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure_(
+        AppKit.NSEventTypeLeftMouseDown,
+        (x, y),
+        0,
+        0,
+        window.windowNumber(),
+        None,
+        0,
+        1,
+        1,
+    )
+
+
+def native_window(is_panel_of_bar: bool) -> AppKit.NSPanel:
+    AppKit.NSApplication.sharedApplication()
+    kind = bar_macos.FloatingPanel if is_panel_of_bar else AppKit.NSPanel
+    window = kind.alloc().initWithContentRect_styleMask_backing_defer_(
+        ((0, 0), (508, 256)),
+        AppKit.NSWindowStyleMaskBorderless,
+        AppKit.NSBackingStoreBuffered,
+        False,
+    )
+    window.setReleasedWhenClosed_(False)
+    return window
+
+
+@pytest.mark.parametrize("text", ["好了。", "很长的回复 " * 600])
+def test_the_real_views_are_dragged_at_any_text_or_empty_place(text: str) -> None:
+    window = native_window(False)
+    glass = bar_macos.glass(((0, 0), (BOX_WIDTH, BOX_HEIGHT)), 16)
+    white = AppKit.NSColor.whiteColor()
+    content = ConfirmationContent(
+        glass, AppKit.NSFont.systemFontOfSize_(14), white, white
+    )
+    cross = AppKit.NSButton.alloc().initWithFrame_(((0, 0), (18, 18)))
+    root = window.contentView()
+    root.addSubview_(glass)
+    root.addSubview_(cross)
+    try:
+        height = content.layout(
+            text, BOX_WIDTH, BOX_HEIGHT, "任务", corner_points=CROSS_ROOM
+        )
+        cross.setFrameOrigin_((BOX_WIDTH - 37, height - 37))
+        for x, y in (
+            (20, height - 28),
+            (20, height - 60),
+            (BOX_WIDTH - 60, height - 60),
+            (BOX_WIDTH / 2, 8),
+            (BOX_WIDTH - 8, 20),
+        ):
+            assert bar_box.is_draggable(root, press_at(window, x, y)), (x, y)
+        on_cross = press_at(window, BOX_WIDTH - 28, height - 28)
+        assert not bar_box.is_draggable(root, on_cross)
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("text", ["永久删除这个仓库", "永久删除这个仓库 " * 200])
+def test_the_confirmation_card_is_dragged_at_its_text(text: str) -> None:
+    window = native_window(True)
+    glass = bar_macos.glass(((0, 0), (340, 180)), 16)
+    white = AppKit.NSColor.whiteColor()
+    content = ConfirmationContent(
+        glass, AppKit.NSFont.systemFontOfSize_(14), white, white
+    )
+    window.contentView().addSubview_(glass)
+    window.card = glass
+    try:
+        height = content.layout(text, 340, 180, "请说“确认”或“取消”")
+        for x, y in ((20, height - 28), (20, height - 60), (170, 6)):
+            assert window.is_card_press(press_at(window, x, y)), (x, y)
+        glass.setHidden_(True)
+        assert not window.is_card_press(press_at(window, 20, height - 60))
+    finally:
+        window.close()
+
+
+def test_the_native_reader_keeps_the_place_when_the_title_comes_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 340, 44))
+    text = "检查样本，核对编号。" * 200
+    box.show(text, title="")
+    box.content.scroll_view.contentView().scrollToPoint_((0, 600))
+    first = box.content.first_shown_character()
+    box.show(text, title="上一条指令")
+    assert box.content.first_shown_character() == first > 0
+
+
+def test_a_native_reply_ends_its_lines_before_the_cross(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     box = NativeBox(monkeypatch, (610, 12, 340, 44))
@@ -1306,11 +1474,12 @@ def test_a_native_reply_without_a_title_ends_its_lines_before_the_cross(
         box.show(text, revision, title="")
         shown = box.content.scroll_view.frame()
         cross = box.box.close_button.frame()
-        assert shown.origin.x + shown.size.width <= cross.origin.x
-        # With a title above them the lines keep their whole width.
+        lines = PADDING + box.content.action_view.frame().size.width
+        assert lines < cross.origin.x and shown.origin.y > 0
+        # A title above them does not change the lines.
+        width = box.content.action_view.frame().size.width
         box.show(text, revision, title="任务")
-        shown = box.content.scroll_view.frame()
-        assert shown.size.width == BOX_WIDTH - 28
+        assert box.content.action_view.frame().size.width == width
 
 
 def test_restoring_the_request_above_a_reply_keeps_the_reader_in_place(
@@ -1336,13 +1505,13 @@ def test_the_native_reply_stays_and_is_moved_and_resized_by_hand(
 ) -> None:
     box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
     text = "很长的回复 " * 600
-    assert box.show(text, 1, (500, 600)) == (518, 302, BOX_WIDTH, BOX_HEIGHT)
-    assert box.show(text) == (518, 302, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text, 1, (500, 600)) == (518, 302, WIDTH, HEIGHT)
+    assert box.show(text) == (518, 302, WIDTH, HEIGHT)
     box.pull((600, 400), (650, 380), (700, 300))
-    assert box.show(text) == (618, 202, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (618, 202, WIDTH, HEIGHT)
     # Hidden for a click of the agent, it comes back where the user put it.
     box.box.hide()
-    assert box.show(text) == (618, 202, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (618, 202, WIDTH, HEIGHT)
     # The lower left corner: the right side and the top stay.
     box.pull((620, 204), (560, 164))
     assert box.show(text) == (558, 162, 400, 280)
@@ -1363,7 +1532,7 @@ def test_the_native_caption_follows_the_agent_but_not_away_from_the_user(
     assert box.box.follows(1, (500, 600))
     box.show(text, 1, (500, 600))
     assert box.box.follows(1, (300, 500))
-    assert box.show(text, 1, (300, 500)) == (318, 202, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text, 1, (300, 500)) == (318, 202, WIDTH, HEIGHT)
     # The user is at it, and the agent, which moves the same pointer, is not the user.
     box.pointer = AppKit.NSMakePoint(400, 300)
     assert not box.box.follows(1, (900, 500))
@@ -1407,18 +1576,18 @@ def test_the_native_reply_stays_whole_on_the_display_it_is_on(
     box.show(text, 1, (500, 600))
     box.pull((530, 360), (1439, 850))
     assert box.box.display_mark() == (1438.5, 849.5, 1, 1)
-    assert box.show(text) == (1100, 660, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (1100, 660, WIDTH, HEIGHT)
     # The pointer takes it to the next display.
     box.pull((1112, 700), (2000, 300))
     assert box.show(text, screen=(1440, 0, 1440, 900))[:2] == (1988, 260)
-    assert box.box.display_mark() == (1988, 260, BOX_WIDTH, BOX_HEIGHT)
+    assert box.box.display_mark() == (1988, 260, WIDTH, HEIGHT)
     # That display goes away, and macOS has moved the window by itself.
-    box.frame = (900, 700), (BOX_WIDTH, BOX_HEIGHT)
-    assert box.show(text) == (900, 660, BOX_WIDTH, BOX_HEIGHT)
+    box.frame = (900, 700), (WIDTH, HEIGHT)
+    assert box.show(text) == (900, 660, WIDTH, HEIGHT)
     assert box.box.placed == box.frame
     # Otherwise it is brought back here, and is no larger than this display.
-    box.frame = (1988, 260), (BOX_WIDTH, BOX_HEIGHT)
-    assert box.show(text, screen=(0, 0, 1440, 200)) == (1100, 0, BOX_WIDTH, 200)
+    box.frame = (1988, 260), (WIDTH, HEIGHT)
+    assert box.show(text, screen=(0, 0, 1440, 200)) == (1100, 0, WIDTH, 200)
 
 
 def test_the_native_step_lets_clicks_through_and_is_no_window_of_the_pointer_lock(
@@ -1476,14 +1645,14 @@ def test_a_native_box_under_its_capsule_stays_there_while_it_is_resized(
     """There its lower edge is the free one, and a lower box would fit over the capsule again."""
     box = NativeBox(monkeypatch, (610, 700, 220, 44))
     text = "很长的回复 " * 600
-    assert box.show(text) == (550, 452, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (550, 452, WIDTH, HEIGHT)
     box.pull((720, 453), (720, 353))
-    assert box.show(text) == (550, 352, BOX_WIDTH, 340)
+    assert box.show(text) == (550, 352, WIDTH, 340)
     box.pull((720, 353), (720, 573))
-    assert box.show(text) == (550, 572, BOX_WIDTH, 120)
+    assert box.show(text) == (550, 572, WIDTH, 120)
     box.pull((720, 573), (720, -500))
     # However high the user makes it, it ends at the screen and not on the capsule.
-    assert box.show(text) == (550, 0, BOX_WIDTH, 692)
+    assert box.show(text) == (550, 0, WIDTH, 692)
 
 
 def test_the_reader_keeps_the_place_while_the_native_box_is_resized(
