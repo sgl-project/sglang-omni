@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 from sglang_omni.client.audio import DEFAULT_SAMPLE_RATE, encode_wav
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.scheduling.speaker_cache import SpeakerArtifactCache, SpeakerCacheKey
-from sglang_omni.serve import create_app
+from sglang_omni.serve import create_app, openai_api
 from sglang_omni.serve.openai_api import VoiceUploadBodyLimitMiddleware
 from sglang_omni.serve.speech_errors import SpeechAPIError
 from sglang_omni.serve.speech_service import SpeechRequestValidator
@@ -102,6 +103,35 @@ async def test_voice_upload_body_limit_rejects_chunked_body() -> None:
     )
 
     assert messages[0]["status"] == 413
+
+
+@pytest.mark.asyncio
+async def test_voice_upload_body_limit_without_content_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multipart parsing must preserve the 413 error for oversized chunked uploads."""
+    monkeypatch.setenv("SPEAKER_SAMPLES_DIR", str(tmp_path))
+    monkeypatch.setattr(openai_api, "MAX_VOICE_UPLOAD_BODY_BYTES", 512)
+    app = create_app(RecordingSpeechClient(), model_name="tts")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        request = client.build_request(
+            "POST",
+            "/v1/audio/voices",
+            data={"name": "Guide", "consent": "test"},
+            files={"audio_sample": ("reference.wav", reference_wav(), "audio/wav")},
+        )
+        known_length = await client.send(request)
+        request.headers.pop("content-length")
+        request.headers["transfer-encoding"] = "chunked"
+        chunked = await client.send(request)
+
+    assert known_length.status_code == chunked.status_code == 413
+    assert chunked.json() == known_length.json()
+    error = chunked.json()["error"]
+    assert error["type"] == "RequestTooLargeError"
+    assert error["param"] == "audio_sample"
 
 
 def test_voice_routes_upload_list_use_and_delete(tmp_path: Path, monkeypatch) -> None:

@@ -131,7 +131,7 @@ from sglang_omni.serve.session_wire import register_session_wire
 from sglang_omni.serve.speech_errors import (
     SpeechAPIError,
     bad_request,
-    openai_error_payload,
+    openai_error_response,
     speech_error_response,
     speech_generation_error,
 )
@@ -173,8 +173,12 @@ class ServerStatus(Enum):
     UP = "up"
 
 
-class RequestBodyTooLarge(Exception):
-    pass
+class RequestBodyTooLarge(HTTPException):
+    """Preserve the upload limit error through FastAPI's multipart parser."""
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(status_code=413)
+        self.max_bytes = max_bytes
 
 
 class VoiceUploadBodyLimitMiddleware:
@@ -201,7 +205,8 @@ class VoiceUploadBodyLimitMiddleware:
             request_content_length is not None
             and request_content_length > self.max_bytes
         ):
-            await send_voice_upload_too_large(send, self.max_bytes)
+            response = voice_upload_too_large(self.max_bytes)
+            await response(scope, receive, send)
             return
         else:
             pass
@@ -214,7 +219,7 @@ class VoiceUploadBodyLimitMiddleware:
             if message["type"] == "http.request":
                 received_bytes += len(message.get("body", b""))
                 if received_bytes > self.max_bytes:
-                    raise RequestBodyTooLarge
+                    raise RequestBodyTooLarge(self.max_bytes)
                 else:
                     pass
             else:
@@ -223,8 +228,9 @@ class VoiceUploadBodyLimitMiddleware:
 
         try:
             await self.app(scope, limited_receive, send)
-        except RequestBodyTooLarge:
-            await send_voice_upload_too_large(send, self.max_bytes)
+        except RequestBodyTooLarge as exc:
+            response = voice_upload_too_large(exc.max_bytes)
+            await response(scope, receive, send)
 
 
 def create_app(
@@ -655,6 +661,12 @@ def register_images(
 
 
 def register_voices(app: FastAPI) -> None:
+    @app.exception_handler(RequestBodyTooLarge)
+    async def handle_oversized_voice_upload(
+        request: Request, exc: RequestBodyTooLarge
+    ) -> JSONResponse:
+        return voice_upload_too_large(exc.max_bytes)
+
     @app.get("/v1/audio/voices")
     async def list_voices(names_only: bool = False) -> JSONResponse:
         voice_store: SpeakerSampleStore = app.state.speaker_sample_store
@@ -757,29 +769,14 @@ def content_length(scope: Scope) -> int | None:
     return None
 
 
-async def send_voice_upload_too_large(
-    send: Send,
-    max_bytes: int,
-) -> None:
-    body = json.dumps(
-        openai_error_payload(
-            f"request body must be at most {max_bytes} bytes",
-            error_type="RequestTooLargeError",
-            param="audio_sample",
-            code=413,
-        )
-    ).encode("utf-8")
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 413,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"content-length", str(len(body)).encode("ascii")),
-            ],
-        }
+def voice_upload_too_large(max_bytes: int) -> JSONResponse:
+    return openai_error_response(
+        f"request body must be at most {max_bytes} bytes",
+        status_code=413,
+        error_type="RequestTooLargeError",
+        param="audio_sample",
+        code=413,
     )
-    await send({"type": "http.response.body", "body": body})
 
 
 def register_health(app: FastAPI) -> None:
