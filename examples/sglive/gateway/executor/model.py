@@ -736,6 +736,11 @@ class ModelCalls:
                 f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
                 "in the same reply as the action that leaves it again\n"
             )
+        if self.remind_before_leaving:
+            notes += (
+                "This is your last look at the current screen. Write a note with what you see here "
+                "that the next step needs, before leaving. Skip the note if the user already gave you the answer.\n"
+            )
         self.draw_help, self.hold_help = await self.offers(task)
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
