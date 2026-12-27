@@ -1,13 +1,14 @@
 """A reply without a valid command line does nothing and is asked for again, without telling the user before the last try."""
 
 import asyncio
+import io
 import json
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway import config
-from gateway.executor import model, requests
+from gateway.executor import executor, model, requests
 from gateway.executor.model import ModelCalls
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
@@ -16,6 +17,7 @@ from gateway.executor.requests import (
     with_more_room,
     with_reasoning,
 )
+from PIL import Image
 from test_executor_dialogue import line_executor
 
 FAILED = "The model gave no usable step. Say it again, or choose another model."
@@ -45,10 +47,15 @@ CALLED = (
 
 
 def run_task(
-    monkeypatch: pytest.MonkeyPatch, replies: list[str], ask=None, on_request=None
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list,
+    ask=None,
+    on_request=None,
+    steps: int = 30,
 ) -> tuple[str | None, list[dict], list[dict], list[dict]]:
     """The answer, the bodies of the requests, the actions performed and the events of one task."""
     agent, _, _ = line_executor(monkeypatch, [], ask)
+    monkeypatch.setattr(executor, "MAX_STEPS", steps)
     monkeypatch.setattr(agent, "deltas", ModelCalls.deltas.__get__(agent))
     agent.may_act.set()
     bodies: list[dict] = []
@@ -57,7 +64,8 @@ def run_task(
         bodies.append(json.loads(request.content))
         if on_request:
             on_request(agent, len(bodies))
-        return httpx.Response(200, text=replies[len(bodies) - 1])
+        text = replies[len(bodies) - 1]
+        return httpx.Response(200, text=text(bodies[-1]) if callable(text) else text)
 
     async def run() -> str | None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
@@ -208,6 +216,59 @@ def test_a_refusal_ends_the_task_and_is_not_asked_again(
     lines = [r.getMessage() for r in caplog.records]
     kept = [line for line in lines if line.startswith(requests.LOG_PREFIX)]
     assert "(refused)" in kept[-1] and "secret" not in "".join(kept)
+
+
+def picture(body: dict) -> str:
+    return body["messages"][1]["content"][0]["image_url"]["url"]
+
+
+def painted() -> bytes:
+    screen = io.BytesIO()
+    Image.new("RGB", (16, 10), "white").save(screen, "PNG")
+    return screen.getvalue()
+
+
+@pytest.mark.parametrize("bad", ["", "Hm.", "[CLICK] OK"])
+def test_text_that_shows_late_is_seen_before_the_third_try(
+    monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    """The text shows after two replies without a command: a model that is still told of no effect types it again."""
+
+    def show(agent, count: int) -> None:
+        if count == 3:
+            agent.screenshot.return_value = painted()
+
+    def look(body: dict) -> str:
+        if "NO EFFECT" in told(body):
+            return reply("append hello\n")
+        else:
+            return reply("done Typed\n")
+
+    replies = [reply("append hello\n"), reply(bad), reply(bad), look, reply("done Ok")]
+    ended, bodies, performed, _ = run_task(monkeypatch, replies, on_request=show)
+    assert "NO EFFECT" in told(bodies[1]) and "NO EFFECT" in told(bodies[2])
+    assert picture(bodies[1]) == picture(bodies[2]) != picture(bodies[3])
+    assert "NO EFFECT" not in told(bodies[3])
+    assert ended == "Typed" and [a["action"] for a in performed] == ["append"]
+
+
+def test_a_new_look_counts_neither_a_step_nor_an_idle_action_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_ = [reply("key a\n"), reply("Hm."), reply("Hm.")]
+    replies = [*round_, *round_, reply("done Finished\n")]
+    limits = []
+
+    def limit(agent, count: int) -> None:
+        limits.append(agent.screenshot.await_count)
+
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, replies, on_request=limit, steps=3
+    )
+    assert ended == "Finished" and len(performed) == 2
+    assert limits == [1, 2, 2, 3, 4, 4, 5]
+    assert told(bodies[3]).count("NO EFFECT") == 1
+    assert told(bodies[6]).count("NO EFFECT") == 2
 
 
 @pytest.mark.parametrize("number", [1, 2, 3, 4])

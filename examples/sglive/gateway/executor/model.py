@@ -77,6 +77,8 @@ LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
 # How often one step asks before the user is told that the model gives no command.
 REPLIES_PER_STEP = 4
+# How often it asks about one screenshot: text typed before may show only after that.
+REPLIES_PER_LOOK = 2
 # Only names the fault of a reply: nothing is performed from it.
 MISFORMATTED = re.compile(
     rf"<\||</?\w[^<>]*>|^\W*(?:{'|'.join(LINE_COMMANDS)}|ask|action|answer)(?![^\W\d_])",
@@ -198,6 +200,9 @@ class ModelCalls:
     stop_reason: str = ""
     has_refused: bool = False
     has_more_room: bool = False
+    # Replies without a command so far, while the step waits for a new look; 0 otherwise.
+    bad_replies: int = 0
+    retry_note: str = ""
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
 
@@ -723,17 +728,25 @@ class ModelCalls:
         shot: bytes,
         review: ClickReview | None = None,
     ):
-        """ask_model, asked again with what was wrong when the reply has no action."""
+        """ask_model, asked again with what was wrong when the reply has no action. It leaves bad_replies set when the next try needs a new look."""
         # Note (Jiaxin Deng): at temperature 0 the same request likely gets the same bad reply, so each retry adds a note.
         # It is not in the history, so later steps never see it.
-        note = ""
+        first, self.bad_replies = self.bad_replies, 0
+        needs_look = False
         try:
-            for attempt in range(REPLIES_PER_STEP):
+            for attempt in range(first, first + REPLIES_PER_LOOK):
                 answered = False
                 # The desktop checks the focus once per action; a draft is compared with the whole first action.
                 in_parts = not DESKTOP and self.drafted is None
                 reply = self.ask_model(
-                    client, task, history, outcome, shot, review, note, in_parts
+                    client,
+                    task,
+                    history,
+                    outcome,
+                    shot,
+                    review,
+                    self.retry_note,
+                    in_parts,
                 )
                 async with aclosing(reply) as stream:
                     async for action, call in stream:
@@ -751,9 +764,12 @@ class ModelCalls:
                 if fault == "refused":
                     return
                 self.has_more_room = "thinking" in fault or fault == "cut off"
-                note = no_action_note(self.reply_problem(fault))
+                self.retry_note = no_action_note(self.reply_problem(fault))
+            needs_look = attempt + 1 < REPLIES_PER_STEP
+            self.bad_replies = attempt + 1 if needs_look else 0
         finally:
-            self.has_more_room = False
+            if not needs_look:
+                self.has_more_room, self.retry_note = False, ""
 
     def reply_fault(self) -> str:
         """The kind of a reply without a command, in words that hold nothing of the reply."""
