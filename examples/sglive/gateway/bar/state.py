@@ -747,6 +747,11 @@ class Bar:
                 pass
         elif kind == "speech_stopped":
             self.is_hearing = False
+            # Muting cancels a partial transcript. Otherwise keep it until the router answers.
+            if event.get("discarded"):
+                self.pending_command = ""
+            else:
+                pass
         elif kind == "task":
             self.command = (
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
