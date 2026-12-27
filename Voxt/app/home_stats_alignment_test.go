@@ -20,7 +20,7 @@ func TestHomeStatsSerifNumbersShareBaseline(t *testing.T) {
 		styleTheme(&th, "")
 		th.Font = settings.ResolveFont(settings.FontSerif)
 		c.SetTheme(&th)
-		ui.Row(c).Children(func() { homeActivityNumbers(c, stats) })
+		ui.Row(c).Children(func() { homeActivityNumbers(c, stats, nil) })
 	}, 600, 240)
 	values := []string{"435,840", "178 小时 36 分钟", "2,421"}
 	var first struct {

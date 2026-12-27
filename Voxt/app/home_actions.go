@@ -18,6 +18,7 @@ type homeActions interface {
 	copyHistoryText(text string)
 	openMeetingDetail(id string)
 	startHomeStep(id string)
+	setHomeStatsRange(period string)
 	hideHomeNext(id string)
 	setHomeLink(path string, show, enable bool)
 	addHomeShortcut()

@@ -219,6 +219,7 @@ func (a *app) homePageModel(now time.Time) homeViewState {
 		a.hm.view = buildHomeViewState(i18n.CurrentTranslator(), homeViewStateInput{
 			KeepHistory: a.prefs.Privacy.KeepHistory, Error: a.hm.err, Features: a.prefs.Features,
 			Readiness: buildHomeReadinessList(i18n.CurrentTranslator(), a.prefs.Features, readiness), Now: now,
+			StatsRange:   a.prefs.Appearance.HomeStatsRange,
 			ActivityPage: key.activityPage, Activity: a.act.log, ActivityRead: a.act.loaded, Usage: a.hm.usage,
 			Loading: key.loading, Language: key.language, OpenAtLogin: a.prefs.General.LaunchAtLogin, Hidden: a.prefs.Appearance.HomeHidden,
 			SidebarHidden: a.prefs.Appearance.SidebarHidden, SGLiveAvailable: sgliveShipped(),
@@ -277,6 +278,10 @@ func (a *app) setHomeLink(path string, show, enable bool) {
 	if enable && path == tasksPath {
 		a.openTasks()
 	}
+}
+
+func (a *app) setHomeStatsRange(period string) {
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.HomeStatsRange = period })
 }
 
 // hideHomeNext stops suggesting a feature.

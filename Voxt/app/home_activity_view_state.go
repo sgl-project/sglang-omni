@@ -15,8 +15,9 @@ const homeActivityWeeks = 22
 // homeActivityStatViewState is one of the numbers beside the calendar:
 // "12,345" and "characters".
 type homeActivityStatViewState struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
+	Period string `json:"period,omitempty"`
+	Value  string `json:"value"`
+	Label  string `json:"label"`
 }
 
 type homeActivityDayViewState struct {
@@ -37,7 +38,7 @@ type homeActivityMonthViewState struct {
 }
 
 type homeActivityViewState struct {
-	// Stats are today's and the last 30 days' characters, speech rate and
+	// Stats are today's and the selected period's characters, speech rate and
 	// average recognition time.
 	Stats    []homeActivityStatViewState   `json:"stats"`
 	Weekdays [7]string                     `json:"weekdays"`
@@ -52,8 +53,8 @@ type homeActivityViewState struct {
 
 // buildHomeActivityViewState lays out page (0: the weeks up to today) of
 // the log's calendar.
-func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, page int, now time.Time, usage homeUsage) homeActivityViewState {
-	state := homeActivityViewState{CanForward: page > 0, Levels: activity.Levels, Stats: homeActivityStats(translator, log.Stats(now), usage)}
+func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, page int, now time.Time, usage homeUsage, period string) homeActivityViewState {
+	state := homeActivityViewState{CanForward: page > 0, Levels: activity.Levels, Stats: homeActivityStats(translator, log, now, usage, period)}
 	names := []rune("SMTWTFS")
 	if translator.Locale() == "zh-Hans" {
 		names = []rune("日一二三四五六")
@@ -124,7 +125,29 @@ func homeActivityMonth(translator *i18n.Translator, month time.Month) string {
 
 // homeActivityStats are Home's four usage numbers. Speed and latency are
 // dashes until their timings exist.
-func homeActivityStats(translator *i18n.Translator, s activity.Stats, usage homeUsage) []homeActivityStatViewState {
+func homeActivityStats(translator *i18n.Translator, log activity.Log, now time.Time, usage homeUsage, period string) []homeActivityStatViewState {
+	s := log.Stats(now)
+	total, label := s.MonthChars, translator.T("30 days")
+	first := ""
+	switch period {
+	case "7d":
+		first, label = activity.DayKey(now.AddDate(0, 0, -6)), translator.T("7 days")
+	case "90d":
+		first, label = activity.DayKey(now.AddDate(0, 0, -89)), translator.T("90 days")
+	case "all":
+		label = translator.T("All time")
+	default:
+		period = ""
+	}
+	if period != "" {
+		total = 0
+		today := activity.DayKey(now)
+		for key, day := range log.Days {
+			if key >= first && key <= today {
+				total += day.Chars
+			}
+		}
+	}
 	speed, latency := "—", "—"
 	if s.PerMinute > 0 {
 		speed = groupDigits(s.PerMinute)
@@ -134,7 +157,7 @@ func homeActivityStats(translator *i18n.Translator, s activity.Stats, usage home
 	}
 	return []homeActivityStatViewState{
 		{Value: groupDigits(s.TodayChars), Label: translator.T("Today")},
-		{Value: groupDigits(s.MonthChars), Label: translator.T("30 days")},
+		{Value: groupDigits(total), Label: label, Period: period},
 		{Value: speed, Label: translator.T("Per minute")},
 		{Value: latency, Label: translator.T("Latency")},
 	}

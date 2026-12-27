@@ -70,6 +70,7 @@ type homeViewState struct {
 
 type homeViewStateInput struct {
 	ActivityPage    int
+	StatsRange      string
 	SidebarHidden   []string
 	SGLiveAvailable bool
 	KeepHistory     bool
@@ -113,7 +114,7 @@ func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) h
 		}
 	}
 	if input.ActivityRead {
-		activity := buildHomeActivityViewState(translator, input.Activity, input.ActivityPage, input.Now, input.Usage)
+		activity := buildHomeActivityViewState(translator, input.Activity, input.ActivityPage, input.Now, input.Usage, input.StatsRange)
 		state.Activity = &activity
 	}
 	if input.KeepHistory && input.Error == "" && !input.Loading && len(missing) == 0 {
