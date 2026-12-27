@@ -30,7 +30,7 @@ class FakeExecutor:
         self.emit, self.confirm = emit, confirm
         self.stopped, self.may_act = asyncio.Event(), asyncio.Event()
 
-    async def allowed(self, *args) -> bool:
+    async def allowed(self, *args, **_) -> bool:
         return True
 
     async def stop_loading(self) -> None:
