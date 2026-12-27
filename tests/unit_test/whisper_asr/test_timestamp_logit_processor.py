@@ -134,6 +134,22 @@ def test_timestamp_processor_matches_transformers_probability_rule(
     )
 
 
+def test_timestamp_probability_rule_keeps_the_decision_on_device() -> None:
+    """A Python branch on the probability comparison reads a scalar for every decoded row."""
+    scores = torch.empty(VOCAB_SIZE, device="meta")
+    apply_timestamp_rules(
+        scores,
+        [TIMESTAMP_BEGIN_ID, TEXT_TOKEN_ID],
+        {
+            "segment_timestamps": True,
+            "timestamp_begin_id": TIMESTAMP_BEGIN_ID,
+            "no_timestamps_token_id": NO_TIMESTAMPS_TOKEN_ID,
+            "eos_token_id": EOS_TOKEN_ID,
+            "max_initial_timestamp_index": MAX_INITIAL_TIMESTAMP_INDEX,
+        },
+    )
+
+
 def test_device_timestamp_rules_match_the_per_row_rules() -> None:
     """The speculative chain masks every row from three tokens of its history; the result must not differ."""
     generator = torch.Generator().manual_seed(0)

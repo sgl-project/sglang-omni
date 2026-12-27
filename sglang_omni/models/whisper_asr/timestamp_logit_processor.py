@@ -43,6 +43,7 @@ def apply_timestamp_rules(
     if last_was_timestamp:
         if penultimate_was_timestamp:
             scores[timestamp_begin:] = -float("inf")
+            return
         else:
             scores[:eos_token_id] = -float("inf")
     else:
@@ -65,16 +66,16 @@ def apply_timestamp_rules(
             scores[last_allowed + 1 :] = -float("inf")
         else:
             pass
+        return
     else:
         pass
 
     logprobs = torch.nn.functional.log_softmax(scores.float(), dim=-1)
     timestamp_logprob = logprobs[timestamp_begin:].logsumexp(dim=-1)
     max_text_token_logprob = logprobs[:timestamp_begin].max()
-    if timestamp_logprob > max_text_token_logprob:
-        scores[:timestamp_begin] = -float("inf")
-    else:
-        pass
+    scores[:timestamp_begin].masked_fill_(
+        timestamp_logprob > max_text_token_logprob, -float("inf")
+    )
 
 
 def apply_timestamp_rules_on_device(
