@@ -1296,7 +1296,11 @@ def test_explicit_total_counts_only_dispatched_clicks(monkeypatch, total, change
         if change == "url":
             assert page.url.endswith(f"#step{total}")
 
-    run_script(monkeypatch, [reply] * 9, check, content, requested_clicks=total)
+    events: list[dict] = []
+    run_script(
+        monkeypatch, [reply] * 9, check, content, events=events, requested_clicks=total
+    )
+    assert [e["status"] for e in events if e["type"] == "done"] == ["completed"]
 
 
 @pytest.mark.parametrize("error", [checks.Unanswered, PlaywrightError])
