@@ -124,7 +124,7 @@ func buildSGLiveScreenConsent(translator *i18n.Translator, s settings.SGLive, al
 	if u, err := url.Parse(model.BaseURL); err == nil && core.IsLoopback(u.Hostname()) {
 		text += " " + translator.T("This data goes to a server on this Mac.")
 	}
-	asks := translator.T("SGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one.")
+	asks := translator.T("SGLive can click and type in your apps, and sends most messages without asking. It asks before it pays, orders, transfers money or deletes for good, and sometimes when it is not sure, but it can miss one.")
 	if s.ApproveAll {
 		asks = translator.T("SGLive can click and type in your apps, and sends and submits without asking. It asks before it pays, orders, transfers money or deletes for good, but it can miss one.")
 	}
