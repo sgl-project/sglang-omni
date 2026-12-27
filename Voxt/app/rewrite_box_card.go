@@ -223,7 +223,7 @@ func boxLastSlot(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 			actions.send()
 		}
 	default:
-		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend, "⌘↵", true) {
+		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend, i18n.Keys("⌘↵"), true) {
 			actions.textChanged(local.text)
 			actions.send()
 		}
@@ -382,6 +382,10 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 				local.moreOpen = false
 				actions.removeSelection()
 			}
+			if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions…"), "", false, true) {
+				local.moreOpen = false
+				actions.card.askClearSessions()
+			}
 			if menuRow(c.Key("box-reset-place"), i18n.T("Reset position"), "", false, false) {
 				local.moreOpen = false
 				actions.resetPlace()
@@ -394,12 +398,12 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 // card's recording can still switch it is the mode chip, Tab.
 func boxModeIcon(c *ui.Context, canSwitch bool, switchMode func()) {
 	if !canSwitch {
-		voiceModeTile(c, icons.LineAsk, i18n.X("voice feature", "Ask"))
+		voiceModeTile(c, icons.LineAsk, i18n.T("Rewrite"))
 		return
 	}
 	button := ui.ButtonBase(c.Key("box-mode")).Radius(vRadiusControl).Shrink(0).Label(i18n.T("Switch mode"))
 	if tooltip(c, button, withKeys(i18n.T("Switch mode"), "Tab")).Children(func() {
-		voiceModeTile(c, icons.LineAsk, i18n.X("voice feature", "Ask"))
+		voiceModeTile(c, icons.LineAsk, i18n.T("Rewrite"))
 	}).Clicked() {
 		switchMode()
 	}

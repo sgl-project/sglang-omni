@@ -245,9 +245,8 @@ func TestRewriteWritingFollows(t *testing.T) {
 // TestLiveLinesFromStart: with Lines the face is the wide one from the
 // moment the recording starts, before any text and while it waits for
 // the microphone, so the first word does not make it jump sideways from
-// the small pill (the user, 11-09); until then it is its row alone, and
-// the first word grows the text under it (the bar grows with its
-// content). It does not let the pointer through, and where it is dragged
+// the small pill. The first line has room before a word arrives.
+// It does not let the pointer through, and where it is dragged
 // it stays as its text grows, as the card does. With One line the pill
 // stays small, and takes the pointer too, to be dragged.
 func TestLiveLinesFromStart(t *testing.T) {
@@ -255,24 +254,27 @@ func TestLiveLinesFromStart(t *testing.T) {
 	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Waiting: session.WaitMic}
 	a.overlaySync()
 	start := a.ov.frame
-	if a.ov.w != layout.LinesW || a.ov.h != layout.PillH || a.ov.passThrough {
+	if a.ov.w != layout.LinesW || a.ov.h != layout.LiveH || a.ov.passThrough {
 		t.Fatalf("waiting for the microphone: %d×%d, pass %v", a.ov.w, a.ov.h, a.ov.passThrough)
 	}
 	frames(hudTester(a.overlayView, start.Width, start.Height)) // the hint draws in the wide face
 	a.sess.Waiting = session.WaitNone
 	a.overlaySync()
+	if a.ov.frame != start {
+		t.Fatalf("the empty preview moved: %+v to %+v", start, a.ov.frame)
+	}
 	frames(hudTester(a.overlayView, start.Width, start.Height)) // and the empty line
 	a.sess.Partial = "Meet at three"
 	a.overlaySync()
-	if f := a.ov.frame; f.Width != start.Width || f.Height <= start.Height {
-		t.Errorf("the first words: %+v, was %+v; not as wide, taller", f, start)
+	if f := a.ov.frame; f != start {
+		t.Errorf("the first words moved the preview: %+v to %+v", start, f)
 	}
 	moveVoice(a, -200, -100)
-	top := a.ov.frame.Y
+	bottom := a.ov.frame.Y + a.ov.frame.Height
 	a.sess.Partial = strings.Repeat("and then the meeting moves to Thursday ", 12)
 	a.overlaySync()
 	anchored := layout.Frame(a.ov.area, a.prefs.Overlay, a.ov.w, a.ov.h)
-	if f := a.ov.frame; f.X != anchored.X-200 || f.Y != top || f.Height <= start.Height {
+	if f := a.ov.frame; f.X != anchored.X-200 || f.Y+f.Height != bottom || f.Height <= start.Height {
 		t.Errorf("dragged, then grown: %+v; anchored %+v", f, anchored)
 	}
 	a.sess = session.Snapshot{ID: "s2", State: session.Recognizing}
@@ -280,6 +282,14 @@ func TestLiveLinesFromStart(t *testing.T) {
 	if a.ov.mode != ovWorking || a.ov.h != layout.WorkH { // the working capsule
 		t.Errorf("working, no text: %s %d×%d", a.ov.mode, a.ov.w, a.ov.h)
 	}
+
+	a.prefs.Overlay.HideLiveText = true
+	a.sess = session.Snapshot{ID: "hidden", State: session.Recording, Partial: "Not shown"}
+	a.overlaySync()
+	if a.ov.h != layout.PillH {
+		t.Errorf("hidden text reserved space: height %d, want %d", a.ov.h, layout.PillH)
+	}
+	a.prefs.Overlay.HideLiveText = false
 
 	a.prefs.Overlay.LiveLines = false
 	a.sess = session.Snapshot{ID: "s3", State: session.Recording}
@@ -311,14 +321,14 @@ func TestFirstCardKeepsLiveDrag(t *testing.T) {
 				a.showNotice(sessionNotice{text: "Recording finished."})
 				a.closeNotice()
 			} else {
-				a.sess = session.Snapshot{ID: "s1", State: session.Delivering}
+				a.sess = session.Snapshot{ID: "s1", State: session.Delivering, Pasting: true}
 				a.overlaySync()
 				a.sess = session.Snapshot{}
 			}
 			a.answer = answerCard{open: true, kind: store.KindRewrite, text: "Short."}
 			a.overlaySync()
-			if frame := a.ov.frame; !sameTop(frame, moved) {
-				t.Errorf("the first card lost the recording drag: %+v, want its top at %+v", frame, moved)
+			if frame := a.ov.frame; !sameBottom(frame, moved) {
+				t.Errorf("the first card lost the recording drag: %+v, want its bottom at %+v", frame, moved)
 			}
 		})
 	}

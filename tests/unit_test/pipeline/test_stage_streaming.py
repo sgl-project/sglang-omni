@@ -1241,7 +1241,7 @@ def test_stage_drains_relay_stream_chunk_for_already_aborted_request() -> None:
             relay=relay,
             scheduler=scheduler,
         )
-        stage.aborted.add("req")
+        stage.record_aborted_request_id("req")
         await stage.on_stream_chunk(
             await make_relay_chunk(
                 relay,
@@ -1279,7 +1279,7 @@ def test_stage_drains_relay_payload_for_already_aborted_request() -> None:
             relay=relay,
             scheduler=scheduler,
         )
-        stage.aborted.add("req")
+        stage.record_aborted_request_id("req")
         payload = StagePayload(
             request_id="req",
             request=OmniRequest(inputs="hello"),
@@ -1650,7 +1650,7 @@ def test_stream_run_drops_inactive_and_receiver_aborted_requests() -> None:
     async def run() -> None:
         dispatcher, sender, receivers = make_local_stream_pair()
         sender.active_requests.update({"req-a", "req-b"})
-        receivers["vocoder"].aborted.add("req-b")
+        receivers["vocoder"].record_aborted_request_id("req-b")
         put_messages(
             sender.scheduler.outbox,
             [
@@ -1821,7 +1821,7 @@ def test_stream_on_sent_runs_after_send_and_skips_aborted_requests() -> None:
             is_terminal=True,
         )
         stage.active_requests.update({"req-live", "req-aborted"})
-        stage.aborted.add("req-aborted")
+        stage.record_aborted_request_id("req-aborted")
         put_messages(
             stage.scheduler.outbox,
             [

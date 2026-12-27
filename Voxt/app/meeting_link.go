@@ -416,12 +416,13 @@ func (a *app) reprocessMeeting(id string, parent context.Context) {
 	})
 }
 
-// meetingTranscriptContext is the dictionary and speech context a
-// transcript's correction gets, as dictation's clean-up has them.
+// meetingTranscriptContext is the dictionary a transcript's correction gets,
+// as dictation's clean-up has it. What the meeting is about is the meeting's
+// own to say: the speech context is about every recording.
 func (a *app) meetingTranscriptContext(ctx context.Context) meeting.TranscriptContext {
 	prefs := a.lib.settings.Get()
 	d := prefs.Dictionary
-	tc := meeting.TranscriptContext{Notes: session.PromptDictionary(prefs), Speech: d.SpeechContext}
+	tc := meeting.TranscriptContext{Notes: session.PromptDictionary(prefs)}
 	if d.Enabled && d.Glossary {
 		terms, _ := a.lib.store.Dictionary().List(ctx, "")
 		for _, t := range terms {

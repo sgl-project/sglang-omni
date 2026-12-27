@@ -29,6 +29,10 @@ func (host *meetingDemoHost) chooseMeetingMore(id string) {
 func (host *meetingDemoHost) allowMeetingSystemAudio() { host.record("allowMeetingSystemAudio") }
 func (host *meetingDemoHost) openSavedMeeting()        { host.record("openSavedMeeting") }
 func (host *meetingDemoHost) keepMeetingRecording()    { host.record("keepMeetingRecording") }
+func (host *meetingDemoHost) resizeMeetingCard(edges uint8, _, _ float32) {
+	host.record("resizeMeetingCard %d", edges)
+}
+func (host *meetingDemoHost) endMeetingResize() { host.record("endMeetingResize") }
 
 // overlayState is the fixture's card with what the controls changed since.
 func (host *meetingDemoHost) overlayState(state meetingOverlayViewState) meetingOverlayViewState {

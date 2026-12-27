@@ -79,7 +79,7 @@ func blockTexts(view tasksViewState) []string {
 func TestTasksFirstRun(t *testing.T) {
 	a, r := newFirstRunApp(t)
 	view := a.tasksPageModel(time.Now())
-	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
+	if want := []string{"Install the DeepSeek Harness app for tasks (376 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
 	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "Task folder: ~/Voxt Tasks" {
@@ -273,7 +273,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	}{
 		{"0.2.3", harness.ErrDesktopOld},
 		{"0.3.0-rc.1", harness.ErrDesktopOld},
-		{"0.3.1", harness.ErrDesktopUnknown},
+		{"unknown", harness.ErrDesktopUnknown},
 		{harness.DesktopVersion, harness.ErrDesktopInvalid}, // missing launcher
 	} {
 		version(tc.version)
@@ -292,14 +292,14 @@ func TestTasksDesktopRuntime(t *testing.T) {
 		t.Fatalf("runtime after update: %q, %v", got, err)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
-	cfg, err := a.taskConfig(a.ownTasksDir(), false, a.prefs.Features.TaskModel)
+	cfg, err := a.taskConfig(a.ownTasksDir(), a.prefs.Features.TaskModel)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.newTaskRun = nil
 	run := a.taskRunFor(cfg)
 	t.Cleanup(run.Close)
-	if err := run.SayWithBackup("hello", "", ""); err != nil {
+	if err := run.SayWithBackup("hello", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	timeout := time.After(15 * time.Second)
@@ -353,9 +353,9 @@ func TestTasksShowsByDefault(t *testing.T) {
 		}
 	}
 	check(true)
-	a.navigate(labExperimentsPath)
+	a.navigate("/settings/experiments")
 	frames(tt)
-	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != labExperimentsPath {
+	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != "/settings/experiments" {
 		t.Fatalf("Experiments: %q", tt.Texts())
 	}
 	a.navigate("/home")
@@ -434,7 +434,7 @@ func TestTaskKeyKeepsLanguageModelSettings(t *testing.T) {
 	custom := settings.Provider{ID: taskKeyProvider, Model: "my-model", Endpoint: "https://example.org/v1"}
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{custom} })
 	a.fixTask("", taskFixKey)
-	if !has(tt, "DeepSeek in AI and speech shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
+	if !has(tt, "DeepSeek in Models shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
 		t.Fatal("missing shared key warning or offered key deletion")
 	}
 	a.provDlg.key = "replacement"
@@ -566,12 +566,16 @@ func checkNewerDesktop(t *testing.T, system bool) {
 		}
 		return bin
 	}
-	write(shared, "0.3.1")
+	newer := write(shared, "1.0.0")
+	if got, err := a.harnessBinary(); got != newer || err != nil {
+		t.Fatalf("newer shared desktop: %q, %v", got, err)
+	}
+	write(shared, "unknown")
 	a.tasksShown()
 	r.drain(func() bool { return a.tasks.setup.lookupErr == harness.ErrDesktopUnknown })
 	b := a.tasksPageModel(time.Now()).Blocks[0]
 	if b.Action != taskFixCompatible {
-		t.Fatalf("newer desktop: %+v", b)
+		t.Fatalf("unknown desktop: %+v", b)
 	}
 	old := installHarness
 	t.Cleanup(func() { installHarness = old })

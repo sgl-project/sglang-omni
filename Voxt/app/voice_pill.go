@@ -21,7 +21,7 @@ func voiceFace(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 }
 
 // voiceFaceFill is the face's colour at the overlay's opacity alpha.
-func voiceFaceFill(t *ui.Theme, alpha float32) ui.Color { return popAt(tok(t), alpha) }
+func voiceFaceFill(t *ui.Theme, alpha float32) ui.Color { return popAt(sessionCardColors(t), alpha) }
 
 // pillName is the mode's name after its icon: dim while it starts (the
 // starting icon says what it waits for); named for a screen reader as the
@@ -55,9 +55,9 @@ func pillHint(c *ui.Context, hint string) {
 	ui.Text(c, hint).FontSize(layout.HintSize).TextColor(tok(c.Theme()).Text3).SingleLine().Shrink(0)
 }
 
-func hintText(text string) ovSized { return ovSized{text, layout.HintSize, 0, 0, ""} }
+func hintText(text string) ovSized { return ovSized{text, layout.HintSize, 0, 0, "", 0} }
 
-func langText(text string) ovSized { return ovSized{text, layout.HintSize, 500, 0, ""} }
+func langText(text string) ovSized { return ovSized{text, layout.HintSize, 500, 0, "", 0} }
 
 // langArrow is the language chip's arrow, langArrowW with the gap before it.
 const langArrow, langArrowW = 10, 14

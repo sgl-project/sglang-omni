@@ -4,6 +4,8 @@ package main
 // before the bar can open, in that order.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
@@ -26,9 +28,58 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 		sgliveConsent(c, "sglive-hearing", i18n.T("What SGLive sends to the speech service"), state.Hearing, actions.allowSGLiveHearing)
 	})
 	settingGroup(c, "", func() {
-		settingRowWith(c, "sglive-keys-row", i18n.T("Shortcut"), i18n.T("Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off."), state.KeysNote,
+		settingRowWith(c, "sglive-keys-row", i18n.T("Shortcut"), state.KeysDo, state.KeysNote,
 			func() { problemLines(c, state.Problems) }, func() { keyButton(c, state.Key, actions) })
+		settingRowWith(c, "sglive-stop-row", i18n.T("Stop"), i18n.T("Stops what SGLive is doing, or cancels what it asks you. It can be the same as the shortcut that opens SGLive."), "",
+			func() { problemLines(c, state.StopProblems) }, func() { keyButton(c, state.StopKey, actions) })
+		title := i18n.T("Larger floating bar")
+		settingRowNote(c, "sglive-large-bar-row", title, i18n.T("Use larger text, buttons and captions the next time you open SGLive."), func() {
+			if toggle(c.Key("sglive-large-bar"), &state.LargeBar).Label(title).Changed() {
+				actions.setSGLiveLargeBar(state.LargeBar)
+			}
+		})
 		sgliveStatus(c, state, actions)
+	})
+	settingGroup(c, i18n.T("Tasks"), func() {
+		sglivePolish(c, state, actions)
+		sgliveApproveAll(c, state, actions)
+		sgliveSteps(c, state, actions)
+	})
+}
+
+func sglivePolish(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
+	title := i18n.T("Polish what you say to SGLive")
+	settingRowWith(c, "sglive-polish-row", title, "", i18n.T("The model for text clean-up takes fillers and false starts out of a spoken request, so a task can start a moment later. Stop does not wait. A request with text to type, search for or send stays as you say it. A change closes SGLive."), func() {
+		if state.PolishProblem != "" {
+			warnLine(c, state.PolishProblem)
+		}
+	}, func() {
+		if toggle(c.Key("sglive-polish"), &state.Polish).Label(title).Changed() {
+			actions.setSGLivePolish(state.Polish)
+		}
+	})
+}
+
+func sgliveApproveAll(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
+	title := i18n.T("Ask only about money and permanent deletion")
+	settingRowNote(c, "sglive-approve-all-row", title, i18n.T("SGLive then no longer asks when it is not sure, such as before a message or on a screen that it cannot read. It can also miss a payment or a deletion. Permissions and passwords stay with you. A change closes SGLive."), func() {
+		if toggle(c.Key("sglive-approve-all"), &state.ApproveAll).Label(title).Changed() {
+			actions.setSGLiveApproveAll(state.ApproveAll)
+		}
+	})
+}
+
+func sgliveSteps(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
+	title := i18n.T("Most steps in one task")
+	settingRow(c, "sglive-steps-row", title, i18n.T("At the limit, the task stops. A change closes SGLive."), func() {
+		labels := make([]string, len(sgliveStepChoices))
+		for i, steps := range sgliveStepChoices {
+			labels[i] = i18n.T("%d steps", steps)
+		}
+		chosen := i18n.T("%d steps", state.Steps)
+		if ui.Select(c.Key("sglive-steps"), &chosen, labels).Label(title).Width(px(c.Theme(), 140)).Changed() {
+			actions.setSGLiveSteps(sgliveStepChoices[slices.Index(labels, chosen)])
+		}
 	})
 }
 
@@ -54,7 +105,7 @@ func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settings
 	navRow(c, "sglive-service", i18n.T("Add an AI service…"), "", "", func() { actions.navigate(remotePath) })
 	if state.SpeechProblem != "" {
 		settingRowNote(c, "sglive-speech-row", i18n.T("Speech model"), state.SpeechProblem, func() {
-			if ui.Button(c.Key("sglive-speech-open"), i18n.T("Open AI and speech")).Clicked() {
+			if ui.Button(c.Key("sglive-speech-open"), i18n.T("Open Models")).Clicked() {
 				actions.navigate(modelsPath)
 			}
 		})

@@ -7,9 +7,11 @@ import shutil
 import subprocess
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,14 +29,27 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
-from common_tasks.report import completion_verdict, show_completion  # noqa: E402
-from common_tasks.run import MeteredStream, note_usage  # noqa: E402
+from common_tasks.report import (  # noqa: E402
+    completion_verdict,
+    show_completion,
+    show_step_tokens,
+)
+from common_tasks.run import (  # noqa: E402
+    MeteredStream,
+    action_lines,
+    main,
+    note_usage,
+    parse_arguments,
+)
+from common_tasks.session import RECALL, plan, remember  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
+    HISTORY_LINES,
     ROUTE_S,
     STEP_S,
     ModelServer,
     lines_of_oracle,
     serve_solutions,
+    solve_all,
 )
 from playwright.async_api import async_playwright  # noqa: E402
 
@@ -147,7 +162,8 @@ def test_usage_keeps_measured_zeros_and_falls_back_only_for_missing_counts() -> 
 def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     add = lines_of_oracle("sample.add_errand")
     send = lines_of_oracle("sample.send_list")
-    draft = lines_of_oracle("sample.send_declined")
+    free = lines_of_oracle("system.free_space")
+    empty = lines_of_oracle("system.empty_trash_declined")
     server = ModelServer(
         {
             words("sample.add_errand"): [
@@ -156,36 +172,41 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
                 "done Added and starred.",
             ],
             words("sample.send_list"): ["\n".join(send), "done 已发送"],
-            words("sample.send_declined"): ["\n".join(draft)],
+            words("system.free_space"): [*free, "done 已清理"],
+            words("system.empty_trash_declined"): empty,
             words("sample.count_open"): ["done You have five errands."],
         }
     )
-    names = ("add_errand", "send_list", "send_declined", "count_open")
+    passes = {
+        "sample.add_errand": True,
+        "sample.send_list": True,
+        "system.free_space": True,
+        "system.empty_trash_declined": True,
+        "sample.count_open": False,
+    }
     rows, finished = run(
         server,
         tmp_path / "rows.jsonl",
-        *("--tasks", ",".join(f"sample.{name}" for name in names)),
+        *("--tasks", ",".join(passes)),
         *("--runs", "2", "--parallel", "3", "--variant", "stub"),
-        *("--env", "MAX_STEPS=9", "--env", "DRAFT_STEPS=0"),
+        *("--env", "MAX_STEPS=20", "--env", "DRAFT_STEPS=0"),
         EXECUTOR_API_KEY="not-a-real-key",
     )
     assert finished.returncode == 0, finished.stderr
-    assert len(rows) == 8
+    assert len(rows) == 10
     by_task = {row["task"]: row for row in rows}
-    assert {name: by_task[f"sample.{name}"]["ok"] for name in names} == {
-        "add_errand": True,
-        "send_list": True,
-        "send_declined": True,
-        "count_open": False,
-    }, finished.stdout
+    assert {name: row["ok"] for name, row in by_task.items()} == passes, finished.stdout
     for row in rows:
         assert row["error"] is None and row["page_problems"] == []
         assert row["check_raised"] is False
-        assert row["variant"] == "stub" and row["env"]["MAX_STEPS"] == "9"
+        assert row["variant"] == "stub" and row["env"]["MAX_STEPS"] == "20"
         assert row["env"]["EXECUTOR_API_KEY"] == "(set)"
         assert row["gateway"]["hash"] and row["gateway"]["commit"]
         assert row["router_ms"][0] >= ROUTE_S * 1000
         step = next(call for call in row["calls"] if call["kind"] == "step")
+        assert step["rid"] in {
+            event["id"] for event in row["events"] if event["type"] == "model_call"
+        }
         assert step["total_ms"] >= step["first_token_ms"] >= STEP_S * 1000
         assert server.stepped[step["prompt_tokens"]] == row["requests"][0]["text"]
         assert row["prompt_tokens"] == sum(
@@ -205,18 +226,37 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     assert row["model_calls"] == 3
     assert row["tags"] == ["medium", "type", "key"]
 
-    asked = by_task["sample.send_list"]["confirmations"]
-    assert asked == [{"label": "发送", "expected": True, "approved": True}]
-    declined = by_task["sample.send_declined"]
-    assert declined["ending"] == "declined" and declined["action_count"] == 3
-    assert declined["confirmations"][0]["approved"] is False
+    # Only what is lost for good is asked about, not a send or a move to the trash.
+    assert by_task["sample.send_list"]["confirmations"] == []
+    opens = {"label": "清空回收站", "expected": False, "approved": True}
+    purge = {"label": "彻底删除", "expected": True, "approved": True}
+    assert by_task["system.free_space"]["confirmations"] == [opens, purge]
+    declined = by_task["system.empty_trash_declined"]
+    assert declined["ending"] == "declined" and declined["action_count"] == 2
+    assert declined["confirmations"] == [opens, purge | {"approved": False}]
     assert "five" in by_task["sample.count_open"]["note"]
 
     # Every request is the first of its session, whatever the worker ran before it.
-    assert len(server.routed) == 8
+    assert len(server.routed) == 10
     assert all(
         text.startswith("Session so far:\n(nothing yet)") for text in server.routed
     )
+
+
+def test_streamed_text_updates_one_action_line() -> None:
+    start = {
+        "type": "action",
+        "action_id": 1,
+        "action": {"action": "type", "text": "a"},
+    }
+    more = {"type": "action_text", "action_id": 1}
+    events = [
+        (0, start),
+        (1, more | {"action": {"action": "type", "text": "ab"}}),
+        (2, more | {"action": {"action": "type", "text": "abc"}}),
+    ]
+    assert action_lines(events) == ["type abc"]
+    assert start["action"]["text"] == "a"
 
 
 def test_quick_tasks_pass_and_parallel_runs_do_not_mix(tmp_path: Path) -> None:
@@ -229,6 +269,24 @@ def test_quick_tasks_pass_and_parallel_runs_do_not_mix(tmp_path: Path) -> None:
         *("--env", "MAX_STEPS=60"),
     )
     check_rows(tasks, server, rows, finished.stdout)
+
+
+def test_held_tab_switches_are_retried(tmp_path: Path) -> None:
+    """A reminder pushed a key out of the history, so the stub could repeat earlier keys or skip the receipt tab."""
+    key = "research.receipt_to_claim"
+    keys = ["key Tab", "key Shift+Tab"] * (HISTORY_LINES // 2)
+    actions = [*keys, "key Tab", *lines_of_oracle(key)]
+    server = ModelServer({words(key): [*actions, "done ok"]})
+    (row,), finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        "--tasks",
+        key,
+        EXECUTOR_NOTES="1",
+        MAX_STEPS="40",
+    )
+    assert row["ok"], finished.stdout
+    assert row["actions"] == actions
 
 
 def check_rows(
@@ -267,9 +325,106 @@ def check_rows(
     assert len(counted) == len(set(counted))
 
 
+def test_tasks_of_a_session_follow_one_another(tmp_path: Path) -> None:
+    tasks = {task.id: task for task in select_tasks("sample", "")}
+    server = serve_solutions(list(tasks.values()))
+    rows, finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        *("--family", "sample", "--session", "3", "--runs", "2", "--parallel", "2"),
+    )
+    check_rows(tasks, server, rows, finished.stdout)
+    sessions = defaultdict(list)
+    for row in rows:
+        sessions[row["session"]].append(row["earlier_tasks"])
+    whole, rest = [0, 1, 2], [0, 1]
+    assert sessions == {"0.0": whole, "0.1": rest, "1.0": whole, "1.1": rest}
+    # Only the first request of a session is heard with nothing before it.
+    for task in tasks.values():
+        said = f'The user now says: "{task.utterances[0].text}"'
+        heard = [content for content in server.routed if said in content]
+        places = [row["earlier_tasks"] for row in rows if row["task"] == task.id]
+        empty = sum("(nothing yet)" in content for content in heard)
+        assert len(heard) == 2 and empty == places.count(0)
+
+
+def test_a_session_goes_on_after_a_timeout(tmp_path: Path) -> None:
+    count, add = "sample.count_open", "sample.add_errand"
+    server = serve_solutions(select_tasks("", f"{count},{add}"))
+    server.replies[words(count)] = ["wait"]
+    rows, finished = run(
+        server,
+        tmp_path / "rows.jsonl",
+        *("--tasks", f"{count},{add}", "--session", "2", "--runs", "2"),
+        *("--time-limit", "8"),
+    )
+    endless = [row for row in rows if row["task"] == count]
+    assert [row["error"] for row in endless] == ["timeout", "timeout"], finished.stdout
+    assert all(row["ok"] for row in rows if row["task"] == add), finished.stdout
+    assert [row["earlier_tasks"] for row in rows] == [0, 1, 0, 1]
+
+
+def test_every_order_has_every_task_once_and_comes_again() -> None:
+    tasks = select_tasks("", "quick")
+    first, second = plan(tasks, 2, len(tasks), 4)
+    names = [[job.task.id for job in session] for session in (first, second)]
+    assert names[0] != names[1]
+    assert sorted(names[0]) == sorted(names[1]) == sorted(task.id for task in tasks)
+    assert plan(tasks, 1, len(tasks), 5)[0] == [job._replace(run=0) for job in second]
+
+
+def test_recall_tasks_start_after_the_request_they_lean_on(tmp_path: Path) -> None:
+    (task,) = select_tasks("", "recall.cart_quantity")
+    server = serve_solutions([task])
+    rows, finished = run(server, tmp_path / "rows.jsonl", "--tasks", task.id)
+    assert rows[0]["ok"] and rows[0]["earlier_tasks"] == 0, finished.stdout
+    (heard,) = server.routed
+    assert "Set the paper towels to three packs." in heard
+
+
+def test_the_session_holds_every_earlier_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.syspath_prepend(str(gateway_root()))
+    from gateway.session import gateway
+
+    memory_limits = {
+        "recent_events": gateway.MEMORY_RECENT_EVENTS,
+        "budget_characters": gateway.MEMORY_BUDGET_CHARACTERS,
+    }
+    for task in select_tasks("recall", ""):
+        memory = gateway.SessionMemory(**memory_limits)
+        server = SimpleNamespace(gateway=SimpleNamespace(memory=memory))
+        remember(server, task.history)
+        held = "\n".join(memory.lines())
+        places = [
+            held.index(text)
+            for request in task.history
+            for text in (request.words, request.answer)
+        ]
+        assert len(places) == 18 and places == sorted(places)
+
+
+def test_recall_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    planned = []
+
+    def note_plan(tasks: list[Task], *_: int) -> None:
+        planned.append(tasks)
+        raise SystemExit
+
+    monkeypatch.setattr("common_tasks.run.plan", note_plan)
+    for options in ([], ["--family", RECALL]):
+        monkeypatch.setattr(sys, "argv", ["run.py", *options])
+        with pytest.raises(SystemExit):
+            asyncio.run(main(*parse_arguments()))
+    default, named = planned
+    assert Counter(task.family == "sample" for task in default) == {False: 72, True: 5}
+    assert {task.family for task in named} == {RECALL} and len(named) == 22
+
+
 def test_quick_covers_every_family_length_and_tag() -> None:
     tasks = select_tasks("", "quick")
-    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample"}
+    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample", "recall"}
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
         for family in families
@@ -277,13 +432,15 @@ def test_quick_covers_every_family_length_and_tag() -> None:
     )
     tags = {tag for task in tasks for tag in task.all_tags}
     assert tags >= ORACLE_TAGS | PAGE_TAGS
-    assert tags >= {"correction", "follow_up", "approve", "decline"}
+    assert tags >= {"correction", "follow_up", "decline"}
     assert Counter(task.language for task in tasks) == {"en": 9, "zh": 9}
 
 
 def test_every_request_is_said_in_one_task_only() -> None:
-    said = Counter(words.text for task in load_tasks() for words in task.utterances)
-    assert max(said.values()) == 1
+    for is_recall in (False, True):
+        tasks = [task for task in load_tasks() if (task.family == RECALL) == is_recall]
+        said = Counter(words.text for task in tasks for words in task.utterances)
+        assert max(said.values()) == 1
 
 
 ANSWERS = [
@@ -356,6 +513,43 @@ def test_held_keys_select_several_files() -> None:
         return seen
 
     assert asyncio.run(selected()) == [[0], [0, 2], [2, 3, 4]]
+
+
+@pytest.mark.parametrize(("first_save", "repeats"), [("correction", 0), ("same", 2)])
+def test_identical_resubmits_are_separate_from_success(
+    tmp_path: Path, first_save: str, repeats: int
+) -> None:
+    key = "office.move_visit"
+    (task,) = select_tasks("", key)
+    early = replace(task, oracle=task.near_misses["a day early"])
+    first, visit = asyncio.run(solve_all([early, task]))
+    if first_save == "correction":
+        actions = first.lines + visit.lines
+    else:
+        actions = [*visit.lines, visit.lines[-1], visit.lines[-1]]
+    server = ModelServer({words(key): [*actions, "done ok"]})
+    (row,), finished = run(server, tmp_path / "rows.jsonl", "--tasks", key)
+    assert row["ok"], finished.stdout
+    assert row["identical_resubmits"] == repeats
+
+
+@pytest.mark.parametrize(
+    ("key", "miss", "repeats"),
+    [
+        ("comms.edit_and_tell", "told him twice", 1),
+        ("comms.edit_and_tell", "told him twice after taking back a greeting", 1),
+        ("comms.edit_and_tell", "posted a correction instead", 0),
+        ("comms.thread_reply", "showed it in the channel too", 0),
+    ],
+)
+def test_chat_repeats_match_the_destination_and_text(
+    tmp_path: Path, key: str, miss: str, repeats: int
+) -> None:
+    (task,) = select_tasks("", key)
+    server = serve_solutions([replace(task, oracle=task.near_misses[miss])])
+    (row,), finished = run(server, tmp_path / "rows.jsonl", "--tasks", key)
+    assert row["state_ok"] is False, finished.stdout
+    assert row["identical_chat_sends"] == repeats
 
 
 def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> None:
@@ -474,7 +668,7 @@ def test_a_gateway_that_cannot_start_still_writes_every_row(tmp_path: Path) -> N
 
 BAD_FAMILY = """
 from dataclasses import replace
-from common_tasks.families import sample
+from common_tasks.families import sample, system
 
 async def anything(env):
     return True, "always true"
@@ -482,14 +676,16 @@ async def anything(env):
 async def nothing(env):
     pass
 
-add, *others = [replace(task, id=task.id.replace("sample", "bad"), family="bad") for task in sample.TASKS]
+add = replace(sample.TASKS[0], id="bad.add_errand", family="bad")
+(purge,) = [task for task in system.TASKS if task.id == "system.free_space"]
 TASKS = [
     replace(add, id="bad.always_passes", check=anything),
     replace(add, id="bad.cannot_be_solved", oracle=nothing),
     replace(add, id="bad.idle_near_miss", near_misses={"idle": nothing}),
     replace(add, id="bad.wrong_language", pages=["sample/errands.html?lang=zh"]),
     replace(add, id="bad.wrong_tags", tags=("type", "drag")),
-    replace(others[0], id="bad.unexpected_question", confirm="none", confirm_on=""),
+    replace(purge, id="bad.unexpected_question", family="bad", confirm="none", confirm_on=""),
+    replace(add, id="bad.never_asked", confirm="approve", confirm_on="Add"),
     replace(add, id="bad.nothing_wrong"),
 ]
 """
@@ -526,8 +722,10 @@ def test_selfcheck_finds_every_kind_of_bad_task(tmp_path: Path) -> None:
         "is in 'zh-CN', the request in en",
         "the tags name ['drag', 'type'], the oracle needs ['key', 'type']",
         "ok  bad.unexpected_question",
-        "the gateway asks before '发送', which the task does not expect",
-        "2/7 tasks are sound",
+        "the gateway asks before '彻底删除', which the task does not expect",
+        "ok  bad.never_asked",
+        "confirm is approve, but the gateway never asks",
+        "3/8 tasks are sound",
     ):
         assert finding in bad.stdout, bad.stdout
 
@@ -616,10 +814,10 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     ]
     path = tmp_path / "rows.jsonl"
 
-    def report(rows: list[dict]) -> str:
+    def report(rows: list[dict], *options: str) -> str:
         path.write_text("\n".join(json.dumps(one) for one in rows), encoding="utf-8")
         return subprocess.run(
-            [sys.executable, str(HERE / "report.py"), str(path)],
+            [sys.executable, str(HERE / "report.py"), str(path), *options],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -627,6 +825,9 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
         ).stdout
 
     shown = report(rows)
+    assert "Step tokens" not in shown
+    assert "identical resubmits" not in shown
+    assert "identical chat sends" not in shown
     assert "| mail | 2/2 (100%) | 2/2 (100%) |" in shown
     assert "| shop | 1/1 (100%) | 0/1 (0%) |" in shown
     assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
@@ -639,6 +840,22 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert shown.count("Warning") == 1
     assert "| runs missing ending field | 3 | 3 |" in shown
 
+    shown = report(
+        [
+            *rows,
+            row("new", "office.move_visit", True, 500, identical_resubmits=2),
+            row("new", "office.move_visit", True, 500, identical_resubmits=0),
+        ]
+    )
+    assert "| identical resubmits | - | 2 |" in shown
+    assert "| runs checked | 0 | 2 |" in shown
+
+    shown = report(
+        [*rows, row("new", "comms.edit_and_tell", False, 500, identical_chat_sends=1)]
+    )
+    assert "| identical chat sends | - | 1 |" in shown
+    assert "identical resubmits" not in shown
+
     stuck = row("old", "shop.order", False, 100, ending="stuck", answer="done")
     wrong = row("new", "shop.order", False, 100, ending="completed", state_ok=False)
     shown = report([stuck, stuck, wrong, wrong])
@@ -649,10 +866,55 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
 
     same = {"gateway": {"hash": "old"}, "time_limit_s": 30}
     again = row("new", "shop.order", True, 100, **same)
+    recall = [row(side, "recall.move_card", True, 100) for side in ("old", "new")]
+    shown = report([*rows, *recall])
+    assert "Without the 2 runs of recall" in shown
+    assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
+    shown = report([*rows, *recall], "--recall")
+    assert "| **all** | 1/1 (100%) | 1/1 (100%) |" in shown
+
+    shown = report([*rows[:3], row("new", "shop.order", True, 100, session="0.0")])
+    assert "tasks that shared a session are set against tasks that did not" in shown
+
     shown = report([*rows[:3], again, again])
     assert "not equally many runs, which shifts the success: shop.order" in shown
     assert "the runs had different time limits" in shown
     assert "the same gateway code with the same settings" in shown
+
+
+def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stream could close before the client saw all or any of the tokens."""
+    first = tmp_path / "first.log"
+    first.write_text(
+        "[scheduler] ReqTimeStats(rid=draft, input_len=80, cached_input_len=64, output_len=0, attempts=0, type=unified): queue_duration=1ms\n"
+        "ReqTimeStats(rid=other, input_len=90, cached_input_len=0, output_len=7, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    second = tmp_path / "second.log"
+    second.write_text(
+        "ReqTimeStats(rid=step, input_len=100, cached_input_len=0, output_len=6, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    calls = [
+        {"kind": "router", "rid": "other"},
+        {"kind": "step", "rid": "step", "prompt_tokens": 100, "completion_tokens": 4},
+        {"kind": "step", "rid": "draft", "error": "CancelledError"},
+        {"kind": "prefill"},
+    ]
+    failed = {"total_ms": 200, "calls": calls, "ok": False}
+    older = {"total_ms": 100, "calls": [{"kind": "step"}]}
+    runs = {"new": {"t": [failed]}, "old": {"t": [older]}}
+    show_step_tokens(runs, [first, second])
+    shown = capsys.readouterr().out
+    assert "| new | 1/1 | 2/2 | 180 | 6 | 186 |" in shown
+    assert "| old | 1/1 | 0/1 | - | - | - |" in shown
+
+    show_step_tokens(runs, [first, second, first])
+    assert "| new | 1/1 | 1/2 | - | - | - |" in capsys.readouterr().out
+    show_step_tokens({"both": {"t": [failed, failed]}}, [first, second])
+    assert "| both | 2/2 | 0/4 | - | - | - |" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

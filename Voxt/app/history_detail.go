@@ -15,7 +15,7 @@ func historyDetail(c *ui.Context, state *historyDetailViewState, actions history
 		ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
 			truncText(c, state.Meta).FontSize(px(t, 12)).TextColor(k.Ink(.5)).Grow(1)
 			moreMenu(c.Key("hist-more"), i18n.T("More about this entry"), func(menu *ui.Menu) {
-				if state.CanReveal && menu.Item(i18n.T("Show recording in Finder")).Chosen() {
+				if state.CanReveal && menu.Item(i18n.Platform("Show recording in Finder", "Show recording in File Explorer")).Chosen() {
 					actions.showHistoryRecording(state.ID)
 				}
 				if menu.Item(i18n.T("Add a word to Dictionary…")).Chosen() {

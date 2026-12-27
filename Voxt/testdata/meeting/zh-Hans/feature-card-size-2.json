@@ -4,7 +4,7 @@
   "feature": {
     "feature": "rewrite",
     "prefix": "rw",
-    "title": "提问",
+    "title": "改写",
     "caption": "选中文字说怎么改，或让它写一段",
     "shortcuts": {
       "prefix": "rw",
@@ -15,8 +15,8 @@
       "prefix": "rw",
       "before": null,
       "after": null,
-      "asr_label": "提问使用的语音识别模型",
-      "llm_label": "提问用的 AI 服务",
+      "asr_label": "改写使用的语音识别模型",
+      "llm_label": "改写用的 AI 服务",
       "asr": {
         "value": "自动（现在用：Fixture speech model）",
         "options": [
@@ -87,7 +87,6 @@
         "show": true,
         "size": 2
       }
-    },
-    "lab_note": "说出怎么改选中的文字，或要写什么"
+    }
   }
 }

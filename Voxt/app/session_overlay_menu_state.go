@@ -146,7 +146,7 @@ func (a *app) pillThinks(mode overlayMode) bool {
 }
 
 func (a *app) pillThinkText() ovSized {
-	return ovSized{thinkButtonText(a.sess.Thinking, a.llmGeneration(a.sess.LLM.ID)), 11, 600, 0, ""}
+	return ovSized{thinkButtonText(a.sess.Thinking, a.llmGeneration(a.sess.LLM.ID)), 11, 600, 0, "", 0}
 }
 
 func settingLevel(generation settings.Generation) *llm.Thinking {
@@ -231,6 +231,9 @@ func resultMenu(card *sessionCardViewState) sessionMenuViewState {
 	}
 	if card.CanTask {
 		options = append(options, sessionMenuOption{Label: i18n.T("Hand to DeepSeek Harness")})
+	}
+	if canClearSessions(card.Sessions) {
+		options = append(options, sessionMenuOption{Label: i18n.T("Clear all sessions…")})
 	}
 	options = append(options, sessionMenuOption{Label: i18n.T("Reset position")})
 	return sessionMenuViewState{Kind: sessionMenuResult, Label: i18n.T("More"), Options: options, SelectedIndex: -1}

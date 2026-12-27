@@ -1,6 +1,6 @@
 package meeting
 
-// Lab's test of the meeting instructions: a few lines of text through the
+// The test in Settings of the meeting instructions: a few lines of text through the
 // same requests a meeting's transcript goes through.
 
 import (

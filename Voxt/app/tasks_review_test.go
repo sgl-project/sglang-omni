@@ -212,6 +212,18 @@ func TestTaskListPanelResult(t *testing.T) {
 	a.front = proto.App{PID: os.Getpid()}
 	old := send(t, a, tt, "QA-C")
 	answer(a, old, "old result")
+	frames(tt)
+	search, found := tt.Find("Search tasks")
+	settings, gear := tt.Find("Task settings")
+	start, button := tt.Find("New task")
+	if !found || !gear || !button || search.X >= settings.X || settings.X >= start.X || settings.Y > 50 {
+		t.Fatalf("task header: search %v settings %v new %v", search, settings, start)
+	}
+	click(t, tt, "New task")
+	if !a.panel.draft || !a.panel.open || a.tasks.to != "" {
+		t.Fatal("new task did not open a fresh composer")
+	}
+	a.panelFold()
 	a.tasksUI.query = "QA-C"
 	answer(a, send(t, a, tt, "RT-17"), "page result")
 	panel := openListedTask(t, a, tt, old)
@@ -269,4 +281,25 @@ func openListedTask(t *testing.T, a *app, list *ui.Tester, item *taskItem) *ui.T
 	panel.SetFocused(true)
 	frames(panel)
 	return panel
+}
+
+func TestTaskListKeepsNewDraftAcrossHistory(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	a.front = proto.App{PID: os.Getpid()}
+	item := send(t, a, tt, "old conversation")
+	answer(a, item, "done")
+	a.tasksUI.draft = "unsent new task"
+	a.tasks.selection.Text = "private context"
+	a.tasks.field = "original"
+	draft := a.currentTaskDraft()
+	for range 2 {
+		panel := openListedTask(t, a, tt, item)
+		if a.currentTaskDraft() != (waitingTaskDraft{}) {
+			t.Fatal("new task leaked into history")
+		}
+		click(t, panel, "Close")
+		if a.currentTaskDraft() != draft || a.tasks.to != "" || len(*runs) != 1 || len((*runs)[0].said) != 1 {
+			t.Fatal("closing history lost or sent the new draft")
+		}
+	}
 }

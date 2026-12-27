@@ -30,6 +30,7 @@ type meetingOverlayState struct {
 	meetOvWatches  bool           // watchMeetingPointer runs
 	meetStop       meetingStop
 	meetOvDragging bool
+	meetOvResize   cardResize
 	meetOvAfter    meetingAfter
 	// meetOvStrip: the window is set up for the captions (no material);
 	// meetOvThrough: clicks go through it; meetOvFollows: the pointer is looked for.
@@ -64,20 +65,19 @@ func (a *app) rebuildMeetingOverlay() {
 		snap = after.snap
 	}
 	auto, _ := a.automaticMeetingTarget()
+	area, screen := mygo.Rectangle{}, mygo.Rectangle{}
+	if a.overlayNative() {
+		area, screen = a.meetingOverlayArea()
+	}
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, meetingCardInput{
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
-		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto,
+		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto, Size: a.meetingCardSize(area),
 	})
 	if ended && after.closed {
 		a.meetOvView.Visible = false
 	}
-	room := 0
-	if a.overlayNative() {
-		_, screen := a.meetingOverlayArea()
-		room = screen.Width
-	}
-	a.meetOvModel = meetingOverlayLayoutModel(a.meetOvView, a.meetOvUI.menu, a.meetOvUI.over, room)
+	a.meetOvModel = meetingOverlayLayoutModel(a.meetOvView, a.meetOvUI.menu, a.meetOvUI.over, screen.Width)
 }
 
 func (a *app) meetingOverlayStyle() meetingOverlayFaceStyle {
@@ -142,6 +142,9 @@ func (a *app) syncMeetingOverlay() {
 		area = mygo.Rectangle{X: corner.X - 1e5, Y: corner.Y - 1e5, Width: 2e5, Height: 2e5}
 	}
 	frame, below := meetingCardFrame(model, corner, area)
+	if a.meetOvResize.edges != 0 {
+		frame = a.meetOvResize.resizedFrame(frame)
+	}
 	a.meetOvUI.menuBelow = below
 	top, bottom := float64(layout.Pad), float64(layout.Pad) // the blur is the face's; the menu draws its own
 	if below {
@@ -189,8 +192,8 @@ func (a *app) syncMeetingOverlay() {
 // meetingOverlayDragged takes where the user moved the card to, which the
 // next meeting's card shows at too.
 func (a *app) meetingOverlayDragged() {
-	if a.meetOvWin == nil || !a.meetOvShown || a.meetOvView.AtEdge {
-		return
+	if a.meetOvWin == nil || !a.meetOvShown || a.meetOvView.AtEdge || a.meetOvResize.edges != 0 {
+		return // a resize moves the window itself
 	}
 	area, _ := a.meetingOverlayArea()
 	bounds, moved, dragging := draggedBounds(a.meetOvWin, a.meetOvFrame, a.meetOvDragging, area)

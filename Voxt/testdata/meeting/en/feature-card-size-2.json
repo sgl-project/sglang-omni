@@ -4,7 +4,7 @@
   "feature": {
     "feature": "rewrite",
     "prefix": "rw",
-    "title": "Ask",
+    "title": "Rewrite",
     "caption": "Select text and say what to change, or ask it to write",
     "shortcuts": {
       "prefix": "rw",
@@ -15,8 +15,8 @@
       "prefix": "rw",
       "before": null,
       "after": null,
-      "asr_label": "Speech model for Ask",
-      "llm_label": "AI service for Ask",
+      "asr_label": "Speech model for Rewrite",
+      "llm_label": "AI service for Rewrite",
       "asr": {
         "value": "Automatic (now: Fixture speech model)",
         "options": [
@@ -87,7 +87,6 @@
         "show": true,
         "size": 2
       }
-    },
-    "lab_note": "Say what to change in the selected text, or what to write"
+    }
   }
 }

@@ -18,6 +18,10 @@ type settingsAppearanceViewState struct {
 	FontOptions  []string  `json:"font_options"`
 	FontValues   []string  `json:"font_values"`
 	ReduceMotion bool      `json:"reduce_motion"`
+	Notes        bool      `json:"notes"` // the feature is on
+	Meetings     bool      `json:"meetings"`
+	// Features is the one data-driven list used by the sidebar switches.
+	Features []settingsAppearanceFeatureViewState `json:"features,omitempty"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
 	Palette        string `json:"palette"`
@@ -25,14 +29,36 @@ type settingsAppearanceViewState struct {
 }
 
 // themeOrder is settings.Themes in the picker's order.
-var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeTransparent}
+var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
 
 var scaleLabels = []string{"90%", "100%", "110%", "125%"}
 
-func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance) settingsAppearanceViewState {
+type settingsAppearanceFeatureViewState struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	On    bool   `json:"on"`
+}
+
+func sidebarFeatureStates(translator *i18n.Translator, features settings.Features) []settingsAppearanceFeatureViewState {
+	ids := []string{"notes", "meetings", "tasks", "sglive"}
+	out := make([]settingsAppearanceFeatureViewState, 0, len(ids))
+	for _, id := range ids {
+		on := !slices.Contains(features.Hidden, id)
+		switch id {
+		case "tasks":
+			on = features.TasksOn
+		case "sglive":
+			on = features.SGLive.On
+		}
+		out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, "/"+id), On: on})
+	}
+	return out
+}
+
+func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance, features settings.Features) settingsAppearanceViewState {
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(themeOrder, appearance.Theme)),
-		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Translucent")},
+		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Pure black"), translator.T("Translucent")},
 		ThemeValues:  slices.Clone(themeOrder),
 		Scale:        max(0, slices.Index(settings.Scales, appearance.Scale)), ScaleOptions: slices.Clone(scaleLabels),
 		ScaleValues:  slices.Clone(settings.Scales),
@@ -40,6 +66,9 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		FontOptions:  []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
 		FontValues:   slices.Clone(settings.FontPresets),
 		ReduceMotion: appearance.ReduceMotion,
+		Notes:        !features.IsHidden(settings.HideNotes),
+		Meetings:     !features.IsHidden(settings.HideMeetings),
+		Features:     sidebarFeatureStates(translator, features),
 		Palette:      appearance.Palette, DefaultPalette: settings.DefaultPalette,
 	}
 }

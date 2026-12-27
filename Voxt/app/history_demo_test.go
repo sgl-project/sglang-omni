@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
 type historyDemoStep struct {
@@ -40,21 +42,21 @@ func TestHistoryDemoActionControls(t *testing.T) {
 		{name: "privacy", fixture: "en/history-page-off", steps: historySteps("Open settings"), want: []string{"openHistoryPrivacy"}},
 		{name: "empty transcribe", fixture: "en/history-page-empty-transcribe", steps: historySteps("Set up Transcribe"), want: []string{"openHistoryFeature transcribe"}},
 		{name: "empty translate", fixture: "en/history-page-empty-translate", steps: historySteps("Set up Translate"), want: []string{"openHistoryFeature translate"}},
-		{name: "empty rewrite", fixture: "en/history-page-empty-rewrite", steps: historySteps("Set up Ask"), want: []string{"openHistoryFeature rewrite"}},
+		{name: "empty rewrite", fixture: "en/history-page-empty-rewrite", steps: historySteps("Set up Rewrite"), want: []string{"openHistoryFeature rewrite"}},
 		{name: "open detail", fixture: "en/history-page-normal", steps: historySteps("Weekly plan"), want: []string{"openHistoryDetail history-inserted"}},
 		{name: "selected row", fixture: "en/history-detail-normal", steps: historySteps("Weekly plan"), want: []string{"openHistoryDetail history-inserted"}},
 		{name: "copy result", fixture: "en/history-detail-normal", steps: historySteps("Copy result"), want: []string{`copyHistoryText ` + quoted(copyResult)}},
 		{name: "copy raw", fixture: "en/history-detail-normal", steps: historySteps("Copy recognised text"), want: []string{`copyHistoryText ` + quoted(copyRaw)}},
 		{name: "copy instruction", fixture: "en/history-detail-rewrite-selection", steps: historySteps("Copy instruction"), want: []string{`copyHistoryText "Rewrite formally"`}},
 		{name: "copy selected text", fixture: "en/history-detail-translate-selection", steps: historySteps("Copy selected text"), want: []string{`copyHistoryText "selected source"`}},
-		{name: "detail reveal", fixture: "en/history-detail-normal", steps: []historyDemoStep{{label: "More about this entry"}, {label: "Show recording in Finder", menu: true}}, want: []string{"showHistoryRecording history-inserted"}},
+		{name: "detail reveal", fixture: "en/history-detail-normal", steps: []historyDemoStep{{label: "More about this entry"}, {label: i18n.Platform("Show recording in Finder", "Show recording in File Explorer"), menu: true}}, want: []string{"showHistoryRecording history-inserted"}},
 		{name: "export", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "More actions"}, {label: "Export…", menu: true}, {label: "JSON Lines"}, {label: "With the recordings"}, {label: "Export…"}}, want: []string{"exportHistory jsonl true"}},
 		{name: "detail retry", fixture: "en/history-detail-retry", steps: historySteps("Retry"), want: []string{"retryHistoryEntry history-retry"}},
 		{name: "row retry", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Transcribe in Notes, 5 min ago · Can retry", hover: true}, {label: "Retry “Nothing came through”"}}, want: []string{"retryHistoryEntry history-cancelled"}},
 		{name: "menu copy", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Copy", menu: true}}, want: []string{`copyHistoryText ` + quoted(copyResult)}},
 		{name: "menu raw", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Copy recognised text", menu: true}}, want: []string{`copyHistoryText ` + quoted(copyRaw)}},
 		{name: "menu details", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Show details", menu: true}}, want: []string{"openHistoryDetail history-inserted"}},
-		{name: "menu reveal", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Show recording in Finder", menu: true}}, want: []string{"showHistoryRecording history-inserted"}},
+		{name: "menu reveal", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: i18n.Platform("Show recording in Finder", "Show recording in File Explorer"), menu: true}}, want: []string{"showHistoryRecording history-inserted"}},
 		{name: "menu retry", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Transcribe in Notes, 5 min ago · Can retry", context: true}, {label: "Retry", menu: true}}, want: []string{"retryHistoryEntry history-cancelled"}},
 		{name: "menu delete", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan", context: true}, {label: "Delete", menu: true}, {label: "Delete"}}, want: []string{"deleteHistoryEntry history-inserted"}},
 		{name: "delete cancel", fixture: "en/history-detail-normal", steps: []historyDemoStep{{label: "More about this entry"}, {label: "Delete", menu: true}, {label: "Cancel"}}, check: func(t *testing.T, host *meetingDemoHost) {
@@ -66,7 +68,7 @@ func TestHistoryDemoActionControls(t *testing.T) {
 		{name: "keyboard copy", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan"}, {mods: ui.Cmd, key: ui.KeyC}}, want: []string{"openHistoryDetail history-inserted", `copyHistoryText ` + quoted(copyResult)}},
 		{name: "command copy", fixture: "en/history-page-normal", steps: []historyDemoStep{{label: "Weekly plan"}, {command: "copy"}}, want: []string{"openHistoryDetail history-inserted", `copyHistoryText ` + quoted(copyResult)}},
 		{name: "choose folder", fixture: "en/history-settings-normal", steps: historySteps("Choose…"), want: []string{"chooseHistoryRecordingFolder"}},
-		{name: "reveal folder", fixture: "en/history-settings-normal", steps: historySteps("Show in Finder"), want: []string{"showHistoryRecordingFolder"}},
+		{name: "reveal folder", fixture: "en/history-settings-normal", steps: historySteps(i18n.Platform("Show in Finder", "Show in File Explorer")), want: []string{"showHistoryRecordingFolder"}},
 		{name: "default folder", fixture: "en/history-settings-normal", steps: historySteps("Use default"), want: []string{"useDefaultHistoryRecordingFolder"}},
 		{name: "export recordings", fixture: "en/history-settings-normal", steps: historySteps("Export…"), want: []string{"exportHistoryRecordings false"}},
 		{name: "export shown recordings", fixture: "en/history-settings-normal", prepare: func(host *meetingDemoHost) {

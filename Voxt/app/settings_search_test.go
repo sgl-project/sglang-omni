@@ -45,3 +45,51 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 		t.Errorf(`storage "storage": %q`, tt.Texts())
 	}
 }
+
+// TestSettingsSearchFindsGroups: Find in settings finds a group by its title,
+// as its count of matches does, and shows the group's rows and no other.
+func TestSettingsSearchFindsGroups(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	t.Cleanup(func() { i18n.SetLocale("en") })
+	i18n.SetLocale("zh-Hans")
+	a.navigate("/settings/appearance")
+	a.settingsForm.search = "侧边栏"
+	frames(tt)
+	for _, want := range []string{"侧边栏显示的功能", "1 处", i18n.T("Notes"), i18n.T("Meetings"), i18n.T("Tasks")} {
+		if !has(tt, want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+	}
+	if has(tt, "这一部分没有匹配的内容") || has(tt, "减弱动态效果") {
+		t.Errorf("shows %q", tt.Texts())
+	}
+}
+
+// TestSettingsSearchFindsOtherSections: a query that matches only another
+// section still finds its row, and choosing the result opens that section.
+func TestSettingsSearchFindsOtherSections(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/general")
+	frames(tt)
+	a.settingsForm.search = "screenshot"
+	frames(tt)
+	if !has(tt, "Screen recording") {
+		t.Fatalf("General search does not find Permissions' screen-recording row: %q", tt.Texts())
+	}
+	click(t, tt, "Screen recording")
+	frames(tt)
+	if got := a.shownPath(); got != "/settings/permissions" {
+		t.Errorf("result opened %q, want /settings/permissions", got)
+	}
+	if !has(tt, "Screen recording") {
+		t.Errorf("destination does not locate the screen-recording row: %q", tt.Texts())
+	}
+
+	i18n.SetLocale("zh-Hans")
+	a.navigate("/settings/general")
+	a.settingsForm.search = "截图"
+	frames(tt)
+	if !has(tt, i18n.T("Screen recording")) {
+		t.Errorf("General search in Chinese does not find Permissions' screen-recording row: %q", tt.Texts())
+	}
+}

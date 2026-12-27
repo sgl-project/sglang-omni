@@ -1,0 +1,13 @@
+"Ask ${applicationName} about ${window}" = "在 ${applicationName} 问${window}";
+"Ask a question about my summary in ${applicationName}" = "在 ${applicationName} 向总结提问";
+"Ask my recent voice memory in ${applicationName}" = "在 ${applicationName} 追问近期语音记忆";
+"Get my latest summary from ${applicationName}" = "读取 ${applicationName} 最近一份总结";
+"Get my latest transcript from ${applicationName}" = "读取 ${applicationName} 最近一次原文";
+"Record a voice note in ${applicationName}" = "在 ${applicationName} 录一段语音";
+"Record with ${applicationName}" = "用 ${applicationName} 记录语音";
+"Start recording with ${applicationName}" = "用 ${applicationName} 录音";
+"Stop recording in ${applicationName}" = "停止 ${applicationName} 录音";
+"Summarize my latest recording in ${applicationName}" = "总结 ${applicationName} 最近一段录音";
+"Summarize today's recordings in ${applicationName}" = "总结我在 ${applicationName} 的今日录音";
+"Toggle recording in ${applicationName}" = "切换 ${applicationName} 录音";
+"Use ${applicationName} to start recording" = "用 ${applicationName} 开始录音";

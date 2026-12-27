@@ -47,49 +47,9 @@
         "title": "Snippets"
       },
       {
-        "id": "go/app-enhancement",
-        "group": "Go to",
-        "title": "App rules"
-      },
-      {
         "id": "go/logs",
         "group": "Go to",
         "title": "Logs"
-      },
-      {
-        "id": "go/lab",
-        "group": "Go to",
-        "title": "Lab"
-      },
-      {
-        "id": "go/lab-transcribe",
-        "group": "Go to",
-        "title": "Lab: Transcribe"
-      },
-      {
-        "id": "go/lab-translate",
-        "group": "Go to",
-        "title": "Lab: Translate"
-      },
-      {
-        "id": "go/lab-rewrite",
-        "group": "Go to",
-        "title": "Lab: Ask"
-      },
-      {
-        "id": "go/lab-meetings",
-        "group": "Go to",
-        "title": "Lab: Meetings"
-      },
-      {
-        "id": "go/lab-tasks",
-        "group": "Go to",
-        "title": "Lab: Tasks"
-      },
-      {
-        "id": "go/lab-experiments",
-        "group": "Go to",
-        "title": "Lab: Experiments"
       },
       {
         "id": "go/settings",
@@ -100,7 +60,7 @@
       {
         "id": "go/models",
         "group": "Settings",
-        "title": "AI and speech"
+        "title": "Models"
       },
       {
         "id": "go/settings/general",
@@ -165,12 +125,32 @@
       {
         "id": "go/settings/rewrite",
         "group": "Settings",
-        "title": "Ask"
+        "title": "Rewrite"
       },
       {
         "id": "go/settings/meetings",
         "group": "Settings",
         "title": "Meetings"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "Settings",
+        "title": "Tasks"
+      },
+      {
+        "id": "go/settings/how-it-works",
+        "group": "Settings",
+        "title": "How it works"
+      },
+      {
+        "id": "go/settings/app-enhancement",
+        "group": "Settings",
+        "title": "App rules"
+      },
+      {
+        "id": "go/settings/experiments",
+        "group": "Settings",
+        "title": "Experiments"
       },
       {
         "id": "palette",

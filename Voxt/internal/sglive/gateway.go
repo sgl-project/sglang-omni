@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,11 +28,24 @@ const (
 	permissionsWait = 30 * time.Second
 )
 
+// BarStyle sets the size, colours and font of the bar.
+type BarStyle struct {
+	Large  bool
+	Theme  string // settings.ThemeLight, ThemeDark or ThemeBlack; "": the bar's own
+	Accent string // #rrggbb; "": the default green
+	Font   string // "serif", "system" or "mono"; "": the bar's own
+}
+
 // Gateway is SGLive in the app, a program that Voxt starts and stops.
 type Gateway struct {
 	Program   string
-	LogDir    string        // for SGLive's session logs; "": where it likes
+	LogDir    string // for SGLive's session logs; "": where it likes
+	MaxSteps  int    // of one task; 0: the limit of the gateway
+	Style     BarStyle
+	Polish    bool          // it asks Ears for a request to be polished
 	ReadyWait time.Duration // 0: gatewayReadyWait
+	// ApproveAll: ordinary actions ask for no confirmation.
+	ApproveAll bool
 	// Started and Ended run before the gateway can act and after its process
 	// is gone, Mic when the microphone goes on or off or did not, Typing when the user
 	// starts or ends typing in the bar, and Log takes what Voxt's log says of it. Each
@@ -114,6 +128,27 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	args := append(slices.Clone(gatewayMode), "--executor-base-url", model.BaseURL, "--executor-model", model.Name)
 	if g.LogDir != "" {
 		args = append(args, "--session-log-dir", g.LogDir)
+	}
+	if g.MaxSteps != 0 {
+		args = append(args, "--max-steps", strconv.Itoa(g.MaxSteps))
+	}
+	if g.ApproveAll {
+		args = append(args, "--approve-all")
+	}
+	if g.Polish {
+		args = append(args, "--polish-requests")
+	}
+	if g.Style.Large {
+		args = append(args, "--large-bar")
+	}
+	if g.Style.Theme != "" {
+		args = append(args, "--bar-theme", g.Style.Theme)
+	}
+	if g.Style.Font != "" {
+		args = append(args, "--bar-font", g.Style.Font)
+	}
+	if g.Style.Accent != "" {
+		args = append(args, "--bar-color", g.Style.Accent)
 	}
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {

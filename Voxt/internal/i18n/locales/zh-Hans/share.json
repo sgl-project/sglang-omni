@@ -50,7 +50,7 @@
   "%d active days": "活跃 %d 天",
   "Share to LinkedIn": "分享到 LinkedIn",
   "Share to X": "分享到 X",
-  "Picture copied. Press ⌘V in your LinkedIn post to paste it.": "图片已复制，在 LinkedIn 帖子里按 ⌘V 粘贴",
-  "Picture copied. Press ⌘V in your post on X to paste it.": "图片已复制，在 X 的帖子里按 ⌘V 粘贴",
+  "Picture copied. Press %s in your LinkedIn post to paste it.": "图片已复制，在 LinkedIn 帖子里按 %s 粘贴",
+  "Picture copied. Press %s in your post on X to paste it.": "图片已复制，在 X 的帖子里按 %s 粘贴",
   "Start speaking": "开始说话"
 }
