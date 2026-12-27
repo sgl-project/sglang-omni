@@ -333,13 +333,14 @@ def test_accessibility_send_without_page_change_is_not_sent(
     assert any(event.get("status") == "failed" for event in events)
 
 
+@pytest.mark.parametrize("element", ["发送", "发 送"])
 def test_chinese_send_button_also_requires_a_page_change(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, element: str
 ) -> None:
     agent, prompts, closed = line_executor(
         monkeypatch,
         [
-            "click 500 600 发送\n",
+            f"click 500 600 {element}\n",
             "done 已发送。\n",
             "done 没看到发出去，请核对。\n",
         ],

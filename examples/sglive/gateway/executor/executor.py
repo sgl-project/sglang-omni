@@ -1890,7 +1890,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 presses_enter(action)
                                 or (
                                     action["action"] == "click"
-                                    and SENDS.fullmatch(str(action.get("element", "")))
+                                    and SENDS.fullmatch(one_word(action.get("element") or ""))
                                 )
                             ):
                                 raise PlaywrightError(
@@ -2072,7 +2072,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             status == "succeeded"
                             and action["action"] == "click"
                             and execution_method == "accessibility"
-                            and SENDS.fullmatch(str(action.get("element", "")))
+                            and SENDS.fullmatch(one_word(action.get("element") or ""))
                         ):
                             # An accessibility press can report success without the
                             # page receiving it. Check before claiming anything about it.
