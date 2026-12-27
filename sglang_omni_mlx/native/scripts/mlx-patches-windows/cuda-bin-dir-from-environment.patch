@@ -1,0 +1,24 @@
+diff --git a/mlx/backend/cuda/dirs.cpp b/mlx/backend/cuda/dirs.cpp
+index bd24853..82630eb 100644
+--- a/mlx/backend/cuda/dirs.cpp
++++ b/mlx/backend/cuda/dirs.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "mlx/backend/common/utils.h"
+ 
++#include <cstdlib>
+ #include <filesystem>
+ #include <string>
+ 
+@@ -30,7 +31,10 @@ const char* cccl_dir() {
+ 
+ const char* cuda_bin_dir() {
+ #if defined(MLX_CUDA_BIN_DIR)
+-  static const std::string dir = resolve_bin_dir(MLX_CUDA_BIN_DIR);
++  static const std::string dir = [] {
++    const char* from_env = std::getenv("MLX_CUDA_BIN_DIR");
++    return resolve_bin_dir(from_env ? from_env : MLX_CUDA_BIN_DIR);
++  }();
+   return dir.c_str();
+ #else
+   return nullptr;
