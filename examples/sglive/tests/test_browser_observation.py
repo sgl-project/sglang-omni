@@ -154,7 +154,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome, drafted):
                 previews.append(captures[before:])
                 return last
 
-            def warm(self, body):
+            def warm(self, body, *, retry_until=None):
                 warmed.append(body)
 
             def decide(self, surface, sample, **options):

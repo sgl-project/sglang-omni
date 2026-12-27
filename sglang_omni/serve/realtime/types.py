@@ -151,6 +151,7 @@ class Capabilities:
     # note (bianyutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
     separate_audio_eos: bool = False
     ordered_tool_inputs: bool = False
+    supports_tentative_barge_in: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -239,6 +240,7 @@ class Capabilities:
             supports_cancel=self.supports_cancel,
             supports_resume=False,
             supports_priority_output_control=self.supports_priority_output_control,
+            supports_tentative_barge_in=self.supports_tentative_barge_in,
             partial_style=self.partial_style,
             pressure_policy="reject",
             strict_order=True,
@@ -332,6 +334,8 @@ PlaybackControlSink = Callable[[PlaybackControl], None]
 
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
+
+    tentative_barge_in_enabled: bool = False
 
     def set_limits(self, limits: RuntimeLimits) -> None:
         pass

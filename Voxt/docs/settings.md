@@ -376,6 +376,22 @@ And their own fields:
 
 Voiceprint matching (CAM++) has no control in the app and is always off.
 
+For Chinese meetings, choose **Independent segments…** in the permission dialog to transcribe each segment without the preceding transcript. This can change the wording. Voxt aims for two-minute segments. If there is no quiet pause in the preceding ten seconds, it allows up to fifteen more seconds for the speaker to finish. If speech continues, it keeps a one-second overlap. A final segment of up to two minutes and fifteen seconds stays together unless the model runs out of output space. Voxt uses overlapping speech and local voice matching to connect speaker numbers across segments. If matching fails, later speakers without a confirmed connection to the first segment are left blank. Other languages use standard mode. Select **Choose local model…** to keep the preceding transcript as context. Both options require permission and a local model.
+
+For a finished meeting with a saved recording, open **More → Fill missing speaker labels…**.
+This action needs voiceprint matching, at least two suitable remote lines with
+the same number, a blank remote line of 0.8–12 seconds and no saved names.
+For lines shorter than two seconds, Voxt requires another numbered voice
+for comparison and skips known overlaps. Review short suggestions in pages of up to eight. The default skips the page.
+Choose **Include page** or **Review individually** to select lines for final
+review. The matching time limit does not include review time.
+These suggestions never become examples for other lines.
+Confirm permission for this recording, then review the times and proposed
+numbers. Only the final **Apply labels** writes changes. Cancel on any page
+to discard all suggestions. Voxt leaves uncertain matches blank and keeps
+the existing transcript, timestamps, translations, labels and summary.
+**Reprocess transcript** still runs speech recognition again.
+
 When retranscription combines a named turn with an unlabeled one, Voxt may
 leave the new line anonymous. For example, if Pat spoke for four seconds
 and the next second had no label, Voxt won't attribute the full five seconds
