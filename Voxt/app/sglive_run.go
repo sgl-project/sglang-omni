@@ -51,6 +51,7 @@ type sgliveSetup struct {
 	model settings.TaskModel
 	key   string // its mask: enough to see that it is another one
 	cloud string // the cloud recognizer; the ones on this Mac can change under it
+	steps int
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -68,7 +69,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
 	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
-	setup := sgliveSetup{model: s.Model, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
+	setup := sgliveSetup{model: s.Model, steps: s.Steps(), key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
 	if cloud {
 		setup.cloud = id + " " + a.cloudRecognizerAddress(id)
 	}
@@ -95,7 +96,7 @@ func (a *app) openSGLive(mic bool) {
 	case sgliveStarting:
 		b.wantMic = b.wantMic || mic
 		if b.view.Missing != "" {
-			a.showNotice(sgliveWaits(b.view.Missing).notice()) // it waits for the user
+			a.showSGLiveStartNotice(sgliveWaits(b.view.Missing).notice()) // it waits for the user
 		}
 		return
 	case sgliveOpen:
@@ -114,14 +115,14 @@ func (a *app) openSGLive(mic bool) {
 	ctx, stop := context.WithCancel(context.Background())
 	b.with, b.wantMic, b.stop, b.gone = setup, mic, stop, gone
 	a.showSGLive(sgliveView{Phase: sgliveStarting})
-	a.showSGLiveStartNotice(sessionNotice{text: i18n.T("SGLive is starting…"), info: true, hold: sgliveStartNoticeHold})
+	a.showSGLiveStarting()
 	a.checkSGLiveSpeech(ctx)
 	go func() {
 		defer close(gone)
 		if before != nil {
 			<-before // two bars would both work the Mac
 		}
-		err := a.runSGLive(ctx, start, setup.model)
+		err := a.runSGLive(ctx, start, setup)
 		if ctx.Err() == nil {
 			a.post(func() {
 				if start == b.start {
@@ -266,9 +267,16 @@ func (t *sgliveTrouble) notice() sessionNotice {
 	return sessionNotice{text: cmp.Or(t.short, t.text), action: t.action, hold: 2 * noticeTime}
 }
 
+func (a *app) showSGLiveStarting() {
+	a.showSGLiveStartNotice(sessionNotice{text: i18n.T("SGLive is starting…"), info: true, hold: sgliveStartNoticeHold})
+}
+
 // showSGLiveStartNotice shows progress on the overlay and remembers it, so a
 // later state of the bar does not clear somebody else's notice.
 func (a *app) showSGLiveStartNotice(n sessionNotice) {
+	if a.bar.startNotice != 0 && a.notice != nil && a.notice.seq != a.bar.startNotice {
+		return
+	}
 	a.showNotice(n)
 	a.bar.startNotice = a.noticeSeq
 }

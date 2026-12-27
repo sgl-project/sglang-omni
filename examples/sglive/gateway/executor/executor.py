@@ -1585,8 +1585,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 moved = client_outcome in ("view_changed", "user_spoke")
                         if moved:
                             # The step was planned on a screenshot the page no longer matches where it would click.
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             if client_outcome == "user_spoke":
                                 # The user's words are no sign of a screen that keeps changing.
                                 skips = 0
@@ -1804,8 +1803,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                         except PlaywrightError as exc:
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]

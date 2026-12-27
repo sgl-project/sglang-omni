@@ -158,6 +158,7 @@
         "text": "Not set"
       },
       "problems": null,
+      "steps": 25,
       "status": "SGLive is closed.",
       "next": "First choose a model."
     }

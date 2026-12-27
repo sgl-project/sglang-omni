@@ -14,23 +14,28 @@ from typing import Protocol
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import TaskBox
+from gateway.bar.box import TaskBox, is_draggable
 from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
-from gateway.bar.pointer import AgentPointerOverlay, StepLine, marker_location
+from gateway.bar.pointer import (
+    AgentPointerOverlay,
+    StepLine,
+    marker_location,
+    user_pointer,
+)
 from gateway.bar.state import (
     BOX_HEIGHT,
     BOX_WIDTH,
     GLASS_OPACITY,
     MAX_TEXT_CHARACTERS,
     READY,
+    TEXT_SIZE,
     BarView,
     Phase,
     Rectangle,
     ReplyTimer,
     box_content,
-    capsule_lines,
-    idle_status,
+    held_view,
     is_inside,
     overlap_area,
     panel_anchor,
@@ -60,10 +65,10 @@ SPEECH_HEIGHT_POINTS = 40
 RESIZE_SECONDS = 0.24
 CARD_HEIGHT = 54
 GAP = 8
-# As wide as the boxes, so that a status is not cut after a few words.
-WIDTH = BOX_WIDTH
+WIDTH = 340
 MAX_COMMAND_WIDTH_POINTS = 956
 STATUS_FONT_POINTS = 12
+BRIEF_FONT_POINTS = 11
 BAR_HEIGHT = 44
 ACTION_SIZE = 28
 STATUS_INSET_POINTS = ACTION_SIZE + 34
@@ -230,11 +235,27 @@ def edit_shortcut_action(event: AppKit.NSEvent) -> str | None:
 
 class FloatingPanel(AppKit.NSPanel):
     editing = False
+    card: AppKit.NSView | None = None
     drag_start: tuple[float, float] | None = None
 
     def performWindowDragWithEvent_(self, event: AppKit.NSEvent) -> None:
         self.drag_start = tuple(self.frame().origin)
         objc.super(FloatingPanel, self).performWindowDragWithEvent_(event)
+
+    @objc.python_method
+    def is_card_press(self, event: AppKit.NSEvent) -> bool:
+        return (
+            event.type() == AppKit.NSEventTypeLeftMouseDown
+            and self.card is not None
+            and is_draggable(self.contentView(), event, self.card)
+        )
+
+    def sendEvent_(self, event: AppKit.NSEvent) -> None:
+        # Note (Jiaxin Deng): the scrolled text of the card keeps the press to itself.
+        if self.is_card_press(event):
+            self.performWindowDragWithEvent_(event)
+        else:
+            objc.super(FloatingPanel, self).sendEvent_(event)
 
     def canBecomeKeyWindow(self) -> bool:
         return self.editing
@@ -323,7 +344,6 @@ class FrostView(AppKit.NSVisualEffectView):
 class BarControls(AppKit.NSObject):
     primary_action: PanelCallback
     dismiss_box: PanelCallback
-    dismiss_reply: PanelCallback
     begin_editing: PanelCallback
     finish_editing: PanelCallback
     cancel_editing: PanelCallback
@@ -350,10 +370,6 @@ class BarControls(AppKit.NSObject):
     @objc.IBAction
     def dismissBox_(self, sender: ControlButton) -> None:
         self.dismiss_box()
-
-    @objc.IBAction
-    def dismissReply_(self, sender: ControlButton) -> None:
-        self.dismiss_reply()
 
     @objc.typedSelector(b"Z@:@@:")
     def control_textView_doCommandBySelector_(
@@ -580,7 +596,7 @@ def main() -> None:
         AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
     )
     small = AppKit.NSFont.systemFontOfSize_weight_(11, AppKit.NSFontWeightMedium)
-    body = AppKit.NSFont.systemFontOfSize_(13.5)
+    body = AppKit.NSFont.systemFontOfSize_(TEXT_SIZE)
     card = glass(((0, BAR_HEIGHT + GAP), (width, CARD_HEIGHT)), 16)
     card_outline = shape(((0, 0), (width, CARD_HEIGHT)), 16, 1.4)
     card_outline.layer().setBorderColor_(layer_color(PANEL_EDGE))
@@ -670,18 +686,19 @@ def main() -> None:
         control_class=StatusButton,
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    step_button = button(
-        ((12, 5), (width - STATUS_INSET_POINTS, 15)),
+    command_button = button(
+        ((12, 5), (width - STATUS_INSET_POINTS, 20)),
         controls,
         "beginEditing:",
         "",
         None,
         control_class=StatusButton,
     )
-    step_button.setAlignment_(AppKit.NSTextAlignmentLeft)
+    command_button.setAlignment_(AppKit.NSTextAlignmentLeft)
     # Rounding the corners of a button this low cuts into its first letter.
-    step_button.layer().setCornerRadius_(0)
-    step_button.setHidden_(True)
+    for line_button in (status_button, command_button):
+        line_button.layer().setCornerRadius_(0)
+    command_button.setHidden_(True)
     command_field = AppKit.NSTextField.alloc().initWithFrame_(
         ((16, 10), (width - ACTION_SIZE - 38, 24))
     )
@@ -733,7 +750,7 @@ def main() -> None:
     )
     end_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
     end_button.setHidden_(True)
-    for part in (status, status_button, step_button, command_field, action_button):
+    for part in (status, status_button, command_button, command_field, action_button):
         bar.addSubview_(part)
     panel.contentView().addSubview_(card)
     panel.contentView().addSubview_(bar)
@@ -742,6 +759,7 @@ def main() -> None:
     action_button.setHidden_(not has_controls)
     status.setHidden_(has_controls)
     card.setHidden_(True)
+    panel.card = card
     panel.setDelegate_(controls)
     current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
@@ -750,9 +768,9 @@ def main() -> None:
     dock: float | None = None
     resize_timer: AppKit.NSTimer | None = None
     destination = width
-    dismissed_revision = dismissed_reply = -1
+    dismissed_revision = -1
     reply_timer = ReplyTimer(sys.argv)
-    step_text = ""
+    command_text = ""
     bar_offset_points = command_offset = 0.0
     command_font = AppKit.NSFont.systemFontOfSize_weight_(
         STATUS_FONT_POINTS, AppKit.NSFontWeightMedium
@@ -779,7 +797,7 @@ def main() -> None:
         )
 
     def place_status() -> None:
-        """The name of the task moves up while there is a step to show under it."""
+        """The state moves up while there is a command to show under it."""
         if width < WIDTH:
             inset = 8 if width < SPEECH_WIDTH_POINTS else 14
             room = max(
@@ -789,20 +807,16 @@ def main() -> None:
             inset, room = 12, width - STATUS_INSET_POINTS
         height = bar.frame().size.height
         status_button.setFrame_(
-            ((12, 19), (room, 20))
-            if step_text
+            ((12, 24), (room, 15))
+            if command_text
             else ((inset, (height - 26) / 2), (room, 26))
         )
-        step_button.setFrame_(((12, 5), (room, 15)))
-        step_button.setHidden_(panel.editing or not step_text)
+        command_button.setFrame_(((12, 5), (room, 20)))
+        command_button.setHidden_(panel.editing or not command_text)
 
     def dismiss_box() -> None:
         nonlocal dismissed_revision
         dismissed_revision = current_view.assistant_revision
-
-    def dismiss_reply() -> None:
-        nonlocal dismissed_reply
-        dismissed_reply = current_view.assistant_revision
 
     def resize_capsule(
         target_screen: AppKit.NSScreen | None = None,
@@ -828,9 +842,8 @@ def main() -> None:
             and not (
                 panel.editing
                 or command
-                or current_view.task
                 or current_view.confirming
-                or current_view.interruption
+                or current_view.notice
                 or current_view.question_id is not None
                 or limit_notice_until
                 or current_view.mic_message
@@ -838,17 +851,16 @@ def main() -> None:
             )
         )
         target = WIDTH
-        if simple and current_view.phase is Phase.HEARING:
+        if (
+            simple
+            and current_view.phase is Phase.HEARING
+            and current_view.brief in ("正在听", "Listening to you")
+        ):
             target = SPEECH_WIDTH_POINTS
         elif (
             simple
             and current_view.mic_active
-            and (
-                current_view.phase is Phase.STOPPED
-                and current_view.status in ("■ 任务已停止", "■ Stopped")
-                or current_view.phase is Phase.IDLE
-                and current_view.status in (READY, "等待指令")
-            )
+            and current_view.brief in ("正在监听", "Listening", "已停止", "Stopped")
         ):
             target = COMPACT_WIDTH_POINTS
         else:
@@ -1121,7 +1133,7 @@ def main() -> None:
     limit_notice_until = 0.0
 
     def refresh_status(now: float | None = None) -> None:
-        nonlocal limit_notice_until, step_text
+        nonlocal limit_notice_until, command_text
         if now is None:
             now = time.monotonic()
         else:
@@ -1135,83 +1147,47 @@ def main() -> None:
             limit_notice_until = 0.0
         else:
             pass
+        # A long command has the card under the capsule, unless a confirmation is there.
+        is_in_card = bool(bar_offset_points) and not current_view.confirming
+        command_text = "" if is_in_card else current_view.command
+        style_button(command_button, command_text, None, color=CAPSULE_INK)
+        brief_font, brief_color = (
+            (BRIEF_FONT_POINTS, "#304d69")
+            if command_text
+            else (
+                11 if destination == COMPACT_WIDTH_POINTS else STATUS_FONT_POINTS,
+                CAPSULE_INK,
+            )
+        )
+        place_status()
         if limit_notice_until:
             limit_notice = (
                 f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
                 if chinese
                 else f"Max {MAX_TEXT_CHARACTERS:,} characters"
             )
-            style_button(status_button, limit_notice, None, color=CAPSULE_INK)
-            step_text = ""
-            place_status()
+            style_button(status_button, limit_notice, None, brief_font, brief_color)
             status_button.setToolTip_(limit_notice)
             status_button.setAccessibilityLabel_(limit_notice)
             return
         else:
             pass
-        if current_view.confirming:
-            task_status = "等待确认" if chinese else "Waiting for your confirmation"
-        elif current_view.question_id is not None:
-            task_status = "等待回复" if chinese else "Waiting for your reply"
-        else:
-            task_status = current_view.status
-        if current_view.interruption:
-            task_status = current_view.interruption
-        elif current_view.phase is Phase.HEARING and not current_view.confirming:
-            task_status = "正在听取指令…" if chinese else "Listening to you…"
-        elif (
-            current_view.phase is Phase.IDLE
-            and current_view.mic_message
-            and not current_view.mic_active
-        ):
-            task_status = current_view.mic_message
+        brief, command = current_view.brief, current_view.command
+        if destination == SPEECH_WIDTH_POINTS:
+            brief = "说话或输入" if chinese else "Speak or type"
         else:
             pass
-        if current_view.phase is Phase.IDLE and task_status == (
-            "等待指令" if chinese else READY
-        ):
-            task_status = idle_status(current_view)
-        else:
-            pass
-        name, step_text = capsule_lines(current_view, task_status)
-        if bar_offset_points:
-            name, step_text = step_text or task_status, ""
-        elif current_view.command and not current_view.confirming:
-            # Listening can hide the one-line task. Keep the status under the accepted command.
-            if current_view.interruption:
-                step_text = current_view.interruption
-            elif not current_view.task:
-                step_text = name
-            else:
-                pass
-            name = current_view.command
-        else:
-            pass
-        if destination == COMPACT_WIDTH_POINTS and current_view.phase is Phase.STOPPED:
-            name = "已停止" if chinese else "Stopped"
-        elif destination == SPEECH_WIDTH_POINTS:
-            name = "说话或输入" if chinese else "Speak or type"
-        else:
-            pass
-        style_button(
-            status_button,
-            name,
-            None,
-            11 if destination == COMPACT_WIDTH_POINTS else STATUS_FONT_POINTS,
-            CAPSULE_INK,
-        )
-        style_button(step_button, step_text, None, 11, "#304d69")
-        place_status()
+        style_button(status_button, brief, None, brief_font, brief_color)
         usage = (
             "点击输入指令，拖动背景移动"
             if chinese
             else "Click to type a command, drag the background to move"
         )
         status_button.setToolTip_(
-            f"{current_view.confirmation_action or current_view.assistant_text or task_status} · {usage}"
+            f"{current_view.confirmation_action or current_view.notice or current_view.assistant_text or brief} · {usage}"
         )
         status_button.setAccessibilityLabel_(
-            (f"{name} · {task_status}" if name != task_status else task_status)
+            (f"{command} · {brief}" if command else brief)
             + ("，点击输入指令" if chinese else ", click to type a command")
         )
 
@@ -1279,7 +1255,6 @@ def main() -> None:
         refresh_action()
 
     controls.dismiss_box = dismiss_box
-    controls.dismiss_reply = dismiss_reply
     controls.begin_editing = begin_editing
     controls.finish_editing = lambda: end_editing(True)
     controls.cancel_editing = lambda: end_editing(False)
@@ -1311,16 +1286,18 @@ def main() -> None:
         else None
     )
 
-    def make_box(close_action: str, is_free: bool) -> TaskBox:
+    def make_box(is_free: bool) -> TaskBox:
         box_glass = glass(((0, 0), (BOX_WIDTH, BOX_HEIGHT)), 16)
         close_box_button = button(
             ((0, 0), (CLOSE_SIZE, CLOSE_SIZE)),
             controls,
-            close_action,
+            "dismissBox:",
             "×",
             CONTROL_BACKGROUND,
         )
         close_box_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
+        box_glass.layer().setBorderWidth_(0.5)
+        box_glass.layer().setBorderColor_(layer_color(PANEL_EDGE))
         return TaskBox(
             panel.collectionBehavior(),
             box_glass,
@@ -1328,12 +1305,12 @@ def main() -> None:
             ConfirmationContent(
                 box_glass, body, text_color(FOREGROUND), text_color(SECONDARY)
             ),
-            is_free,
+            None if is_free else panel,
         )
 
     if has_controls:
-        task_box = make_box("dismissBox:", False)
-        reply_box = make_box("dismissReply:", True)
+        task_box = make_box(False)
+        reply_box = make_box(True)
         step_line = StepLine(panel.collectionBehavior())
     else:
         task_box = reply_box = step_line = None
@@ -1524,31 +1501,38 @@ def main() -> None:
             )
             if reply_timer.is_over(current_view, now, is_reading):
                 dismiss_box()
-                dismiss_reply()
             else:
                 pass
-            reply = reply_view(current_view) if current_view.interactive else None
-            if reply is not None and reply.assistant_revision == dismissed_reply:
-                reply = None
-            else:
-                pass
-            if reply is None:
-                place = None
-            elif reply.assistant_revision == reply_box.revision:
-                # Once open it stays, even when the display it opened on is gone.
-                place = current_view.reply_point, reply_screen()
-            else:
-                place = marker_location(current_view.reply_point, True)
-            if reply is not None and place is None:
-                # The display it belongs to is gone, so the reply goes over the capsule.
-                current_view = replace(current_view, reply_point=None)
-            else:
-                pass
-            content = box_content(current_view) if current_view.interactive else None
             is_question = current_view.question_id is not None
-            if content is not None and (
+            is_open = current_view.interactive and (
                 is_question or current_view.assistant_revision != dismissed_revision
-            ):
+            )
+            # Note (Jiaxin Deng): hiding the window under the pointer would end the drag.
+            view = held_view(
+                current_view,
+                task_box.is_in_hand(),
+                reply_box.placed[0] if reply_box.is_in_hand() else None,
+            )
+            reply = reply_view(view) if is_open else None
+            place = None
+            if reply is not None:
+                place = marker_location(view.reply_point, True)
+                if (
+                    place is None and reply.box_id == reply_box.box_id
+                ) or not reply_box.follows(
+                    reply.box_id, place[0] if place is not None else (0, 0)
+                ):
+                    # Once open it stays, even when the display it opened on is gone.
+                    place = None, reply_screen()
+                elif place is None:
+                    # The display it belongs to is gone, so it goes over the capsule.
+                    view = replace(view, reply_point=None)
+                else:
+                    pass
+            else:
+                pass
+            content = box_content(view) if is_open else None
+            if content is not None:
                 task_box.show(
                     content,
                     current_view.assistant_revision,
@@ -1558,26 +1542,30 @@ def main() -> None:
                 )
             else:
                 task_box.hide()
-            if place is not None:
+            reply_content = box_content(reply) if place is not None else None
+            if reply_content is not None:
                 point, reply_area = place
                 reply_box.show(
-                    box_content(reply),
+                    reply_content,
                     reply.assistant_revision,
-                    True,
+                    not is_question,
                     capsule,
                     reply_area,
                     point,
                     shown_frames(task_box),
+                    reply.box_id,
                 )
             else:
                 reply_box.hide()
+            if not current_view.has_acted:
+                step_point = user_pointer() if current_view.step else None
+            elif pointer is not None:
+                step_point = pointer.shown_cursor_point
+            else:
+                step_point = current_view.cursor_point
             step_line.show(
                 current_view.step,
-                (
-                    pointer.shown_cursor_point
-                    if pointer is not None
-                    else current_view.cursor_point
-                ),
+                step_point,
                 capsule,
                 shown_frames(task_box, reply_box),
             )

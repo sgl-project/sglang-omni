@@ -1884,10 +1884,21 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
     )
 
 
-@pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
+@pytest.mark.parametrize(
+    "label,second",
+    [
+        ("Send", "click 620 500 Send"),
+        ("Send", "enter"),
+        ("Send", "key Space"),
+        ("Submit claim", "click 620 500 Submit claim"),
+        ("Submit registration", "enter"),
+        ("提交申请", "key Space"),
+        ("確認送出申請", "click 620 500 確認送出申請"),
+    ],
+)
 @pytest.mark.parametrize("first", ["click", "ask click", "double"])
-def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
-    replies = [f"{first} 380 500 Send\n", second, "done"]
+def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, label, second):
+    replies = [f"{first} 380 500 {label}\n", second, "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -1907,13 +1918,37 @@ def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
         await runner.run("Send it once.")
         assert await page.evaluate("window.sends") == 1
         assert not runner.send_buttons
-        assert asked == ([False, True] if first == "ask click" else [True])
+        asked_first = first == "ask click" and label == "Send"
+        assert asked == ([False, True] if asked_first else [True])
 
     run_on_page(
-        '<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">Send</button>'
+        f'<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">{label}</button>'
         "<script>window.sends=0</script>",
         check,
     )
+
+
+@pytest.mark.parametrize("label", ["Submit claim", "Send"])
+def test_a_failed_press_does_not_count_as_a_send(monkeypatch, label):
+    replies = [f"click 500 500 {label}", f"click 500 500 {label}", "done"]
+
+    async def deltas(self, client, image, text):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        runner.execute = AsyncMock(side_effect=[PlaywrightError("missed"), None])
+        await runner.run("Send it once.")
+        assert runner.execute.await_count == 2
+        confirm.assert_not_awaited()
+        assert not runner.send_buttons
+
+    run_on_page(f'<button style="position:fixed;inset:0">{label}</button>', check)
 
 
 @pytest.mark.parametrize("ask", [False, True])
@@ -1957,16 +1992,19 @@ PULL_REQUEST = (
         ("Pull request 1", "location.hash='pull/2'", 0),
     ],
 )
+@pytest.mark.parametrize("label", ["Submit review", "Submit claim"])
 def test_a_button_drawn_anew_is_no_repeat_on_another_item(
-    heading, change, asks, is_loaded
+    heading, change, asks, is_loaded, label
 ):
+    content = PULL_REQUEST.replace("Submit review", label)
+
     async def check(page):
         confirm = AsyncMock(return_value=True)
         runner = Executor("", "local", Tabs([page]), no_events, confirm)
         runner.may_act.set()
         await page.route(
             "http://review.test/**",
-            lambda route: route.fulfill(content_type="text/html", body=PULL_REQUEST),
+            lambda route: route.fulfill(content_type="text/html", body=content),
         )
         async with runner.reading():
             for shown, then in (("Pull request 1", ""), (heading, change)):
@@ -1981,10 +2019,13 @@ def test_a_button_drawn_anew_is_no_repeat_on_another_item(
                 await page.evaluate(then)
                 action = {"action": "click", "x": 500, "y": 500}
                 assert await runner.allowed(action, None)
-                assert action in runner.irreversible
+                # A submit verb alone must not tell the model that a write succeeded.
+                assert (action in runner.irreversible) == (
+                    label == "Submit review" or confirm.await_count > 0
+                )
         assert confirm.await_count == asks
 
-    run_on_page(PULL_REQUEST, check)
+    run_on_page(content, check)
 
 
 @pytest.mark.parametrize(

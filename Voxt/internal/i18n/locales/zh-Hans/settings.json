@@ -335,6 +335,8 @@
   "The list has the models of the AI services that SGLive can use. Your choice does not change the model for text clean-up.": "这里列出 SGLive 能用的 AI 服务的模型。在这里选择不会改变整理文字用的模型。",
   "%s refused the API key. Check it in Models.": "%s 拒绝了 API Key，请到“模型”中检查",
   "Use SGLive": "使用 SGLive",
+  "Most steps in one task": "一次任务最多几步",
+  "At the limit, the task stops. A change closes SGLive.": "到上限任务就停下。更改后 SGLive 会关闭。",
   "Say what you want done, and SGLive does it with the mouse and keyboard in your apps. It works on your real screen.": "说出要做的事，SGLive 就会用鼠标和键盘在你的 App 里完成。它操作的是你真实的屏幕。",
   "Choose a model": "选择模型",
   "No AI service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.": "还没有 SGLive 能用的 AI 服务。请添加一个有 API Key 和 https 地址的服务，或这台 Mac 上的服务器。这里不能用 ChatGPT 登录。",
