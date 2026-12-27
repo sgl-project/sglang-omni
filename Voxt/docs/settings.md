@@ -153,8 +153,8 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepHistory` | bool | `true` | History and storage → Keep a history |
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
-| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | A screenshot of the window |
-| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | A picture you copied, with Rewrite |
+| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | In this file only (legacy; no Settings switch) |
+| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | In this file only (legacy; no Settings switch) |
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |

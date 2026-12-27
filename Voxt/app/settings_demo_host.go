@@ -29,8 +29,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 		if privacy := state.Privacy; privacy != nil {
 			host.settingsForm.settingsPrivacyLocalUI = settingsPrivacyLocalUI{
-				keepHistory: privacy.KeepHistory, keepAudio: privacy.KeepAudio, logText: privacy.LogText,
-				sendWindow: privacy.SendWindow, sendClipboard: privacy.SendClipboard, sendClipboardWithSelection: privacy.SendClipboardWithSelection, clearHistoryAsk: privacy.ClearHistoryAsk,
+				keepHistory: privacy.KeepHistory, keepAudio: privacy.KeepAudio, logText: privacy.LogText, clearHistoryAsk: privacy.ClearHistoryAsk,
 			}
 			access := privacy.HistoryAccess
 			host.historyAccessUI = historyAccessLocalUI{
@@ -258,12 +257,6 @@ func (host *meetingDemoHost) setPaletteColor(color string) {
 }
 
 func (host *meetingDemoHost) setMuteOutput(on bool) { host.record("setMuteOutput %t", on) }
-
-func (host *meetingDemoHost) setSendClipboardImage(on bool) {
-	host.record("setSendClipboardImage %t", on)
-}
-
-func (host *meetingDemoHost) setSendWindow(on bool) { host.record("setSendWindow %t", on) }
 
 func (host *meetingDemoHost) setProxyMode(mode int) { host.record("setProxyMode %d", mode) }
 func (host *meetingDemoHost) setDownloadSource(source int) {
