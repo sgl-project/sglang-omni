@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import platform
 import re
@@ -206,6 +207,9 @@ def lower(
     """Compile the programs and write them as one name.pte in the folder of their system, with their weights, which are the same for every system and GPU, in name.ptd."""
     system = "windows" if is_for_windows else "linux"
     started = time.perf_counter()
+    # note (XXXXRT): it compares the length with 512 even when its answer is not used, and the program then only takes lengths on the example's side of that.
+    attention = importlib.import_module("executorch.backends.cuda.triton.kernels.sdpa")
+    attention._tma_prefill_config = lambda head_size, query_length: None
     # note (XXXXRT): Triton only has a kernel for two-dimensional convolutions.
     programs = {
         method: program.run_decompositions(

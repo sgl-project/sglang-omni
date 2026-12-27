@@ -2,6 +2,8 @@
 
 Qwen3-ASR 0.6B and 1.7B and MOSS-Transcribe-Diarize, each with its DFlash draft, quantized and compiled to ExecuTorch programs that run without SGLang. The number that matters is the final latency: how long the text takes once the user stops speaking. `replay.py` measures it.
 
+Five smaller models are exported as well, without quantization and drafts: Whisper Large v3 Turbo, Parakeet TDT 0.6B v3, SenseVoice Small, Cohere Transcribe 03-2026 and Nemotron 3.5 ASR 0.6B. One program holds the whole model, from the samples to the tokens, so only [the servers](#the-servers-for-voxt) run them and the Python scripts below do not.
+
 The scripts need their own environment, because ExecuTorch 1.7 pins another PyTorch than `sglang-omni` does.
 
 ## Time it on your GPU
@@ -87,7 +89,19 @@ cmake -G Ninja -S ../../sglang_omni_mlx/native/executorch -B build "-DCMAKE_PREF
 build/qwen3_asr_server --model-path programs/qwen3-asr-0.6b --port 8000
 ```
 
-`build/moss_transcribe_diarize_server` does the same for MOSS-Transcribe-Diarize. Both listen on 127.0.0.1 only:
+Each model has its own server, and the name of its programs is also the name of their branch in [XXXXRT/executorch-asr-cuda](https://huggingface.co/XXXXRT/executorch-asr-cuda):
+
+| Server | Programs |
+| --- | --- |
+| `qwen3_asr_server` | `qwen3-asr-0.6b`, `qwen3-asr-1.7b` |
+| `moss_transcribe_diarize_server` | `moss-transcribe-diarize` |
+| `whisper_server` | `whisper-large-v3-turbo` |
+| `parakeet_server` | `parakeet-tdt-0.6b-v3` |
+| `sensevoice_server` | `sensevoice-small` |
+| `cohere_transcribe_server` | `cohere-transcribe-03-2026` |
+| `nemotron_asr_server` | `nemotron-3.5-asr-0.6b` |
+
+They listen on 127.0.0.1 only:
 
 ```bash
 curl -F file=@recording.wav http://127.0.0.1:8000/v1/audio/transcriptions
@@ -113,7 +127,7 @@ Add `--moss` for MOSS-Transcribe-Diarize. It plays 28 clips, also 8 times faster
 
 ## Export the programs
 
-The downloaded programs hold code for several architectures, all tuned by timing kernels on an H100 or H200. An export on your own GPU times them there, so comparing both shows how much that matters. It takes about ten minutes, runs on Linux only and also needs `g++`, a CUDA toolkit (12.8 was used here) and, with the system's Python, its headers (`libpython3.12-dev` on Ubuntu):
+The downloaded programs hold code for several architectures, all tuned by timing kernels on an H100 or H200. An export on your own GPU times them there, so comparing both shows how much that matters. It takes about ten minutes per model, runs on Linux only and also needs `g++`, a CUDA toolkit (12.8 was used here) and, with the system's Python, its headers (`libpython3.12-dev` on Ubuntu):
 
 ```bash
 CUDA_HOME=/usr/local/cuda python export.py qwen3-asr-0.6b exported/qwen3-asr-0.6b
