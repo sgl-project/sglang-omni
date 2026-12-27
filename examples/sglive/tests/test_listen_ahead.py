@@ -1076,6 +1076,9 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
         def follow(self) -> None:
             return None
 
+        def dialog_note(self) -> str:
+            return ""
+
         async def describe(self) -> str:
             return "1. Example"
 

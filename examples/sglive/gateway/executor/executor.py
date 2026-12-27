@@ -36,7 +36,7 @@ from gateway.executor.browser import (
     released_on_cancel,
     without_page_change,
 )
-from gateway.executor.checks import PageChecks, Unanswered
+from gateway.executor.checks import NeedlessMark, PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import (
     REQUEST,
@@ -223,8 +223,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
+    # These buttons survive the next screenshot, until the task ends.
+    send_buttons: list[tuple[dict, JSHandle, str]] = field(
+        default_factory=list, init=False
+    )
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
+    acted_at_s: float = 0.0
     focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
@@ -237,6 +242,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Whether the user has confirmed an action; every request has its own executor.
     confirmed: bool = False
     retry_candidate: dict | None = None
+    # Marked sends that the model was told to decide on again.
+    reminded: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
@@ -246,6 +253,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     prefill: FramePrefill | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
     notes: list[tuple[str, str]] = field(default_factory=list)
+    remind_before_leaving: bool = field(default=False, init=False)
     # The tab and URL of each page, or the window and its title on the desktop, that has a note or that the model was told
     # it is leaving without one.
     noted: set[tuple[Page | int, str]] = field(default_factory=set)
@@ -384,6 +392,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         outcome = ""
         guessed = ""
         noted_page, label, looked_at_metric = None, "", 0
+        held_for_note = None
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
@@ -441,6 +450,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 settled_shot, settled_page = None, None if DESKTOP else self.page
                 ordinary_deadline = None
                 if needs_settle:
+                    trailing_history = history[len(screen_history) :]
                     if (
                         wait_pace is not None
                         and wait_pace.action_pending
@@ -468,6 +478,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 last_batch,
                                 repetitions,
                                 deadline - browser.SETTLE_S,
+                                trailing_history,
                             )
                         released = await self.observe_settle(
                             capture,
@@ -489,6 +500,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             clicked_at,
                             last_batch,
                             repetitions,
+                            trailing_history,
                         )
                     needs_settle = False
                     settle_until = None
@@ -684,6 +696,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and observed_wait_index == last_screen_history_index
                     ),
                 )
+                # Before the first action, a dialog is from before this request and not about it.
+                asked = "" if DESKTOP else self.tabs.dialog_note()
+                if last_screen_history_index is not None:
+                    note = "   ".join(filter(None, (note, asked)))
+                else:
+                    pass
                 page_lines = await self.read_page_lines()
                 change = page_change(self.page_lines, page_lines)
                 self.page_lines = page_lines
@@ -855,6 +873,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and len(set(recent_screen_actions)) == 1
                         and (
                             STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
+                            or browser.NOT_TYPED in recent_screen_actions[-1]
                             or (
                                 history_parts(recent_screen_actions[-1])[1].startswith(
                                     "NO EFFECT:"
@@ -912,6 +931,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # A link to a section only changes the fragment.
                         noted_page = (self.page, self.page.url.partition("#")[0])
                         label = f"tab {self.tabs.index + 1}: {title}"
+                    self.remind_before_leaving = held_for_note == noted_page
+                    held_for_note = None
                     if (
                         DESKTOP
                         and left_page not in (None, noted_page)
@@ -1305,9 +1326,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and noted_page not in self.noted
                         ):
                             self.noted.add(noted_page)
+                            if action["action"] == "click":
+                                held_for_note = noted_page
+                                held = f"SKIPPED: {line}   HELD ONCE: this action did not run. You have no note from this window."
+                            else:
+                                held = f"{line}   HELD ONCE: you have no note from this {NOTE_PLACE}."
                             history.append(
-                                f"{line}   HELD ONCE: you have no note from this {NOTE_PLACE}. Note what the request needs from it, "
-                                "then repeat the action; if it has nothing you need, just repeat the action"
+                                f"{held} Note what the request needs from it, then repeat the action; "
+                                "if it has nothing you need, just repeat the action"
                             )
                             results.append(history[-1])
                             break
@@ -1555,7 +1581,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 rows and (self.confirmed or self.irreversible)
                             )
                             if not await self.allowed(
-                                action, fence, focus, entry, read_only=read_only
+                                action,
+                                fence,
+                                focus,
+                                entry,
+                                read_only=read_only,
+                                can_remind=not read_only,
                             ):
                                 if read_only and not self.stopped.is_set():
                                     held = action.get("target") or planned
@@ -1569,6 +1600,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else:
                                     pass
                                 return None
+                        except NeedlessMark as exc:
+                            history.append(f"{line}   SKIPPED: {exc}")
+                            results.append(history[-1])
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "action": action,
+                                    "status": "skipped",
+                                    "message": "",
+                                }
+                            )
+                            break
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
                             if skipped_step == step - 1:
@@ -1650,8 +1694,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 moved = client_outcome in ("view_changed", "user_spoke")
                         if moved:
                             # The step was planned on a screenshot the page no longer matches where it would click.
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             if client_outcome == "user_spoke":
                                 # The user's words are no sign of a screen that keeps changing.
                                 skips = 0
@@ -1855,6 +1898,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 needs_settle = True
                             history.append(line)
                             results.append(f"{line}   ok")
+                        except browser.SecondClickSkipped as exc:
+                            status = "uncertain"
+                            message = str(exc)
+                            history.append(f"{line}   UNSURE: {message}")
+                            results.append(history[-1])
                         except Unanswered:
                             status = "uncertain"
                             message = "The app did not answer in time."
@@ -1864,8 +1912,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                         except PlaywrightError as exc:
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]
@@ -2014,7 +2061,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.expected_clicks = ()
                             if self.click_count and dispatched == rounds * width:
                                 answer = f"Dispatched {dispatched} clicks."
-                                await self.emit({"type": "done", "answer": answer})
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "completed",
+                                        "answer": answer,
+                                    }
+                                )
                                 return answer
                             else:
                                 pass

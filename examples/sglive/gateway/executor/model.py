@@ -14,8 +14,11 @@ import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
     LINE_COMMANDS,
+    THINK_CLOSINGS,
     TOOL_CALL,
     ActionText,
+    after_thinking,
+    first_tag,
     is_command,
     parse_action,
     parse_tool_call,
@@ -46,9 +49,11 @@ from gateway.executor.requests import (
     data_url,
     executor_headers,
     line_body,
+    model_call,
     screen_upload,
     sse_lines,
     sse_payload,
+    with_call_id,
     with_reasoning,
 )
 from gateway.executor.speculation import Speculation, Usage
@@ -299,7 +304,7 @@ class ModelCalls:
         if self.reasoning == "none":
             # Note (Jiaxuan Huang): a step can type a long text, which the plain limit cut while the step still succeeded.
             body["max_tokens"] += REASONING_TOKENS
-        return with_reasoning(body, self.reasoning)
+        return with_reasoning(body, self.reasoning, self.base_url)
 
     @property
     def pixel_coordinates(self) -> bool:
@@ -423,10 +428,11 @@ class ModelCalls:
         calls_finished = False
         async with (
             self.visual_request(),
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=self.request(body),
+                json=with_call_id(self.request(body), call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):
@@ -462,7 +468,7 @@ class ModelCalls:
                         continue
                 else:
                     content += action_text.feed(delta.get("content") or "")
-                calls = TOOL_CALL.findall(content.split("</think>")[-1])
+                calls = TOOL_CALL.findall(after_thinking(content, stop_at="<function="))
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
                     yielded += 1
@@ -564,14 +570,30 @@ class ModelCalls:
                 async for delta in deltas:
                     self.last_reply += delta
                     pending += action_text.feed(delta)
-                    while "</think>" in pending and not self.reasoning:
+                    while self.reasoning in (None, "", "none"):
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
                         # unfinished work. As a stop string it would also end a model that thinks before it acts.
-                        before, _, after = pending.partition("</think>")
-                        leaked = bool(
-                            yielded or done or TOOL_CALL_START in before
-                        ) or any(map(is_command, before.splitlines()))
-                        pending = before if leaked else after
+                        index, closing = first_tag(pending, THINK_CLOSINGS)
+                        if index < 0:
+                            break
+                        else:
+                            before = pending[:index]
+                            after = pending[index + len(closing) :]
+                            started = bool(
+                                yielded
+                                or done
+                                or held
+                                or question
+                                or TOOL_CALL_START in before
+                            ) or any(map(is_command, before.splitlines()))
+                            if not started:
+                                pending = after
+                            elif self.reasoning == "none":
+                                break
+                            else:
+                                leaked = True
+                                pending = before
+                                break
                     while (
                         done is None
                         and "\n" in pending
@@ -805,6 +827,11 @@ class ModelCalls:
                 f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
                 "in the same reply as the action that leaves it again\n"
             )
+        if self.remind_before_leaving:
+            notes += (
+                "This is your last look at the current screen. Write a note with what you see here "
+                "that the next step needs, before leaving. Skip the note if the user already gave you the answer.\n"
+            )
         self.draw_help, self.hold_help = await self.offers(task)
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
@@ -907,10 +934,11 @@ class ModelCalls:
                 pass
         async with (
             self.visual_request(),
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=body,
+                json=with_call_id(body, call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):
@@ -934,7 +962,7 @@ class ModelCalls:
         if self.cut_off:
             return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
-        answer = reply.split("</think>")[-1]
+        answer = after_thinking(reply)
         return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
 
     def read_chunk(self, raw: str) -> list[str]:

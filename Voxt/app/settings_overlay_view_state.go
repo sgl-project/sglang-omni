@@ -78,6 +78,6 @@ func (f *overlayForm) preview(state *settingsOverlayViewState) (sessionOverlayVi
 	view.Pill.LivePreview = false // the words as the bar ends up with them
 	return view, sessionOverlayLayoutStyle{
 		Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-		LiveLines: overlay.LiveLines, Dark: state.Dark, ReadingFont: state.Font,
+		LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: state.Dark, ReadingFont: state.Font,
 	}
 }

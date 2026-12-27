@@ -132,11 +132,11 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `transparent` (else `system`) | Theme |
+| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `black`, `transparent` (else `system`); `black` is the neutral dark main-window palette | Theme |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
-| `appearance.font` | string | `""` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts) | Reading font |
+| `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -251,6 +251,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.taskToldSGLive` | bool | absent (`false`) | Set with `features.taskToldAll`: `true` if the notice was about an SGLive gateway (`VOXTNEW_SGLIVE`), which sends pictures of the screen, and `false` if it was about DeepSeek Harness. If Voxt starts with the other one, it clears `features.taskToldAll` and shows the notice again. |
 | `features.sglive.on` | bool | absent (`false`) | Settings → SGLive. The section shows only if this Voxt contains SGLive. Turning it on opens nothing and leaves the microphone off. |
 | `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
+| `features.sglive.maxSteps` | integer | absent (25) | Settings → SGLive → Most steps in one task: 10, 25, 50 or 100. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
 | `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
 | `features.sglive.model.baseURL` | string | absent | The address of that service. Use HTTPS or a server on this Mac. If the address of the service changes, choose the model again. |
 | `features.sglive.model.model` | string | absent | The model ID |

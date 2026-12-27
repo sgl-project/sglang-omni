@@ -138,7 +138,12 @@ class Settings(BaseModel):
     executor_style: Literal["line", "tools"] = option(
         "line", "executor", "action lines or streamed function calls"
     )
-    max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    max_steps: int = option(25, "executor", "most steps in one request", ge=1, le=100)
+    approve_all: bool = option(
+        False,
+        "executor",
+        "ask only before a payment, an order, a transfer or a permanent deletion that the screen names",
+    )
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
@@ -286,14 +291,14 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def default_native_client(self) -> Settings:
-        """A desktop needs no web page, except for audio playback, a Voxt client or a setup that the native client refuses."""
+        """A desktop needs no web page, except for a Voxt client or a setup that the native client refuses."""
         if (
             "native_client" not in self.model_fields_set
             and self.desktop
             and self.status_bar
             and self.port != 0
             and self.has_loopback_name()
-            and not (self.client_screen or self.tts_base_url or self.front_ws)
+            and not self.client_screen
             # Voxt starts this mode, and connects itself unless it asks for the native client.
             and not self.supervised
         ):
@@ -309,20 +314,12 @@ class Settings(BaseModel):
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
-        elif self.tts_base_url:
-            raise ValueError(
-                "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
-            )
         elif not self.desktop:
             raise ValueError("--native-client requires --desktop")
         elif not self.status_bar:
             raise ValueError("--native-client requires --status-bar")
         elif self.port == 0:
             raise ValueError("--native-client requires a nonzero --port")
-        elif self.front_ws:
-            raise ValueError(
-                "Native audio playback is unsupported; use --front-ws off with --native-client."
-            )
         elif not self.has_loopback_name():
             raise ValueError(
                 "--native-client requires a loopback or wildcard --host "

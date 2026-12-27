@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 from fastapi import WebSocket
 from gateway import front_hooks
-from gateway.bar.state import BarProcess, one_line
+from gateway.bar.state import BarProcess
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
@@ -69,6 +69,12 @@ MEMORY_BUDGET_CHARACTERS = 2000
 MAX_CONVERSATIONS = 20
 
 
+async def read_refusal(response: httpx.Response) -> None:
+    """Reads why the server refused a request, which a stream leaves unread."""
+    if response.is_error:
+        await response.aread()
+
+
 class ModelClient(httpx.AsyncClient):
     """Sends a request again when the model server dropped it or failed before any part of a reply."""
 
@@ -78,6 +84,7 @@ class ModelClient(httpx.AsyncClient):
             limits=HTTP_LIMITS,
             mounts=DIRECT_LOOPBACK,
             transport=transport,
+            event_hooks={"response": [read_refusal]},
         )
 
     async def send(self, request: httpx.Request, **options: bool) -> httpx.Response:
@@ -209,11 +216,21 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.conversation: str | None = None
         self.other_memories: dict[str | None, SessionMemory] = {}
         self.tts: SpeechSynthesizer | None = self.build_tts()
+        self.reply_generation = 0
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
         # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
         self.tts_barge_in_speech_seconds = 0.0
         self.is_tts_interrupted_by_voice = False
+        # The first reply after the microphone is turned on, and whether its last chunk was loud and waits for a second.
+        self.is_first_reply_awaited = False
+        self.first_reply_speech_id: int | None = None
+        self.is_loud_chunk_held = False
+        # The sound around such single chunks, until it is known whether it holds a stop word.
+        self.held_audio: list[bytes] = []
+        self.held_silence_seconds = 0.0
+        self.is_held_audio_unheard = False
+        self.held_transcription: asyncio.Task[None] | None = None
         # The local models that have answered, and those that warm-up asked and that have not answered yet.
         self.ready_models: tuple[str, ...] = ()
         self.loading_models: tuple[str, ...] = ()
@@ -317,13 +334,18 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
         # Note (Zihao Wang): TTS playback can outlive its request or be stopped by a later one, so TTS events carry no request id.
-        if request_id is not None and event["type"] not in (
-            "stopped",
-            "screen_upload",
-            "models_ready",
-            "tts_audio",
-            "tts_done",
-            "tts_stop",
+        if (
+            request_id is not None
+            and event["type"]
+            not in (
+                "stopped",
+                "screen_upload",
+                "models_ready",
+                "tts_audio",
+                "tts_done",
+                "tts_stop",
+            )
+            and not (event["type"] == "model_call" and event["kind"] == "draft")
         ):
             event = {"request": request_id, **event}
         else:
@@ -361,6 +383,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.bar.send(event)
         else:
             pass
+        # A slow client can finish sending progress after a newer confirmation has already started speaking.
+        if self.tts is None or (
+            event.get("requested") and self.pending is not asyncio.current_task()
+        ):
+            spoken = None
+        else:
+            spoken = speech_text_for_event(event)
+        if spoken is not None:
+            self.reply_generation += 1
+        else:
+            pass
+        reply_generation = self.reply_generation
+        input_generation = self.input_generation
         blocked: list[asyncio.Event] = []
         for client in list(self.clients):
             if event["type"] == "frame" and client in self.without_frames:
@@ -381,21 +416,23 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
         for writable in blocked:
             await writable.wait()
-        if self.tts is not None and self.clients and not self.speech:
-            if event.get("requested") and (
-                self.pending is not asyncio.current_task()
-                or self.held_progress is not self.current_progress()
-            ):
-                return
-            else:
-                spoken = speech_text_for_event(event)
-            if spoken is not None:
-                kind, speech_text = spoken
-                await self.tts.speak(speech_text, kind)
-            else:
-                pass
+        if (
+            spoken is None
+            or self.tts is None
+            or not self.clients
+            or self.speech
+            or reply_generation != self.reply_generation
+            or input_generation != self.input_generation
+        ):
+            return
+        elif event.get("requested") and (
+            self.pending is not asyncio.current_task()
+            or self.held_progress is not self.current_progress()
+        ):
+            return
         else:
-            pass
+            kind, speech_text = spoken
+            await self.tts.speak(speech_text, kind)
 
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
@@ -520,7 +557,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
         elif event["type"] == "assistant_message":
             if self.task_progress is not None and event.get("kind") == "progress":
-                self.task_progress.update = one_line(event["text"])
+                self.task_progress.record_update(event["text"])
             else:
                 pass
             self.memory.record(EventKind.DIALOGUE, f"Assistant: {event['text']}")
@@ -572,6 +609,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.utterance_final = None
             self.carried = self.pending_audio = b""
             self.close_screen()
+            self.drop_held_audio()
             self.drop_speech()
             self.preroll.clear()
             self.silence_s = 0.0
@@ -615,6 +653,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 emit_stop=reason not in ("shutdown", "disconnect"),
                 record_interruption=reason
                 not in ("shutdown", "disconnect", "superseded"),
+                stop_queued_audio=True,
             )
         else:
             pass

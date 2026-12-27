@@ -13,9 +13,11 @@ PLAIN = BUTTON.format(name="Save", after="this.textContent='Saved '+window.press
 DIALOG = BUTTON.format(
     name="Delete", after="this.onclick=()=>window.deleted=true;this.append(' it?')"
 )
-CLICK, SAVE = "ask click 250 250 Send\n", "click 250 250 Save\n"
+CLICK, SAVE = "click 250 250 Send\n", "click 250 250 Save\n"
+MARKED_SEND = "ask " + CLICK
+CONFIRMED_SEND = (MARKED_SEND, MARKED_SEND)
 ASKED = "WHAT THE SCREENSHOT SHOWS NOW"
-MISSING = "- send it | Send | no\n" + CLICK
+MISSING = "- send it | Send | no\n" + MARKED_SEND
 UNFOUND = "- find it | not here | no\nwait 100\n"
 UNSAVED = "- save it | Save | no\n" + SAVE
 
@@ -86,12 +88,19 @@ def test_what_was_not_sent_yet_is_sent_once_the_user_confirms(
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.presses") == 1
+        assert "SKIPPED" in texts[2]
         assert runner.confirm.await_count == 1
         assert answer == "It is sent."
 
     run_script(
         monkeypatch,
-        ["done", MISSING, "done It is sent.", "- send it | Sent 1 | yes\ndone"],
+        [
+            "done",
+            MISSING,
+            MARKED_SEND,
+            "done It is sent.",
+            "- send it | Sent 1 | yes\ndone",
+        ],
         check,
         PAGE,
     )
@@ -100,16 +109,26 @@ def test_what_was_not_sent_yet_is_sent_once_the_user_confirms(
 @pytest.mark.parametrize(
     ("replies", "told"),
     [
-        ([CLICK, "done", MISSING], "Missing: send it."),
-        ([CLICK, "done", "- send it | Sent 1 | yes\n" + CLICK], "Done: send it."),
+        ([*CONFIRMED_SEND, "done", MISSING], "Missing: send it."),
         (
-            [CLICK, "done", "- a copy | no | no\nask click 250 250 it"],
+            [*CONFIRMED_SEND, "done", "- send it | Sent 1 | yes\n" + CLICK],
+            "Done: send it.",
+        ),
+        (
+            [
+                *CONFIRMED_SEND,
+                "done",
+                "- a copy | no | no\nask click 250 250 it",
+            ],
             "Missing: a copy.",
         ),
-        ([CLICK, "done", UNFOUND, "done", MISSING], "Missing: send it."),
-        ([CLICK, "done", UNFOUND, CLICK], "Missing: find it."),
-        (["done", MISSING, CLICK], "Missing: send it."),
-        (["done", MISSING, "done", MISSING], "Missing: send it."),
+        (
+            [*CONFIRMED_SEND, "done", UNFOUND, "done", MISSING],
+            "Missing: send it.",
+        ),
+        ([*CONFIRMED_SEND, "done", UNFOUND, CLICK], "Missing: find it."),
+        (["done", MISSING, MARKED_SEND, CLICK], "Missing: send it."),
+        (["done", MISSING, MARKED_SEND, "done", MISSING], "Missing: send it."),
     ],
 )
 def test_a_rejected_done_leads_to_no_second_confirmation(
@@ -130,12 +149,10 @@ def test_a_rejected_done_leads_to_no_second_confirmation(
     run_script(monkeypatch, replies, check, PAGE, events=events)
 
 
-@pytest.mark.parametrize(
-    ("first", "questions"), [(CLICK, 1), ("click 250 250 Send", 0)]
-)
-@pytest.mark.parametrize("retry", ["enter", "scroll 400", "click 250 250 Send"])
+@pytest.mark.parametrize(("first", "questions"), [(CONFIRMED_SEND, 1), ((CLICK,), 0)])
+@pytest.mark.parametrize("retry", ["enter", "scroll 400", CLICK, MARKED_SEND])
 def test_a_check_cannot_send_again_with_page_input(
-    monkeypatch: pytest.MonkeyPatch, first: str, questions: int, retry: str
+    monkeypatch: pytest.MonkeyPatch, first: tuple[str, ...], questions: int, retry: str
 ) -> None:
     events: list[dict] = []
     page = BUTTON.format(name="Send", after="document.querySelector('input').focus()")
@@ -145,13 +162,14 @@ def test_a_check_cannot_send_again_with_page_input(
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.presses") == 1
         assert runner.confirm.await_count == questions
+        assert len(texts) == len(first) + 2
         assert answer is None
         assert events[-1]["status"] == "stuck"
         assert "Missing: send it." in events[-1]["answer"]
 
     run_script(
         monkeypatch,
-        [first, "done Sent.", f"- send it | still in editor | no\n{retry}"],
+        [*first, "done Sent.", f"- send it | still in editor | no\n{retry}"],
         check,
         page,
         events=events,

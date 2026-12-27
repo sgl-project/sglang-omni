@@ -11,6 +11,7 @@ from collections.abc import Callable
 from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
+from gateway.config import settings
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
@@ -202,6 +203,11 @@ class BarControl:
             or not isinstance(message, str)
         ):
             return
+        if active and not self.mic_active:
+            self.is_first_reply_awaited = MACOS and settings.native_client
+            self.is_loud_chunk_held = False
+        else:
+            pass
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
             if self.dictating:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -36,6 +35,23 @@ XML_POINT = re.compile(
     r"\s*[\[(]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\])]?\s*"
 )
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
+THINK_OPENINGS = ("<think>", "<|open|>think<|sep|>")
+THINK_CLOSINGS = ("</think>", "<|close|>think<|sep|>")
+MAX_THINK_CLOSE_LEN = max(len(tag) for tag in THINK_CLOSINGS)
+
+
+def first_tag(text: str, tags: tuple[str, ...]) -> tuple[int, str]:
+    found = [(text.find(tag), tag) for tag in tags if tag in text]
+    return min(found) if found else (-1, "")
+
+
+def after_thinking(text: str, *, stop_at: str = "") -> str:
+    while True:
+        index, closing = first_tag(text, THINK_CLOSINGS)
+        if index < 0 or (stop_at and 0 <= text.find(stop_at) < index):
+            return text
+        else:
+            text = text[index + len(closing) :]
 
 
 @dataclass(kw_only=True)
@@ -52,19 +68,24 @@ class ActionText:
             text = self.tail + delta
         while True:
             if self.state == "thinking":
-                before, closing, text = text.partition("</think>")
-                if not closing:
+                index, closing = first_tag(text, THINK_CLOSINGS)
+                if index < 0:
                     # Only a split closing tag can matter in the next delta.
-                    self.tail = before[-(len("</think>") - 1) :]
+                    self.tail = text[-(MAX_THINK_CLOSE_LEN - 1) :]
                     return ""
                 else:
+                    text = text[index + len(closing) :]
                     self.state = "prefix"
             else:
                 prefix = text.lstrip()
-                if prefix.startswith("<think>"):
+                matched_open = next(
+                    (tag for tag in THINK_OPENINGS if prefix.startswith(tag)),
+                    "",
+                )
+                if matched_open:
                     self.state = "thinking"
-                    text = prefix.removeprefix("<think>")
-                elif "<think>".startswith(prefix):
+                    text = prefix.removeprefix(matched_open)
+                elif any(tag.startswith(prefix) for tag in THINK_OPENINGS):
                     self.tail = prefix
                     return ""
                 else:
@@ -76,7 +97,7 @@ class ActionText:
 def parse_tool_call(
     content: str, parameters: dict[str, dict[str, str]]
 ) -> dict[str, str | int]:
-    match = TOOL_CALL.search(content.split("</think>")[-1])
+    match = TOOL_CALL.search(after_thinking(content, stop_at="<function="))
     if match is None:
         raise ValueError("No tool call in content")
     else:
@@ -351,7 +372,8 @@ RISKY = re.compile(
 # "Send me the file" is none, and neither is Reply, which only opens a draft.
 SENDS = re.compile(
     # Twice, as a page can show one language and announce another ("Send 发送消息").
-    r"(?:\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
+    # Note (Jiaxin Deng): ?> stops a label that repeats "Send (⌘Enter)" from taking exponential time.
+    r"(?>\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
     r"comment|feedback|form|request|button|ctrl|control|command|cmd|enter|return)|\W*⌘\W*enter)*\W*|"
     r"\W*(?:立即|确认|確認)?(?:(?:发送|提交|發送|傳送|送出)(?:邮件|郵件|消息|訊息|信息|回复|回覆|评论|評論|审核|表单|全部|按钮|按鈕)*\W*)+){1,2}",
     re.I,
@@ -401,15 +423,38 @@ def contextual_risk(name: str, context: str) -> bool:
 
 COSTS = re.compile(
     r"\b(?:checkout|billing|credit card|payment|price|total|renews?|auto[ -]?renew\w*|permanent(?:ly)?|cannot be undone|irreversibl[ey])\b"
-    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原",
+    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原"
+    r"|\b(?:be|been|is|are) charged\b|\bwe(?:'ll| will)? charge\b|扣款|扣费|扣費|从你的卡|從你的卡"
+    r"|\b(?:delete|close|remove|erase) (?:your |my |this |the )?account\b|(?:注销|註銷|删除|刪除)(?:你的|您的|此|该|該)?(?:账号|账户|帳號|帳戶)"
+    r"|\b(?:data|files|messages|history|everything)\b[^.\n]{0,40}\b(?:be|been) (?:deleted|removed|erased|lost)\b"
+    r"|(?:数据|數據|資料|文件|檔案|内容|內容|记录|記錄)[^。\n]{0,12}(?:被|将|將|会|會)[^。\n]{0,6}(?:删除|刪除|清除|清空|丢失|遺失)",
     re.I,
 )
+# Note (Jiaxin Deng): Such a button says nothing about what it does, so a mark on it counts beside any word of a loss.
+ANSWERS = re.compile(
+    r"^\W*(?:yes|ok|okay|confirm|continue|proceed|(?:i )?agree)\b"
+    r"|^\W*(?:是的?\W*$|是的?[,，]|确认|確認|确定|確定|继续|繼續|同意)",
+    re.I,
+)
+# The same on a window whose text may not all be readable, where an amount can be drawn.
+STEPS = re.compile(r"^\W*(?:next|done|finish|下一步|完成)\b", re.I)
+LOSSES = re.compile(
+    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|\bcancel (?:your|the|this)\b|\bare you sure\b"
+    r"|重置|取消(?:你的|您的|订阅|訂閱)|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
+    re.I,
+)
+CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
+
+
+def is_generic(name: str) -> bool:
+    return bool(not name or ANSWERS.match(name) or STEPS.match(name))
 
 
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
-    return not (
-        SENDS.fullmatch(name)
+    return bool(LEAVES.search(name)) or not (
+        CHARGES.match(name)
+        or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))
         # A longer name is a title, such as "Remove the old browser client #103".
         or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
         or TRANSACTION.search(name)
@@ -449,7 +494,7 @@ def risky_control(name: str, *, content: bool = False) -> bool:
     return bool(
         TRANSACTION.search(name)
         or re.match(
-            r"^(?:uninstall|format|reformat|shut ?down|close window|卸载|关机|退出应用|解除安裝|關機|退出應用|結束應用)",
+            r"^(?:uninstall|format|reformat|shut ?down|卸载|关机|解除安裝|關機)",
             name,
             re.I,
         )
@@ -489,50 +534,19 @@ def shortcut_tokens(shortcut: str) -> list[str]:
 ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
 
 
-def is_line_delete_key(combo: str) -> bool:
-    """Whether combo is plain Command+Backspace, which deletes a line inside a macOS text field."""
-    modifiers, key = split_shortcut(combo)
-    return (
-        bool(modifiers)
-        and key == "backspace"
-        and set(modifiers) <= {"cmd", "command", "meta"}
-    )
-
-
-def is_backspace(combo: str) -> bool:
-    """Whether combo is Backspace alone, which outside a text field deletes what is selected, as Delete does."""
-    return split_shortcut(combo) == ([], "backspace")
+def is_deletion_key(combo: str) -> bool:
+    return bool({"delete", "backspace"} & set(shortcut_tokens(combo)))
 
 
 def is_risky_key(combo: str) -> bool:
-    """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
-    tokens = shortcut_tokens(combo)
-    if not tokens:
-        return False
-    else:
-        modifiers = tokens[:-1]
-    token_set = set(tokens)
-    modifier_set = set(modifiers)
-    has_command = bool(modifier_set & {"cmd", "command", "meta"})
-    has_platform_command = has_command or (
-        sys.platform == "darwin" and "controlormeta" in modifier_set
+    """Whether a shortcut deletes for good: Shift+Delete on Windows, or past or out of the Trash in the Finder."""
+    # Note (Jiaxin Deng): Delete alone goes to the Trash, and an app asks itself before it closes with unsaved work.
+    tokens = set(shortcut_tokens(combo))
+    has_command = bool(tokens & {"cmd", "command", "meta", "controlormeta"})
+    return is_deletion_key(combo) and (
+        ("shift" in tokens and (has_command or "delete" in tokens))
+        or (has_command and bool(tokens & {"option", "alt"}))
     )
-    has_close_modifier = has_command or "controlormeta" in modifier_set
-    has_option = bool(modifier_set & {"option", "alt"})
-    if any("delete" in token for token in tokens):
-        return True
-    elif modifiers and bool(token_set & ENTER_KEYS):
-        return True
-    elif "alt" in modifier_set and "f4" in token_set:
-        return True
-    elif has_close_modifier and bool(token_set & {"w", "q"}):
-        return True
-    elif has_platform_command and "backspace" in token_set:
-        return True
-    elif has_platform_command and has_option and bool(token_set & {"esc", "escape"}):
-        return True
-    else:
-        return False
 
 
 # A host label or a path segment of a page where a button buys something, whatever the button says.

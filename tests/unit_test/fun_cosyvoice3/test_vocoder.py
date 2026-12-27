@@ -25,6 +25,11 @@ from sglang_omni.models.fun_cosyvoice3.hift_kernels import (
     add_bias_and_residual,
     leaky_relu_padded,
 )
+from sglang_omni.models.fun_cosyvoice3.hift_packing import (
+    DecodeSpan,
+    minimum_row_count,
+    pack_decode_rows,
+)
 from sglang_omni.models.fun_cosyvoice3.packed_dit import PackedDiT
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
 from sglang_omni.models.fun_cosyvoice3.solve_graph_capture import SolveGraphCapture
@@ -1389,21 +1394,24 @@ def tiny_prefix_flow() -> SimpleNamespace:
     )
 
 
-def tiny_prefix_padding_bytes() -> int:
-    return stages.BLOCK_FRAMES * stages.PrefixKVPool.bytes_per_frame(
+def tiny_prefix_context_bytes() -> int:
+    return stages.FLOW_EULER_STEPS * 2 * stages.CONV_CONTEXT_FRAMES * 8 * 2
+
+
+def tiny_prefix_block_bytes() -> int:
+    frame_bytes = stages.PrefixKVPool.bytes_per_frame(
         layer_num=2,
         euler_steps=stages.FLOW_EULER_STEPS,
         head_num=2,
         head_dim=4,
         dtype=torch.bfloat16,
     )
+    return stages.BLOCK_FRAMES * frame_bytes + tiny_prefix_context_bytes()
 
 
-def tiny_prefix_block_bytes() -> int:
-    conv_context_bytes = (
-        stages.FLOW_EULER_STEPS * 2 * stages.CONV_CONTEXT_FRAMES * 8 * 2
-    )
-    return tiny_prefix_padding_bytes() + conv_context_bytes
+def tiny_prefix_padding_bytes() -> int:
+    """The padding block, and the contexts of no row."""
+    return tiny_prefix_block_bytes() + tiny_prefix_context_bytes()
 
 
 @pytest.mark.parametrize(
@@ -1543,7 +1551,9 @@ def test_a_pool_of_the_prefix_warmup_blocks_runs_both_warmup_hops(
             spk_embed_affine_layer=SimpleNamespace(in_features=192),
             prefix_pool=None,
         ),
-        hop_batch_prefix=lambda items, caches: prefix_hop_row_counts.append(len(items)),
+        hop_batch_prefix=lambda items, caches, is_final: prefix_hop_row_counts.append(
+            len(items)
+        ),
     )
     vocoder.prefix_cache_rows = lambda frames: (
         stages.CosyVoice3Vocoder.prefix_cache_rows(vocoder, frames)
@@ -2118,6 +2128,83 @@ def test_hift_step_final_equals_its_own_call_beside_finals_of_other_widths(
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_hift_step_windows_sharing_a_row_equal_their_own_calls(
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
+) -> None:
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
+    vocoder = stages.CosyVoice3Vocoder(HiftFlowStub(), make_causal_hift(10.0))
+    decode = vocoder.hift.decode
+    decoded_shapes: list[tuple[int, ...]] = []
+
+    def recording_decode(
+        x: torch.Tensor, s: torch.Tensor, finalize: bool = True
+    ) -> torch.Tensor:
+        decoded_shapes.append(tuple(x.shape))
+        return decode(x=x, s=s, finalize=finalize)
+
+    monkeypatch.setattr(vocoder.hift, "decode", recording_decode)
+    samples_per_frame = vocoder.hift_samples_per_mel_frame
+    torch.manual_seed(7)
+    rows = [
+        stages.HiftStepRow(
+            history=torch.randn(1, 80, total_frames, device="cuda") * 3,
+            emitted_samples=emitted_frames * samples_per_frame,
+            is_final=is_final,
+        )
+        for total_frames, emitted_frames, is_final in (
+            (150, 42, False),
+            (50, 0, False),
+            (212, 142, True),
+            (350, 142, False),
+        )
+    ]
+    with torch.inference_mode():
+        together = vocoder.hift_step(rows)
+        assert decoded_shapes == [(1, 80, 137 + 50 + 99 + 237)]
+        alone = [vocoder.hift_step([row]) for row in rows]
+    for delta, emitted_after, single in zip(
+        together.wait(), together.emitted_samples, alone, strict=True
+    ):
+        assert single.emitted_samples == [emitted_after]
+        torch.testing.assert_close(
+            delta, single.wait()[0], atol=HIFT_ROUNDING_ATOL, rtol=0
+        )
+
+
+@pytest.mark.parametrize(
+    ("edges", "row_count", "expected"),
+    [
+        ([(50, True, False), (137, False, False), (99, False, True)], 1, [[0, 1, 2]]),
+        ([(50, True, False), (137, False, False), (99, False, True)], 2, [[0, 2], [1]]),
+        (
+            [
+                (50, True, False),
+                (50, True, False),
+                (99, False, True),
+                (70, False, True),
+            ],
+            2,
+            [[0, 2], [1, 3]],
+        ),
+        ([(40, True, True), (30, False, False), (20, False, True)], 2, [[0], [1, 2]]),
+    ],
+)
+def test_decode_rows_keep_first_windows_left_and_last_windows_right(
+    edges: list[tuple[int, bool, bool]], row_count: int, expected: list[list[int]]
+) -> None:
+    spans = [
+        DecodeSpan(frames=frames, is_first=is_first, is_last=is_last)
+        for frames, is_first, is_last in edges
+    ]
+    rows, longest = pack_decode_rows(spans, row_count)
+    assert rows == expected
+    assert longest == max(sum(edges[index][0] for index in row) for row in expected)
+    assert minimum_row_count(spans) <= row_count
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_vocoder_hift_snake_epilogue_is_bit_identical_to_the_eager_chain() -> None:
     snake_class = pytest.importorskip("cosyvoice.transformer.activation").Snake
     hift = make_causal_hift(10.0)
@@ -2411,12 +2498,17 @@ def prefix_pool_scheduler(
         return next(admissions)
 
     def hop_batch_prefix(
-        items: list[stages.FlowBatchInput], caches: list[tuple[str, int]]
-    ) -> list[torch.Tensor]:
-        return [torch.full((1, 1, 1), float(i)) for i, _ in enumerate(items)]
+        items: list[stages.FlowBatchInput],
+        caches: list[tuple[str, int]],
+        is_final: list[bool],
+    ) -> list[tuple[torch.Tensor, int]]:
+        return [(torch.full((1, 1, 1), float(i)), 4) for i, _ in enumerate(items)]
 
     def hop_batch(items: list[stages.FlowBatchInput]) -> list[torch.Tensor]:
         return [torch.full((1, 1, 1), -1.0) for _ in items]
+
+    def leftover_batch(items: list[stages.FlowBatchInput]) -> list[torch.Tensor]:
+        return [torch.full((1, 1, 1), -2.0) for _ in items]
 
     vocoder = SimpleNamespace(
         flow=SimpleNamespace(prefix_pool=object(), token_mel_ratio=2),
@@ -2425,6 +2517,7 @@ def prefix_pool_scheduler(
         release_prefix_cache=released.append,
         hop_batch_prefix=hop_batch_prefix,
         hop_batch=hop_batch,
+        leftover_batch=leftover_batch,
     )
     return FunCosyVoice3StreamingVocoderScheduler(vocoder), released
 
@@ -2438,30 +2531,90 @@ def prefix_hop_item(tokens: int) -> stages.FlowBatchInput:
     )
 
 
-def test_hop_batch_with_prefix_keeps_row_order_across_cached_and_plain_rows() -> None:
+def test_flow_step_keeps_row_order_across_cached_and_plain_rows() -> None:
     scheduler, _ = prefix_pool_scheduler(room=[False, True])
     states = [CosyVoice3StreamState(), CosyVoice3StreamState()]
     participants = [("a", states[0]), ("b", states[1])]
     items = [prefix_hop_item(8), prefix_hop_item(8)]
 
-    mels = scheduler.hop_batch_with_prefix(participants, items)
+    mels = scheduler.flow_step(participants, items, [False, False])
 
-    assert [mel.item() for mel in mels] == [-1.0, 0.0]
+    assert [(mel.item(), first_frame) for mel, first_frame in mels] == [
+        (-1.0, 0),
+        (0.0, 4),
+    ]
     assert states[0].flow_cache is None
     assert states[1].flow_cache == ("pair", 18)
 
 
-def test_hop_batch_with_prefix_drops_a_row_the_pool_cannot_grow_and_readmits_it() -> (
-    None
-):
+def test_flow_step_puts_hops_and_last_chunks_in_one_prefix_call() -> None:
+    """Only the rows without room solve their whole history, each kind in its own call."""
+    scheduler, _ = prefix_pool_scheduler(room=[True, False, True, False])
+    states = [CosyVoice3StreamState() for _ in range(4)]
+    participants = [(str(index), state) for index, state in enumerate(states)]
+
+    mels = scheduler.flow_step(
+        participants, [prefix_hop_item(8)] * 4, [True, True, False, False]
+    )
+
+    assert [mel.item() for mel, _ in mels] == [0.0, -2.0, 1.0, -1.0]
+    # A last chunk also solves the lookahead tokens a hop holds back.
+    assert [state.flow_cache for state in states] == [
+        ("pair", 24),
+        None,
+        ("pair", 18),
+        None,
+    ]
+
+
+def test_flow_step_gives_a_new_prompt_a_spare_row_and_no_other() -> None:
+    """Streams with a known prompt start past it; a new one is solved beside its stream
+    while the step has a row to spare, and a first chunk that is the last shares none.
+    """
+    scheduler, _ = prefix_pool_scheduler(room=[True, True])
+    scheduler.max_batch_size = 6
+    flow = scheduler.vocoder.flow
+    flow.prefix_pool = SimpleNamespace(prompts={b"known": object()})
+    flow.packed_estimator = SimpleNamespace(chunk_size=stages.BLOCK_FRAMES)
+
+    def prefix_cache_rows_after_prompt(
+        key: bytes, prompt_frames: int, total_frames: int
+    ) -> tuple[str, int]:
+        flow.prefix_pool.prompts.setdefault(key, object())
+        return (key.decode(), prompt_frames)
+
+    scheduler.vocoder.prefix_cache_rows_after_prompt = prefix_cache_rows_after_prompt
+    keys = (b"known", b"new", b"new", b"no row", b"known")
+    states = [
+        CosyVoice3StreamState(
+            prompt_key=key, prompt_token=torch.zeros(1, 75, dtype=torch.int32)
+        )
+        for key in keys
+    ]
+    participants = [(str(index), state) for index, state in enumerate(states)]
+
+    scheduler.flow_step(
+        participants, [prefix_hop_item(8)] * 5, [False, False, False, False, True]
+    )
+
+    assert [state.flow_cache for state in states] == [
+        ("known", 100),
+        ("new", 100),
+        ("new", 100),
+        ("pair", 18),
+        ("pair", 24),
+    ]
+
+
+def test_flow_step_drops_a_row_the_pool_cannot_grow_and_readmits_it() -> None:
     scheduler, released = prefix_pool_scheduler(room=[True, False, True])
     state = CosyVoice3StreamState()
     participants = [("a", state)]
 
-    scheduler.hop_batch_with_prefix(participants, [prefix_hop_item(8)])
-    scheduler.hop_batch_with_prefix(participants, [prefix_hop_item(16)])
+    scheduler.flow_step(participants, [prefix_hop_item(8)], [False])
+    scheduler.flow_step(participants, [prefix_hop_item(16)], [False])
     assert released == [("pair", 18)]
     assert state.flow_cache is None
 
-    scheduler.hop_batch_with_prefix(participants, [prefix_hop_item(24)])
+    scheduler.flow_step(participants, [prefix_hop_item(24)], [False])
     assert state.flow_cache == ("pair", 50)
