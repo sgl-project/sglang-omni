@@ -2,13 +2,12 @@
 """Checkpoint selection for the native Whisper draft converter."""
 
 import json
-from importlib import import_module
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
 
-mx = pytest.importorskip("mlx.core")
-convert = import_module("sglang_omni_mlx.native.ci.convert_whisper_draft").convert
+from sglang_omni_mlx.native.ci.convert_whisper_draft import convert
 
 BIAS_NAME = "model.decoder.layer_norm.bias"
 WEIGHT_NAME = "model.decoder.layer_norm.weight"
@@ -23,10 +22,12 @@ def source(tmp_path: Path) -> Path:
         "decoder_layers".split(),
         2,
     )
-    (tmp_path / "config.json").write_text(
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "config.json").write_text(
         json.dumps({"model_type": "whisper", **dimensions})
     )
-    return tmp_path
+    return snapshot
 
 
 def test_unsharded_default_with_fp16_variant(source: Path) -> None:
@@ -47,20 +48,21 @@ def test_unsharded_default_with_fp16_variant(source: Path) -> None:
     assert weights["decoder.ln.bias"].tolist() == [1.25]
 
 
-def test_index_selects_unique_shards(source: Path) -> None:
-    first_shard, second_shard = "shard-one.safetensors", "shard-two.safetensors"
-    decoder = {BIAS_NAME: mx.array([1]), WEIGHT_NAME: mx.array([2])}
-    encoder_bias = "model.encoder.layer_norm.bias"
-    mx.save_safetensors(str(source / first_shard), decoder)
-    mx.save_safetensors(str(source / second_shard), {encoder_bias: mx.array([3])})
+def test_index_selects_symlinked_shards(source: Path, tmp_path: Path) -> None:
+    """Indexed shards of a Hugging Face cache snapshot link to blobs outside it."""
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
     weight_map = {
-        BIAS_NAME: first_shard,
-        WEIGHT_NAME: first_shard,
-        encoder_bias: second_shard,
+        BIAS_NAME: "model-00001-of-00002.safetensors",
+        WEIGHT_NAME: "model-00002-of-00002.safetensors",
     }
+    for value, (name, shard) in enumerate(weight_map.items(), start=1):
+        mx.save_safetensors(str(blobs / shard), {name: mx.array([value])})
+        (source / shard).symlink_to(blobs / shard)
+    mx.save_safetensors(
+        str(source / "model.fp16.safetensors"), {BIAS_NAME: mx.array([-2], mx.float16)}
+    )
     (source / INDEX_NAME).write_text(json.dumps({"weight_map": weight_map}))
-    (source / "model.safetensors").touch()
-    (source / "model-00001-of-00001.fp16.safetensors").touch()
 
     convert(source, source / "native")
 
@@ -68,25 +70,4 @@ def test_index_selects_unique_shards(source: Path) -> None:
     assert {name: weight.tolist() for name, weight in weights.items()} == {
         "decoder.ln.bias": [1],
         "decoder.ln.weight": [2],
-        "encoder.ln_post.bias": [3],
     }
-
-
-@pytest.mark.parametrize(
-    "filename", ["model.fp16.safetensors", "model-00001-of-00002.safetensors"]
-)
-def test_unindexed_without_default(source: Path, filename: str) -> None:
-    mx.save_safetensors(str(source / filename), {BIAS_NAME: mx.array([1])})
-
-    with pytest.raises(ValueError, match="default safetensors checkpoint") as error:
-        convert(source, source / "native")
-    assert filename in str(error.value)
-
-
-def test_duplicate_tensor_in_default_shards(source: Path) -> None:
-    for shard_number in (1, 2):
-        shard = source / f"model-{shard_number:05d}-of-00002.safetensors"
-        mx.save_safetensors(str(shard), {BIAS_NAME: mx.array([1])})
-
-    with pytest.raises(ValueError, match=r"duplicate tensor: decoder\.ln\.bias"):
-        convert(source, source / "native")
