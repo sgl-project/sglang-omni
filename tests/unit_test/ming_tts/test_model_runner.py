@@ -11,12 +11,15 @@ from sglang.srt.model_executor.forward_context import (
     has_forward_context,
 )
 
+from sglang_omni.models.ming_tts.engine_io import MingTTSSGLangRequestData
 from sglang_omni.models.ming_tts.model_runner import (
     MingTTSModelRunner,
     MingTTSRequestState,
     MingTTSTPStepUpdate,
 )
+from sglang_omni.models.ming_tts.payload_types import MingTTSState
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.types import SchedulerRequest
 
 
 def test_ming_tts_entry_tail_failure_is_published_before_reraise() -> None:
@@ -198,6 +201,51 @@ def test_ming_tts_non_streaming_step_buffers_latents_without_stream_patch() -> N
         data.generated_latents,
         torch.tensor([[[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]]),
     )
+
+
+def test_ming_tts_tail_history_releases_finished_neighbor() -> None:
+    """A continuing request retained the latents and feedback of a finished neighbor."""
+    runner = MingTTSModelRunner.__new__(MingTTSModelRunner)
+    runner.stop_prob_event = None
+    runner.tp_rank = 0
+    runner.tp_size = 1
+    runner.model = SimpleNamespace(
+        decode_input_embedding=SimpleNamespace(weight=torch.empty(2, 4)),
+        compute_stop_prob=lambda hidden_states: torch.zeros(2),
+        run_tail_step=lambda inputs: SimpleNamespace(
+            sampled=torch.arange(12.0).reshape(2, 2, 3),
+            feedback_embeddings=inputs.hidden_states.squeeze(1),
+        ),
+    )
+    requests = [
+        SchedulerRequest(
+            request_id=request_id,
+            data=MingTTSSGLangRequestData(
+                input_ids=torch.tensor([1]),
+                state=MingTTSState(),
+                max_new_tokens=limit,
+                is_streaming=streaming,
+            ),
+        )
+        for request_id, limit, streaming in [("short", 1, True), ("long", 2, False)]
+    ]
+    runner.request_states = {
+        request.request_id: MingTTSRequestState(latent_history=torch.zeros(1, 2, 3))
+        for request in requests
+    }
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(hidden_states=torch.arange(8.0).reshape(2, 4))
+    )
+    runner.collect_ming_tts_step(result, None, None, requests, is_prefill=False)
+    assert requests[0].data.pending_stream_patches[0].is_last
+    runner.reset_request("short")
+
+    history = runner.request_states["long"]
+    latent, feedback = history.generated_latents[0], history.feedback_embeddings[0]
+    torch.testing.assert_close(latent, torch.arange(6.0, 12.0).reshape(2, 3))
+    torch.testing.assert_close(feedback, torch.arange(4.0, 8.0))
+    assert latent.untyped_storage().nbytes() == latent.nbytes
+    assert feedback.untyped_storage().nbytes() == feedback.nbytes
 
 
 def test_prefill_forward_publishes_sglang_forward_context() -> None:

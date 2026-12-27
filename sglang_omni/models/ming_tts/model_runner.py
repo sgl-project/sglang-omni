@@ -91,6 +91,21 @@ class MingTTSRequestState:
     stop_step: int | None = None
 
 
+def tail_history_rows(batch: torch.Tensor) -> list[torch.Tensor]:
+    """Give each request its own storage so its history cannot retain other rows."""
+    if len(batch) == 1:
+        return [batch[0]]
+    else:
+        rows = [batch.new_empty(batch.shape[1:]) for _ in range(len(batch))]
+        torch.split_with_sizes_copy(
+            batch.contiguous(),
+            [1] * len(batch),
+            dim=0,
+            out=[row.unsqueeze(0) for row in rows],
+        )
+        return rows
+
+
 class MingTTSModelRunner(ModelRunner):
     """Runs Ming-Omni-TTS AR steps and samples continuous acoustic latents."""
 
@@ -428,7 +443,6 @@ class MingTTSModelRunner(ModelRunner):
         device = hidden_states.device
         pin_memory = is_pin_memory_available(device)
         next_ids: list[int] = []
-        feedback_mask: list[int] = []
 
         request_states = [self.request_states[req.request_id] for req in requests]
         steps = [int(req.data.generation_steps) for req in requests]
@@ -462,7 +476,6 @@ class MingTTSModelRunner(ModelRunner):
             )
         )
         sampled = tail_outputs.sampled
-        feedback_embeddings = tail_outputs.feedback_embeddings
         is_streaming_step = any(req.data.is_streaming for req in requests)
         if is_streaming_step:
             sampled_host = sampled.to(device="cpu", non_blocking=True)
@@ -484,6 +497,19 @@ class MingTTSModelRunner(ModelRunner):
             for probability, step in zip(stop_prob_host.tolist(), steps)
         ]
         length_list = [step + 1 >= max_step for step, max_step in zip(steps, max_steps)]
+        feedback_mask = [
+            int(not (stop or length)) for stop, length in zip(stop_list, length_list)
+        ]
+        feedback_rows = (
+            tail_history_rows(tail_outputs.feedback_embeddings.detach())
+            if any(feedback_mask)
+            else []
+        )
+        latent_rows = (
+            tail_history_rows(sampled)
+            if any(not request.data.is_streaming for request in requests)
+            else []
+        )
         for row_idx, request_state in enumerate(request_states):
             data: MingTTSSGLangRequestData = requests[row_idx].data
             step = steps[row_idx]
@@ -492,7 +518,6 @@ class MingTTSModelRunner(ModelRunner):
             stop = stop_list[row_idx]
             length = length_list[row_idx]
             is_last = stop or length
-            feedback_mask.append(int(not is_last))
             if data.is_streaming:
                 data.pending_stream_patches.append(
                     MingTTSLatentPatch(
@@ -502,7 +527,7 @@ class MingTTSModelRunner(ModelRunner):
                     )
                 )
             else:
-                request_state.generated_latents.append(sampled_row.squeeze(0))
+                request_state.generated_latents.append(latent_rows[row_idx])
             if stop:
                 request_state.stop_step = step
                 next_ids.append(int(data.audio_eos_token_id))
@@ -516,7 +541,7 @@ class MingTTSModelRunner(ModelRunner):
             )
             next_ids.append(int(data.audio_patch_token_id))
             if not length:
-                feedback = feedback_embeddings[row_idx].detach()
+                feedback = feedback_rows[row_idx]
                 request_state.feedback_embeddings.append(feedback)
                 step_update.feedback_embeddings[row_idx].copy_(
                     feedback.to(
