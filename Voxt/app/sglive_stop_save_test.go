@@ -148,5 +148,5 @@ func TestSGLiveStopTakesTheOpenKeys(t *testing.T) {
 	b.saveKeys(hotkey.SGLiveStop, 0, keys)
 	b.openSGLive(false)
 	b.phase(sgliveOpen)
-	b.said(stopLine(keys), 1) // to the new process
+	b.said(stopLine(keys), 2) // once to each process
 }
