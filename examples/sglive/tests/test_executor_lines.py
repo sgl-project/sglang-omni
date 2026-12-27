@@ -3627,6 +3627,16 @@ def test_a_reply_ends_at_think_tag_only_after_an_action(
         ('type_json "<tool_call>"\n</think>\nkey Enter', ['type_json "<tool_call>"']),
         ("The tag <tool_call> is shown\nkey a", ["key a"]),
         ("type abc\nxyz<tool_call>\n<function=x>\nenter", ["type abc\nxyz"]),
+        (
+            "click 1 2\ntype abc\n<function=enter>\n</function>",
+            ["click 1 2", "type abc"],
+        ),
+        (
+            "type abc\nxyz\n<function=append_json>\n<parameter=a>\nb\n",
+            ["type abc\nxyz"],
+        ),
+        ("type abc\n<function=enter>", ["type abc"]),
+        ("type a <function=x> b\nkey a", ["type a <function=x> b", "key a"]),
         ("click 1 2 Start<tool_call>  \n<function>\nkey Tab", ["click 1 2 Start"]),
     ],
 )
@@ -3650,6 +3660,22 @@ def test_only_top_level_lines_are_actions(
 
     assert asyncio.run(read([response])) == expected
     assert asyncio.run(read(list(response))) == expected
+
+
+def test_a_line_that_looks_like_a_call_is_typed_if_the_user_asks_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def reply(*args: object) -> AsyncIterator[str]:
+        yield "type Example:\n<function=enter>\n"
+
+    async def read() -> list[str]:
+        actor = Executor("", "local", Tabs([Mock()]), AsyncMock(), AsyncMock())
+        monkeypatch.setattr(actor, "step_text", AsyncMock(return_value=""))
+        monkeypatch.setattr(actor, "deltas", reply)
+        task = "Type Example: and <function=enter> below it"
+        return [a["text"] async for a, _ in actor.ask_model(None, task, [], "", b"")]
+
+    assert asyncio.run(read()) == ["Example:\n<function=enter>"]
 
 
 @pytest.mark.parametrize("prefix", ["", "<think>\nkey ArrowLeft\n</think>\n"])
