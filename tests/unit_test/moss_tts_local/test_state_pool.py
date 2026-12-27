@@ -1165,6 +1165,42 @@ def test_journal_length_mismatch_raises_runtime_error():
         raise AssertionError("expected journal length mismatch to raise")
 
 
+def test_stream_history_releases_neighbor_rows():
+    """A long stream retained entire decode batches after sending its own frames."""
+    runner = object.__new__(MossTTSLocalModelRunner)
+    runner.model = SimpleNamespace(config=SimpleNamespace(audio_end_token_id=1001))
+    messages = []
+    runner.outbox = SimpleNamespace(put=messages.append)
+    data = MossTTSLocalSGLangRequestData(
+        input_ids=torch.zeros(1, dtype=torch.long),
+        max_new_tokens=10,
+        req=SimpleNamespace(),
+        stream_metadata={"stream": True},
+    )
+    neighbor = SimpleNamespace(req=SimpleNamespace(), stream_metadata=None)
+    requests = [
+        SimpleNamespace(request_id="long", data=data),
+        SimpleNamespace(request_id="short", data=neighbor),
+    ]
+    batch = SimpleNamespace(requests=requests, chunked_request=None)
+    outputs = {"long": SimpleNamespace(data=1000), "short": SimpleNamespace(data=1001)}
+    for step in range(8):
+        journal = MossTTSLocalDecodeJournal(
+            rids=["long", "short"],
+            pool_rows=[0, 1],
+            rows=torch.arange(26).reshape(2, 13) + step,
+        )
+        runner.post_process_outputs(
+            SimpleNamespace(moss_journal=journal), batch, outputs
+        )
+    runner.on_request_finished("long", data)
+
+    assert torch.equal(torch.stack(data.output_rows)[:, 0], torch.arange(8))
+    sent_rows = [row for message in messages[1:] for row in message.data]
+    for saved, sent in zip(data.output_rows[1:], sent_rows, strict=True):
+        assert saved.data_ptr() == sent.data_ptr()
+
+
 def test_stop_row_not_appended_via_journal():
     runner = object.__new__(MossTTSLocalModelRunner)
     runner.model = SimpleNamespace(config=SimpleNamespace(audio_end_token_id=1001))

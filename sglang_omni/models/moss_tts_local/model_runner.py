@@ -86,7 +86,12 @@ class MossTTSLocalModelRunner(ModelRunner):
             return
         else:
             pass
-        rows = pending[0] if len(pending) == 1 else torch.stack(pending)
+        if len(pending) == 1:
+            rows = pending[0]
+        else:
+            rows = torch.stack(pending)
+            # note (shichangs): Pending frames are the history tail. Reuse the packed chunk so history releases other requests' decode rows.
+            data.output_rows[-len(pending) :] = rows.unbind()
         pending.clear()
         data.stream_first_batch_sent = True
         self.outbox.put(
@@ -710,7 +715,8 @@ class MossTTSLocalModelRunner(ModelRunner):
                 continue
             else:
                 pass
-            sched_req.data.output_rows.append(journal.rows[i])
+            row = journal.rows[i]
+            sched_req.data.output_rows.append(row)
             stream_metadata = getattr(sched_req.data, "stream_metadata", None)
             if stream_metadata is None or self.outbox is None:
                 continue
@@ -722,5 +728,5 @@ class MossTTSLocalModelRunner(ModelRunner):
                 sched_req.data.stream_pending_rows = pending
             else:
                 pass
-            pending.append(journal.rows[i])
+            pending.append(row)
             self.flush_stream_rows(sched_req.request_id, sched_req.data, force=False)
