@@ -9,6 +9,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest import mock
@@ -782,6 +783,36 @@ def test_coordinator_admin_waits_for_all_stage_results() -> None:
         assert {item["stage"] for item in result["results"]} == {"decode", "vocoder"}
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lock_held", "timeout_s", "expected_stage"),
+    [(False, 0, "decode"), (True, 0.01, "coordinator")],
+)
+async def test_expired_model_info_skips_dispatch(
+    lock_held: bool, timeout_s: float, expected_stage: str
+) -> None:
+    """An expired model query could wait for the admin lock and still reach stages."""
+    coordinator = Coordinator(
+        "inproc://complete", "inproc://abort", entry_stage="decode"
+    )
+    control_plane = RecordingCoordinatorControlPlane()
+    coordinator.control_plane = control_plane
+    coordinator.register_stage("decode", "inproc://decode")
+    coordinator.running = True
+
+    lock = coordinator.admin_lock if lock_held else nullcontext()
+    async with lock, asyncio.timeout(2):
+        with pytest.raises(AdminTimeoutError) as timeout:
+            await coordinator.model_info(timeout_s=timeout_s)
+        receipt = timeout.value.response["results"][0]
+        assert receipt["stage"] == expected_stage
+        assert receipt["data"]["timed_out"] is True
+
+    await asyncio.sleep(0)
+    assert control_plane.submitted == []
+    assert not coordinator.admin_ops
 
 
 def test_stage_admin_dispatches_to_scheduler() -> None:

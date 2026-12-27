@@ -43,6 +43,7 @@ from sglang_omni.proto import (
 from sglang_omni.proto.admin import (
     ADMIN_CACHE_STATS,
     ADMIN_FLUSH_CACHE,
+    ADMIN_MODEL_INFO,
     AdminResponse,
     AdminTimeoutError,
 )
@@ -391,7 +392,7 @@ class Coordinator(SessionGraphRunner):
             role="api_server",
         )
 
-    async def dispatch_cache_admin_round(
+    async def dispatch_admin_round(
         self,
         *,
         op_id: str,
@@ -401,7 +402,7 @@ class Coordinator(SessionGraphRunner):
         deadline: float,
         include_api_process_caches: bool,
     ) -> list[AdminResult]:
-        """Dispatch one cache admin round under a single monotonic deadline."""
+        """Dispatch one admin round under a single monotonic deadline."""
         loop = asyncio.get_running_loop()
         pending = AdminPendingOperation(
             expected_stages=set(target_stages),
@@ -483,7 +484,10 @@ class Coordinator(SessionGraphRunner):
         finally:
             self.admin_ops.pop(op_id, None)
 
-        return [raw_results[stage_name] for stage_name in target_stages]
+        if action == ADMIN_MODEL_INFO:
+            return list(raw_results.values())
+        else:
+            return [raw_results[stage_name] for stage_name in target_stages]
 
     async def run_api_cache_step(
         self,
@@ -645,7 +649,7 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
-        results = await self.dispatch_cache_admin_round(
+        results = await self.dispatch_admin_round(
             op_id=op_id,
             action=action,
             payload=dispatch_payload,
@@ -766,14 +770,15 @@ class Coordinator(SessionGraphRunner):
         else:
             pass
 
-        if action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS):
+        if action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS, ADMIN_MODEL_INFO):
             deadline = time.monotonic() + float(timeout_s)
             try:
                 async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
                     await self.admin_lock.acquire()
             except TimeoutError as exc:
                 op_id = str(uuid.uuid4())
-                message = "cache operation expired before acquiring the coordinator admin lock"
+                name = action if action == ADMIN_MODEL_INFO else "cache operation"
+                message = f"{name} expired before acquiring the coordinator admin lock"
                 timeout_results = [
                     AdminResult(
                         op_id=op_id,
@@ -786,7 +791,7 @@ class Coordinator(SessionGraphRunner):
                         role="coordinator",
                     )
                 ]
-                if include_api_process_caches:
+                if include_api_process_caches and action != ADMIN_MODEL_INFO:
                     timeout_results.append(
                         self.build_api_skipped_result(
                             op_id=op_id,
@@ -804,6 +809,21 @@ class Coordinator(SessionGraphRunner):
                     )
                 ) from exc
             try:
+                if action == ADMIN_MODEL_INFO:
+                    op_id = str(uuid.uuid4())
+                    results = await self.dispatch_admin_round(
+                        op_id=op_id,
+                        action=action,
+                        payload=dict(payload or {}),
+                        target_stages=target_stages,
+                        deadline=deadline,
+                        include_api_process_caches=False,
+                    )
+                    return self.aggregate_admin_results(
+                        op_id=op_id, action=action, results=results
+                    )
+                else:
+                    pass
                 return await self.run_cache_admin(
                     action=action,
                     payload=dict(payload or {}),
