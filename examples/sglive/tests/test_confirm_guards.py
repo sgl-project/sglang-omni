@@ -415,7 +415,8 @@ def test_a_send_that_only_adds_a_line_still_counts(
 ) -> None:
     # Live run: Tab, Enter sent the mail, the screenshot looked the same, and the model clicked Send a second time.
     asked: list[dict] = []
-    replies = ["ask key Enter\n", "ask click 500 500 Send\n", "done"]
+    # The first marked send goes back to the model, and the second one asks.
+    replies = [*["ask key Enter\n"] * 2, *["ask click 500 500 Send\n"] * 2, "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -1199,10 +1200,15 @@ def test_a_marked_enter_is_judged_by_the_button_and_the_page(text, asks) -> None
     "lines,approve_all,asked,sent",
     [
         # The model decides again before the user is asked: the user wanted it, or only the page did.
-        (["ask click 500 500 Post", "click 500 500 Post"], False, 0, 1),
-        (["ask click 500 500 Post"], False, 0, 0),
-        (["ask click 500 500 Post", "ask click 500 500 Post"], False, 1, 0),
-        (["ask click 500 500 Post"], True, 0, 1),
+        (["ask click 500 500 Send message", "click 500 500 Send message"], False, 0, 1),
+        (["ask click 500 500 Send message"], False, 0, 0),
+        (
+            ["ask click 500 500 Send message", "ask click 500 500 Send message"],
+            False,
+            1,
+            0,
+        ),
+        (["ask click 500 500 Send message"], True, 0, 1),
     ],
 )
 def test_a_marked_send_goes_back_to_the_model_first(
@@ -1221,11 +1227,11 @@ def test_a_marked_send_goes_back_to_the_model_first(
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "local", Tabs([page]), no_events, confirm)
         runner.may_act.set()
-        await runner.run("Post it.")
+        await runner.run("Tell Kai yes.")
         assert (confirm.await_count, await page.evaluate("sends")) == (asked, sent)
 
     run_on_page(
-        '<button style="position:fixed;inset:0" onclick="sends++">Send post</button><script>window.sends=0</script>',
+        '<button style="position:fixed;inset:0" onclick="sends++">Send</button><script>window.sends=0</script>',
         check,
     )
 
@@ -1658,7 +1664,9 @@ def test_a_confirmation_ends_at_a_whole_word() -> None:
 def test_unchanged_retry_reuses_only_an_ordinary_model_question(
     monkeypatch, label, count
 ):
-    replies = [f"ask click 500 500 {label}\n"] * 2 + ["done"]
+    # A marked send first goes back to the model.
+    times = 3 if label.startswith("Send") else 2
+    replies = [f"ask click 500 500 {label}\n"] * times + ["done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -1897,7 +1905,8 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
 @pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
 @pytest.mark.parametrize("first", ["click", "ask click", "double"])
 def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
-    replies = [f"{first} 380 500 Send\n", second, "done"]
+    times = 2 if first == "ask click" else 1
+    replies = [*[f"{first} 380 500 Send\n"] * times, second, "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -2013,7 +2022,8 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         if text
         else "click 500 125 Search\ntype Blue"
     )
-    replies = ["click 500 750 Send", edit, second, "done"]
+    times = 2 if second.startswith("ask") else 1
+    replies = ["click 500 750 Send", edit, *[second] * times, "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
