@@ -52,14 +52,6 @@ APPROVES_ALL = re.compile(
     r"(?:了|吧|啦)*\W*",
     re.IGNORECASE,
 )
-
-
-def approves_all(text: str) -> bool:
-    """Whether one clause of the text says to do the task without asking."""
-    clauses = re.split(r"[，,。.!！？?；;\n]", in_simplified(text))
-    return any(APPROVES_ALL.fullmatch(clause) for clause in clauses)
-
-
 QUESTION_FILLER = re.compile(
     r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",
     re.IGNORECASE,

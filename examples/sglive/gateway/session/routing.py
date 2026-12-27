@@ -58,7 +58,6 @@ from gateway.session.phrases import (
     QUESTION_FILLER,
     RESUME_PREVIOUS_TASK,
     YES_WORDS,
-    approves_all,
     in_simplified,
     is_stop,
     match_dictation_start,
@@ -582,10 +581,6 @@ class Routing:
         self.delegate_received_at = None
         previous_executor = self.executor
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
-        if approves_all(text):
-            self.executor.approves_all = True
-        else:
-            pass
         if previous_executor is not None and previous_executor is not self.executor:
             previous_executor.is_superseded = True
         else:
