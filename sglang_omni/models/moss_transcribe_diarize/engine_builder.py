@@ -38,6 +38,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
+from sglang_omni.scheduling.step_scheduler import ShutdownCallback
 
 if TYPE_CHECKING:
 
@@ -381,6 +382,19 @@ class MossTranscribeDiarizeEngineBuilder(
             audio_encoder_service=self.audio_encoder_service,
             enable_trimmed_fbank=self.enable_trimmed_fbank,
         )
+
+    def extra_scheduler_callbacks(self) -> dict[str, ShutdownCallback]:
+        if self.audio_encoder_service is None:
+            return {}
+        else:
+            return {"shutdown_callback": self.audio_encoder_service.close}
+
+    def cleanup_build_failure(self) -> None:
+        if self.audio_encoder_service is not None:
+            self.audio_encoder_service.close()
+            self.audio_encoder_service = None
+        else:
+            pass
 
     def extra_scheduler_kwargs(
         self,

@@ -18,7 +18,7 @@ from sglang_omni.models.moss_transcribe_diarize import encoder_service
 from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
     BatchedAudioEncoderService,
 )
-from sglang_omni.scheduling.pre_lm_encoder import QueueEntry
+from sglang_omni.scheduling.pre_lm_encoder import QueueEntry, QueueSignal
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 
 
@@ -28,13 +28,15 @@ def test_drain_batch_respects_gpu_microbatch_limit() -> None:
     service.queue = queue.Queue()
     entries = [
         QueueEntry(object(), concurrent.futures.Future())
-        for _ in range(service.max_batch_size + 2)
+        for _ in range(service.max_batch_size + 1)
     ]
     for entry in entries:
         service.queue.put(entry)
 
-    assert service.drain_batch() == entries[:2]
+    service.queue.put(QueueSignal.SHUTDOWN)
+    assert service.next_batch() == (entries[:2], False)
     assert service.queue.qsize() == 2
+    assert service.next_batch() == (entries[2:], True)
 
 
 def test_encoder_microbatch_limit_must_be_positive() -> None:
@@ -83,10 +85,6 @@ class EncoderIntermediate:
     pass
 
 
-class StopWorker(BaseException):
-    pass
-
-
 def test_encode_batch_commits_item_state_only_after_stream_success() -> None:
     service = object.__new__(BatchedAudioEncoderService)
     service.stream = FailingStream()
@@ -120,6 +118,7 @@ def test_singleton_oom_is_request_scoped_and_worker_processes_next_item(
 ) -> None:
     service = object.__new__(BatchedAudioEncoderService)
     service.max_batch_size = 1
+    service.closed = False
     service.queue = queue.Queue()
     service.worker_state_lock = threading.Lock()
     service.worker_error = None
@@ -133,12 +132,9 @@ def test_singleton_oom_is_request_scoped_and_worker_processes_next_item(
     poisoned = False
     failed_item = MultimodalDataItem(modality=Modality.AUDIO, feature=object())
     healthy_item = MultimodalDataItem(modality=Modality.AUDIO, feature=object())
-    stop_item = object()
 
     def execute_batch(items: list[object]) -> list[object]:
         nonlocal poisoned
-        if items == [stop_item]:
-            raise StopWorker
         calls.append(items)
         if items == [failed_item]:
             intermediate = EncoderIntermediate()
@@ -169,13 +165,7 @@ def test_singleton_oom_is_request_scoped_and_worker_processes_next_item(
     )
     monkeypatch.setattr(service, "execute_batch", execute_batch)
 
-    def run_worker() -> None:
-        try:
-            service.worker()
-        except StopWorker:
-            pass
-
-    service.thread = threading.Thread(target=run_worker, daemon=True)
+    service.thread = threading.Thread(target=service.worker, daemon=True)
     service.thread.start()
 
     try:
@@ -183,11 +173,12 @@ def test_singleton_oom_is_request_scoped_and_worker_processes_next_item(
             service.encode_item(failed_item)
         service.encode_item(healthy_item)
     finally:
-        service.queue.put(QueueEntry(stop_item, concurrent.futures.Future()))
-        service.thread.join(timeout=1)
+        service.close()
 
     gc.collect()
     assert not service.thread.is_alive()
+    with pytest.raises(RuntimeError, match="closed"):
+        service.submit(healthy_item)
     assert calls == [[failed_item], [healthy_item]]
     assert cleanup_steps == ["synchronize", "empty_cache"]
     assert selected_devices == ["cuda:7"]

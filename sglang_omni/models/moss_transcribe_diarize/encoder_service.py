@@ -7,6 +7,7 @@ compute-bound encoder overlap the memory-bound decode on the same GPU.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import logging
 import queue
@@ -16,7 +17,11 @@ from typing import TYPE_CHECKING, TypeGuard
 
 import torch
 
-from sglang_omni.scheduling.pre_lm_encoder import PreLMEncoderServiceBase, QueueEntry
+from sglang_omni.scheduling.pre_lm_encoder import (
+    PreLMEncoderServiceBase,
+    QueueEntry,
+    QueueSignal,
+)
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.utils.device import has_device_streams
 
@@ -77,7 +82,28 @@ class BatchedAudioEncoderService(
         )
         self.batch_count = 0
         self.item_count = 0
+        self.closed = False
         super().__init__(worker_name="moss-td-audio-encode")
+
+    def close(self) -> None:
+        """Drain admitted requests and stop the encoder worker."""
+        with self.worker_state_lock:
+            if self.closed:
+                return
+            else:
+                self.closed = True
+                self.queue.put_nowait(QueueSignal.SHUTDOWN)
+        self.thread.join(timeout=5)
+
+    def enqueue(
+        self, item: MultimodalDataItem, future: concurrent.futures.Future[None]
+    ) -> None:
+        # note (shichangs): No request may enter the unbounded queue behind the stop signal.
+        with self.worker_state_lock:
+            if self.closed:
+                raise RuntimeError("MOSS-TD pre-LM encoder service is closed")
+            else:
+                self.queue.put_nowait(QueueEntry(item, future))
 
     def encode_item(self, item: MultimodalDataItem) -> None:
         """Blocks until item.precomputed_embeddings is attached."""
@@ -150,22 +176,24 @@ class BatchedAudioEncoderService(
             and embedding.dtype == self.dtype
         )
 
-    def drain_batch(self) -> list[QueueEntry[MultimodalDataItem, None]]:
+    def next_batch(self) -> tuple[list[QueueEntry[MultimodalDataItem, None]], bool]:
         # note (yichi): never wait — a window costs 8~16ms at low concurrency, buys <=5ms at high.
         first = self.queue.get()
-        assert isinstance(first, QueueEntry)
+        if first is QueueSignal.SHUTDOWN:
+            return [], True
+        else:
+            pass
         batch = [first]
         for _ in range(self.max_batch_size - 1):
             try:
                 queued = self.queue.get_nowait()
             except queue.Empty:
                 break
-            assert isinstance(queued, QueueEntry)
-            batch.append(queued)
-        return batch
-
-    def next_batch(self) -> tuple[list[QueueEntry[MultimodalDataItem, None]], bool]:
-        return self.drain_batch(), False
+            if queued is QueueSignal.SHUTDOWN:
+                return batch, True
+            else:
+                batch.append(queued)
+        return batch, False
 
     def batch_context(self) -> contextlib.AbstractContextManager[None]:
         return self.device_module.stream(self.stream)

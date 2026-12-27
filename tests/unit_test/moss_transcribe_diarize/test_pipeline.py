@@ -23,6 +23,9 @@ from sglang_omni.models.moss_transcribe_diarize import (
 from sglang_omni.models.moss_transcribe_diarize.config import (
     MossTranscribeDiarizePipelineConfig,
 )
+from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
+    BatchedAudioEncoderService,
+)
 from sglang_omni.models.moss_transcribe_diarize.engine_builder import (
     MossTranscribeDiarizeEngineBuilder,
 )
@@ -478,7 +481,7 @@ def stub_factory_env(monkeypatch: pytest.MonkeyPatch, *, want_cuda_graph: bool):
 
     def make_encoder_service(model, *, max_batch_size):
         calls["encoder_services"].append((model, max_batch_size))
-        return object()
+        return Mock()
 
     monkeypatch.setattr(
         engine_builder, "BatchedAudioEncoderService", make_encoder_service
@@ -500,6 +503,35 @@ def stub_factory_env(monkeypatch: pytest.MonkeyPatch, *, want_cuda_graph: bool):
         lambda **k: calls["scheduler_kwargs"].append(k) or SimpleNamespace(),
     )
     return calls
+
+
+@pytest.mark.parametrize("build_fails", [False, True])
+def test_factory_stops_audio_encoder_worker(
+    monkeypatch: pytest.MonkeyPatch, build_fails: bool
+) -> None:
+    """The encoder thread used to outlive scheduler shutdown and failed engine builds."""
+    calls = stub_factory_env(monkeypatch, want_cuda_graph=False)
+    model = SimpleNamespace(
+        whisper_encoder=torch.nn.Linear(1, 1),
+        vq_adaptor=torch.nn.Linear(1, 1),
+        config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=1)),
+    )
+    service = BatchedAudioEncoderService(model)
+    monkeypatch.setattr(
+        engine_builder, "BatchedAudioEncoderService", Mock(return_value=service)
+    )
+    if build_fails:
+        monkeypatch.setattr(
+            MossTranscribeDiarizeEngineBuilder,
+            "make_adapters",
+            Mock(side_effect=RuntimeError("adapter construction failed")),
+        )
+        with pytest.raises(RuntimeError, match="adapter construction failed"):
+            create_sglang_moss_transcribe_diarize_executor("test-model")
+    else:
+        create_sglang_moss_transcribe_diarize_executor("test-model")
+        calls["scheduler_kwargs"][0]["shutdown_callback"]()
+    assert not service.thread.is_alive()
 
 
 def test_factory_compiles_encoder_and_skips_cuda_graph_when_flag_on(
