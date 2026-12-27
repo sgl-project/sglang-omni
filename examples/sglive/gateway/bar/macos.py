@@ -895,7 +895,9 @@ def main() -> None:
             task_status = "等待回复" if chinese else "Waiting for your reply"
         else:
             task_status = current_view.status
-        if current_view.phase is Phase.HEARING and not current_view.confirming:
+        if current_view.interruption:
+            task_status = current_view.interruption
+        elif current_view.phase is Phase.HEARING and not current_view.confirming:
             task_status = "正在听取指令…" if chinese else "Listening to you…"
         elif (
             current_view.phase is Phase.IDLE
@@ -916,7 +918,9 @@ def main() -> None:
             name, step_text = step_text or task_status, ""
         elif current_view.command and not current_view.confirming:
             # Listening can hide the one-line task. Keep the status under the accepted command.
-            if not current_view.task:
+            if current_view.interruption:
+                step_text = current_view.interruption
+            elif not current_view.task:
                 step_text = name
             else:
                 pass

@@ -810,6 +810,72 @@ def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
     session.run(scenario)
 
 
+@pytest.mark.parametrize("text", ["打开列表", "核对每一项的日期和编号，" * 48])
+def test_words_during_a_task_stay_in_the_status_line(monkeypatch, text):
+    session = NativePanelSession(monkeypatch, (-1440, 0, 1440, 900), 2)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": text, "route": "look"})
+        session.event(
+            {
+                "type": "action",
+                "step": 0,
+                "action": {"action": "click", "x": 10, "y": 12},
+                "desktop_point": (10, 12),
+            }
+        )
+        card, capsule, _ = session.content.subviews()
+        status, step = (
+            v for v in capsule.subviews() if isinstance(v, bar_macos.StatusButton)
+        )
+
+        def layout():
+            stop = capsule.subviews()[-1].frame()
+            x, y = session.origin()
+            return (
+                x + stop.origin.x,
+                y + capsule.frame().origin.y + stop.origin.y,
+                capsule.frame().size.width,
+            )
+
+        before = layout()
+        session.event({"type": "speech_started"})
+        for words, partial in [("进度", True), ("进度怎么样", False)]:
+            session.event({"type": "user_text", "text": words, "partial": partial})
+            assert layout() == before
+            if card.isHidden():
+                assert status.attributedTitle().string() == text
+                assert not step.isHidden()
+                assert step.attributedTitle().string() == words
+            else:
+                scroll = next(
+                    v for v in card.subviews() if isinstance(v, AppKit.NSScrollView)
+                )
+                assert scroll.documentView().string() == text
+                assert status.attributedTitle().string() == words
+            if partial:
+                session.event({"type": "speech_stopped"})
+            else:
+                pass
+        session.event(
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "requested": True,
+                "text": "已核对第一项。",
+            }
+        )
+        assert layout() == before
+        assert "进度怎么样" not in status.accessibilityLabel()
+        session.event({"type": "done", "answer": "完成"})
+        session.event({"type": "speech_started"})
+        session.event({"type": "user_text", "text": "下一句", "partial": True})
+        assert status.attributedTitle().string() == "下一句"
+
+    session.run(scenario)
+
+
 @pytest.mark.parametrize("scale", [1, 2])
 @pytest.mark.parametrize("top", [True, False])
 def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):

@@ -245,7 +245,8 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
             await gateway.receive_mic_state({"active": False, "pending": False})
             assert pending.cancelled() == (not finished)
             assert gateway.pending is (pending if finished else None)
-            assert panel.view().command == ("how far" if finished else "Press Enter")
+            assert panel.view().command == "Press Enter"
+            assert panel.view().interruption == ("how far" if finished else "")
             assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
             assert not gateway.speech and not gateway.preroll

@@ -84,6 +84,7 @@ class BarView:
     assistant_revision: int = 0
     task: str = ""
     command: str = ""
+    interruption: str = ""
     box_task: str = ""
     rows: tuple[str, ...] = ()
     # The status is the reply itself, which the box shows in full.
@@ -872,6 +873,7 @@ class Bar:
         elif kind == "ignored" and (
             (
                 not self.is_looking
+                and not (self.task and self.phase is Phase.WORKING)
                 and self.phase is not Phase.CONFIRMING
                 and self.question_id is None
             )
@@ -974,6 +976,9 @@ class Bar:
         else:
             voice, phase = one_line(self.heard), self.phase
         status = one_line(self.status)
+        # While a task runs, changing the width of its command would move Stop under the pointer.
+        running = bool(self.task) and not self.is_task_over()
+        command = self.command if running else self.pending_command or self.command
         return BarView(
             voice=voice,
             status=status,
@@ -986,7 +991,12 @@ class Bar:
             assistant_revision=self.assistant_revision,
             # The user may be asking for something new, but noise asks for nothing and brings the name back.
             task="" if self.is_hearing and self.is_task_over() else self.task,
-            command="" if self.is_dictating else self.pending_command or self.command,
+            command="" if self.is_dictating else command,
+            interruption=(
+                one_line(self.pending_command)
+                if running and self.phase is Phase.WORKING and self.question_id is None
+                else ""
+            ),
             is_status_reply=bool(self.assistant_text)
             and status == one_line(f"✓ {self.assistant_text}"),
             is_box_over=self.is_box_over,
