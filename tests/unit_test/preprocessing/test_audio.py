@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tests for model-agnostic audio decoding."""
 
+import asyncio
 import io
 import struct
+import threading
+from pathlib import Path
 
 import av
 import numpy as np
 import pytest
 import soundfile as sf
 
+from sglang_omni.preprocessing import audio
 from sglang_omni.preprocessing.audio import (
     decode_audio_bytes,
     decode_audio_bytes_av,
@@ -38,6 +42,46 @@ def tone(channels: int, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     left = 0.5 * np.sin(2 * np.pi * 440 * time)
     right = 0.25 * np.cos(2 * np.pi * 660 * time)
     return left if channels == 1 else np.column_stack((left, right))
+
+
+@pytest.mark.asyncio
+async def test_local_audio_decode_keeps_the_loop_free_and_drains_on_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local audio decoding blocked the event loop until the whole file was processed."""
+    path = tmp_path / "sample.wav"
+    path.write_bytes(encode_audio(tone(2), "WAV", "PCM_16", SAMPLE_RATE))
+    loop = asyncio.get_running_loop()
+    caller = threading.current_thread()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def decode(data: bytes) -> tuple[np.ndarray, int]:
+        loop.call_soon_threadsafe(started.set)
+        if threading.current_thread() is not caller:
+            assert release.wait(5)
+        else:
+            pass
+        result = decode_audio_bytes(data)
+        finished.set()
+        return result
+
+    monkeypatch.setattr(audio, "decode_audio_bytes", decode)
+    task = asyncio.create_task(audio.ensure_audio_list_async(path))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert not finished.is_set()
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set()
 
 
 def test_ogg_vorbis_decodes_as_the_reference_loader() -> None:

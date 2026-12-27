@@ -19,7 +19,7 @@ import torch
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
 
 from .base import MediaIO, is_url
-from .resource_connector import await_media_cleanup
+from .resource_connector import await_media_cleanup, global_thread_pool
 
 # note (ratish): the frame count libsndfile reports when a header does not state one.
 LIBSNDFILE_UNKNOWN_FRAMES = 2**63 - 1
@@ -284,11 +284,9 @@ class AudioMediaIO(MediaIO[tuple[npt.NDArray[np.float32], float]]):
 
     def load_file(self, filepath: Path) -> tuple[npt.NDArray[np.float32], float]:
         """Load audio from a local file path (WAV, WebM/Opus, MP3, OGG, FLAC, etc.)."""
-        with open(filepath, "rb") as f:
-            data = f.read()
-        audio, sample_rate = decode_audio_bytes(data)
-        resampled = resample_linear(audio, sample_rate, self.target_sr)
-        return resampled, float(self.target_sr)
+        return load_audio_path(filepath, target_sr=self.target_sr), float(
+            self.target_sr
+        )
 
 
 async def ensure_audio_list_async(
@@ -322,49 +320,50 @@ async def ensure_audio_list_async(
     else:
         pass
 
-    # Collect coroutines for URL items
-    coroutines: list[asyncio.Task[tuple[npt.NDArray[np.float32], float]]] = []
-    url_indices: list[int] = []
+    loaders: list[asyncio.Future[tuple[npt.NDArray[np.float32], float]]] = []
+    local_decoders: list[asyncio.Future[tuple[npt.NDArray[np.float32], float]]] = []
+    load_indices: list[int] = []
     normalized: list[object] = []
 
     try:
-        # note (Teery): First pass: identify URL items and create coroutines
         for idx, item in enumerate(items):
             if isinstance(item, (str, Path)):
                 if is_url(item):
-                    # note (Teery): Create coroutine for async URL fetching
                     coro = resource_connector.fetch_audio_async(
                         str(item), target_sr=target_sr
                     )
-                    task = asyncio.create_task(coro)
-                    coroutines.append(task)
-                    url_indices.append(idx)
-                    normalized.append(None)  # note (Teery): Placeholder
+                    loaders.append(asyncio.create_task(coro))
                 else:
-                    # note (Teery): Local path - can be loaded synchronously
                     path = resource_connector.local_media_path(item)
-                    normalized.append(load_audio_path(path, target_sr=target_sr))
+                    decoder = asyncio.get_running_loop().run_in_executor(
+                        global_thread_pool,
+                        AudioMediaIO(target_sr=target_sr).load_file,
+                        Path(path),
+                    )
+                    # note (shichangs): Cancelling a waiter cannot stop a running decoder. Keep its future for cleanup.
+                    local_decoders.append(decoder)
+                    loaders.append(asyncio.shield(decoder))
+                load_indices.append(idx)
+                normalized.append(None)
             else:
                 # note (Teery): Already processed (numpy array, etc.)
                 normalized.append(item)
 
-        # note (Teery): Wait for all URL fetches to complete
-        if coroutines:
-            results = await asyncio.gather(*coroutines)
-            # note (Teery): Fill in the results at the correct indices (extract audio array, ignore sample rate)
-            for url_idx, (audio, _) in zip(url_indices, results):
-                normalized[url_idx] = audio
+        if loaders:
+            results = await asyncio.gather(*loaders)
+            for index, (audio, _) in zip(load_indices, results):
+                normalized[index] = audio
         else:
             pass
     finally:
-        for task in coroutines:
+        for task in loaders:
             if not task.done():
                 task.cancel()
             else:
                 pass
 
         async def cleanup_loaders() -> None:
-            await asyncio.gather(*coroutines, return_exceptions=True)
+            await asyncio.gather(*loaders, *local_decoders, return_exceptions=True)
 
         await await_media_cleanup(cleanup_loaders())
 
