@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Iterable
 from unittest.mock import AsyncMock, Mock
 
@@ -16,7 +17,12 @@ from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
 from sglang_omni.proto.request import OmniRequest
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
-from sglang_omni.serve.realtime.output import OutputEvent, TextDelta, TurnFailure
+from sglang_omni.serve.realtime.output import (
+    AudioDelta,
+    OutputEvent,
+    TextDelta,
+    TurnFailure,
+)
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import OutputBudgetError, RuntimeLimits, Unit
 from tests.unit_test.fixtures.session_client import FakeSessionClient
@@ -209,6 +215,43 @@ async def test_unit_outputs_are_published_with_unit_after_input_done() -> None:
         (TextDelta("resp", "item", "hel"), unit),
         (TextDelta("resp", "item", "lo"), unit),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("defer_output_conversion", "deliver_partial_audio"),
+    [(False, False), (True, False), (False, True)],
+    ids=["buffered", "deferred", "partial"],
+)
+async def test_completed_unit_releases_delivered_audio(
+    defer_output_conversion: bool, deliver_partial_audio: bool
+) -> None:
+    """The idle adapter kept the last published audio or deferred chunk alive after input_done."""
+    references: list[weakref.ReferenceType[OutputChunk | AudioDelta]] = []
+
+    def convert_audio(output: OutputChunk) -> Iterable[OutputEvent]:
+        assert isinstance(output.payload, bytes)
+        references.append(weakref.ref(output))
+        return [AudioDelta("resp", "item", output.payload)]
+
+    async def consume(event: OutputEvent, unit: Unit | None = None) -> None:
+        assert isinstance(event, AudioDelta) and event.pcm == b"\1\0"
+        references.append(weakref.ref(event))
+
+    adapter = CoordinatorAdapter(
+        Client(SessionCoordinator([b"\1\0"])),
+        request_builder=build_request,
+        output_converter=convert_audio,
+        atomic_consumption=True,
+        defer_output_conversion=defer_output_conversion,
+        deliver_partial_audio=deliver_partial_audio,
+    )
+    await adapter.open("sess_1", SESSION_CONFIG, consume)
+    try:
+        await adapter.process(build_unit(0))
+        assert [reference() for reference in references] == [None, None]
+    finally:
+        await adapter.close()
 
 
 @pytest.mark.asyncio

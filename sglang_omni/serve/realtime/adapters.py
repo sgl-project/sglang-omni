@@ -168,6 +168,19 @@ class CoordinatorAdapter(InteractionAdapter):
                 pass
         return audio_prefix_count
 
+    async def publish_unit_outputs(self, audio_prefix_count: int | None = None) -> None:
+        """Publish a ready audio prefix or the remaining events at input_done."""
+        assert self.output_sink is not None
+        if audio_prefix_count is None:
+            for output in self.deferred_outputs:
+                self.queue_output_events(output)
+            events = self.unit_output_events
+        else:
+            events = self.unit_output_events[:audio_prefix_count]
+            del self.unit_output_events[:audio_prefix_count]
+        for event in events:
+            await self.output_sink(event, self.active_unit)
+
     async def read_session_outputs(self) -> None:
         assert self.session_identity is not None and self.output_sink is not None
         try:
@@ -184,10 +197,7 @@ class CoordinatorAdapter(InteractionAdapter):
                 elif output.input_seq != self.active_input_sequence:
                     continue
                 elif output.kind == "input_done":
-                    for deferred_output in self.deferred_outputs:
-                        self.queue_output_events(deferred_output)
-                    for event in self.unit_output_events:
-                        await self.output_sink(event, self.active_unit)
+                    await self.publish_unit_outputs()
                     self.reset_unit_outputs()
                     if (
                         self.unit_completion is not None
@@ -212,10 +222,7 @@ class CoordinatorAdapter(InteractionAdapter):
                 else:
                     audio_prefix_count = self.queue_output_events(output)
                     if audio_prefix_count:
-                        audio_prefix = self.unit_output_events[:audio_prefix_count]
-                        del self.unit_output_events[:audio_prefix_count]
-                        for event in audio_prefix:
-                            await self.output_sink(event, self.active_unit)
+                        await self.publish_unit_outputs(audio_prefix_count)
                     else:
                         pass
             if not self.is_closing:
