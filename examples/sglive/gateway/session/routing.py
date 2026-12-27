@@ -687,8 +687,11 @@ class Routing:
                         return
                     else:
                         self.pending_asr = None
-                    # Note (Jiaxin Deng): a stop said while typing was heard at once, but the whole sound came back empty and the task went on.
-                    text = text or heard_text
+                    if not text and is_stop(heard_text):
+                        # Note (Jiaxin Deng): a stop said over typing was heard at once, but the whole sound came back empty.
+                        text = heard_text
+                    else:
+                        pass
                     await self.model_answered("asr")
                 if self.pending is not asyncio.current_task():
                     return

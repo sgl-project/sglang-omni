@@ -2006,3 +2006,30 @@ def test_approving_everything_does_not_answer_for_a_payment(monkeypatch, words):
             assert not gateway.executor.approves_all
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("words", ["确认", "我确认一切。", "Yes."])
+def test_words_heard_only_in_part_of_a_sound_approve_nothing(monkeypatch, words):
+    async def run():
+        async with dialogue(monkeypatch) as gateway:
+            gateway.start_connecting = Mock()
+            gateway.executor.approves_all = False
+            check = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "extra": True})
+            )
+            await asyncio.sleep(0)
+            gateway.held_confirmation_id = gateway.confirmation_id
+            gateway.first_words.heard_text = words
+            gateway.transcribe = AsyncMock(return_value="")
+            final = asyncio.Event()
+            final.set()
+            gateway.pending = asyncio.create_task(
+                gateway.handle_utterance(b"\0\0", 0, final)
+            )
+            await gateway.pending
+            await asyncio.sleep(0)
+            assert not check.done()
+            assert not gateway.executor.approves_all
+            check.cancel()
+
+    asyncio.run(run())
