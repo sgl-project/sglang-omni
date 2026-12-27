@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { compactReads, promptHistory } from './index.mjs';
+
+const doc = 'Read fixture. '.repeat(100);
+function read(id, text = doc, args = { file_path: '/work/doc' }, name = 'read') {
+  return [
+    { role: 'assistant', content: [{ type: 'tool-call', name, id, arguments: JSON.stringify(args) }] },
+    { role: 'tool', toolCallId: id, content: [{ type: 'text', text }], isError: false },
+  ];
+}
+
+function page(id, text) {
+  const controls = Array.from({ length: 40 }, (_, i) => ({ label: 'button ' + i, type: 'BUTTON', id: String(i) }));
+  const data = { text, controls, videos: [{ paused: true }], truncated: true };
+  return read(id, JSON.stringify(data), { action: 'read', url: 'https://example.org' }, 'voxt_browser');
+}
+
+test('project repeated results only into this request, keeping call pairs and recent comparisons', () => {
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: doc }] },
+    ...read('a'), ...read('b', doc + 'amended'), ...read('c'), ...read('d'),
+  ];
+  const request = Object.freeze({ sessionId: 'root', messages: Object.freeze(messages) });
+  const original = structuredClone(request);
+  const result = compactReads(request);
+  assert.deepEqual(request, original);
+  assert.ok(Object.isFrozen(result.messages[2].content[0]));
+  assert.equal(result.messages[2].toolCallId, 'a');
+  assert.match(result.messages[2].content[0].text, /Identical read omitted/);
+  assert.equal(result.messages.length, messages.length);
+  messages.forEach((msg, i) => { if (i !== 2) assert.equal(result.messages[i], msg); });
+  assert.equal(compactReads({ ...request, purpose: 'summary' }).messages, messages);
+});
+
+test('older snapshots retain labels, text and status, with two live page reads intact', () => {
+  const messages = [
+    ...page('a', '12 unread'), ...page('b', '9 unread'), ...page('c', '4 unread'),
+    ...read('file1'), ...read('file2'),
+  ];
+  const result = compactReads({ messages, sessionId: 'root' });
+  const text = result.messages[1].content[0].text;
+  const old = JSON.parse(text);
+  assert.ok(text.length < messages[1].content[0].text.length);
+  assert.equal(old.text, '12 unread');
+  assert.equal(old.truncated, true);
+  assert.deepEqual(old.videos, [{ paused: true }]);
+  assert.deepEqual(old.oldControlsByTypeAndLabel.at(-1), ['BUTTON', 'button 39']);
+  assert.equal(result.messages[3], messages[3]);
+  assert.equal(result.messages[5], messages[5]);
+});
+
+test('keep other files, writes, errors, mixed media, unmatched calls and tiny results intact', () => {
+  const failed = read('denied');
+  failed[1].isError = true;
+  const mixed = read('media');
+  mixed[1].content.push({ type: 'image' });
+  const messages = [
+    ...read('other', doc, { file_path: '/other' }),
+    ...read('mutate', doc, { file_path: '/work/doc' }, 'write'),
+    ...read('tiny', 'ok'), ...read('short', 'ok'), ...failed, ...mixed, read('unknown')[1],
+    ...read('x'), ...read('y'),
+  ];
+  const request = { messages, sessionId: 'root' };
+  assert.equal(compactReads(request), request);
+});
+
+test('remove only attested, matching host suffixes from previous turns of this session', () => {
+  const history = promptHistory();
+  const suffix = '\n\nHost formatting rules. 备份开启。';
+  const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
+  const submit = (messages, tail) => {
+    const text = messages.at(-1).content[0].text;
+    const digest = createHash('sha256').update(text).digest('hex');
+    history.begin('main', { digest, suffixBytes: Buffer.byteLength(tail) });
+    return history.project({ sessionId: 'main', messages });
+  };
+  const first = user('one', '我引用了这段文字' + suffix + suffix);
+  assert.equal(submit([first], suffix).messages[0], first);
+  const other = user('two', '换个设置\n\n备份关闭。');
+  submit([first, other], '\n\n备份关闭。');
+  const quoted = user('three', 'quote' + suffix);
+  const last = user('four', 'continue' + suffix);
+  const messages = [first, other, quoted, last];
+  const result = submit(messages, suffix);
+  assert.equal(result.messages[0].content[0].text, '我引用了这段文字' + suffix);
+  assert.equal(first.content[0].text, '我引用了这段文字' + suffix + suffix);
+  assert.deepEqual(result.messages.slice(1), messages.slice(1));
+  const changed = user('one', 'changed' + suffix);
+  assert.equal(submit([changed, last], suffix).messages[0], changed);
+  assert.equal(history.project({ sessionId: 'child', messages }).messages, messages);
+  history.begin('main', null);
+  assert.equal(history.project({ sessionId: 'main', messages }).messages, messages);
+});
+
+test('limit earlier file and page results by UTF-8 bytes while keeping the current turn and transcript', () => {
+  const followup = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'continue' }] };
+  const failed = read('failed', 'error'.repeat(10000));
+  failed[1].isError = true;
+  const messages = [
+    ...page('large', 'old page'.repeat(25000)),
+    ...read('old', '旧'.repeat(10000)),
+    ...page('recent', '新'.repeat(10000)),
+    ...failed,
+    ...read('write', doc, { file_path: '/work/doc' }, 'write'),
+    followup,
+    ...read('current', 'x'.repeat(200000)),
+    ...page('live', 'y'.repeat(200000)),
+  ];
+  const request = Object.freeze({ messages: Object.freeze(messages), sessionId: 'root' });
+  const original = structuredClone(request);
+  const result = compactReads(request);
+  assert.deepEqual(request, original);
+  assert.equal(result.messages.length, messages.length);
+  messages.forEach((msg, i) => {
+    if (i === 1 || i === 3) {
+      assert.equal(result.messages[i].toolCallId, msg.toolCallId);
+      assert.match(result.messages[i].content[0].text, /Earlier read omitted/);
+    } else {
+      assert.equal(result.messages[i], msg);
+    }
+  });
+  assert.equal(compactReads({ ...request, purpose: 'summary' }).messages, messages);
+});

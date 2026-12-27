@@ -6,8 +6,9 @@ import logging
 import queue as _queue_mod
 import threading
 import time
+import typing
 from dataclasses import asdict, dataclass
-from typing import Generic, cast
+from typing import Generic
 
 import torch
 from typing_extensions import TypeVar
@@ -73,7 +74,8 @@ class KeyedReferenceEncodeHook(
     artifact_kind: str
 
     def normalize_input(self, raw_input: RawInputT) -> InputT:
-        return cast(InputT, raw_input)
+        # note (0xtoward): Default identity fallback keeps RawInputT == InputT hooks working.
+        return typing.cast(InputT, raw_input)  # noqa: TID251
 
     def input_key(self, item: InputT) -> str | None:
         raise NotImplementedError
@@ -293,7 +295,7 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                     if isinstance(outcome, BaseException):
                         future.set_exception(fresh_exception(outcome))
                     else:
-                        future.set_result(cast(ArtifactT, outcome))
+                        future.set_result(outcome)
             else:
                 pass
             if stopping:

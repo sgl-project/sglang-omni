@@ -87,6 +87,65 @@ func TestModifierDoubleTapAndLongPress(t *testing.T) {
 	}
 }
 
+// Starting a recording adds Return to the bindings while the shortcut that
+// started it is still down (#5274).
+func TestLongPressReleaseAfterBindingsChange(t *testing.T) {
+	returnKey, letter, middle, side := 36, 9, 2, 4
+	finish := proto.HotkeyBinding{ID: "finish", Modifiers: map[string]string{}, Key: &returnKey, Behavior: proto.BehaviorTap}
+	chord := proto.HotkeyBinding{ID: "transcribe/0", Modifiers: map[string]string{proto.ModOption: proto.SideRight}, Behavior: proto.BehaviorLongPress}
+	key := proto.HotkeyBinding{ID: "transcribe/0", Modifiers: map[string]string{}, Key: &letter, Behavior: proto.BehaviorLongPress}
+	mouse := proto.HotkeyBinding{ID: "transcribe/0", Modifiers: map[string]string{}, Button: &middle, Behavior: proto.BehaviorLongPress}
+	otherChord, otherKey, otherMouse := chord, key, mouse
+	otherChord.Modifiers = map[string]string{proto.ModOption: proto.SideLeft}
+	otherKey.Key = &returnKey
+	otherMouse.Button = &side
+
+	hold := func(press hotkeyPress) func(*hotkeyRecognizer) []hotkeyFired {
+		return func(recognizer *hotkeyRecognizer) []hotkeyFired { return recognizer.keyDown(press, false, 0).events }
+	}
+	release := func(press hotkeyPress) func(*hotkeyRecognizer) []hotkeyFired {
+		return func(recognizer *hotkeyRecognizer) []hotkeyFired { return recognizer.keyUp(press, 800).events }
+	}
+	letterPress, middlePress := hotkeyPress{virtualKey: 0x56}, hotkeyPress{button: middle, mouse: true}
+	for _, test := range []struct {
+		name          string
+		held, edited  proto.HotkeyBinding
+		hold, release func(*hotkeyRecognizer) []hotkeyFired
+	}{
+		{"modifier", chord, otherChord, func(recognizer *hotkeyRecognizer) []hotkeyFired {
+			recognizer.modifier(0xa5, modifierRightOption, 0)
+			return recognizer.tick(300)
+		}, func(recognizer *hotkeyRecognizer) []hotkeyFired { return recognizer.modifier(0xa5, 0, 800).events }},
+		{"key", key, otherKey, hold(letterPress), release(letterPress)},
+		{"mouse", mouse, otherMouse, hold(middlePress), release(middlePress)},
+	} {
+		for _, change := range []struct {
+			name     string
+			bindings []proto.HotkeyBinding
+			want     []string
+		}{
+			{"Return added", []proto.HotkeyBinding{finish, test.held}, []string{"transcribe/0:up"}},
+			{"shortcut removed", []proto.HotkeyBinding{finish}, []string{}},
+			{"shortcut edited", []proto.HotkeyBinding{finish, test.edited}, []string{}},
+		} {
+			t.Run(test.name+"/"+change.name, func(t *testing.T) {
+				recognizer := testHotkeyRecognizer(t, []proto.HotkeyBinding{test.held}, false, nil)
+				if got := firedNames(test.hold(recognizer)); !slices.Equal(got, []string{"transcribe/0:down"}) {
+					t.Fatalf("hold %v", got)
+				}
+				recognizer.configure(testHotkeyRecognizer(t, change.bindings, true, nil).config)
+				events := test.release(recognizer)
+				if got := firedNames(events); !slices.Equal(got, change.want) {
+					t.Fatalf("release %v, want %v", got, change.want)
+				}
+				if len(events) == 1 && events[0].heldMS != 800 {
+					t.Errorf("held for %v ms, want 800", events[0].heldMS)
+				}
+			})
+		}
+	}
+}
+
 func TestKeySwallowCancelAndFnFlaggedKey(t *testing.T) {
 	key := 9
 	binding := proto.HotkeyBinding{ID: "paste", Modifiers: map[string]string{proto.ModControl: proto.SideAny, proto.ModCommand: proto.SideAny}, Key: &key, Behavior: proto.BehaviorTap}

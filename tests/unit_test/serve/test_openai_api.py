@@ -5062,6 +5062,7 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
 
         del request_id, audio_format
         self.requests.append(request)
+        timestamps = request.extra_params.get("return_word_timestamps", False)
         return CompletionResult(
             request_id="transcription-1",
             text="<|0.00|>hello there.<|1.20|>",
@@ -5073,6 +5074,14 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     finish_reason="stop",
                     token_ids=[50364, 10, 20, 50424],
                     token_logprobs=[-0.1, -0.4, -0.5, -0.25],
+                    words=(
+                        [
+                            {"word": " hello", "start": 0.0, "end": 0.4},
+                            {"word": " there.", "start": 0.4, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
                 ),
                 TranscriptHypothesis(
                     text="<|0.00|>hello, there.<|1.20|>",
@@ -5081,6 +5090,14 @@ class WhisperBeamTranscriptionClient(SuccessfulTranscriptionClient):
                     finish_reason="stop",
                     token_ids=[50364, 10, 11, 20, 50424],
                     token_logprobs=[-0.2, -0.6, -0.7, -0.5, -0.5],
+                    words=(
+                        [
+                            {"word": " hello,", "start": 0.0, "end": 0.5},
+                            {"word": " there.", "start": 0.6, "end": 1.2},
+                        ]
+                        if timestamps
+                        else None
+                    ),
                 ),
             ],
             no_speech_prob=0.0125,
@@ -5216,6 +5233,36 @@ def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
     assert transcription_client.chunk_index(first_speech[0]) > 0
     assert detection.prompt["audio_bytes"] == first_speech[1].prompt["audio_bytes"]
     assert {chunk.extra_params["language"] for _, chunk in chunks} == {"fr"}
+
+
+@pytest.mark.parametrize("response_format", ["json", "verbose_json"])
+def test_beam_transcription_returns_words_for_each_hypothesis(
+    response_format: str,
+) -> None:
+    backend = WhisperBeamTranscriptionClient()
+    client = TestClient(
+        create_app(
+            backend,
+            model_name="openai/whisper-large-v3",
+            architectures=["WhisperForConditionalGeneration"],
+        )
+    )
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={
+            "model": "openai/whisper-large-v3",
+            "language": "en",
+            "beam_width": "2",
+            "response_format": response_format,
+            "return_word_timestamps": "true",
+        },
+        files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+    )
+    assert response.status_code == 200
+    first, second = response.json()["sglext"]["n_best"]
+    assert first["words"][0] == {"word": " hello", "start": 0.0, "end": 0.4}
+    assert second["words"][0] == {"word": " hello,", "start": 0.0, "end": 0.5}
+    assert second["token_logprobs"] == [-0.2, -0.6, -0.7, -0.5, -0.5]
 
 
 @pytest.mark.parametrize("beam_width", [2, 16])
@@ -6019,6 +6066,24 @@ def test_client_default_result_builder_decodes_n_best_token_logprobs(
             "final transcripts only",
         ),
         ({}, None, ["WhisperForConditionalGeneration"], "split into chunks"),
+        (
+            {"beam_width": "1", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "text", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
+        (
+            {"response_format": "srt", "return_word_timestamps": "true"},
+            b"RIFF",
+            ["WhisperForConditionalGeneration"],
+            "return_word_timestamps",
+        ),
         (
             {"beam_width": "17"},
             b"RIFF",

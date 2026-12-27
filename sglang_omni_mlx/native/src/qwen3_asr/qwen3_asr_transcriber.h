@@ -122,6 +122,9 @@ public:
   omni_common::TranscriptionResult Transcribe(
       const std::vector<float> &samples, const TranscriptionOptions &options,
       const std::atomic<bool> &cancel, RefreshReuse *reuse = nullptr) const;
+  // Runs the encoder and the decoder on every row tile of a quantized matmul,
+  // so that a backend which compiles kernels on first use does it now.
+  void WarmKernels() const;
   // Extends final_reuse, a Final's, by the prompt's head and the recording's
   // complete windows, a chunk of the head or a window at a time; false once
   // nothing is left to extend it by. A window recording_reuse has encoded is
@@ -220,6 +223,7 @@ private:
   int im_end_id_;
   std::vector<int> asr_text_ids_;
   std::optional<omni_common::DFlashDraft> draft_;
+  int draft_bits_ = 0;
 };
 
 // One request the worker may decode together with others. Called alone it

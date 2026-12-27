@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -68,7 +69,7 @@ func TestTaskSessionRoundTrip(t *testing.T) {
 		t.Fatalf("return to task: %+v", v.Card)
 	}
 	a.panelFold()
-	a.setTasksOn(false)
+	setTasksOn(a, false)
 	if chips := a.boxViewState().Sessions; len(chips) != 1 || chips[0].Task || !chips[0].Current {
 		t.Fatalf("unexpected chips with tasks disabled: %+v", chips)
 	}
@@ -155,5 +156,66 @@ func TestTaskTabsKeepDraft(t *testing.T) {
 	click(t, r.tt, "first")
 	if a.tasks.to != first.id || !a.panel.draft || a.currentTaskDraft() != draft {
 		t.Fatal("switching back lost the draft")
+	}
+}
+
+func TestTaskTabNumbers(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setSessionsOn(false)
+	first := r.begin("alpha")
+	a.panelShowTask(first.id)
+	if !hasExact(r.tt, "alpha") || hasExact(r.tt, "1 Task") || hasExact(r.tt, "1 alpha") {
+		t.Fatalf("single task title: %v", r.tt.Texts())
+	}
+	second := r.begin("beta")
+	a.panelShowTask(second.id)
+	if !hasExact(r.tt, "1 alpha") || !hasExact(r.tt, "2 beta") {
+		t.Fatalf("task numbers: %v", r.tt.Texts())
+	}
+	a.setSessionsOn(true)
+	if !hasExact(r.tt, "1 New session") || !hasExact(r.tt, "2 alpha") || !hasExact(r.tt, "3 beta") {
+		t.Fatalf("session numbers: %v", r.tt.Texts())
+	}
+	a.sessionShortcut(1, false)
+	if a.panel.current != first.id {
+		t.Fatal("shortcut 2 missed the second visible tab")
+	}
+}
+
+// Folding drops the horizontal scroller. The same task must be visible when it comes back.
+func TestTaskPanelReopensOnCurrentTab(t *testing.T) {
+	for _, sessions := range []bool{false, true} {
+		t.Run("sessions="+strconv.FormatBool(sessions), func(t *testing.T) {
+			r := newPanelRig(t)
+			r.a.setSessionsOn(sessions)
+			for _, word := range []string{"First", "Second", "Third", "Fourth"} {
+				item := r.begin(word + " long task for the meeting")
+				r.a.panelShowTask(item.id)
+				frames(r.tt)
+			}
+			state := r.view()
+			label := state.Tabs[len(state.Tabs)-1].Text
+			if sessions {
+				label = "Session " + strconv.Itoa(len(state.Sessions))
+			}
+			check := func(when string) {
+				t.Helper()
+				row, ok := r.tt.Find("Sessions")
+				tab, found := r.tt.Find(label)
+				if !ok || !found || tab.W <= 0 || tab.X < row.X-1 || tab.X+tab.W > row.X+row.W+1 {
+					t.Fatalf("%s: %q at %+v outside the tab strip %+v", when, label, tab, row)
+				}
+			}
+			check("before folding")
+			r.a.panelFold()
+			frames(r.tt)
+			r.a.reopenTaskPanel()
+			frames(r.tt)
+			if r.view().Card.ID != state.Card.ID {
+				t.Fatal("reopened a different task")
+			}
+			check("after reopening")
+		})
 	}
 }

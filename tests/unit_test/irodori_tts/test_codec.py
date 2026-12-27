@@ -7,31 +7,9 @@ import torch
 
 from sglang_omni.models.irodori_tts.codec import (
     DECODE_FRAME_MULTIPLE,
-    DACVAECodec,
     normalize_reference_loudness,
 )
-
-
-def tiny_codec() -> DACVAECodec:
-    torch.manual_seed(0)
-    codec = DACVAECodec(
-        encoder_dim=4,
-        encoder_rates=[2, 3],
-        latent_dim=16,
-        decoder_dim=24,
-        decoder_rates=[3, 2],
-        codebook_dim=8,
-        sample_rate=600,
-    ).eval()
-    with torch.no_grad():
-        for parameter in codec.parameters():
-            parameter.copy_(torch.randn_like(parameter) * 0.3)
-        for name, parameter in codec.named_parameters():
-            if name.endswith("alpha"):
-                parameter.uniform_(0.5, 1.5)
-            else:
-                pass
-    return codec
+from tests.unit_test.irodori_tts.tiny import tiny_codec
 
 
 def test_channels_last_decode_matches_the_module_path() -> None:

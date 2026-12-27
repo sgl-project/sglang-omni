@@ -23,11 +23,12 @@ type taskPanelCapsule struct {
 	Text     string  `json:"text"`
 	Hint     string  `json:"hint"` // the key that acts on it: the task shortcut, r
 	Tone     string  `json:"tone"`
-	Fraction float32 `json:"fraction"` // of the plan done, for the ring
-
+	Fraction float32 `json:"fraction"`        // of the plan done, for the ring
+	Sends    bool    `json:"sends,omitempty"` // a screenshot is on its way to a model
 }
 
 type taskPanelViewState struct {
+	SingleTitle   string `json:"single_title,omitempty"`
 	Width, Height int
 	Sessions      []sessionChipViewState `json:"sessions,omitempty"`
 	Open          bool                   `json:"open"`
@@ -61,15 +62,19 @@ func buildTaskPanelViewState(translator *i18n.Translator, in taskPanelInput) tas
 	for i := range in.Tasks {
 		task := &in.Tasks[i]
 		state.Ticking = state.Ticking || task.Running
+		state.Capsule.Sends = state.Capsule.Sends || task.Sends
 		if task.ID == in.Current {
 			state.Card = task
+			if len(in.Tasks) == 1 {
+				state.SingleTitle = noteExcerpt(task.displayTitle())
+			}
 			if state.Draft.Voice != nil && !task.HasDraft && len(task.Asks) == 0 {
 				state.Draft.To = task.ID
 				state.Draft.CanStop = task.Running && task.Tone != toneStop
 			}
 		}
 		if len(in.Tasks) > 1 || in.Current == "" {
-			state.Tabs = append(state.Tabs, taskPanelTab{ID: task.ID, Text: noteExcerpt(task.Title), Tone: task.Tone, Current: task.ID == in.Current})
+			state.Tabs = append(state.Tabs, taskPanelTab{ID: task.ID, Text: noteExcerpt(task.displayTitle()), Tone: task.Tone, Current: task.ID == in.Current})
 		}
 	}
 	return state
@@ -87,7 +92,7 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 			break
 		}
 	}
-	title := cutTitle(oneLine(plainText(first.Title)), 18)
+	title := cutTitle(oneLine(plainText(first.displayTitle())), 18)
 	if in.KeptDraft {
 		label := translator.T("Draft")
 		if in.Current != "" && title != "" {
@@ -144,8 +149,8 @@ func sumCapsule(translator *i18n.Translator, in taskPanelInput) taskPanelCapsule
 				capsule.Text = cutTitle(oneLine(first.Now), 21) + " " + itoa(first.planIndex) + "/" + itoa(len(first.Todos))
 			case first.Step != "":
 				capsule.Text = cutTitle(oneLine(first.Step), 24)
-			case first.Title != "":
-				capsule.Text = cutTitle(oneLine(plainText(first.Title)), 24)
+			case first.displayTitle() != "":
+				capsule.Text = cutTitle(oneLine(plainText(first.displayTitle())), 24)
 			}
 		}
 		capsule.Text += " · " + first.Time

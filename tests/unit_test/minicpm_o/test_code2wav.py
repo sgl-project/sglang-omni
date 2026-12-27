@@ -21,10 +21,11 @@ import pytest
 import soundfile as sf
 import torch
 
+import sglang_omni.platforms as platforms
 from sglang_omni.client.client import build_params
 from sglang_omni.config import FactoryArgs, StageConfig
 from sglang_omni.config.placement import build_stage_placement_plan
-from sglang_omni.models.minicpm_o import stages
+from sglang_omni.models.minicpm_o import native_stages, stages
 from sglang_omni.models.minicpm_o.components import code2wav
 from sglang_omni.models.minicpm_o.components.code2wav import (
     SAMPLES_PER_CODEC_TOKEN,
@@ -46,7 +47,11 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerPrompt,
     SpeakerReferenceFeatures,
 )
-from sglang_omni.models.minicpm_o.config import MiniCPMOSpeechPipelineConfig
+from sglang_omni.models.minicpm_o.components.tts_runtime import MiniCPMOVocoderRuntime
+from sglang_omni.models.minicpm_o.config import (
+    CODE2WAV_DECODE_STREAM_PRIORITY,
+    MiniCPMOSpeechPipelineConfig,
+)
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.routing import (
     code2wav_reference_audio,
@@ -55,6 +60,9 @@ from sglang_omni.models.minicpm_o.routing import (
 )
 from sglang_omni.models.minicpm_o.stages import vocode_code2wav_payloads
 from sglang_omni.pipeline.stage.input import AggregatedInput
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.xpu import XPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
@@ -187,6 +195,11 @@ def current_offline_cuda_stream(
 def install_offline_cuda_streams(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(torch.cuda, "Stream", OfflineCudaStream)
     monkeypatch.setattr(torch.cuda, "current_stream", current_offline_cuda_stream)
+
+
+class UnwarmedVocoderRuntime(MiniCPMOVocoderRuntime):
+    def warm_up(self, reference_audio: bytes, *, chunk_graph_max_streams: int) -> None:
+        pass
 
 
 def capture_flow_compile(
@@ -968,6 +981,46 @@ def test_vocode_prepares_and_decodes_on_its_private_stream(
     assert all(stream == model.decode_stream for stream in hift_streams)
     assert model.decode_stream != caller_stream
     assert torch.cpu.current_stream() == caller_stream
+
+
+@pytest.mark.parametrize(
+    ("platform", "stream_priority"),
+    [
+        (XPUOmniPlatform(), 0),
+        (CUDAOmniPlatform(), CODE2WAV_DECODE_STREAM_PRIORITY),
+    ],
+    ids=["xpu", "cuda"],
+)
+def test_duplex_speech_decode_stream_uses_the_platform_priority(
+    platform: OmniPlatform,
+    stream_priority: int,
+    tmp_path: Path,
+    fake_token2wav: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A priority -1 decode stream crashed the duplex speech stage on the first XPU card."""
+    reference_audio_path = tmp_path / "reference.wav"
+    reference_audio_path.write_bytes(DEFAULT_REFERENCE_AUDIO)
+    device_module = torch.get_device_module(platform.device_type)
+    fake_token2wav.device = torch.device(platform.device_type, 0)
+    monkeypatch.setattr(platforms, "current_platform", platform)
+    monkeypatch.setattr(code2wav, "current_platform", platform)
+    monkeypatch.setattr(device_module, "Stream", OfflineCudaStream)
+    monkeypatch.setattr(device_module, "current_stream", current_offline_cuda_stream)
+    monkeypatch.setattr(device_module, "device", lambda device: nullcontext())
+    monkeypatch.setattr(native_stages, "MiniCPMOVocoderRuntime", UnwarmedVocoderRuntime)
+
+    scheduler = native_stages.create_speech_scheduler(
+        str(tmp_path),
+        gpu_id=0,
+        reference_audio=str(reference_audio_path),
+        batch_sessions=False,
+    )
+    codec = scheduler.session_hooks.runtime.code2wav
+    try:
+        assert codec.decode_stream.priority == stream_priority
+    finally:
+        codec.close_reference_pool()
 
 
 def test_code2wav_executor_uses_the_stage_batch_window(

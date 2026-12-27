@@ -18,7 +18,6 @@ class HaruOutputs(TypedDict):
 
 
 class HaruDevice(TypedDict):
-    metrics: dict[str, float]
     clips: dict[str, HaruOutputs]
 
 

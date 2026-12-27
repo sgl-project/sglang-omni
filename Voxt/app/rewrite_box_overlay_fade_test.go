@@ -34,8 +34,39 @@ func TestRewriteBoxHidesTheOverlayCard(t *testing.T) {
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea}
 	a.overlaySync() // the Rewrite card takes the answer: the overlay fades out
 	a.overlaySync() // the next change, while it fades
-	timers.advance(3 * layout.FadeStep)
+	timers.advance(layout.CardFold)
 	if a.ov.shown || a.ov.visible {
 		t.Fatalf("the overlay window stays on screen behind the Rewrite card: shown %v, visible %v", a.ov.shown, a.ov.visible)
 	}
 }
+
+// TestAskAndTheBarCrossFade: one of the panel's two windows fades out over
+// panelFade as the other fades in, and is gone then.
+func TestAskAndTheBarCrossFade(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	timers := (&fakeTimers{}).install(a)
+	a.ov.native = true
+	win := &fadingBoxWindow{}
+	a.box = rewriteBox{open: true, shown: true, win: win, winShown: true, last: &boxLast{}}
+	a.boxGivesPlace()
+	if a.box.win != nil || !a.ov.fadeIn {
+		t.Fatalf("Ask keeps its window: %+v, the bar fades in: %v", a.box.win, a.ov.fadeIn)
+	}
+	timers.advance(panelFade / 2)
+	if len(win.opacity) == 0 || win.opacity[len(win.opacity)-1] > .7 || win.destroyed {
+		t.Fatalf("half way: %v, gone %v", win.opacity, win.destroyed)
+	}
+	timers.advance(panelFade)
+	if !win.destroyed {
+		t.Fatal("Ask's window stays")
+	}
+}
+
+type fadingBoxWindow struct {
+	fakeBoxDropWindow
+	opacity   []float64
+	destroyed bool
+}
+
+func (w *fadingBoxWindow) SetOpacity(value float64) { w.opacity = append(w.opacity, value) }
+func (w *fadingBoxWindow) Destroy()                 { w.destroyed = true }

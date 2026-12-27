@@ -24,7 +24,7 @@ from sglang_omni.client.audio import (
     MIN_AUDIO_OUTPUT_SAMPLE_RATE,
 )
 from sglang_omni.client.types import UsageInfo
-from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.scheduling.types import SpecTokensDetailsDict, TranscriptWord
 
 SpeechOutputSampleRate = Annotated[
     int,
@@ -74,6 +74,7 @@ class TranscriptionHypothesis(BaseModel):
     finish_reason: str
     token_ids: list[int] = Field(default_factory=list)
     token_logprobs: list[float] = Field(default_factory=list)
+    words: list[TranscriptWord] | None = None
 
 
 class TranscriptionChunkProbabilities(BaseModel):
@@ -601,6 +602,12 @@ class CreateSpeechRequest(BaseModel):
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
 
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
+
     # Per-stage overrides (sglang-omni specific)
     stage_params: dict[str, dict[str, object]] | None = None
 
@@ -644,6 +651,11 @@ class SpeechBatchItem(BaseModel):
     prepend_silence: object = None
     condition_buckets: object = None
     condition_values: object = None
+    cfg_value: object = None
+    inference_timesteps: object = None
+    min_len: object = None
+    streaming_prefix_len: object = None
+    reference_mode: object = None
     stage_params: object = None
 
 
@@ -684,6 +696,11 @@ class CreateSpeechBatchRequest(BaseModel):
     prepend_silence: bool | None = None
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 
@@ -768,6 +785,11 @@ class SpeechStreamSessionConfig(BaseModel):
     prepend_silence: bool | None = None
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 

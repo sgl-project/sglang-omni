@@ -240,7 +240,7 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 			list, err := transfer.History(db)
 			a.post(func() {
 				x.history = list
-				x.message(i18n.T("Local restore points · up to 10 versions"), err)
+				x.message(i18n.T("Local restore points, up to 10 versions"), err)
 				if err == nil && len(list) == 0 {
 					x.status = i18n.T("No restore points yet.")
 				}
@@ -291,7 +291,7 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 			x.page = 0
 		case "map":
 			for _, app := range draft.options.Apps {
-				if app.Name+" · "+app.BundleID == in.Value {
+				if transferAppLabel(app.Name, app.BundleID) == in.Value {
 					draft.options.MapApps[in.Key] = app
 				}
 			}
@@ -332,7 +332,7 @@ func (a *app) exportSettings(path string, pass []byte) {
 			x.message(i18n.T("Settings exported to %s", filepath.Base(path)), err)
 			if err == nil && doc.ExcludedServices > 0 {
 				x.warning = true
-				x.status += " · " + i18n.T("%d services stayed on the source device.", doc.ExcludedServices)
+				x.status = i18n.T("%s. %s", x.status, i18n.T("%d services stayed on the source device.", doc.ExcludedServices))
 			}
 			if x.queued && err == nil {
 				a.transferTick()

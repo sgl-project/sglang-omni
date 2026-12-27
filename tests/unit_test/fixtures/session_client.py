@@ -46,6 +46,8 @@ class FakeSessionClient:
         self.controlled: list[tuple[TimedChunk, list[str] | None, bool]] = []
         self.outputs: asyncio.Queue[OutputChunk | Exception | None] = asyncio.Queue()
         self.output_control_sink = None
+        self.tentative_barge_in_requested = False
+        self.tentative_barge_in_effective: bool | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.closed = threading.Event()
 
@@ -58,8 +60,17 @@ class FakeSessionClient:
         tentative_barge_in: bool = False,
     ) -> SessionIdentity:
         self.loop = asyncio.get_running_loop()
+        self.tentative_barge_in_requested = tentative_barge_in
+        if self.tentative_barge_in_effective is None:
+            self.tentative_barge_in_effective = tentative_barge_in
+        else:
+            pass
         self.opened.append((request, limits, session_id))
         return self.identity
+
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        assert session_identity == self.identity
+        return bool(self.tentative_barge_in_effective)
 
     async def append_session(
         self, session_identity: SessionIdentity, chunk: TimedChunk

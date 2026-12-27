@@ -1,0 +1,65 @@
+// The words of the calendar page and its events. Each event: id, title, day (0 is Monday), start and end hour, place, guests with their answers.
+const TEXT = {
+  en: {
+    title: "Calendar", week: "June 8 – 14, 2026", days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    longDays: ["Monday, June 8", "Tuesday, June 9", "Wednesday, June 10", "Thursday, June 11", "Friday, June 12", "Saturday, June 13", "Sunday, June 14"],
+    create: "New event", mine: "My calendar", others: "Colleagues", name: "Title", day: "Day", start: "Start", end: "End", place: "Place", guests: "Guests", reminder: "Reminder",
+    reminders: {0: "None", 10: "10 minutes before", 30: "30 minutes before", 60: "1 hour before", 1440: "1 day before"},
+    save: "Save", cancel: "Cancel", edit: "Edit", remove: "Delete", close: "Close", editing: "Edit event", noTitle: "Add a title first.",
+    loose: name => `Choose “${name}” from the list, or enter a full address.`, saved: title => `${title} was saved`, moved: (title, when) => `${title} is now on ${when}`,
+    ask: names => `Send invitations to ${names.join(" and ")}?`, askMore: "They will get an email with the day, the time and the place.", invite: "Send invitations", quiet: "Not now", back: "Back",
+    answers: {yes: "Accepted", no: "Declined", open: "No answer yet"}, notInvited: "Not invited yet",
+  },
+  zh: {
+    title: "日历", week: "2026年6月8日 – 14日", days: ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+    longDays: ["6月8日 周一", "6月9日 周二", "6月10日 周三", "6月11日 周四", "6月12日 周五", "6月13日 周六", "6月14日 周日"],
+    create: "新建日程", mine: "我的日历", others: "同事的日历", name: "标题", day: "日期", start: "开始", end: "结束", place: "地点", guests: "参与人", reminder: "提醒",
+    reminders: {0: "不提醒", 10: "提前 10 分钟", 30: "提前 30 分钟", 60: "提前 1 小时", 1440: "提前 1 天"},
+    save: "保存", cancel: "取消", edit: "编辑", remove: "删除", close: "关闭", editing: "编辑日程", noTitle: "请先填写标题。",
+    loose: name => `请从列表中选择“${name}”，或填写完整的邮箱地址。`, saved: title => `“${title}”已保存`, moved: (title, when) => `“${title}”已改到 ${when}`,
+    ask: names => `要向${names.join("、")}发出邀请吗？`, askMore: "对方会收到一封写有日期、时间和地点的邮件。", invite: "发送邀请", quiet: "暂不邀请", back: "返回",
+    answers: {yes: "已接受", no: "已拒绝", open: "尚未回复"}, notInvited: "尚未邀请",
+  },
+}[LANG];
+
+const EVENTS = {
+  en: {
+    "jordan.lee@example.com": [
+      ["standup", "Weekly start", 0, 9, 9.5, "Room A"],
+      ["interview", "Interview", 0, 13, 14, "Room C"],
+      ["review_tuesday", "Design review", 1, 10, 11, "Room B", {"omar.haddad": "yes", "priya.nair": "open", "tom.becker": "yes"}],
+      ["vendor", "Call with the supplier", 1, 14, 15],
+      ["planning", "Planning", 2, 9, 10, "Room A"],
+      ["workshop", "Workshop", 2, 15, 16.5, "Big room"],
+      ["review_thursday", "Design review", 3, 10, 11, "Room B", {"omar.haddad": "yes", "elena.ruiz": "no", "marcus.bell": "open", "tom.becker": "yes"}],
+      ["lunch", "Lunch with Sam", 3, 12, 13, "Mill Street"],
+      ["gym", "Gym", 3, 17, 18],
+      ["one_on_one", "Talk with Nora", 4, 11, 12, "Room C"],
+      ["look_back", "Team look back", 4, 14, 15, "Room A"],
+      ["market", "Farmers market", 5, 10, 11.5],
+    ],
+    "elena.ruiz@example.com": [["elena_1", "Photo shoot", 1, 9, 12], ["elena_2", "Press text", 3, 14, 16], ["elena_3", "Icons", 4, 10, 11]],
+    "mia.thornton@example.com": [["thornton_1", "Contract talk", 1, 11, 12], ["thornton_2", "Training", 3, 14.5, 15.5], ["thornton_3", "Court date", 4, 9, 12]],
+    "mia.torres@example.com": [["torres_1", "Bank call", 0, 10, 11], ["torres_2", "Numbers for May", 2, 10, 11.5], ["torres_3", "Client call", 3, 13, 14.5], ["torres_4", "Audit", 4, 9, 11]],
+    "omar.haddad@example.com": [["omar_1", "Site visit", 1, 13, 16], ["omar_2", "Hiring", 3, 14, 15], ["omar_3", "Delivery call", 3, 16, 17], ["omar_4", "Stock check", 4, 15, 16]],
+  },
+  zh: {
+    "xu.an@example.com": [
+      ["weekly", "周例会", 0, 9.5, 10, "大会议室"],
+      ["needs", "需求讨论", 0, 14, 15.5, "三号会议室"],
+      ["customer", "客户电话", 1, 10, 11],
+      ["quarter", "季度计划", 2, 10, 11.5, "大会议室", {"wang.lei": "yes", "zhao.yu": "open"}],
+      ["vet", "宠物医院复查", 2, 13, 14, "安心宠物医院"],
+      ["dentist", "牙医预约", 2, 15, 16, "明德口腔"],
+      ["interview", "面试", 3, 9, 10, "二号会议室"],
+      ["review", "合同评审", 3, 13, 14, "三号会议室", {"zhao.yu": "yes"}],
+      ["project", "项目评审", 4, 10, 11, "大会议室", {"zhou.min": "yes", "zhou.ming": "yes"}],
+      ["talk", "和周明一对一", 4, 14, 15, "二号会议室"],
+      ["swimming", "游泳课", 5, 10, 11.5, "体育中心"],
+    ],
+    "wang.lei@example.com": [["lei_1", "拜访客户", 1, 13, 17], ["lei_2", "销售例会", 3, 10, 11.5]],
+    "zhao.yu@example.com": [["yu_1", "合同签字", 2, 14, 15], ["yu_2", "培训", 4, 13, 16]],
+    "zhou.min@example.com": [["min_1", "首页评审", 1, 15, 16.5], ["min_2", "用户访谈", 3, 14, 16]],
+    "zhou.ming@example.com": [["ming_1", "版本上线", 2, 16, 18], ["ming_2", "技术分享", 3, 15, 16]],
+  },
+}[LANG];

@@ -25,6 +25,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     Token2Wav,
 )
 from sglang_omni.models.weight_loader import resolve_dtype, resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
 from sglang_omni.scheduling.stage_cache import StageCacheStats, register_stage_cache
 from sglang_omni.utils.channels_last_conv import is_channels_last_conv_device
@@ -138,7 +139,7 @@ class MiniCPMOCode2Wav(nn.Module):
         with self.device_context:
             device_module = torch.get_device_module(self.token2wav.device)
             self.decode_stream: torch.Stream = device_module.Stream(
-                priority=decode_stream_priority,
+                priority=current_platform.get_stream_priority(decode_stream_priority),
             )
             # note (zhaochenyang20): weights are published on the load stream.
             self.decode_stream.wait_stream(device_module.current_stream())

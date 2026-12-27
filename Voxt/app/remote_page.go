@@ -12,9 +12,6 @@ import (
 	"strconv"
 )
 
-// remoteSettingsView is the Language models section in Settings
-// (/settings/language-models); the settings dialog gives it its scroll and
-// title, and shell.go draws the provider dialog over the window.
 func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteActions, local *remoteLocalUI, width float32) {
 	if state.BackBar != nil {
 		notice(c, "ob-back", noticeInfo, state.BackBar.Text, "", func() {
@@ -23,47 +20,34 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 			}
 		}, actions.dismissOnboardingBack)
 	}
-	caption(c, i18n.T("Voxt sends the language model the recognised or selected text, never your audio."))
 	if state.TaskModelHint != "" {
 		caption(c, state.TaskModelHint)
 	}
-	llmWaitView(c, &state.Wait, actions, local.wait)
-	on := state.Switch
-	settingRow(c, "llm-switch", i18n.T("Switch models when one fails"), i18n.T("When a feature's language model fails or does not answer, Voxt asks the other language models in the order below, one after another, until one answers. Translate asks the model below first, even with this off. Each model asked, an external API too, receives the same request. A used-up plan does not switch."), func() {
-		if ui.Switch(c.Key("llm-switch-switch"), &on).Label(i18n.T("Switch models when one fails")).Changed() {
-			actions.setLLMSwitch(on)
-		}
-	})
-	if first := state.TranslateFirst; first != nil {
-		value := first.Value // the setting is the truth; a change saves it
-		featureModelSelectRow(c, "llm-tl-first", i18n.T("Translate asks first"), i18n.T("Model Translate asks first when its language model fails"), &value, first, actions.selectFeatureFallback)
-	}
-	llmOrderList(c, state.Order, actions, &local.wait.order)
 	remoteProviderCards(c, &state.Cards, actions, width)
-	if ui.Button(c.Key("remote-debug"), i18n.T("Try prompts on a model…")).AlignSelf(ui.Start).Clicked() {
-		actions.openLLMDebug()
-	}
 }
 
 // settingsSectionWidth is the width of a Settings section's content: the
-// dialog less its sidebar column.
+// page less the column of sections.
 func settingsSectionWidth(c *ui.Context) float32 {
 	t := c.Theme()
-	w, h := c.Size()
-	dw, _ := settingsDialogSize(t, w, h)
-	return dw - px(t, settingsColumnW)
+	w, _ := c.Size()
+	side := px(t, sidebarWidth)
+	if w < px(t, autoRailWidth) {
+		side = px(t, railWidth)
+	}
+	return min(px(t, settingsContentMaxW), w-side-min(px(t, settingsNavW), w*0.24)-2*px(t, pagePadX))
 }
 
 // remoteProviderCards lists configured services first, then loopback and
 // online services. Card width and grid layout stay on the UI side.
 func remoteProviderCards(c *ui.Context, state *remoteCardsViewState, actions remoteCardsActions, width float32) {
 	t := c.Theme()
-	room := width - px(t, 2*sp6) - 1 // the content's padding
+	room := width - 1
 	// Cards at least 260 wide, in as many columns as the section fits.
 	cols := max(1, int((room+px(t, sp3))/(px(t, 260)+px(t, sp3))))
 	cardWidth := (room - px(t, sp3)*float32(cols-1)) / float32(cols)
 	for _, group := range state.Groups {
-		sectionTitle(c, group.Title)
+		groupTitle(c, group.Title, nil)
 		if group.Caption != "" {
 			caption(c, group.Caption)
 		}
@@ -73,8 +57,7 @@ func remoteProviderCards(c *ui.Context, state *remoteCardsViewState, actions rem
 			}
 		})
 	}
-	if state.AddCustom && ui.Button(c.Key("remote-add-custom"), i18n.T("Add another custom service")).AlignSelf(ui.Start).
-		Tooltip(i18n.T("Another OpenAI-compatible server, with its own address, model and key")).Clicked() {
+	if state.AddCustom && ui.Button(c.Key("remote-add-custom"), i18n.T("Add another custom service")).AlignSelf(ui.Start).Clicked() {
 		actions.addCustomProvider()
 	}
 }
@@ -89,7 +72,7 @@ func remoteDotColor(c *ui.Context, status string) ui.Color {
 	case remoteStatusSuccess:
 		return colors.Success
 	}
-	return colors.G[5]
+	return colors.Ink(.30)
 }
 
 func remoteKeyColor(c *ui.Context, status string) ui.Color {
@@ -103,11 +86,23 @@ func remoteKeyColor(c *ui.Context, status string) ui.Color {
 	return colors.Text2
 }
 
+// remoteServiceRow is a service the user set up: its model, how it is doing, and its settings behind a click.
+func remoteServiceRow(c *ui.Context, service remoteProviderCardState, actions remoteCardsActions) {
+	value, dot := service.StatusText, remoteDotColor(c, service.Status)
+	if service.Test != nil && service.Test.Text != "" {
+		value = service.Test.Text
+	}
+	if !settingsSearchShows(service.Name, service.Model) {
+		return
+	}
+	navRowMark(c, "service-"+service.Account, service.Name, service.Model, value, &dot, func() { actions.openRemoteProvider(service.Kind, service.ID) })
+}
+
 // remoteProviderCard is one service's display and its open/test intents.
 func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions remoteCardsActions, width float32) {
 	t := c.Theme()
 	colors := tok(t)
-	button := ui.ButtonBase(c.Key("remote-card-"+state.Account)).Width(width).Padding(px(t, sp3), px(t, sp4)).Radius(px(t, radiusCard)).Border(1, colors.Line).
+	button := ui.ButtonBase(c.Key("remote-card-"+state.Account)).Width(width).Padding(px(t, sp3), px(t, sp4)).Radius(px(t, radiusCard)).Border(hairline, colors.PopLine).
 		Label(state.Name).Tooltip(i18n.T("Set up %s", state.Name)).AlignItems(ui.Stretch).Shrink(0).
 		Role(ui.RoleGroup)
 	if button.Hovered() {
@@ -124,7 +119,7 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 				if ghostButton(c.Key("remote-test-"+state.Account), i18n.T("Test")).Label(i18n.T("Test %s", state.Name)).Shrink(0).Disabled(state.TestDisabled).Clicked() {
 					actions.testRemoteProvider(state.Kind, state.ID)
 				}
-				if ghostButton(c.Key("remote-assign-"+state.Account), i18n.T("Apply to")).Label(i18n.T("Apply %s to features", state.Name)).Shrink(0).Tooltip(i18n.T("Choose the features that use this service")).Clicked() {
+				if ghostButton(c.Key("remote-assign-"+state.Account), i18n.T("Apply to")).Label(i18n.T("Apply %s to features", state.Name)).Shrink(0).Clicked() {
 					actions.openModelAssignment(state.Kind, state.ID)
 				}
 			} else if ghostButton(c.Key("remote-complete-"+state.Account), i18n.T("Complete setup")).Label(i18n.T("Complete setup of %s", state.Name)).Clicked() {
@@ -141,7 +136,7 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 				})
 				meta := state.Model
 				if state.Used != "" {
-					meta += " · " + state.Used
+					meta = i18n.T("%s. %s", meta, state.Used)
 				}
 				caption(c, meta).MinWidth(0)
 				if state.Configured {
@@ -208,8 +203,6 @@ func remoteTestStatus(c *ui.Context, state remoteTestViewState, long bool) {
 	}
 }
 
-// llmOrderList lists the language models in the order Switch models when
-// one fails tries them, each with buttons to move it up or down.
 // orderArrow is an up or down button of the order list, or an empty box
 // of its size at the end where the model cannot move that way.
 func orderArrow(c *ui.Context, on bool, key string, ic icons.Icon, tip string, move func()) {
@@ -221,12 +214,11 @@ func orderArrow(c *ui.Context, on bool, key string, ic icons.Icon, tip string, m
 	}
 }
 
-func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitActions, list *ui.ListState) {
-	if len(rows) == 0 {
-		return
-	}
+// llmOrderList is If one fails: the services asked, first to last, each
+// with arrows and × (dragging works too), and the others under Add.
+func llmOrderList(c *ui.Context, state fallbackViewState, actions fallbackActions, list *ui.ListState) {
+	rows := state.Order
 	t := c.Theme()
-	caption(c, i18n.T("Order to try, from first to last. Drag a model, or use its arrows:"))
 	list.Label = func(i int) string { return rows[i].Name }
 	// A dragged row goes before row to (len(rows): the end), so from i it lands at to, or to-1 below it.
 	list.Reorder = func(dragged []int, to int) {
@@ -238,27 +230,34 @@ func llmOrderList(c *ui.Context, rows []remoteOrderRow, actions remoteWaitAction
 	k := tok(t)
 	rowH := px(t, 44)
 	// A hairline card; rows split by hairlines; the arrows keep their column when one is missing.
-	ui.Column(c.Key("llm-order-card")).Radius(px(t, radiusCard)).Border(1, k.Line).Clip().Children(func() {
+	ui.Column(c.Key("llm-order-card")).Radius(px(t, radiusCard)).Border(hairline, k.PopLine).Clip().Children(func() {
 		ui.List(c.Key("llm-order"), list, len(rows)).Height(rowH * float32(len(rows))).
 			ItemKey(func(i int) any { return rows[i].ID }).Rows(func(r ui.ListRow) {
 			i, row := r.Index, rows[r.Index]
 			ui.Column(c.Key("llm-order-" + row.ID)).Height(rowH).Children(func() {
 				if i > 0 {
-					ui.Box(c).Height(1).Background(k.Line).Shrink(0)
+					ui.Box(c).Height(1).BorderWidth(hairline, 0, 0, 0).BorderColor(k.Line).Shrink(0)
 				}
 				ui.Row(c).Grow(1).Padding(0, px(t, sp2), 0, px(t, sp3)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
 					ui.Icon(c, icons.SortVertical.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text3).Shrink(0)
 					ui.Text(c, strconv.Itoa(i+1)).FontSize(px(t, fsCaption)).TextColor(k.Text3).Width(px(t, 14)).Shrink(0)
 					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 						ui.Text(c, row.Name).SingleLine().Ellipsis("…").MinWidth(0).Tooltip(row.Name)
-						if row.Model != "" {
-							truncText(c, row.Model).FontSize(px(t, fsCaption)).TextColor(k.Text3)
-						}
 					})
 					orderArrow(c, row.Up, "llm-order-up-"+row.ID, icons.AltArrowUp, i18n.T("Move %s up", row.Name), func() { actions.moveLLM(row.ID, -1) })
 					orderArrow(c, row.Down, "llm-order-down-"+row.ID, icons.AltArrowDown, i18n.T("Move %s down", row.Name), func() { actions.moveLLM(row.ID, 1) })
+					orderArrow(c, len(rows) > 1, "llm-order-remove-"+row.ID, icons.Close, i18n.T("Never switch to %s", row.Name), func() { actions.setLLMAsked(row.ID, false) })
 				})
 			})
 		})
 	})
+	if len(state.Rest) > 0 {
+		dropButton(c.Key("llm-order-add"), icons.Add, i18n.T("Add…")).AlignSelf(ui.Start).Menu(func(m *ui.Menu) {
+			for _, service := range state.Rest {
+				if m.Item(service.Label).Chosen() {
+					actions.setLLMAsked(service.Code, true)
+				}
+			}
+		})
+	}
 }

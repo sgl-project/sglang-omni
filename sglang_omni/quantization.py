@@ -10,6 +10,7 @@ custom weight loaders.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
@@ -204,9 +205,9 @@ def get_weight_preprocessor(
 def needs_quant_config_normalization(
     quant_dict: dict[str, object] | None,
 ) -> bool:
-    """True when the checkpoint's method uses stage-local per-block quant names."""
+    """True when the checkpoint's method uses stage-prefixed quant names."""
     method = quant_method_name(quant_dict)
-    return method == "auto-round"
+    return method in ("auto-round", "compressed-tensors")
 
 
 def strip_stage_prefix(pattern: str, plain_prefix: str, escaped_prefix: str) -> str:
@@ -287,6 +288,199 @@ def normalize_block_name_to_quantize(
         normalized_blocks if was_list else ",".join(normalized_blocks)
     )
     return True
+
+
+_CHECKPOINT_STAGE_PREFIXES: tuple[str, ...] = (
+    "thinker.",
+    "talker.",
+    "code2wav.",
+    "tts.",
+)
+_OTHER_STAGE = object()
+
+
+def analyze_regex_structure(pattern: str) -> tuple[bool, int]:
+    """Return whether the regex has a top-level "|" and its first group end."""
+    depth = 0
+    in_class = False
+    class_open = -1
+    first_group_end = -1
+    has_alternation = False
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\":
+            index += 2
+            continue
+        elif in_class:
+            closes_class = (
+                char == "]"
+                and index != class_open + 1
+                and not (index == class_open + 2 and pattern[class_open + 1] == "^")
+            )
+            if closes_class:
+                in_class = False
+            else:
+                pass
+        elif char == "[":
+            in_class = True
+            class_open = index
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0 and first_group_end == -1:
+                first_group_end = index + 1
+            else:
+                pass
+        elif char == "|" and depth == 0:
+            has_alternation = True
+        else:
+            pass
+        index += 1
+    return has_alternation, first_group_end
+
+
+def is_valid_regex(pattern: str) -> bool:
+    try:
+        re.compile(pattern)
+    except re.error:
+        return False
+    else:
+        return True
+
+
+def localize_stage_regex(pattern: str, stage_prefix: str) -> object:
+    """Rewrite a supported stage-scoped regex into the active stage's names.
+
+    Only these shapes are rewritten, where P is a regex-escaped stage prefix
+    and a leading "^" is optional: "P<rest>", ".*P<rest>", "(?:P)?<rest>",
+    and a leading "(?!<one of those>).*" exclusion. A bare active-stage
+    prefix becomes match-all, while a bare prefix for another stage returns
+    _OTHER_STAGE. Every other regex, including unescaped prefixes, top-level
+    alternations, and invalid patterns, is returned unchanged so existing
+    compressed-tensors checkpoints keep their meaning.
+    """
+    if not is_valid_regex(pattern):
+        return pattern
+    else:
+        pass
+    anchor = "^" if pattern.startswith("^") else ""
+    body = pattern[len(anchor) :]
+    has_alternation, first_group_end = analyze_regex_structure(body)
+    if has_alternation:
+        return pattern
+    else:
+        pass
+    if (
+        body.startswith("(?!")
+        and body.endswith(").*")
+        and first_group_end == len(body) - 2
+    ):
+        inner_pattern = body[3:-3]
+        inner = localize_stage_regex(inner_pattern, stage_prefix)
+        if inner is _OTHER_STAGE:
+            return anchor + ".*"
+        elif inner == inner_pattern:
+            return pattern
+        else:
+            return anchor + "(?!" + str(inner) + ").*"
+    else:
+        pass
+    for prefix in _CHECKPOINT_STAGE_PREFIXES:
+        escaped = re.escape(prefix)
+        for scoped in (escaped, ".*" + escaped):
+            if not body.startswith(scoped):
+                continue
+            else:
+                pass
+            rest = body[len(scoped) :]
+            if not rest:
+                return anchor + ".*" if prefix == stage_prefix else _OTHER_STAGE
+            elif not is_valid_regex(rest):
+                return pattern
+            elif prefix != stage_prefix:
+                return _OTHER_STAGE
+            else:
+                return anchor + rest
+        optional = "(?:" + escaped + ")?"
+        if not body.startswith(optional):
+            continue
+        else:
+            pass
+        rest = body[len(optional) :]
+        if not rest or not is_valid_regex(rest):
+            return pattern
+        elif prefix != stage_prefix:
+            return _OTHER_STAGE
+        else:
+            return anchor + rest
+    return pattern
+
+
+def localize_compressed_tensors_name(entry: object, stage_prefix: str) -> object:
+    """Localize one compressed-tensors target or ignore entry to the stage."""
+    if not isinstance(entry, str):
+        return entry
+    elif entry.startswith("re:"):
+        localized = localize_stage_regex(entry[3:], stage_prefix)
+        return localized if localized is _OTHER_STAGE else "re:" + str(localized)
+    else:
+        pass
+    for prefix in _CHECKPOINT_STAGE_PREFIXES:
+        if not entry.startswith(prefix):
+            continue
+        elif prefix != stage_prefix:
+            return _OTHER_STAGE
+        else:
+            return entry[len(prefix) :]
+    return entry
+
+
+def normalize_compressed_tensors_names(
+    quant_config: dict[str, object], stage_prefix: str
+) -> bool:
+    """Make config_groups targets and the ignore list stage-local.
+
+    Omni checkpoints name modules with a stage prefix (thinker., talker.),
+    while each stage matches stage-local runtime names. Entries scoped to the
+    active stage lose the prefix, entries scoped to another stage are dropped,
+    and a leading negative lookahead that names only another stage becomes a
+    catch-all ignore, so a Thinker-only checkpoint leaves the Talker in BF16.
+    """
+    changed = False
+
+    def _localize(entries: object) -> object:
+        nonlocal changed
+        if not isinstance(entries, list):
+            return entries
+        else:
+            pass
+        localized = [
+            entry
+            for entry in (
+                localize_compressed_tensors_name(item, stage_prefix) for item in entries
+            )
+            if entry is not _OTHER_STAGE
+        ]
+        changed = changed or localized != entries
+        return localized
+
+    ignore = quant_config.get("ignore")
+    if isinstance(ignore, list):
+        quant_config["ignore"] = _localize(ignore)
+    else:
+        pass
+    config_groups = quant_config.get("config_groups")
+    if isinstance(config_groups, dict):
+        for group in config_groups.values():
+            if isinstance(group, dict) and isinstance(group.get("targets"), list):
+                group["targets"] = _localize(group["targets"])
+            else:
+                pass
+    else:
+        pass
+    return changed
 
 
 def load_writable_quant_config(
@@ -439,7 +633,8 @@ def normalize_quant_config(model_config: ModelConfig) -> None:
 
     blocks_changed = normalize_block_name_to_quantize(quant_config, stage_prefix)
     extra_changed = normalize_extra_config_keys(quant_config, stage_prefix)
-    if not (blocks_changed or extra_changed):
+    names_changed = normalize_compressed_tensors_names(quant_config, stage_prefix)
+    if not (blocks_changed or extra_changed or names_changed):
         return
     else:
         pass

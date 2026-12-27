@@ -274,6 +274,7 @@ def test_omni_scheduler_update_weights_rejects_active_requests_by_default() -> N
 
     update_calls: list[dict] = []
     scheduler = object.__new__(OmniScheduler)
+    scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
         update_weights_from_disk=lambda payload: update_calls.append(payload)
         or (True, "ok")
@@ -300,6 +301,51 @@ def test_omni_scheduler_update_weights_rejects_active_requests_by_default() -> N
     assert scheduler.pause_state.paused is False
     assert result["data"]["engine_paused"] is False
     assert update_calls == []
+
+
+@pytest.mark.parametrize("retracted", [False, True])
+@pytest.mark.parametrize("entry", [True, False])
+def test_weight_update_waits_for_entry_rank_alignment(
+    entry: bool, retracted: bool
+) -> None:
+    scheduler = build_bare_omni_cache_scheduler(tp_size=2, is_entry_rank=entry)
+    scheduler.admin_lock = threading.Lock()
+    scheduler.pause_state = PauseState()
+    if retracted:
+        scheduler.pause_state.pause()
+        scheduler.last_pause_mode = "retract"
+    else:
+        scheduler.last_pause_mode = None
+    scheduler.model_worker = mock.Mock()
+    scheduler.model_worker.update_weights_from_disk.return_value = (True, "swapped")
+    scheduler.prompt_cache_epoch = 0
+    scheduler.resolve_pending_async = lambda: None
+    scheduler.running_batch = scheduler.cur_batch = scheduler.last_batch = None
+    del scheduler.active_request_ids
+    if entry:
+        scheduler.pending_results = {
+            "alignment": scheduler_module.PendingResult("alignment", 8, False)
+        }
+    else:
+        pass
+    local = ["alignment"] if entry else []
+    assert scheduler.active_request_ids() == local
+    scheduler.tp_all_gather_objects = mock.Mock(return_value=[["alignment"], []])
+
+    result = scheduler.admin_update_weights_from_disk({"model_path": "/tmp/new-model"})
+
+    scheduler.tp_all_gather_objects.assert_called_once_with(local)
+    assert not result["success"]
+    assert result["data"]["active_request_ids"] == ["alignment"]
+    assert scheduler.pause_state.paused is retracted
+    scheduler.model_worker.update_weights_from_disk.assert_not_called()
+    if entry and retracted:
+        scheduler.pending_results["alignment"].cancel()
+        scheduler.tp_all_gather_objects.return_value = [[], []]
+        assert scheduler.weight_update_blockers(True) == []
+        scheduler.tp_all_gather_objects.assert_called_with([])
+    else:
+        pass
 
 
 def test_omni_scheduler_weights_checker_compare_change_is_success() -> None:
@@ -354,6 +400,7 @@ def test_omni_scheduler_weight_updates_flush_and_advance_epoch(
         empty_cache_calls += 1
 
     scheduler = object.__new__(OmniScheduler)
+    scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(**{worker_method: update_weights})
     scheduler.admin_lock = threading.Lock()
     scheduler.pause_state = PauseState()
@@ -387,6 +434,7 @@ def test_weight_swap_isolates_prompt_cache_when_flush_fails() -> None:
         _omni_prompt_cache_key=cache_key,
     )
     scheduler = object.__new__(OmniScheduler)
+    scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
         update_weights_from_disk=lambda _: (True, "swapped")
     )
@@ -427,6 +475,7 @@ def test_tensor_update_failure_keeps_engine_paused(failure_mode: str) -> None:
         return False, "partially updated"
 
     scheduler = object.__new__(OmniScheduler)
+    scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
         update_weights_from_tensor=update_weights_from_tensor
     )
@@ -537,6 +586,7 @@ def test_omni_scheduler_abort_pause_ends_each_dropped_request() -> None:
     aborted: list[str] = []
     scheduler = object.__new__(OmniScheduler)
     scheduler.admin_lock = threading.Lock()
+    scheduler.request_admission_lock = threading.RLock()
     scheduler.pause_state = PauseState()
     scheduler.resolve_pending_async = lambda: None
     scheduler.active_request_ids = lambda: ["req-1", "req-2"]
@@ -636,6 +686,7 @@ def test_omni_scheduler_distributed_update_failure_keeps_engine_paused() -> None
         )
 
     scheduler = object.__new__(OmniScheduler)
+    scheduler.tp_size = 1
     scheduler.model_worker = SimpleNamespace(
         update_weights_from_distributed=update_weights_from_distributed
     )

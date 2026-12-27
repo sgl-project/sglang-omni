@@ -1,0 +1,355 @@
+"""Compares screenshots and words what the model is told about them."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import Enum, auto
+from functools import cached_property
+from math import ceil, floor
+
+from gateway.executor.options import STYLE
+from PIL import Image, ImageChops, ImageFilter, ImageStat
+
+REPEATED_BATCHES = 3
+MOUSE_HOLD_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?(?:\s+(.*))?$")
+PACING_THUMBNAIL_SIZE = (128, 80)
+STRONG_RGB_CHANGE = 0.5
+MIN_ACTION_CHANGE = 2.0
+ACTION_TO_BACKGROUND_RATIO = 2.0
+NormalizedRegion = tuple[float, float, float, float]
+
+
+class VisualChange(Enum):
+    UNCHANGED = auto()
+    WEAK = auto()
+    STRONG = auto()
+
+
+@dataclass
+class ScreenSample:
+    """Keep the comparison image only while this screenshot is in use."""
+
+    data: bytes
+
+    def next_sample(self, data: bytes) -> ScreenSample:
+        return self if self.data == data else ScreenSample(data)
+
+    @cached_property
+    def thumbnail(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
+
+    @cached_property
+    def pacing_thumbnail(self) -> Image.Image:
+        return (
+            Image.open(io.BytesIO(self.data))
+            .convert("RGB")
+            .resize(PACING_THUMBNAIL_SIZE)
+        )
+
+
+# On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
+CHANGED_LEVELS = 20
+CHANGED_PIXELS = 20
+# A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
+SMALL_CHANGE_REPEATS = 10
+# Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
+SCROLL_WAIT_S = 10
+
+
+def screen_change(a: ScreenSample, b: ScreenSample) -> float:
+    difference = ImageChops.difference(a.thumbnail, b.thumbnail)
+    return ImageStat.Stat(difference).mean[0]
+
+
+def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
+    # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
+    # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
+    return screen_change(a, b) < limit
+
+
+def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
+    """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
+    first, second = (
+        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
+    )
+    if first.size != second.size:
+        return ""
+    changed = ImageChops.difference(first, second).point(
+        lambda level: 255 if level >= CHANGED_LEVELS else 0
+    )
+    if changed.histogram()[255] < CHANGED_PIXELS:
+        return ""
+    left, top, right, bottom = changed.getbbox()
+    if pixels:
+        return f"{left} {top} to {right} {bottom}"
+    width, height = changed.size
+    return (
+        f"{left * 1000 // width} {top * 1000 // height} to "
+        f"{right * 1000 // width} {bottom * 1000 // height}"
+    )
+
+
+def rgb_mean_difference(difference: Image.Image) -> float:
+    return sum(ImageStat.Stat(difference).mean) / 3
+
+
+def classify_wait_change(
+    before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
+) -> VisualChange:
+    if before.data == after.data:
+        return VisualChange.UNCHANGED
+    elif (
+        not looks_same(before, after)
+        or rgb_mean_difference(
+            ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
+        )
+        >= STRONG_RGB_CHANGE
+    ):
+        return VisualChange.STRONG
+    elif not strong_only and small_change(before, after):
+        return VisualChange.WEAK
+    else:
+        return VisualChange.UNCHANGED
+
+
+def action_visual_effect(
+    before: ScreenSample,
+    after: ScreenSample,
+    region: NormalizedRegion | None,
+) -> bool:
+    if before.data == after.data or region is None:
+        return False
+    else:
+        difference = ImageChops.difference(
+            before.pacing_thumbnail, after.pacing_thumbnail
+        )
+        minimum = max(
+            MIN_ACTION_CHANGE,
+            ACTION_TO_BACKGROUND_RATIO * rgb_mean_difference(difference),
+        )
+        left, top, right, bottom = region
+        width, height = difference.size
+        local = difference.crop(
+            (
+                floor(left * width),
+                floor(top * height),
+                ceil(right * width),
+                ceil(bottom * height),
+            )
+        )
+        return rgb_mean_difference(local) >= minimum
+
+
+def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
+    if before.data == after.data:
+        return False
+    else:
+        pass
+
+    difference = ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
+    bounds = difference.getbbox()
+    if bounds is None:
+        return False
+    else:
+        pass
+
+    mean = rgb_mean_difference(difference)
+    return rgb_mean_difference(difference.crop(bounds)) >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    )
+
+
+def structural_residual(before: ScreenSample, after: ScreenSample) -> Image.Image:
+    x, y = before.thumbnail, after.thumbnail
+    signed = ImageChops.subtract(y, x, scale=2.0, offset=128)
+    local_median = signed.filter(ImageFilter.MedianFilter(size=3))
+    residual = ImageChops.difference(signed, local_median)
+    residual = residual.point(lambda level: min(255, 2 * level))
+    return ImageChops.darker(residual, ImageChops.difference(x, y))
+
+
+def structural_change(residual: Image.Image) -> bool:
+    mean = ImageStat.Stat(residual).mean[0]
+    if mean >= MIN_ACTION_CHANGE:
+        return True
+    else:
+        pass
+    bounds = residual.getbbox()
+    return bounds is not None and ImageStat.Stat(residual.crop(bounds)).mean[0] >= max(
+        MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean
+    )
+
+
+def ordinary_settle_ready(
+    before: ScreenSample, after: ScreenSample, region: NormalizedRegion | None
+) -> bool:
+    if classify_wait_change(before, after, strong_only=True) is not VisualChange.STRONG:
+        return False
+    else:
+        pass
+    residual = structural_residual(before, after)
+    if structural_change(residual):
+        return True
+    elif region is not None:
+        left, top, right, bottom = region
+        width, height = residual.size
+        bounds = (
+            floor(left * width),
+            floor(top * height),
+            ceil(right * width),
+            ceil(bottom * height),
+        )
+        if bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+            return False
+        elif ImageStat.Stat(residual.crop(bounds)).mean[0] >= MIN_ACTION_CHANGE:
+            return True
+        else:
+            difference = ImageChops.difference(
+                before.pacing_thumbnail, after.pacing_thumbnail
+            )
+            return rgb_mean_difference(
+                difference.crop(bounds)
+            ) < MIN_ACTION_CHANGE and localized_visual_change(before, after)
+    else:
+        return False
+
+
+def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
+    """Detect localized structural or chromatic visual progress."""
+    if before.data == after.data:
+        return False
+    elif localized_visual_change(before, after):
+        return True
+    else:
+        pass
+
+    residual = structural_residual(before, after)
+    if structural_change(residual):
+        return True
+    else:
+        pass
+
+    # A meaningful local color transition may be obscured by unrelated luminance changes.
+    a = before.pacing_thumbnail.convert("YCbCr")
+    b = after.pacing_thumbnail.convert("YCbCr")
+    difference = ImageChops.lighter(
+        ImageChops.difference(a.getchannel("Cb"), b.getchannel("Cb")),
+        ImageChops.difference(a.getchannel("Cr"), b.getchannel("Cr")),
+    )
+    mean = ImageStat.Stat(difference).mean[0]
+    bounds = difference.getbbox()
+    return (
+        mean >= STRONG_RGB_CHANGE
+        and bounds is not None
+        and ImageStat.Stat(difference.crop(bounds)).mean[0]
+        >= max(MIN_ACTION_CHANGE, ACTION_TO_BACKGROUND_RATIO * mean)
+    )
+
+
+def sequence_feedback(
+    previous: ScreenSample | None,
+    current: ScreenSample,
+    batch: Sequence[tuple[int, int]],
+    repetitions: int,
+) -> str:
+    """Report observed repetitions without deciding whether the user requested them."""
+    finish = "the answer tool" if STYLE == "tools" else "done"
+    if current is previous:
+        return (
+            f"REPEATED CLICKS. BATCH COUNT: {repetitions} rounds of {len(batch)} clicks already executed. "
+            "The screen is identical. Only repeat for an explicit input count that has not been reached. "
+            "A target value is not an input count. If the requested state is still missing, "
+            f"use {finish} now, without more clicks, to report the actual state and the blocker."
+        )
+    # A counter or page number can advance far from the clicks.
+    return f"BATCH COUNT: {repetitions} consecutive rounds of {len(batch)} clicks already executed."
+
+
+WAITED_NOTE = (
+    "NOTHING HAPPENED yet. What you did before this wait still counts: do not do it again while the screen "
+    "says that it is running. Wait again, or make a different move"
+)
+
+
+def history_parts(line: str) -> tuple[str, str]:
+    """Separate feedback from an action without treating spaces inside JSON text as feedback."""
+    kind, _, payload = line.partition(" ")
+    if kind in ("type_json", "append_json"):
+        try:
+            _, end = json.JSONDecoder().raw_decode(payload)
+        except ValueError:
+            pass
+        else:
+            return f"{kind} {payload[:end]}", payload[end:].removeprefix("   ")
+    else:
+        pass
+    action, _, feedback = line.partition("   ")
+    return action, feedback
+
+
+def no_effect(
+    sample: ScreenSample,
+    previous: ScreenSample | None,
+    history: list[str],
+    *,
+    pixels: bool = False,
+) -> str:
+    """The note the last action gets when the screen did not change after it, or an empty string."""
+    if not (
+        previous is not None
+        and previous.data
+        and history
+        and not history_parts(history[-1])[1]
+        and not history[-1].startswith("SKIPPED")
+        and looks_same(sample, previous)
+    ):
+        return ""
+    elif history[-1] == "wait":
+        # A line of text or a clock moves the thumbnails too little to count, and "your move" after it had Start clicked again.
+        moved = sample is not previous and small_change(sample, previous)
+        return "" if moved else WAITED_NOTE
+    elif sample is not previous and (
+        area := small_change(sample, previous, pixels=pixels)
+    ):
+        if MOUSE_HOLD_LINE.match(history[-1].removeprefix("hold ")):
+            # Note (Jiaxin Deng): told that it may have had no effect, DeepSeek held a button again that had already worked.
+            return (
+                f"SMALL CHANGE: the button was held for the full time and released, and the area from {area} changed. "
+                "That area shows the result: if it is what was asked, write done. "
+                "Hold again only if it says that the hold was too short"
+            )
+        # Worded for the DeepSeek vision model: told only to look there, it clicked a counter button up to 15 times.
+        # Told that the change may not be from its action, it clicked 9 to 23 times.
+        return (
+            f"SMALL CHANGE: this changed only the area from {area}. "
+            "Look there: if the request is finished, write done. "
+            "If that area has nothing to do with your action, the action had no effect"
+        )
+    else:
+        return "NO EFFECT: the screen did not change"
+
+
+# Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
+# 0/5 in text mode); "screen did not change" alone did not tell it why.
+FIELD_NOTE = (
+    "; that is the focused text field: to submit it, write enter or click its button"
+)
+CONTROL_NOTES = {
+    "field": FIELD_NOTE,
+    "slider": "; that is a slider, now at {}",
+}
+
+OPENING_NOTE = ": a new tab is still opening. Do not open it again: write wait"
+STOPPED_NOTE = (
+    "LOADING STOPPED: the site took too long to answer, so its page did not open. It may have received the request: "
+    "do not submit again before you have checked"
+)
+
+# With notes on, the model repeated a click that missed an icon in the Dock until the request ended as stuck.
+OPEN_NOTE = (
+    "; to switch to another application, write open NAME instead of clicking its icon"
+)

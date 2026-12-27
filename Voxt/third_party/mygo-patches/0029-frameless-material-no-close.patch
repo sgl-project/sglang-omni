@@ -1,0 +1,16 @@
+diff --git a/internal/windows/window.go b/internal/windows/window.go
+index b5192c25b..931d14bda 100644
+--- a/internal/windows/window.go
++++ b/internal/windows/window.go
+@@ -243,6 +243,11 @@ func (w *window) styles() (style, ex uint32) {
+ 		ex |= wsExToolWindow | wsExTopmost
+ 		style &^= wsSysMenu
+ 	}
++	if o.Frameless && o.Vibrancy != "" {
++		// The same close button shows over a frameless window's material,
++		// where the window has no caption to take its click.
++		style &^= wsSysMenu
++	}
+ 	if w.noRedirect {
+ 		ex |= wsExNoRedirect
+ 	}

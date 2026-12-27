@@ -1,5 +1,5 @@
-# profile: custom:dictionary+scene+glossary
-# layers: custom dictionary scene glossary
+# profile: custom:dictionary+scene
+# layers: custom dictionary scene
 
 My own prompt for English.
 
@@ -12,11 +12,6 @@ My own prompt for English.
 Scene: the text goes into Slack. The user's rules for it:
 Casual.
 Use the scene to choose wording and form only; do not add facts that were not said.
-
-Glossary: write these terms exactly as below, also when the recognizer heard them differently.
-- Kubernetes
-- VoxtNew (heard as: aura link, 奥拉链接)
-- DeepSeek (heard as: deep seek)
 
 ---- user ----
 <instruction>

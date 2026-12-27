@@ -149,7 +149,12 @@ def block_window_attention(
 
     def windows(states: torch.Tensor) -> torch.Tensor:
         padded = F.pad(states, (0, 0, window, window + tail))
-        return padded.unfold(1, span, ATTENTION_BLOCK).permute(1, 0, 3, 2)
+        windowed = padded.unfold(1, span, ATTENTION_BLOCK).permute(1, 0, 3, 2)
+        # note (siju-samuel): XPU SDPA cannot build a oneDNN memory descriptor for the overlapping strides of unfolded windows
+        if windowed.device.type == "xpu":
+            return windowed.contiguous()
+        else:
+            return windowed
 
     attended = F.scaled_dot_product_attention(
         blocked_queries, windows(keys), windows(values), attn_mask=mask
@@ -319,6 +324,7 @@ class FastDecoder(nn.Module):
         self.register_buffer("inv_freq", inverse_frequencies, persistent=False)
         self.register_buffer("stft_window", torch.hann_window(n_fft), persistent=False)
         self.graphs: dict[int, DecoderGraph] = {}
+        self.warm_lengths: tuple[int, ...] = ()
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, object]) -> FastDecoder:
@@ -372,7 +378,12 @@ class FastDecoder(nn.Module):
             position += length + self.gap
         total = position - self.gap
         padded = min(
-            (length for length in self.graphs if length >= total), default=total
+            (
+                length
+                for length in (*self.graphs, *self.warm_lengths)
+                if length >= total
+            ),
+            default=total,
         )
         token_ids = -1 - np.arange(padded, dtype=np.int64)
         positions = np.zeros(padded, dtype=np.int64)
@@ -433,6 +444,21 @@ class FastDecoder(nn.Module):
             ]
             for start, length in zip(packed.starts, packed.lengths, strict=True)
         ]
+
+    def warm_up_lengths(self, lengths: tuple[int, ...] = GRAPH_LENGTHS) -> None:
+        """Decode once eagerly at these packed lengths and pad to them from then on, for a device that builds its kernels for every new length."""
+        device = self.in_proj.weight.device
+        for length in lengths:
+            latents = torch.zeros(length, self.latent_dim, device=device)
+            indices = torch.stack(
+                (
+                    -1 - torch.arange(length, device=device),
+                    torch.zeros(length, dtype=torch.long, device=device),
+                )
+            )
+            self.forward_packed(latents, indices)
+        self.warm_lengths = tuple(sorted(lengths))
+        self.decode_clips([torch.zeros(1, self.latent_dim, device=device)])
 
     def capture_graphs(self, lengths: tuple[int, ...] = GRAPH_LENGTHS) -> None:
         """CUDA graphs of forward_packed at these packed lengths, the longest first so the others reuse its memory pool."""
