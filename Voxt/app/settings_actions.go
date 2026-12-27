@@ -20,6 +20,9 @@ type settingsAppearanceActions interface {
 	setReduceMotion(on bool)
 	setNotesOn(on bool)
 	setMeetingsOn(on bool)
+	setFeatureOn(id string, on bool)
+	setTasksFeatureOn(on bool)
+	setSGLiveOn(on bool)
 	setPaletteColor(color string) // "#0d9384"
 }
 
