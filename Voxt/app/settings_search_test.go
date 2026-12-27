@@ -65,3 +65,32 @@ func TestSettingsSearchFindsGroups(t *testing.T) {
 		t.Errorf("shows %q", tt.Texts())
 	}
 }
+
+// TestSettingsSearchFindsOtherSections: a query that matches only another
+// section still finds its row, and choosing the result opens that section.
+func TestSettingsSearchFindsOtherSections(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	a.navigate("/settings/general")
+	frames(tt)
+	a.settingsForm.search = "screenshot"
+	frames(tt)
+	if !has(tt, "A screenshot of the window") {
+		t.Fatalf("General search does not find Privacy's screenshot row: %q", tt.Texts())
+	}
+	click(t, tt, "A screenshot of the window")
+	frames(tt)
+	if got := a.shownPath(); got != "/settings/privacy" {
+		t.Errorf("result opened %q, want /settings/privacy", got)
+	}
+	if !has(tt, "A screenshot of the window") {
+		t.Errorf("destination does not locate the screenshot row: %q", tt.Texts())
+	}
+
+	i18n.SetLocale("zh-Hans")
+	a.navigate("/settings/general")
+	a.settingsForm.search = "截图"
+	frames(tt)
+	if !has(tt, "窗口截图") {
+		t.Errorf("General search in Chinese does not find Privacy's screenshot row: %q", tt.Texts())
+	}
+}
