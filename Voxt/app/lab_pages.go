@@ -19,7 +19,7 @@ func labHear(c *ui.Context, lab *labViewState, actions labActions, dialogs *labL
 		navRow(c, "lab-hear-about", i18n.T("About the speech"), i18n.T("Shared by Transcribe, Translate, Rewrite, Meetings and Tasks. Goes to the speech model as context, not to the language model"), lab.About, func() { dialogs.sheet.edit(labAbout) })
 		hints, title := lab.Hints, i18n.T("Let speech recognition use your dictionary terms")
 		settingRowNoteTip(c, "lab-hints", title, speechHintLimits(), i18n.T("Transcribe, Translate, Rewrite, Meetings and Tasks share this switch. Speech models that support hints get enabled terms, newest edits first. They never get your personal dictionary."), func() {
-			if toggle(c.Key("lab-hints-on"), &hints).Label(title).Changed() {
+			if toggle(c.Key("lab-hints-on"), &hints).Label(title).Disabled(lab.DictionaryOff).Changed() {
 				actions.setDictionaryASRHints(hints)
 			}
 		})

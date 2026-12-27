@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
@@ -119,6 +120,11 @@ class Settings(BaseModel):
         description="answer progress questions during native macOS and browser screen tasks",
         json_schema_extra={"group": "voice"},
     )
+    polish_requests: bool = option(
+        False,
+        "voice",
+        "have the server of --asr-base-url clean up a spoken request before the screen model plans it, at its /polish",
+    )
     vad_rms: float = option(
         500,
         "voice",
@@ -138,7 +144,12 @@ class Settings(BaseModel):
     executor_style: Literal["line", "tools"] = option(
         "line", "executor", "action lines or streamed function calls"
     )
-    max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    max_steps: int = option(25, "executor", "most steps in one request", ge=1, le=100)
+    approve_all: bool = option(
+        False,
+        "executor",
+        "ask only before a payment, an order, a transfer or a permanent deletion that the screen names",
+    )
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
@@ -165,6 +176,22 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
+    large_bar: bool = option(False, "screen", "larger macOS controls and captions")
+    bar_theme: Literal["light", "dark", "black"] = option(
+        "dark",
+        "screen",
+        "colors of the status bar: light, dark or black (default dark)",
+    )
+    bar_color: str | None = option(
+        None,
+        "screen",
+        "accent color of the status bar as #rrggbb (default: the green of Voxt)",
+    )
+    bar_font: Literal["serif", "system", "mono"] = option(
+        "serif",
+        "screen",
+        "font of the status bar on macOS: serif, system or mono (default serif)",
+    )
     reply_seconds: float | None = option(
         None,
         "screen",
@@ -209,6 +236,14 @@ class Settings(BaseModel):
     @classmethod
     def strip_trailing_slashes(cls, value: str) -> str:
         return value.rstrip("/")
+
+    @field_validator("bar_color")
+    @classmethod
+    def is_hex_color(cls, value: str | None) -> str | None:
+        if value is None or re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            return value
+        else:
+            raise ValueError("Input should be a color as #rrggbb")
 
     @field_validator("front_ws", "tts_base_url", mode="before")
     @classmethod

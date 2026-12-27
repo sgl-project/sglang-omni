@@ -25,7 +25,6 @@ from gateway.bar.image import (
     BarFonts,
     Control,
     control_at,
-    controls_status,
     draw_base,
 )
 from gateway.bar.state import (
@@ -33,6 +32,7 @@ from gateway.bar.state import (
     CARD_HEIGHT,
     CIRCLE,
     GAP,
+    Bar,
     BarProcess,
     BarView,
     Phase,
@@ -167,6 +167,7 @@ class FakeWindows:
         )
         gdi.CreateDIBSection.side_effect = self.create_bitmap
         self.root = MagicMock(winfo_id=lambda: 1)
+        self.root.winfo_pointerxy.return_value = 5, 5
         self.root.bind.side_effect = self.handlers.__setitem__
         self.root.after.side_effect = lambda delay, poll: self.polls.append(poll)
         self.field = MagicMock(is_open=False)
@@ -522,15 +523,16 @@ def test_a_windows_microphone_that_does_not_open_is_not_ready() -> None:
         # A reason that the microphone is off is worth more than the invitation.
         ({"mic_message": "麦克风已断开"}, "麦克风已断开", "麦克风已断开"),
         ({"question_id": 1}, "等待回复", "Waiting for your reply"),
-        ({"confirming": True}, "等待确认", "Waiting for your confirmation"),
+        ({"phase": Phase.CONFIRMING}, "等待确认", "Waiting for your confirmation"),
     ],
 )
 def test_the_windows_bar_follows_the_language(
     changes: dict[str, bool | int], chinese: str, english: str
 ) -> None:
-    view = replace(READY, **changes)
-    assert controls_status(view) == chinese
-    assert controls_status(replace(view, chinese=False, status="Ready")) == english
+    for bar, brief in ((Bar(chinese=True), chinese), (Bar(), english)):
+        for name, value in changes.items():
+            setattr(bar, name, value)
+        assert bar.view().brief == brief
 
 
 def test_a_windows_microphone_without_sound_never_says_that_it_is_ready() -> None:
@@ -540,3 +542,113 @@ def test_a_windows_microphone_without_sound_never_says_that_it_is_ready() -> Non
     with pytest.raises(OSError, match="disconnected"):
         record(FakeWaveIn(0), kernel, io.BytesIO(), status, False)
     assert status.getvalue() == "" and waits == [STARTUP_TIMEOUT_MILLISECONDS]
+
+
+def test_hidden_windows_bar_panels_exclude_from_capture_before_hiding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows 10 rejects WDA_EXCLUDEFROMCAPTURE after SW_HIDE or UpdateLayeredWindow, and rejects UpdateLayeredWindow if hidden before its first frame."""
+    pytest.importorskip("tkinter")
+    bar = FakeWindows(monkeypatch)
+    events: dict[int, list[str]] = {}
+    affinities: dict[int, int] = {}
+    hidden: set[int] = set()
+    updated: set[int] = set()
+
+    def record_style(window: int, index: int, style: int) -> None:
+        bar.set_style(window, index, style)
+        events.setdefault(window, []).append("style")
+
+    def record_affinity(window: int, value: int) -> int:
+        events.setdefault(window, []).append("affinity")
+        if window in hidden or window in updated:
+            return 0
+        else:
+            affinities[window] = value
+            return 1
+
+    def read_affinity(window: int, affinity: ctypes.c_void_p) -> int:
+        affinity._obj.value = affinities.get(window, 0)
+        return 1
+
+    def record_show(window: int, command: int) -> None:
+        bar.show_window(window, command)
+        if command == 0:
+            hidden.add(window)
+            events.setdefault(window, []).append("hide")
+        else:
+            hidden.discard(window)
+            events.setdefault(window, []).append("show")
+
+    def record_place(window: int, screen: int, corner, size, *rest: int) -> int:
+        if window in hidden and window not in updated:
+            raise AssertionError("UpdateLayeredWindow called after hiding first")
+        else:
+            updated.add(window)
+            events.setdefault(window, []).append("ulw")
+            bar.place(window, screen, corner, size, *rest)
+            return 1
+
+    bar.user.SetWindowLongW.side_effect = record_style
+    bar.user.SetWindowDisplayAffinity.side_effect = record_affinity
+    bar.user.GetWindowDisplayAffinity.side_effect = read_affinity
+    bar.user.ShowWindow.side_effect = record_show
+    bar.user.UpdateLayeredWindow.side_effect = record_place
+
+    def script() -> None:
+        for handle in (1, 2, 3):
+            assert events[handle][:4] == ["style", "affinity", "ulw", "hide"]
+            assert affinities[handle] == bar.module.WDA_EXCLUDEFROMCAPTURE
+        bar.show(READY)
+
+    bar.run(script)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows status bar")
+def test_real_hidden_picture_window_stays_excluded_and_draws_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tkinter = pytest.importorskip("tkinter")
+    from ctypes import wintypes
+
+    from gateway.bar import windows as bar_windows
+    from PIL import Image
+
+    real_ulw = bar_windows.user32.UpdateLayeredWindow
+    ulw_results: list[int] = []
+
+    def checked_ulw(*args: object) -> int:
+        result = real_ulw(*args)
+        ulw_results.append(result)
+        return result
+
+    monkeypatch.setattr(bar_windows.user32, "UpdateLayeredWindow", checked_ulw)
+    root = tkinter.Tk()
+    probe = bar_windows.PictureWindow(
+        tkinter.Toplevel(root), "40x40+0+0", is_shown=True
+    )
+    can_exclude = probe.is_excluded
+    probe.close()
+    probe.window.destroy()
+    if not can_exclude:
+        root.destroy()
+        pytest.skip("WDA_EXCLUDEFROMCAPTURE is unavailable in this session")
+    else:
+        pass
+    panel = bar_windows.PictureWindow(root, "200x80+100+100", is_shown=False)
+    try:
+        assert panel.is_excluded is True
+        panel.set_visible(True)
+        panel.show(Image.new("RGBA", (200, 80), (40, 120, 200, 255)), 100, 100)
+        panel.set_visible(False)
+        panel.set_visible(True)
+        panel.show(Image.new("RGBA", (200, 80), (40, 120, 200, 255)), 120, 120)
+        assert len(ulw_results) == 3 and all(ulw_results)
+        affinity = wintypes.DWORD()
+        bar_windows.user32.GetWindowDisplayAffinity(
+            panel.handle, ctypes.byref(affinity)
+        )
+        assert affinity.value == bar_windows.WDA_EXCLUDEFROMCAPTURE
+    finally:
+        panel.close()
+        root.destroy()

@@ -348,9 +348,20 @@ OFFERS_JS = (
 
 
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
-SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
+SUBMITS = (
+    "button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]"
+)
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
+)
+# Note (Shichang Liao): Enter in a field uses the first associated submit button in tree order, even outside the form.
+PRESS_TARGET_JS = (
+    f"{PRESSED_JS}const pressTarget=(e,enter)=>{{const submits='{SUBMITS}';"
+    f"const field=enter&&e?.matches('{TEXT_INPUTS}')&&!e.matches(submits);"
+    "const form=field||e?.matches(submits)?e.form:null;"
+    "const target=field&&form?[...form.getRootNode().querySelectorAll(submits)]"
+    f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
+    "return {target,form}};"
 )
 # The email addresses in the text fields next to a button: those in the smallest part of the page that has the button and a field.
 ADDRESSES_JS = (

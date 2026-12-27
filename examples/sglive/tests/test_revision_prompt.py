@@ -52,6 +52,45 @@ def prompt_gateway() -> Iterator[Gateway]:
     asyncio.run(gateway.http.aclose())
 
 
+@pytest.mark.parametrize(
+    ("reason", "request_text"),
+    [("client", "Type Copper Lane"), ("voice", "Resume and save the number.")],
+)
+def test_stopped_task_keeps_context_without_carrying_over_actions(
+    prompt_gateway: Gateway, reason: str, request_text: str
+) -> None:
+    """After Stop, a request to type a new value also clicked Save from the previous task."""
+    gateway = prompt_gateway
+
+    async def run() -> str:
+        gateway.tabs = Tabs([AsyncMock()])
+        gateway.broadcast = AsyncMock()
+        gateway.memory.record(EventKind.INSTRUCTION, "Enter 8261 and save.")
+        gateway.memory.record(EventKind.ACTION, "tab 2")
+        gateway.task = asyncio.create_task(asyncio.Event().wait())
+        await gateway.stop(reason)
+        route = AsyncMock(return_value={"action": "look"})
+        with (
+            patch.object(routing, "route_request", route),
+            patch.object(Executor, "run", new_callable=AsyncMock) as execute,
+        ):
+            gateway.start_text(request_text, time.perf_counter())
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        return execute.await_args.args[0]
+
+    prompt = asyncio.run(run())
+    assert (
+        'User: "Enter 8261 and save."\n'
+        "  you: tab 2\n"
+        f"  (interrupted: {reason})\n"
+        f'The user now says: "{request_text}"'
+    ) in prompt
+    assert (
+        "Do not carry out unfinished steps unless explicitly asked to resume" in prompt
+    )
+    assert "keep every part" not in prompt
+
+
 @pytest.mark.parametrize("actions", [0, 30], ids=["recent", "folded"])
 def test_revision_keeps_all_lines_of_an_instruction(
     prompt_gateway: Gateway, actions: int

@@ -664,6 +664,19 @@ class DesktopPage:
             return None
         return element, self.pressed_label(element)
 
+    async def surrounding_text(self, action: dict) -> tuple[str, str, bool] | None:
+        """The label at the point of an action, what is written around it and whether that is all; None if it cannot be read."""
+        hit = self.hit(self.foreground(), action)
+        if hit is None:
+            return None
+
+        def read() -> tuple[str | None, bool]:
+            # Note (Jiaxin Deng): a native window may draw an amount itself, which is not in its tree.
+            return ax.surrounding_text(hit[0]), any(True for _ in ax.web_pages(hit[0]))
+
+        text, is_page = await asyncio.to_thread(read)
+        return None if text is None else (hit[1], text, is_page)
+
     @staticmethod
     def pressed_label(element: AX.AXUIElementRef) -> str:
         labels = ax.pressed_labels(element)
@@ -871,6 +884,49 @@ class DesktopPage:
         else:
             chromium = is_chromium(target.pid)
         pending_insert = None
+
+        previous_count = None
+        previous_value = None
+
+        async def check_typing() -> None:
+            nonlocal previous_count, previous_value
+            check_input()
+            self.check(target)
+            ax.check_input(element, for_typing=True)
+            if ax.focus(target.pid) != element:
+                raise PlaywrightError(
+                    "Text focus changed while typing; action cancelled"
+                )
+            if previous_count is None:
+                previous_count = ax.attribute(element, "AXNumberOfCharacters")
+                previous_value = ax.attribute(element, "AXValue")
+                return
+            deadline = time.monotonic() + 1.0
+            while True:
+                if ax.focus(target.pid) != element:
+                    raise PlaywrightError(
+                        "Text focus changed while typing; action cancelled"
+                    )
+                value = ax.attribute(element, "AXValue")
+                count = ax.attribute(element, "AXNumberOfCharacters")
+                if value is not None and previous_value is not None:
+                    # Replacing a selection can leave the count unchanged.
+                    if value != previous_value:
+                        previous_value = value
+                        previous_count = count
+                        return
+                elif count is not None and previous_count is not None:
+                    if count != previous_count:
+                        previous_count = count
+                        return
+                else:
+                    return
+                if time.monotonic() >= deadline:
+                    raise PlaywrightError(
+                        "Text did not change while typing; action cancelled"
+                    )
+                await asyncio.sleep(0.01)
+
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -919,7 +975,7 @@ class DesktopPage:
         ):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
             self.check(target)
-            type_characters(text)
+            await type_characters(text, check_typing)
             return element != approved_focus
         else:
             pass
@@ -947,17 +1003,25 @@ class DesktopPage:
                     raise PlaywrightError("Text focus changed before paste")
                 else:
                     before = ax.selection(element)
-            if not paste.owns_clipboard():
-                raise PlaywrightError("Clipboard changed before paste")
+            if getattr(paste, "use_unicode", False) is True:
+                # The original clipboard is untouched because it was unreadable
+                # or could not be backed up. Unicode key events avoid both a
+                # false permission failure and an empty clipboard after paste.
+                await type_characters(text, check_typing)
+                await ax.wait_for_paste(element, before)
+            elif not paste.owns_clipboard():
+                raise PlaywrightError(
+                    f"Clipboard changed before paste. {ax.PASTE_PERMISSION_GUIDANCE}"
+                )
             else:
                 keypress("Command+v")
-            try:
-                await ax.wait_for_paste(element, before)
-            except asyncio.CancelledError:
-                # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
-                # once would have it paste the user's own clipboard into the page.
-                await asyncio.sleep(PASTE_GRACE_S)
-                raise
+                try:
+                    await ax.wait_for_paste(element, before)
+                except asyncio.CancelledError:
+                    # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
+                    # once would have it paste the user's own clipboard into the page.
+                    await asyncio.sleep(PASTE_GRACE_S)
+                    raise
         return element != approved_focus
 
     async def press_listed(
@@ -1189,7 +1253,7 @@ class DesktopPage:
             check_input()
 
         async def page_is_ours() -> None:
-            """The last check before a click. A page of Chromium must have answered since the click before."""
+            """Check the browser after the hover, before dispatching the press."""
             if is_chromium(target.pid):
                 page = self.clicked.setdefault(target.pid, ClickedPage())
                 point = target.point(action["x"], action["y"])
@@ -1205,6 +1269,15 @@ class DesktopPage:
                     )
                 # Before the press, as the app may not confirm one that it did.
                 page.pressed_at, page.seen = time.monotonic(), False
+            elif bundle_id(target.pid) == APP_IDS["safari"]:
+                point = target.point(action["x"], action["y"])
+                error, _ = AX.AXUIElementCopyElementAtPosition(
+                    AX.AXUIElementCreateSystemWide(), *point, None
+                )
+                if error == AX.kAXErrorCannotComplete:
+                    raise PlaywrightError(
+                        "Safari did not answer, so nothing was pressed. Wait, then look again."
+                    )
             await still_ours()
 
         async with self.pointer_guard(target, action):
