@@ -1641,6 +1641,7 @@ def test_a_confirmation_ends_at_a_whole_word() -> None:
         ("Pay now", 2),
         ("Delete forever", 2),
         ("Send", 2),
+        ("Send message", 2),
     ],
 )
 def test_unchanged_retry_reuses_only_an_ordinary_model_question(
@@ -1864,3 +1865,18 @@ def test_a_mark_counts_on_a_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
     runner.table = [{"name": "Continue"}]
     action = {"action": "click", "x": 1, "y": 1, "element": "Continue", "ask": True}
     assert not asyncio.run(runner.is_mark_needless(action))
+
+
+@pytest.mark.parametrize("ask", [True, False])
+@pytest.mark.parametrize("spoken", ["", "Send message", "发送消息"])
+def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) -> None:
+    async def check(page):
+        runner = Executor("", "local", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 500, "y": 500, "element": "Send to Kai"}
+        assert await runner.allowed({**action, "ask": ask}, None) is not ask
+
+    run_on_page(
+        f'<p>Draft to Kai</p><button aria-label="{spoken}" style="position:fixed;inset:0">Send</button>',
+        check,
+    )

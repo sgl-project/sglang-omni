@@ -211,6 +211,8 @@ class PageChecks:
                 )
             else:
                 risky = named or risky_control(label) or (posts and not label.strip())
+            # The model can call the button "Send to Kai", which hides from is_mark_needless that it sends.
+            risky = risky or bool(action.get("ask") and SENDS.fullmatch(label))
             if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
                 context = await self.read_pressed(
                     "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
@@ -450,6 +452,7 @@ class PageChecks:
                 and action.get("target")
                 and action["action"] == "click"
                 and not RISKY.fullmatch(action["target"])
+                and not SENDS.fullmatch(action["target"])
                 and action == previous
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
