@@ -24,6 +24,7 @@ from sglang_omni.serve.protocol import (
 )
 from sglang_omni.serve.speech_errors import SpeechAPIError
 from sglang_omni.serve.speech_service import SpeechRequestValidator
+from sglang_omni.utils.json import JsonValue
 
 
 class MockHTTPConnection:
@@ -496,6 +497,30 @@ def test_speech_service_accepts_pyav_compressed_encoder_without_pydub(
         client_audio.audio_encoding_unavailable_reason.cache_clear()
 
     assert request.response_format == "mp3"
+
+
+@pytest.mark.parametrize(
+    ("fields", "param"),
+    [
+        ({"references": [{"vq_codes": [1, 2**64]}]}, "references.0.vq_codes"),
+        (
+            {"references": [{"vq_codes": [[0], [-(2**63) - 1]]}]},
+            "references.0.vq_codes",
+        ),
+        ({"condition_buckets": {"pitch": str(2**64)}}, "condition_buckets.pitch"),
+    ],
+)
+def test_speech_rejects_nested_integer_overflow(
+    fields: dict[str, JsonValue], param: str
+) -> None:
+    """Out-of-range reference codes and buckets caused server errors when submitting speech requests."""
+    service = SpeechRequestValidator(default_model="tts")
+    with pytest.raises(SpeechAPIError) as single:
+        service.parse_request({"input": "hello", **fields})
+    with pytest.raises(SpeechAPIError) as batch:
+        service.parse_batch_request({"items": [{"input": "hello"}], **fields})
+    assert single.value.status_code == batch.value.status_code == 400
+    assert single.value.param == batch.value.param == param
 
 
 @pytest.mark.parametrize("seed", [True, 2**64])

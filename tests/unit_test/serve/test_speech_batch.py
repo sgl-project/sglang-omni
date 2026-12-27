@@ -479,6 +479,32 @@ def test_batch_speech_rejects_non_positive_default_duration_fields(
     assert client_impl.requests == []
 
 
+def test_batch_speech_rejects_only_items_with_nested_integer_overflow() -> None:
+    """An oversized code reached generation instead of failing validation for its item."""
+    backend = RecordingBatchSpeechClient()
+    client = TestClient(create_app(backend, model_name="tts"))
+    bounds = [-(2**63), 2**64 - 1]
+    buckets = {"pitch": None, "loudness": bounds[1]}
+    response = client.post(
+        "/v1/audio/speech/batch",
+        json={
+            "condition_buckets": buckets,
+            "items": [
+                {"input": "valid", "references": [{"vq_codes": bounds}]},
+                {"input": "invalid", "references": [{"vq_codes": [[str(2**64)]]}]},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    valid, invalid = response.json()["results"]
+    assert valid["status"] == "success"
+    assert invalid["status"] == "error"
+    assert invalid["error"]["param"] == "items.1.references.0.vq_codes"
+    (request,) = backend.requests
+    assert request.prompt["references"][0]["vq_codes"] == bounds
+    assert request.metadata["tts_params"]["condition_buckets"] == buckets
+
+
 def test_batch_speech_rejects_stringified_item_integer_overrides() -> None:
     client_impl = RecordingBatchSpeechClient()
     client = TestClient(create_app(client_impl, model_name="tts"))

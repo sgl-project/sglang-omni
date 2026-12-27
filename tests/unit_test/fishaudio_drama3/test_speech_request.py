@@ -385,11 +385,6 @@ REFUSED_REQUESTS = [
         id="code-past-int64",
     ),
     pytest.param(
-        {"references": [{"vq_codes": [[-(2**63) - 1]] * NUM_CODEBOOKS}]},
-        "references.0.vq_codes must be a [codebooks, frames] grid of int64 integers",
-        id="code-below-int64",
-    ),
-    pytest.param(
         {
             "references": [
                 {"text": f"<|speaker:{'9' * 5000}|> take", "vq_codes": TWO_FRAME_CODES}
@@ -410,6 +405,17 @@ def test_requests_the_model_cannot_honor_are_bad_requests(
     )
 
     assert error in message
+
+
+def test_preprocessor_rejects_codes_below_int64(tokenizer: Tokenizer) -> None:
+    """Direct stage inputs can contain values below the MessagePack transport minimum."""
+    reference = {"vq_codes": [[-(2**63) - 1]] * NUM_CODEBOOKS}
+    request = OmniRequest(inputs={"text": "hello", "references": [reference]})
+    message = refused(speech_preprocessor(tokenizer), first_stage_payload(request))
+    assert (
+        "references.0.vq_codes must be a [codebooks, frames] grid of int64 integers"
+        in message
+    )
 
 
 @pytest.mark.parametrize(

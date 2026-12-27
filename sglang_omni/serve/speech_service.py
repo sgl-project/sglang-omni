@@ -378,6 +378,7 @@ class SpeechRequestValidator:
             pass
         self.validate_custom_voice_request(request, task_type=updates.get("task_type"))
         self.validate_speaker_embedding(request, task_type=updates.get("task_type"))
+        validate_nested_speech_integers(request)
         if request.language is not None:
             updates["language"] = self.normalize_language(request.language)
         else:
@@ -884,6 +885,7 @@ class SpeechRequestValidator:
         )
         self.validate_custom_voice_request(batch, task_type=task_type)
         self.validate_speaker_embedding(batch, task_type=task_type)
+        validate_nested_speech_integers(batch)
         if batch.language is not None:
             self.normalize_language(batch.language)
         else:
@@ -1005,13 +1007,8 @@ class SpeechRequestValidator:
                     raise bad_request(
                         f"{field_name} must be an integer", param=field_name
                     )
-                elif not -(2**63) <= value < 2**64:
-                    raise bad_request(
-                        f"{field_name} is outside the MessagePack integer range",
-                        param=field_name,
-                    )
                 else:
-                    pass
+                    validate_msgpack_integer(value, param=field_name)
             else:
                 pass
         for field_name in (
@@ -1497,6 +1494,31 @@ def freeze_reference_value(value: JsonValue) -> FrozenJsonValue:
     else:
         pass
     return value
+
+
+def validate_msgpack_integer(value: int | None, *, param: str) -> None:
+    if value is not None and not -(2**63) <= value < 2**64:
+        raise bad_request(
+            f"{param} is outside the MessagePack integer range", param=param
+        )
+    else:
+        pass
+
+
+def validate_nested_speech_integers(
+    request: CreateSpeechRequest | CreateSpeechBatchRequest,
+) -> None:
+    """Check nested values after the protocol has converted them to integers."""
+    for name, value in (request.condition_buckets or {}).items():
+        validate_msgpack_integer(value, param=f"condition_buckets.{name}")
+    for index, reference in enumerate(request.references or ()):
+        param = f"references.{index}.vq_codes"
+        for row in reference.vq_codes or ():
+            if isinstance(row, list):
+                for code in row:
+                    validate_msgpack_integer(code, param=param)
+            else:
+                validate_msgpack_integer(row, param=param)
 
 
 def validate_positive_int(value: int | None, *, param: str) -> None:
