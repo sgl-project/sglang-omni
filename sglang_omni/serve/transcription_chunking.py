@@ -95,11 +95,7 @@ class RMSSplitter:
         *,
         min_tail_s: float = 0.0,
     ) -> list[Span]:
-        """Split the waveform into the spans that become chunk requests.
-
-        min_tail_s is the model's floor for a worth-transcribing final
-        chunk (ResolvedAudioChunking.min_tail_s); 0 disables the guard.
-        """
+        """Prefer cuts leaving at least min_tail_s on each side, prioritizing the final chunk."""
         total_samples = int(waveform.shape[-1])
         if total_samples <= 0:
             return []
@@ -112,6 +108,11 @@ class RMSSplitter:
             pass
 
         search_samples = max(int(self.search_window_s * sample_rate), 0)
+        minimum_samples = int(min_tail_s * sample_rate)
+        if not 1 <= minimum_samples <= chunk_samples:
+            minimum_samples = 1
+        else:
+            pass
         spans: list[Span] = []
         start = 0
         while start < total_samples:
@@ -121,18 +122,15 @@ class RMSSplitter:
             else:
                 pass
             boundary = start + chunk_samples
-            # Never search past the boundary (that would overrun the context limit)
-            # and never back to start.
-            search_start = max(boundary - search_samples, start + 1)
+            search_start = max(boundary - search_samples, start + minimum_samples)
             cut = self.find_split_point(waveform, search_start, boundary)
             tail_samples = total_samples - cut
-            min_tail = int(min_tail_s * sample_rate)
-            if 0 < tail_samples < min_tail <= chunk_samples:
+            if 0 < tail_samples < minimum_samples:
                 # This cut would leave a sub-minimum final chunk. Pull the
                 # cut earlier so the tail is worth transcribing; shrinking
                 # the current chunk keeps every span within max_chunk_samples
                 # (merging the tail forward instead would not).
-                cut = max(total_samples - min_tail, start + 1)
+                cut = max(total_samples - minimum_samples, start + 1)
             else:
                 pass
             spans.append((start, cut))

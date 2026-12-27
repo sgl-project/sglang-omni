@@ -345,6 +345,19 @@ def test_search_window_wider_than_the_clip_still_advances() -> None:
     validate_spans(spans, 40_000, SAMPLE_RATE)
 
 
+@pytest.mark.parametrize("minimum_samples", [SAMPLE_RATE // 2, SAMPLE_RATE])
+def test_wide_search_respects_minimum_clip_length(minimum_samples: int) -> None:
+    """A two-second search split uniform audio into 50 ms clips despite the model minimum."""
+    waveform = np.full(3 * SAMPLE_RATE, 0.25, dtype=np.float32)
+
+    spans = RMSSplitter(search_window_s=2.0).split(
+        waveform, SAMPLE_RATE, SAMPLE_RATE, min_tail_s=minimum_samples / SAMPLE_RATE
+    )
+
+    validate_spans(spans, len(waveform), SAMPLE_RATE)
+    assert all(end - start >= minimum_samples for start, end in spans)
+
+
 def test_single_sample_chunks_terminate() -> None:
     # Degenerate but reachable through misconfiguration: without the "must
     # advance" floor this loops forever.
