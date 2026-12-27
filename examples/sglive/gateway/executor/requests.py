@@ -252,9 +252,10 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                 pending.clear()
                 if line:
                     text = line.decode(errors="replace")
+                    yield text
                     payload = sse_payload(text)
                     if payload == "[DONE]":
-                        # Note (shichangs): a clean HTTP end lets the next step reuse the connection, but the reply is already complete.
+                        # Note (shichangs): tool calls stop at the marker. Line readers continue for connection reuse.
                         with suppress(httpx.HTTPError, TimeoutError):
                             async with asyncio.timeout(STREAM_CLOSE_TIMEOUT_S):
                                 async for trailing in chunks:
@@ -262,12 +263,9 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                                         break
                                     else:
                                         pass
-                        yield text
                         return
-                    else:
-                        yield text
                     # After the yield: the time in which an action was performed is not the model's.
-                    if payload:
+                    elif payload:
                         heard[0] = clock()
                     else:
                         pass

@@ -99,10 +99,12 @@ def test_the_connection_after_done_cannot_lose_the_reply(
     monkeypatch: pytest.MonkeyPatch, disconnect: bool
 ) -> None:
     """A stalled or broken connection after the final SSE marker lost the action and repeated the request."""
+    reading_tail = asyncio.Event()
 
     class Completed(httpx.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
             yield sse("key ArrowRight") + b"data:[DONE]\n\n"
+            reading_tail.set()
             if disconnect:
                 raise DROPPED
             else:
@@ -113,6 +115,7 @@ def test_the_connection_after_done_cannot_lose_the_reply(
         monkeypatch, [httpx.Response(200, stream=Completed()), reply("done Finished")]
     )
     assert (ended, len(sent), keys) == ("Finished", 2, 1)
+    assert reading_tail.is_set()
     assert "key ArrowRight" in sent[1]
 
 
