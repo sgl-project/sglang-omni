@@ -55,10 +55,12 @@ type labViewState struct {
 	AboutUnused bool   `json:"about_unused,omitempty"`
 	Rules       string `json:"rules"`
 	HideApps    bool   `json:"hide_apps,omitempty"`
-	// Hints: the speech models get the dictionary's words.
-	Hints   bool                 `json:"hints"`
-	Changes []labChangeViewState `json:"changes,omitempty"`
-	Title   string               `json:"changes_title,omitempty"`
+	// Hints: the speech models get the dictionary's words. DictionaryOff is
+	// the global switch, shared with the Dictionary settings dialog.
+	Hints         bool                 `json:"hints"`
+	DictionaryOff bool                 `json:"dictionary_off,omitempty"`
+	Changes       []labChangeViewState `json:"changes,omitempty"`
+	Title         string               `json:"changes_title,omitempty"`
 }
 
 // labModels are the names of the models a feature uses now, "" for none.
@@ -88,6 +90,7 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 	prefs := input.Settings
 	state := labViewState{AboutUnused: input.SpeechContextUnused, HideApps: prefs.Features.IsHidden(settings.HideAppEnhancement), Changes: buildLabChanges(translator, prefs, input.Models)}
 	state.Hints = prefs.Dictionary.ASRHints
+	state.DictionaryOff = !prefs.Dictionary.Enabled
 	none := translator.X("setting left empty", "None")
 	state.Words = translator.N(input.Words, "%d word", "%d words", input.Words)
 	used := prefs.Dictionary.Enabled && (prefs.Dictionary.Glossary || prefs.Dictionary.ASRHints)

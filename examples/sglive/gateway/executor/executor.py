@@ -212,7 +212,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
     may_act: ActionPermission = field(default_factory=ActionPermission)
-    untyped_dictation: tuple[tuple[int, int], str] | None = field(
+    untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
         default=None, init=False
     )
     metrics: list[StepMetric] = field(default_factory=list)
@@ -359,6 +359,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
+        successful_actions = 0
+        last_failure = ""
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -458,8 +460,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.page, self.tabs.generation, self.may_act.generation
                         )
                         frame_scope.enter_context(capture.track())
+                        preview_sample = None
                         if self.prefill:
-                            await self.prefill_previews(
+                            preview_sample = await self.prefill_previews(
                                 task,
                                 screen_history,
                                 previous_shot,
@@ -475,7 +478,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_region,
                             settle_until - browser.SETTLE_S + browser.ANSWERED_AT_S,
                             deadline,
+                            preview_sample=preview_sample,
                         )
+                        preview_sample = None
                         if released is not None:
                             pending_frame = capture, released
                             ordinary_deadline = deadline
@@ -661,6 +666,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
+                if pending is not None:
+                    sample.inherit_features_from(pending[1])
                 if DUMP_DIR:
                     changed = (
                         f"screen changed by {screen_change(sample, previous_shot):.2f}, under 0.5 counts as unchanged"
@@ -1346,6 +1353,46 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ][-1:]
                         if (
                             action["action"] == "done"
+                            and successful_actions == 0
+                            and SAYS_SENT.search(
+                                SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
+                            )
+                        ):
+                            # A previous request in this session may have sent
+                            # the same reply. On this reset page, no action has
+                            # run yet, so that claim is not evidence of success.
+                            if questioned_sent:
+                                answer = action.get("answer") or guessed
+                                prefix = (
+                                    "No action was performed for this request. "
+                                    if task.isascii()
+                                    else "本次没有执行任何操作。"
+                                )
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "completed",
+                                        "answer": f"{prefix}{answer}",
+                                    }
+                                )
+                                return answer
+                            failure_reason = (
+                                f"最后一次失败原因：{last_failure}。"
+                                if last_failure
+                                else ""
+                            )
+                            history.append(
+                                f"done   这次请求还没有动作成功。{failure_reason}"
+                                "重新读取当前画面和控件编号：用户要你发就去发，"
+                                "已经发过或用户只是在问就照实回答"
+                            )
+                            communication_history_count += 1
+                            questioned_sent = True
+                            guessed = ""
+                            last_screen_history_index = len(history) - 1
+                            break
+                        if (
+                            action["action"] == "done"
                             and not questioned_sent
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
@@ -1616,7 +1663,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         )
                         action_origin = (
-                            ScreenSample(dispatch_screenshots[-1])
+                            ScreenSample(
+                                dispatch_screenshots[-1]
+                            ).inherit_features_from(sample)
                             if dispatch_screenshots
                             else None
                         )
@@ -1859,9 +1908,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]
+                            last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
                         if status == "succeeded" and action["action"] != "wait":
+                            successful_actions += 1
                             terminal_result_count = len(results)
                         if status == "succeeded" and (
                             clicked or (not DESKTOP and action["action"] == "enter")
@@ -2126,7 +2177,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "failed",
-                            "answer": "The model wrote no command for this request.",
+                            "answer": "The model gave no usable step. Say it again, or choose another model.",
                         }
                     )
                     return None

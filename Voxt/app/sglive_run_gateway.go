@@ -51,9 +51,10 @@ var sgliveShipped = func() bool {
 	return ok && os.Getenv(sgliveEnv) == ""
 }
 
-// sgliveStyle is the colours of the overlays and the reading font, for the bar.
+// sgliveStyle reads the bar size and appearance when SGLive opens.
 func (a *app) sgliveStyle() sglive.BarStyle {
 	style := sglive.BarStyle{Theme: settings.ThemeLight, Font: cmp.Or(settings.NormalizeFont(a.prefs.Appearance.Font), "system")}
+	style.Large = a.prefs.Features.SGLive.LargeBar
 	switch {
 	case a.prefs.Appearance.Theme == settings.ThemeBlack:
 		style.Theme = settings.ThemeBlack

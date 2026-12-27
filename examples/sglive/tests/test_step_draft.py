@@ -303,7 +303,8 @@ def test_draft_without_an_action_is_asked_again(draft: str) -> None:
     assert run.clicks == 1
     drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
     assert again[0] == drafted[0]
-    assert again[1]["text"] == drafted[1]["text"] + prompts.NO_ACTION_NOTE
+    assert again[1]["text"].startswith(drafted[1]["text"] + "\nYour last reply ")
+    assert again[1]["text"].endswith(prompts.NO_ACTION_NOTE)
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
