@@ -90,9 +90,10 @@ async def parse_speech_to_text_form(
     # note (Wilson Zheng): the OpenAI SDK sends a list in extra_body as repeated keyterms[] fields.
     keyterm_fields: list[str] | None = Form(default=None, alias="keyterms[]"),
     response_format: str = Form(default="json"),
-    temperature: float | None = Form(default=None, ge=0.0),
+    temperature: float | None = Form(default=None, ge=0.0, allow_inf_nan=False),
     repetition_penalty: float | None = Form(default=None, gt=0.0, le=2.0),
-    max_new_tokens: int | None = Form(default=None, ge=1),
+    # note (shichangs): The token budget must fit in a MessagePack unsigned integer.
+    max_new_tokens: int | None = Form(default=None, ge=1, lt=2**64),
     stream: bool = Form(default=False),
     return_spec_tokens_details: bool = Form(default=False),
     return_no_speech_prob: bool = Form(default=False),

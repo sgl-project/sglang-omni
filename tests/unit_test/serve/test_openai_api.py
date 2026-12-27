@@ -4675,7 +4675,42 @@ def test_transcription_temperature_is_validated_before_generation(
         assert transcription_client.requests[0].sampling.temperature == temperature
 
 
-def test_transcription_endpoint_passes_explicit_max_new_tokens() -> None:
+@pytest.mark.parametrize(
+    ("endpoint", "stream", "field", "value"),
+    [
+        ("/v1/audio/transcriptions", False, "temperature", "1e999"),
+        ("/v1/audio/transcriptions", True, "max_new_tokens", str(2**64)),
+        ("/v1/audio/translations", False, "max_new_tokens", str(2**64)),
+        ("/v1/audio/translations", True, "temperature", "+inf"),
+    ],
+)
+def test_speech_to_text_rejects_sampling_overflow_before_generation(
+    endpoint: str, stream: bool, field: str, value: str
+) -> None:
+    """Infinite temperatures and token limits too large for MessagePack reached generation."""
+    backend = SuccessfulTranscriptionClient()
+    client = TestClient(
+        create_app(
+            backend,
+            model_name="openai/whisper-large-v3",
+            supports_audio_translation=True,
+        )
+    )
+    response = client.post(
+        endpoint,
+        data={"language": "en", "stream": str(stream).lower(), field: value},
+        files={"file": ("sample.wav", wav_upload(0.5), "audio/wav")},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", field]
+    assert backend.requests == []
+
+
+@pytest.mark.parametrize("max_new_tokens", [4096, 2**64 - 1])
+def test_transcription_endpoint_passes_explicit_max_new_tokens(
+    max_new_tokens: int,
+) -> None:
     transcription_client = SuccessfulTranscriptionClient()
     client = TestClient(
         create_app(
@@ -4688,7 +4723,7 @@ def test_transcription_endpoint_passes_explicit_max_new_tokens() -> None:
         "/v1/audio/transcriptions",
         data={
             "model": "OpenMOSS-Team/MOSS-Transcribe-Diarize",
-            "max_new_tokens": "4096",
+            "max_new_tokens": str(max_new_tokens),
         },
         files={"file": ("sample.wav", b"RIFF", "audio/wav")},
     )
@@ -4697,7 +4732,7 @@ def test_transcription_endpoint_passes_explicit_max_new_tokens() -> None:
     assert transcription_client.requests
     request = transcription_client.requests[0]
     assert request.model == "OpenMOSS-Team/MOSS-Transcribe-Diarize"
-    assert request.sampling.max_new_tokens == 4096
+    assert request.sampling.max_new_tokens == max_new_tokens
 
 
 def test_transcription_endpoint_maps_input_length_error_to_400() -> None:
