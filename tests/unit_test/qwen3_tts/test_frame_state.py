@@ -176,6 +176,30 @@ def test_semantic_draw_matches_the_reference_sampler(top_p: float) -> None:
         assert values[4].tolist() == [False, True, False, True]
 
 
+@pytest.mark.parametrize("top_k", [CODEC_IDS, 1 << 30])
+def test_a_top_k_of_the_whole_codebook_keeps_its_last_code(top_k: int) -> None:
+    """While EOS is held back it takes no code's place; seed 65 draws the last of 2048 equal codes."""
+    frame_state = make_frame_state()
+    pool_rows = torch.tensor([3], device="cuda")
+    frame_state.load_requests(
+        pool_rows,
+        [FrameSamplingValues(1.0, 1.0, 1.0, 1.0, 1.0)],
+        [make_counters(10, top_k=top_k, seed=65)],
+        [None],
+    )
+    code_rows = torch.zeros(1, dtype=torch.long, device="cuda")
+
+    frame_state.sample_semantic_codes(
+        torch.zeros(1, VOCABULARY_SIZE, device="cuda"),
+        pool_rows,
+        code_rows,
+        subtalker_rows(1),
+        candidate_count=semantic_candidate_count(top_k),
+    )
+
+    assert code_rows.tolist() == [CODEC_IDS - 1]
+
+
 def test_feedback_adds_the_next_text_row_then_the_pad_row() -> None:
     frame_state = make_frame_state()
     text_rows = torch.arange(1, 3, dtype=torch.bfloat16, device="cuda")[:, None].repeat(

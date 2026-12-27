@@ -802,11 +802,12 @@ if has_triton_runtime():
         vocabulary_mass = tl.sum(tl.exp(scores - max_score), axis=0) + tl.exp(
             eos_score - max_score
         )
-        # note (XXXXRT666): the caller keeps block_k above every top-k, so the last selected key yields its place to EOS.
+        # note (XXXXRT666): EOS takes the last selected key's place only when it outranks it, so a top-k of the whole codebook keeps its last code.
+        top_packed = tl.topk(packed, k=block_k)
         top_packed = tl.where(
             tl.arange(0, block_k) == block_k - 1,
-            tl.max(eos_packed, axis=0),
-            tl.topk(packed, k=block_k),
+            tl.maximum(top_packed, tl.max(eos_packed, axis=0)),
+            top_packed,
         )
         sorted_scores, sorted_token_ids = unpack_top_keys(
             tl.sort(top_packed, descending=True), block_k
