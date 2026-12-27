@@ -779,7 +779,7 @@ class Bar:
             self.command = (
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
             )
-            self.task = one_line(self.command)
+            self.task = self.command
             self.has_acted = False
             self.is_looking = event["route"] == "look"
             self.phase = Phase.WORKING
@@ -1038,7 +1038,7 @@ class Bar:
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,
             # The user may be asking for something new, but noise asks for nothing and brings the name back.
-            task="" if hide_task else self.task,
+            task="" if hide_task else one_line(self.task),
             command="" if self.is_dictating else command,
             interruption=(
                 one_line(self.pending_command)
@@ -1048,7 +1048,7 @@ class Bar:
             is_status_reply=bool(self.assistant_text)
             and status == one_line(f"✓ {self.assistant_text}"),
             is_box_over=self.is_box_over,
-            box_task=self.box_task,
+            box_task="" if self.box_task == command else one_line(self.box_task),
             rows=tuple(self.rows.values()),
             interactive=self.connected and self.pointer_lock_id is None,
             connected=self.connected,

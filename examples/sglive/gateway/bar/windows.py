@@ -856,6 +856,7 @@ def main() -> None:
         root.bind(moment, lambda event: hand_back())
 
     def show_beside_pointer() -> None:
+        nonlocal reply_top
         view = reply_view(current)
         if view is None:
             reply.drag = None
@@ -863,6 +864,13 @@ def main() -> None:
         elif view.assistant_revision != reply.shown_revision:
             reply.drag = None
             open_reply(view)
+        elif reply_panel.is_shown and bool(view.box_task) != bool(
+            reply.layout.header_height
+        ):
+            # A request can move from the capsule into the title of a reply the user has placed.
+            reply.lay_out(view)
+            reply_top = min(reply_top, work_area.bottom - round(reply.layout.height))
+            redraw_reply()
         else:
             # It stays where the user has it, or closed.
             pass

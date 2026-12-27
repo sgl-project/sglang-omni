@@ -692,7 +692,7 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         content, revision, can_close, _, screen, point, _ = (
             session.reply.show.call_args.args
         )
-        assert (content.title, content.text) == ("整理报告", "报告好了。")
+        assert (content.title, content.text) == ("", "报告好了。")
         assert can_close and point == (500, 9) and screen == (0, 0, 1440, 900)
         assert session.box.show.call_args.args[0].text == "甲：好了"
         # The pointer lock takes the reply away, and it comes back in its place.
@@ -1257,6 +1257,24 @@ def test_a_native_reply_without_a_title_ends_its_lines_before_the_cross(
         box.show(text, revision, title="任务")
         shown = box.content.scroll_view.frame()
         assert shown.size.width == BOX_WIDTH - 28
+
+
+def test_restoring_the_request_above_a_reply_keeps_the_reader_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 340, 44))
+    text = "检查样本，核对编号。" * 200
+    box.show(text, title="")
+    box.content.scroll_view.contentView().scrollToPoint_((0, 600))
+    first = box.content.first_shown_character()
+    box.show(text, title="上一条指令")
+    document = box.content.action_view
+    manager = document.layoutManager()
+    glyph = manager.glyphIndexForCharacterAtIndex_(first)
+    line = manager.boundingRectForGlyphRange_inTextContainer_(
+        (glyph, 1), document.textContainer()
+    )
+    assert first > 0 and document.visibleRect().origin.y == line.origin.y
 
 
 def test_the_native_reply_stays_and_is_moved_and_resized_by_hand(

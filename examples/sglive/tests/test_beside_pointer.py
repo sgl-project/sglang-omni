@@ -106,11 +106,11 @@ def test_the_reply_beside_the_pointer_takes_over_from_the_box() -> None:
     assert view.reply_point == (500, 300)
     assert box_content(before).text == "甲：好了" and box_content(view) is None
     reply = box_content(reply_view(view))
-    assert (reply.title, reply.text) == ("整理报告", "报告好了。")
+    assert (reply.title, reply.text) == ("", "报告好了。")
     # It stays while the next task moves the pointer, and goes with the first line of that task.
     view = session.follow({**TASK, "text": "下一个"}, click(20, 20))
     assert view.reply_point == (500, 300)
-    assert box_content(reply_view(view)) == reply
+    assert box_content(reply_view(view)) == replace(reply, title=TASK["text"])
     view = session.follow(PROGRESS)
     assert reply_view(view) is None and box_content(view).text == "甲：好了"
     assert view.assistant_revision > before.assistant_revision
@@ -279,7 +279,9 @@ def test_the_windows_reply_stays_where_it_opened(
         reply.handlers["<MouseWheel>"](type("Wheel", (), {"delta": -120}))
         assert reply.picture != first
         opened = reply.frame
+        scrolled = reply.picture
         show({**TASK, "text": "下一个"}, click(900, 500))
+        assert reply.picture != scrolled
         assert reply.frame == opened and step.is_shown
         show({"type": "pointer_lock", "id": 2})
         assert reply.style & through
