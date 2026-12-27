@@ -172,7 +172,6 @@ func (server *helperServer) copySelection(timeout time.Duration) (string, string
 	if err != nil {
 		return "", "copy: snapshot failed", err
 	}
-	defer snapshot.discard()
 	sequence, _, _ := procGetClipboardSequence.Call()
 	before := uint32(sequence)
 	if err := sendKeyCombo(virtualKeyC, []string{proto.ModControl}); err != nil {
@@ -202,19 +201,4 @@ func (server *helperServer) copySelection(timeout time.Duration) (string, string
 		return "", "copy: restore failed", restoreErr
 	}
 	return text, "copy: changed", nil
-}
-
-func clipboardObject() (*comObject, error) {
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for {
-		var dataObject *comObject
-		result, _, _ := procOleGetClipboard.Call(uintptr(unsafe.Pointer(&dataObject)))
-		if int32(result) >= 0 {
-			return dataObject, nil
-		}
-		if uint32(result) != clipboardCantOpen && uint32(result) != clipboardCantClose || !time.Now().Before(deadline) {
-			return nil, hresultError("OleGetClipboard", result)
-		}
-		waitForClipboardMessage()
-	}
 }

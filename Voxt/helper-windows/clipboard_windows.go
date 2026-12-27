@@ -12,13 +12,21 @@ import (
 )
 
 const (
-	clipboardUnicodeText = 13
-	globalMoveable       = 0x0002
+	clipboardBitmap           = 2
+	clipboardMetafile         = 3
+	clipboardPalette          = 9
+	clipboardUnicodeText      = 13
+	clipboardEnhancedMetafile = 14
+	clipboardOwnerDisplay     = 0x0080
+	clipboardRegistered       = 0xc000
+	clipboardReadLimit        = 200 * time.Millisecond
+	globalMoveable            = 0x0002
 )
 
 var (
 	kernel32                       = windows.NewLazySystemDLL("kernel32.dll")
 	procCloseClipboard             = user32.NewProc("CloseClipboard")
+	procEnumClipboardFormats       = user32.NewProc("EnumClipboardFormats")
 	procEmptyClipboard             = user32.NewProc("EmptyClipboard")
 	procGetClipboardData           = user32.NewProc("GetClipboardData")
 	procGetClipboardSequence       = user32.NewProc("GetClipboardSequenceNumber")
@@ -28,37 +36,62 @@ var (
 	procGlobalSize                 = kernel32.NewProc("GlobalSize")
 	procGlobalUnlock               = kernel32.NewProc("GlobalUnlock")
 	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
-	procOleGetClipboard            = ole32.NewProc("OleGetClipboard")
-	procOleSetClipboard            = ole32.NewProc("OleSetClipboard")
 	procOpenClipboard              = user32.NewProc("OpenClipboard")
 	procRtlMoveMemory              = kernel32.NewProc("RtlMoveMemory")
 	procSetClipboardData           = user32.NewProc("SetClipboardData")
 )
 
+// clipboardSnapshot holds a copy of what is on the clipboard, as the clipboard drops its data once it has other text.
 type clipboardSnapshot struct {
-	dataObject   *comObject
-	ourSequence  uint32
-	originalText string
-	hasText      bool
+	formats     []clipboardFormat
+	unreadable  bool // it had something, and none of it could be read
+	ourSequence uint32
+}
+
+type clipboardFormat struct {
+	number uintptr
+	data   []byte
 }
 
 func snapshotClipboard() (*clipboardSnapshot, error) {
-	snapshot := &clipboardSnapshot{}
-	dataObject, err := clipboardObject()
-	if err != nil {
+	// OLE keeps the window and the object of the program that copied in these two.
+	ole := map[uintptr]bool{}
+	for _, name := range []string{"DataObject", "Ole Private Data"} {
+		number, _, _ := procRegisterClipboardFormat.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(name))))
+		ole[number] = true
+	}
+	if err := openClipboard(); err != nil {
 		return nil, err
 	}
-	snapshot.dataObject = dataObject
-	available, _, _ := procIsClipboardFormatAvailable.Call(clipboardUnicodeText)
-	if available != 0 {
-		snapshot.originalText, err = clipboardText()
-		if err != nil {
-			snapshot.discard()
-			return nil, err
+	defer procCloseClipboard.Call()
+	snapshot := &clipboardSnapshot{}
+	// Note (Jiaxin Deng): a program may make each format only when asked, so a large table must not hold up the paste.
+	deadline := time.Now().Add(clipboardReadLimit)
+	number, _, _ := procEnumClipboardFormats.Call(0)
+	snapshot.unreadable = number != 0
+	for ; number != 0; number, _, _ = procEnumClipboardFormats.Call(number) {
+		if ole[number] || !isMemoryFormat(number) || number != clipboardUnicodeText && time.Now().After(deadline) {
+			continue
 		}
-		snapshot.hasText = true
+		data, err := clipboardBytes(number)
+		if err != nil && number == clipboardUnicodeText {
+			return nil, err
+		} else if len(data) > 0 {
+			snapshot.formats = append(snapshot.formats, clipboardFormat{number, data})
+			snapshot.unreadable = false
+		}
 	}
 	return snapshot, nil
+}
+
+// isMemoryFormat is false for formats that hold a drawing handle or belong to their owner's window. Windows makes a
+// bitmap again from the DIB beside it.
+func isMemoryFormat(number uintptr) bool {
+	switch number {
+	case clipboardBitmap, clipboardMetafile, clipboardPalette, clipboardEnhancedMetafile:
+		return false
+	}
+	return number < clipboardOwnerDisplay || number >= clipboardRegistered
 }
 
 func snapshotAndSetClipboard(text string, preserve bool) (*clipboardSnapshot, error) {
@@ -73,7 +106,6 @@ func snapshotAndSetClipboard(text string, preserve bool) (*clipboardSnapshot, er
 	if err := setClipboardText(text); err != nil {
 		if preserve {
 			_ = snapshot.writeBack()
-			snapshot.discard()
 		}
 		return nil, err
 	}
@@ -83,22 +115,36 @@ func snapshotAndSetClipboard(text string, preserve bool) (*clipboardSnapshot, er
 }
 
 func setClipboardText(text string) error {
-	return writeClipboardText(text, true)
+	encoded := append(utf16.Encode([]rune(text)), 0)
+	data := unsafe.Slice((*byte)(unsafe.Pointer(&encoded[0])), len(encoded)*2)
+	return writeClipboard([]clipboardFormat{{clipboardUnicodeText, data}})
 }
 
-func writeClipboardText(text string, empty bool) error {
+func writeClipboard(formats []clipboardFormat) error {
 	if err := openClipboard(); err != nil {
 		return err
 	}
 	defer procCloseClipboard.Call()
-	if empty {
-		result, _, callErr := procEmptyClipboard.Call()
-		if result == 0 {
-			return fmt.Errorf("EmptyClipboard: %w", callErr)
+	return replaceClipboard(formats)
+}
+
+// replaceClipboard needs the clipboard open.
+func replaceClipboard(formats []clipboardFormat) error {
+	result, _, callErr := procEmptyClipboard.Call()
+	if result == 0 {
+		return fmt.Errorf("EmptyClipboard: %w", callErr)
+	}
+	var failed error
+	for _, format := range formats {
+		if err := addToClipboard(format); err != nil && failed == nil {
+			failed = err
 		}
 	}
-	encoded := append(utf16.Encode([]rune(text)), 0)
-	memory, _, callErr := procGlobalAlloc.Call(globalMoveable, uintptr(len(encoded))*2)
+	return failed
+}
+
+func addToClipboard(format clipboardFormat) error {
+	memory, _, callErr := procGlobalAlloc.Call(globalMoveable, uintptr(len(format.data)))
 	if memory == 0 {
 		return fmt.Errorf("GlobalAlloc: %w", callErr)
 	}
@@ -107,12 +153,12 @@ func writeClipboardText(text string, empty bool) error {
 		procGlobalFree.Call(memory)
 		return fmt.Errorf("GlobalLock: %w", callErr)
 	}
-	procRtlMoveMemory.Call(destination, uintptr(unsafe.Pointer(&encoded[0])), uintptr(len(encoded))*2)
+	procRtlMoveMemory.Call(destination, uintptr(unsafe.Pointer(&format.data[0])), uintptr(len(format.data)))
 	procGlobalUnlock.Call(memory)
-	result, _, callErr := procSetClipboardData.Call(clipboardUnicodeText, memory)
+	result, _, callErr := procSetClipboardData.Call(format.number, memory)
 	if result == 0 {
 		procGlobalFree.Call(memory)
-		return fmt.Errorf("SetClipboardData: %w", callErr)
+		return fmt.Errorf("SetClipboardData(%d): %w", format.number, callErr)
 	}
 	return nil
 }
@@ -152,56 +198,27 @@ func clipboardText() (string, error) {
 	return windows.UTF16ToString(encoded), nil
 }
 
-func setClipboardObject(dataObject *comObject) uintptr {
-	deadline := time.Now().Add(time.Second)
-	for {
-		result, _, _ := procOleSetClipboard.Call(uintptr(unsafe.Pointer(dataObject)))
-		if int32(result) >= 0 || uint32(result) != clipboardCantOpen && uint32(result) != clipboardCantClose || time.Now().After(deadline) {
-			return result
-		}
-		waitForClipboardMessage()
-	}
-}
-
-func (snapshot *clipboardSnapshot) discard() {
-	if snapshot != nil && snapshot.dataObject != nil {
-		snapshot.dataObject.release()
-		snapshot.dataObject = nil
-	}
-}
-
 func (snapshot *clipboardSnapshot) writeBack() error {
-	if snapshot.dataObject != nil {
-		result := setClipboardObject(snapshot.dataObject)
-		if int32(result) < 0 {
-			return hresultError("OleSetClipboard", result)
-		}
-	} else {
-		if err := openClipboard(); err != nil {
-			return err
-		}
-		result, _, callErr := procEmptyClipboard.Call()
-		procCloseClipboard.Call()
-		if result == 0 {
-			return callErr
-		}
-	}
-	if snapshot.hasText {
-		return writeClipboardText(snapshot.originalText, false)
-	}
-	return nil
+	return writeClipboard(snapshot.formats)
 }
 
 func (snapshot *clipboardSnapshot) restore() (restored bool, taken bool, err error) {
 	if snapshot == nil {
 		return false, false, nil
 	}
-	defer snapshot.discard()
+	if snapshot.unreadable {
+		return false, false, fmt.Errorf("nothing of the clipboard could be read before the paste")
+	}
+	if err := openClipboard(); err != nil {
+		return false, false, err
+	}
+	defer procCloseClipboard.Call()
+	// Note (Jiaxin Deng): compared with the clipboard open, as the user can copy while openClipboard waits for it.
 	sequence, _, _ := procGetClipboardSequence.Call()
 	if uint32(sequence) != snapshot.ourSequence {
 		return false, true, nil
 	}
-	if err := snapshot.writeBack(); err != nil {
+	if err := replaceClipboard(snapshot.formats); err != nil {
 		return false, false, err
 	}
 	return true, false, nil

@@ -124,7 +124,7 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 	}
 	completed := false
 	defer func() {
-		if !completed && snapshot != nil && snapshot.dataObject != nil {
+		if !completed && !params.KeepClipboard {
 			snapshot.restore()
 		}
 	}()
@@ -168,7 +168,6 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 	if !params.KeepClipboard && unchanged {
 		sequence, _, _ := procGetClipboardSequence.Call()
 		result.Kept = uint32(sequence) == snapshot.ourSequence
-		snapshot.discard()
 	} else if !params.KeepClipboard {
 		restoreDelayMS := params.RestoreDelayMS
 		if restoreDelayMS == 0 {

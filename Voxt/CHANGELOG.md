@@ -51,6 +51,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Dictation on Windows gives the clipboard back whole** (#6048): pictures, HTML and copied files are kept, not only text, and programs such as Firefox no longer freeze when they read the clipboard after a dictation.
 - **Scroll back in the live preview**: the preview starts with one line of space and expands smoothly to eight lines by default. The status above the transcript is centered after you stop recording. Hover over longer text to see and drag the scrollbar. New words wait below while you read earlier lines.
 - **Use transcript is back on the recording bar**: while AI polish runs, the bar offers Use transcript, which uses the recognised words immediately and cancels the in-flight model request. The answer card shares the same action, and the delayed × is unchanged.
 - **The current task stays in view** when you reopen a folded card with more tabs than fit.
