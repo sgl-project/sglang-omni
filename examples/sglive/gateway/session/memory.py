@@ -1,4 +1,4 @@
-"""Bounded session memory: what the executor is told about the session so far, and the newest of it for the router."""
+"""Bounded session memory with recent events and folded requests."""
 
 from __future__ import annotations
 
@@ -247,6 +247,15 @@ class SessionMemory:
         return [line for request in self.folded for line in request.lines()] + [
             event.kind.value.format(event.text) for event in self.events
         ]
+
+    @property
+    def is_settled(self) -> bool:
+        """Whether the newest request ran its course; after a stop or a question, the next words are likely about it."""
+        return bool(self.events) and self.events[-1].kind not in (
+            EventKind.INTERRUPTION,
+            EventKind.QUESTION,
+            EventKind.REPLY,
+        )
 
     def recent_lines(self) -> list[str]:
         """The newest events plus earlier user instructions, for the routing call."""
