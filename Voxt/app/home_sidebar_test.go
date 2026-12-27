@@ -24,6 +24,8 @@ func TestSettingsSidebarVisibility(t *testing.T) {
 	if len(a.settingsForm.sidebar) != 9 {
 		t.Fatal("missing sidebar controls")
 	}
+	clickControl(t, tt, "Show all features")
+	frames(tt)
 	for _, item := range a.settingsForm.sidebar {
 		if !item.Visible {
 			t.Fatalf("%s hidden by default", item.Path)
@@ -31,6 +33,9 @@ func TestSettingsSidebarVisibility(t *testing.T) {
 		for _, show := range []bool{false, true} {
 			clickControl(t, tt, "Show "+item.Title+" in sidebar")
 			frames(tt)
+			if !show && !tt.HasText("Show selected features") {
+				t.Fatal("missing partial selection label")
+			}
 			if slices.Contains(a.settings.Get().Appearance.SidebarHidden, item.Path[1:]) == show || !reflect.DeepEqual(a.prefs.Features, original) || a.router.Path() != "/notes" {
 				t.Fatalf("changing %s to %v affected features, navigation or did not persist", item.Path, show)
 			}
@@ -86,5 +91,31 @@ func TestHomeFeatureLinks(t *testing.T) {
 	input.Features.SGLive.On = false
 	if !slices.Equal(paths(), []string{tasksPath}) {
 		t.Fatal("badge exposed disabled service")
+	}
+}
+
+func TestSidebarPickerAtWindowBottom(t *testing.T) {
+	shipSGLive(t)
+	a, _, tt := newTestApp(t)
+	tt.SetSize(680, 440)
+	a.navigate("/settings/appearance")
+	frames(tt)
+	tt.Scroll(535, 310, 0, 2300)
+	frames(tt)
+	clickControl(t, tt, "Show all features")
+	button, ok := tt.Find("Show all features")
+	if !ok {
+		t.Fatal("missing sidebar picker")
+	}
+	for _, label := range []string{"Show Notes in sidebar", "Show Snippets in sidebar"} {
+		r, found := tt.Find(label)
+		if !found || r.Y < 0 || r.Y+r.H > button.Y {
+			t.Fatalf("%s at %+v should fit above %+v", label, r, button)
+		}
+	}
+	clickControl(t, tt, "Show Translate in sidebar")
+	clickControl(t, tt, "Show Rewrite in sidebar")
+	if !tt.HasText("Show selected features") || !slices.Equal(a.prefs.Appearance.SidebarHidden, []string{"translate", "rewrite"}) {
+		t.Fatal("picker did not keep both selections")
 	}
 }

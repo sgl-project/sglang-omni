@@ -52,11 +52,16 @@ func TestSettingsSearchFindsGroups(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	t.Cleanup(func() { i18n.SetLocale("en") })
 	i18n.SetLocale("zh-Hans")
+	a.loadSettingsForm()
 	a.navigate("/settings/appearance")
 	a.settingsForm.search = "侧边栏"
 	frames(tt)
-	for _, want := range []string{"侧边栏显示的功能", "1 处", "笔记", "会议", "转录", "翻译", "改写", "任务", "SGLive"} {
-		if !has(tt, want) {
+	if !has(tt, "侧边栏显示的功能") || !has(tt, "1 处") {
+		t.Fatalf("missing sidebar search result in %q", tt.Texts())
+	}
+	clickControl(t, tt, "全部显示")
+	for _, want := range []string{"笔记", "会议", "转录", "翻译", "改写", "任务", "SGLive", "词典", "片段"} {
+		if !has(tt, "在侧边栏显示"+want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
 	}

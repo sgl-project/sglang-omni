@@ -524,6 +524,8 @@
   "Preview of the recording bar": "录音条预览",
   "Preview of the window": "窗口预览",
   "Features in the sidebar": "侧边栏显示的功能",
+  "Show all features": "全部显示",
+  "Show selected features": "显示所选功能",
   "Show %s in sidebar": "在侧边栏显示%s",
   "Show floating task capsule": "显示任务悬浮小卡",
   "Keep a small status window visible when the task card is collapsed. Shortcuts and approval requests still work when this is off.": "收起任务卡后，用悬浮小卡显示任务状态。关闭后仍可使用快捷键，需要确认时仍会提示。",
