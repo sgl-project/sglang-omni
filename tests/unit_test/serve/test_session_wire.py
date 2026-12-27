@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Session protocol over /v1/session: msgpack frames over a WebSocket."""
 
+import weakref
+from typing import Literal
+from unittest.mock import AsyncMock
 
 import msgpack
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketDenialResponse
 from starlette.websockets import WebSocketDisconnect
@@ -14,7 +17,11 @@ from sglang_omni.proto.session import SessionLimits, TimedChunk
 from sglang_omni.serve.openai_api import ServerStatus, create_app
 from sglang_omni.serve.realtime.manager import RealtimeDeployment
 from sglang_omni.serve.realtime.types import Capabilities
-from sglang_omni.serve.session_wire import SESSION_WIRE_PATH, register_session_wire
+from sglang_omni.serve.session_wire import (
+    SESSION_WIRE_PATH,
+    SessionWire,
+    register_session_wire,
+)
 from tests.unit_test.fixtures.session_client import FakeSessionClient
 
 
@@ -180,6 +187,44 @@ def test_control_reaches_the_session_and_is_answered():
         send(websocket, {"op": "close"})
         assert receive(websocket) == {"op": "closed"}
     assert client.controlled == [(event, ["sink"], True), (event, None, False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["append", "control"])
+async def test_session_releases_input_before_reading_again(
+    operation: Literal["append", "control"], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Idle connections kept input payloads alive after the backend released them."""
+
+    class TrackedText(str):
+        pass
+
+    client = FakeSessionClient(auto_done=False)
+    wire = SessionWire(client, AsyncMock(spec=WebSocket), SessionLimits())
+    wire.session_identity = client.identity
+    text = TrackedText("hello")
+    reference = weakref.ref(text)
+    if operation == "append":
+        request = TimedChunk("text", 0, 0, 0, {"text": text})
+    else:
+        request = TimedChunk(
+            "control", 0, 0, 0, {"type": "interrupt", "reason": text}, "session"
+        )
+    incoming = [{"op": operation, "chunk": request.to_dict()}]
+    del request, text
+
+    async def receive_operation() -> dict[str, object]:
+        if incoming:
+            return incoming.pop()
+        else:
+            assert len(client.appended) + len(client.controlled) == 1
+            client.appended.clear()
+            client.controlled.clear()
+            assert reference() is None
+            return {"op": "close"}
+
+    monkeypatch.setattr(wire, "receive", receive_operation)
+    await wire.receive_operations()
 
 
 def test_a_client_may_not_request_session_limits():

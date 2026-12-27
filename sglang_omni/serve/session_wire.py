@@ -112,6 +112,7 @@ class SessionWire:
                     chunk.seq,
                     "accepted",
                 )
+                del chunk, message
             elif operation == "control":
                 event = TimedChunk.from_dict(message.get("chunk"))
                 await self.report(
@@ -128,6 +129,7 @@ class SessionWire:
                     event.seq,
                     "controlled",
                 )
+                del event, message
             elif operation == "close":
                 return
             elif operation == "open":
