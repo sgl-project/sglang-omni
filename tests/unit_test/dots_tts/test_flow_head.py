@@ -730,6 +730,7 @@ def test_batched_request_requires_prompt_latents(
 def test_prompted_flow_matching_matches_single_request_solver(
     tmp_path: Path, batch_size: int
 ) -> None:
+    """Keeping a request's patch alive used to retain every other request's latents."""
     torch.manual_seed(912)
     reference = flow_head(tmp_path, meanflow=False)
     flow = copy.deepcopy(reference)
@@ -790,6 +791,8 @@ def test_prompted_flow_matching_matches_single_request_solver(
                 append_hidden=patch_index > 0,
             )
             result = actual[batch_size - 1 - index]
+            patch = result.latent_patch
+            assert patch.untyped_storage().nbytes() == patch.nbytes
             assert result.emit == expected.emit == (patch_index > 0)
             assert not result.finished and not expected.finished
             torch.testing.assert_close(

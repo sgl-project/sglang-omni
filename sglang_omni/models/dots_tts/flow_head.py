@@ -768,6 +768,15 @@ class DotsTTSFlowHead(nn.Module):
             preroll_patches=preroll_patches,
         )
         latent_patches, feedback = self.encode_patches(slots, normalized)
+        if len(states) == 1:
+            request_patches = [latent_patches]
+        else:
+            # note (shichangs): Replay keeps each patch for the request's lifetime. A view would also retain the other requests' rows.
+            patch_shape = (1, *latent_patches.shape[1:])
+            request_patches = [latent_patches.new_empty(patch_shape) for _ in states]
+            torch.split_with_sizes_copy(
+                latent_patches, [1] * len(states), dim=0, out=request_patches
+            )
         self.tail.note_decode_cycle()
         results = []
         for row, state in enumerate(states):
@@ -776,7 +785,7 @@ class DotsTTSFlowHead(nn.Module):
             state.decoded_patches += 1
             results.append(
                 DotsFlowStep(
-                    latent_patch=latent_patches[row : row + 1],
+                    latent_patch=request_patches[row],
                     feedback_embedding=feedback[row],
                     finished=False,
                     emit=emit,
