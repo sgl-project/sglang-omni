@@ -42,16 +42,20 @@ type sgliveBar struct {
 		needsSpeech bool
 		startNotice int // the starting notice's sequence; 0: none
 	}
+	sgliveEdits  []func(*settings.SGLive)
+	sgliveSave   <-chan struct{} // closed when the last edit has been written
 	sgliveHolds  sgliveHolds
 	sgliveFollow sgliveFollow
 }
 
 // sgliveSetup is what a bar runs with. If it changes, the bar closes.
 type sgliveSetup struct {
-	model settings.TaskModel
-	key   string // its mask: enough to see that it is another one
-	cloud string // the cloud recognizer; the ones on this Mac can change under it
-	steps int
+	model      settings.TaskModel
+	key        string // its mask: enough to see that it is another one
+	cloud      string // the cloud recognizer; the ones on this Mac can change under it
+	steps      int
+	approveAll bool
+	polish     bool
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -69,7 +73,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
 	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
-	setup := sgliveSetup{model: s.Model, steps: s.Steps(), key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
+	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
 	if cloud {
 		setup.cloud = id + " " + a.cloudRecognizerAddress(id)
 	}
@@ -111,7 +115,7 @@ func (a *app) openSGLive(mic bool) {
 		return
 	}
 	b.start++
-	start, before, gone := b.start, b.gone, make(chan struct{})
+	start, before, gone, style := b.start, b.gone, make(chan struct{}), a.sgliveStyle()
 	ctx, stop := context.WithCancel(context.Background())
 	b.with, b.wantMic, b.stop, b.gone = setup, mic, stop, gone
 	a.showSGLive(sgliveView{Phase: sgliveStarting})
@@ -122,7 +126,7 @@ func (a *app) openSGLive(mic bool) {
 		if before != nil {
 			<-before // two bars would both work the Mac
 		}
-		err := a.runSGLive(ctx, start, setup)
+		err := a.runSGLive(ctx, start, setup, style)
 		if ctx.Err() == nil {
 			a.post(func() {
 				if start == b.start {
@@ -220,11 +224,14 @@ func (a *app) closeSGLive() {
 	a.showSGLive(sgliveView{})
 }
 
-// quitSGLive returns once no process of ours is left.
+// quitSGLive waits for the process and the last save before the library closes.
 func (a *app) quitSGLive() {
 	a.closeSGLive()
 	if a.bar.gone != nil {
 		<-a.bar.gone
+	}
+	if a.sgliveSave != nil {
+		<-a.sgliveSave
 	}
 }
 

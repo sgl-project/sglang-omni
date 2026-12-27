@@ -156,7 +156,7 @@
       "screen": {
         "name": "OpenAI · gpt-4.1",
         "address": "https://api.openai.com/v1",
-        "text": "While SGLive works, it sends this model what you say, pictures of your whole screen, and the names of buttons, windows and apps. Close anything you do not want to share.\nSGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one.",
+        "text": "While SGLive works, it sends this model what you say, pictures of your whole screen, and the names of buttons, windows and apps. Close anything you do not want to share.\nSGLive can click and type in your apps, and sends most messages without asking. It asks before it pays, orders, transfers money or deletes for good, and sometimes when it is not sure, but it can miss one.",
         "allowed": true
       },
       "key": {

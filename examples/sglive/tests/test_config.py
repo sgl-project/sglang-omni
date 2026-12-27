@@ -318,6 +318,13 @@ def test_reply_seconds_is_unset_or_a_positive_number(
         assert "reply_seconds" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("color", ["pink", "#e0559", "#e0559aff", "e0559a", "#e0559g"])
+def test_bar_color_is_six_hex_digits(color: str) -> None:
+    assert config.from_command_line(["--bar-color", "#E0559a"]).bar_color == "#E0559a"
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--bar-color", color])
+
+
 def test_front_ws_url_is_preserved() -> None:
     url = "ws://127.0.0.1:28900/v1/realtime"
     assert config.from_command_line(["--front-ws", url]).front_ws == url
