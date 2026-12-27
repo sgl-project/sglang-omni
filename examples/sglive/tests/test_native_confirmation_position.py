@@ -95,6 +95,7 @@ class NativePanelSession:
                 (point, self.screen_frame) if point[0] < 1440 else None
             ),
         )
+        monkeypatch.setattr(bar_macos, "user_pointer", lambda: (700, 600))
         monkeypatch.setattr(bar_macos, "screen_in_use", lambda: self.screen)
         monkeypatch.setattr(bar_macos, "start_reading", lambda **kwargs: self.views)
         monkeypatch.setattr(
@@ -511,22 +512,22 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
 
 
 @pytest.mark.parametrize(
-    "chinese, expected_notice, expected_step_status, expected_confirm_status, expected_declined_status, expected_idle_status",
+    "chinese, expected_notice, expected_work_status, expected_confirm_status, expected_declined_status, expected_idle_status",
     [
         (
             True,
             f"输入不能超过 {MAX_TEXT_CHARACTERS} 字",
-            "步骤 1 · ✓ 点击 Notes",
+            "正在执行",
             "等待确认",
-            "已取消：点击 Delete",
+            "已取消",
             "轻点开始输入",
         ),
         (
             False,
             f"Max {MAX_TEXT_CHARACTERS:,} characters",
-            "Step 1 · ✓ click Notes",
+            "Working",
             "Waiting for your confirmation",
-            "Cancelled: click Delete",
+            "Cancelled",
             "Click to type",
         ),
     ],
@@ -535,7 +536,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
     monkeypatch: pytest.MonkeyPatch,
     chinese: bool,
     expected_notice: str,
-    expected_step_status: str,
+    expected_work_status: str,
     expected_confirm_status: str,
     expected_declined_status: str,
     expected_idle_status: str,
@@ -553,15 +554,15 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
             for view in capsule.subviews()
             if isinstance(view, AppKit.NSTextField) and view.isEditable()
         )
-        status_button, step_button = (
+        status_button, command_button = (
             view
             for view in capsule.subviews()
             if isinstance(view, bar_macos.StatusButton)
         )
 
         def status() -> str:
-            line = status_button if step_button.isHidden() else step_button
-            return str(line.attributedTitle().string())
+            assert str(command_button.attributedTitle().string()) in ("Open notes", "")
+            return str(status_button.attributedTitle().string())
 
         overlong_text = "a" * (MAX_TEXT_CHARACTERS + 1)
 
@@ -592,7 +593,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
         # Once LIMIT_NOTICE_SECONDS elapses, the next refresh restores the latest task status with no new event.
         session.now += bar_macos.LIMIT_NOTICE_SECONDS
         session.tick()
-        assert status() == expected_step_status
+        assert status() == expected_work_status
 
         # A safety confirmation request preempts the notice immediately.
         session.controls.begin_editing()
@@ -675,28 +676,41 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         action = {"action": "click", "target": "发送"}
         return {"type": "action", "step": 0, "action": action, "desktop_point": [x, 9]}
 
+    question = {"type": "assistant_message", "kind": "question", "id": 1}
+    question["text"] = "哪份？"
+
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
         session.event({"type": "task", "text": "整理报告", "route": "look"})
         session.event(
             {"type": "assistant_message", "kind": "progress", "text": "甲：好了"}
         )
-        assert session.step.show.call_args.args[0] == ""
+        # Until the agent acts, the line is beside the pointer of the user and the caption over the capsule.
+        assert session.step.show.call_args.args[:2] == (
+            "步骤 1 · 正在观察屏幕…",
+            (700, 600),
+        )
+        session.reply.show.assert_not_called()
         session.event(act(500))
         text, point, capsule, others = session.step.show.call_args.args
         assert (text, point) == ("步骤 1 · ✓ 点击 发送", (500, 9))
         assert capsule == (*session.origin(), 340, 44) and others == ()
-        session.reply.show.assert_not_called()
-        session.event({"type": "done", "answer": "报告好了。"})
-        assert session.step.show.call_args.args[0] == ""
-        content, revision, can_close, _, screen, point, _ = (
+        session.box.hide.assert_called()
+        content, _, can_close, _, screen, point, _, box_id = (
             session.reply.show.call_args.args
         )
-        assert (content.title, content.text) == ("整理报告", "报告好了。")
+        assert (content.title, content.text) == ("整理报告", "甲：好了")
         assert can_close and point == (500, 9) and screen == (0, 0, 1440, 900)
-        assert session.box.show.call_args.args[0].text == "甲：好了"
-        # The pointer lock takes the reply away, and it comes back in its place.
-        session.reply.revision = revision
+        session.reply.box_id = box_id
+        session.event(question)
+        content, _, can_close = session.reply.show.call_args.args[:3]
+        assert content.text == "甲：好了\n\n哪份？" and content.needs and not can_close
+        session.event({"type": "question_answered", "id": 1})
+        session.event({"type": "done", "answer": "报告好了。"})
+        assert session.step.show.call_args.args[0] == ""
+        assert session.reply.show.call_args.args[0].text == "甲：好了\n\n报告好了。"
+        assert session.reply.show.call_args.args[7] == box_id
+        # The user has moved it to the other display, where it stays.
         displays = [Mock(), Mock()]
         for display, left in zip(displays, (0, 1440)):
             display.frame.return_value = AppKit.NSMakeRect(left, 0, 1440, 900)
@@ -707,30 +721,64 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
             Mock(screens=lambda: displays, mainScreen=lambda: session.screen),
         )
         session.reply.display_mark.return_value = 1300, 100, 340, 240
+        session.reply.follows.return_value = False
+        # The pointer lock takes it away, and it comes back.
         for kind, method in (("lock", "hide"), ("unlock", "show")):
             getattr(session.reply, method).reset_mock()
             session.event({"type": f"pointer_{kind}", "id": 1})
             getattr(session.reply, method).assert_called()
         assert session.reply.show.call_args.args[4] == (1440, 0, 1440, 875)
-        # The display it opened on is gone, but the user had moved it from there.
+        assert session.reply.show.call_args.args[5] is None
+        # The display it opened on is gone.
         with monkeypatch.context() as patch:
             patch.setattr(bar_macos, "marker_location", lambda *_: None)
             session.reply.hide.reset_mock()
             session.tick()
             session.reply.hide.assert_not_called()
-            assert session.box.show.call_args.args[0].text == "甲：好了"
-        session.controls.dismiss_reply()
+        session.controls.dismiss_box()
         session.reply.show.reset_mock()
+        session.box.show.reset_mock()
         session.tick()
         session.reply.show.assert_not_called()
-        # Closing the reply leaves the lines of the task.
-        assert session.box.show.call_args.args[0].text == "甲：好了"
+        session.box.show.assert_not_called()
         # A pointer on a display that is gone has nothing beside it.
+        session.reply.follows.return_value = True
         session.event({"type": "task", "text": "查天气", "route": "look"})
         session.event(act(5000))
         session.event({"type": "done", "answer": "今天晴。"})
         session.reply.show.assert_not_called()
         assert session.box.show.call_args.args[0].text == "今天晴。"
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize("has_acted", [False, True])
+def test_a_native_failure_can_be_read_in_the_caption(
+    monkeypatch: pytest.MonkeyPatch, has_acted: bool
+) -> None:
+    """The capsule has only a short state now, so the reason needs another place."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    click = {"action": "click", "target": "发送"}
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": "整理报告", "route": "look"})
+        if has_acted:
+            session.event(
+                {"type": "action", "step": 0, "action": click, "desktop_point": [9, 9]}
+            )
+        else:
+            pass
+        session.event({"type": "done", "status": "stuck", "answer": "Stuck: no way"})
+        shown = session.reply if has_acted else session.box
+        assert shown.show.call_args.args[0].text == "任务遇到阻碍 · Stuck: no way"
+        capsule = session.content.subviews()[1]
+        titles = [
+            str(view.attributedTitle().string())
+            for view in capsule.subviews()
+            if isinstance(view, bar_macos.StatusButton)
+        ]
+        assert titles == ["没有完成", "整理报告"]
 
     session.run(scenario)
 
@@ -773,7 +821,7 @@ def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
         card, capsule, close = session.content.subviews()
         one_line = "核对每一项合成记录的日期和编号" * 3
         session.event({"type": "task", "text": one_line, "route": "look"})
-        button = next(
+        _, button = (
             v for v in capsule.subviews() if isinstance(v, bar_macos.StatusButton)
         )
         assert session.frame.size.width > compact.width
@@ -826,7 +874,7 @@ def test_words_during_a_task_stay_in_the_status_line(monkeypatch, text):
             }
         )
         card, capsule, _ = session.content.subviews()
-        status, step = (
+        status, command = (
             v for v in capsule.subviews() if isinstance(v, bar_macos.StatusButton)
         )
 
@@ -845,14 +893,14 @@ def test_words_during_a_task_stay_in_the_status_line(monkeypatch, text):
             session.event({"type": "user_text", "text": words, "partial": partial})
             assert layout() == before
             if card.isHidden():
-                assert status.attributedTitle().string() == text
-                assert not step.isHidden()
-                assert step.attributedTitle().string() == words
+                assert command.attributedTitle().string() == text
+                assert not command.isHidden()
+                assert status.attributedTitle().string() == words
             else:
                 scroll = next(
                     v for v in card.subviews() if isinstance(v, AppKit.NSScrollView)
                 )
-                assert scroll.documentView().string() == text
+                assert scroll.documentView().string() == text and command.isHidden()
                 assert status.attributedTitle().string() == words
             if partial:
                 session.event({"type": "speech_stopped"})
@@ -871,7 +919,7 @@ def test_words_during_a_task_stay_in_the_status_line(monkeypatch, text):
         session.event({"type": "done", "answer": "完成"})
         session.event({"type": "speech_started"})
         session.event({"type": "user_text", "text": "下一句", "partial": True})
-        assert status.attributedTitle().string() == "下一句"
+        assert command.attributedTitle().string() == "下一句"
 
     session.run(scenario)
 
@@ -892,6 +940,9 @@ def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
 
         def positions():
             stop = capsule.subviews()[-1].frame()
+            assert not AppKit.NSIntersectsRect(
+                capsule.convertRect_toView_(stop, session.content), close.frame()
+            )
             x, y = session.origin()
             y += capsule.frame().origin.y
             return (
@@ -1004,18 +1055,18 @@ def test_a_long_native_status_is_cut_with_an_ellipsis_in_one_line(
 ) -> None:
     """The title wrapped after the comma of the name, and its second line was not drawn."""
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
-    action = {"action": "click", "element": "林小满，关于海港花园项目的说明和时间表"}
+    message = "麦克风打不开，请到系统设置里检查这个应用的权限，然后再试一次"
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
-        session.event({"type": "declined", "action": action})
+        session.event({"type": "mic_state", "active": False, "message": message})
         button = next(
             view
             for view in session.content.subviews()[1].subviews()
             if isinstance(view, bar_macos.StatusButton)
         )
         title = button.attributedTitle()
-        assert str(title.string()).startswith("已取消：点击 林小满，关于")
+        assert str(title.string()).startswith("麦克风打不开，请到")
         paragraph, _ = title.attribute_atIndex_effectiveRange_(
             AppKit.NSParagraphStyleAttributeName, 0, None
         )
@@ -1075,14 +1126,14 @@ def test_the_native_capsule_shows_no_old_reply_after_speech(
         session.event({"type": "session_state", "connected": True})
         session.event({"type": "task", "text": "整理报告", "route": "look"})
         session.event({"type": "done", "answer": "都整理好了。"})
-        assert lines() == ["整理报告", "✓ 已完成"]
+        assert lines() == ["已完成", "整理报告"]
         session.event({"type": "speech_started"})
-        assert lines() == ["整理报告", "正在听取指令…"]
+        assert lines() == ["正在听", "整理报告"]
         session.event({"type": "user_text", "text": "进度怎么样", "partial": True})
-        assert lines() == ["进度怎么样", "正在听取指令…"]
+        assert lines() == ["正在听", "进度怎么样"]
         session.event({"type": "speech_stopped"})
         session.event({"type": "ignored", "reason": "stale_progress"})
-        assert lines() == ["整理报告", "✓ 已完成"]
+        assert lines() == ["已完成", "整理报告"]
         step = session.content.subviews()[1].subviews()
         step = [view for view in step if isinstance(view, bar_macos.StatusButton)][1]
         assert step.layer().cornerRadius() == 0
@@ -1203,9 +1254,12 @@ class NativeBox:
         point: tuple[float, float] | None = None,
         screen: tuple[float, float, float, float] = (0, 0, 1440, 900),
         title: str = "任务",
+        box_id: int = 1,
     ) -> tuple[float, float, float, float]:
         content = BoxContent(title=title, text=text, reply_start=0, needs="")
-        self.box.show(content, revision, True, self.capsule, screen, point)
+        self.box.show(
+            content, revision, True, self.capsule, screen, point, box_id=box_id
+        )
         origin, size = self.frame
         return *origin, *size
 
@@ -1264,23 +1318,67 @@ def test_the_native_reply_stays_and_is_moved_and_resized_by_hand(
 ) -> None:
     box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
     text = "很长的回复 " * 600
-    assert box.show(text, 1, (500, 600)) == (518, 342, BOX_WIDTH, BOX_HEIGHT)
-    assert box.show(text, 1, (90, 90)) == (518, 342, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text, 1, (500, 600)) == (518, 302, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (518, 302, BOX_WIDTH, BOX_HEIGHT)
     box.pull((600, 400), (650, 380), (700, 300))
-    assert box.show(text) == (618, 242, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (618, 202, BOX_WIDTH, BOX_HEIGHT)
     # Hidden for a click of the agent, it comes back where the user put it.
     box.box.hide()
-    assert box.show(text) == (618, 242, BOX_WIDTH, BOX_HEIGHT)
+    assert box.show(text) == (618, 202, BOX_WIDTH, BOX_HEIGHT)
     # The lower left corner: the right side and the top stay.
-    box.pull((620, 244), (560, 204))
-    assert box.show(text) == (558, 202, 400, 280)
+    box.pull((620, 204), (560, 164))
+    assert box.show(text) == (558, 162, 400, 280)
     box.pull((956, 300), (986, 300))
-    assert box.show(text) == (558, 202, 430, 280)
+    assert box.show(text) == (558, 162, 430, 280)
     # The cross closes and drags nothing.
     box.panel.contentView.return_value.hitTest_.return_value = box.box.close_button
-    assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 970, 465)
-    assert box.show(text, 2, (1400, 600)) == (952, 302, 430, 280)
-    assert box.show(text, 3, (720, 20))[1] >= 56
+    assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 970, 425)
+    assert box.show(text, 2, (1400, 600), box_id=2) == (952, 262, 430, 280)
+    assert box.show(text, 3, (720, 20), box_id=3)[1] >= 56
+
+
+def test_the_native_caption_follows_the_agent_but_not_away_from_the_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
+    text = "很长的回复 " * 600
+    assert box.box.follows(1, (500, 600))
+    box.show(text, 1, (500, 600))
+    assert box.box.follows(1, (300, 500))
+    assert box.show(text, 1, (300, 500)) == (318, 202, BOX_WIDTH, BOX_HEIGHT)
+    # The user is at it, and the agent, which moves the same pointer, is not the user.
+    box.pointer = AppKit.NSMakePoint(400, 300)
+    assert not box.box.follows(1, (900, 500))
+    assert box.box.follows(1, (400, 300))
+    box.pointer = AppKit.NSMakePoint(0, 0)
+    # A line more in a caption under the pointer goes on below.
+    short = box.show("好了。", 1, (300, 500))
+    longer = box.show("好了。\n又好了。", 1, (300, 500))
+    assert longer[3] > short[3]
+    assert longer[1] + longer[3] == short[1] + short[3] == 442
+    longest = box.show("好了。\n又好了。\n都好了。")
+    assert longest[1] + longest[3] == 442
+    # Moved by hand it stays until another task takes it.
+    middle = longest[0] + 100, longest[1] + 20
+    box.pull(middle, (middle[0] + 50, middle[1] + 50))
+    assert not box.box.follows(1, (900, 500))
+    assert box.box.follows(2, (900, 500))
+    assert box.show(text, 2, (900, 500), box_id=2)[:2] == (918, 202)
+    assert box.box.follows(2, (300, 500))
+
+
+def test_the_native_caption_makes_way_for_a_capsule_that_grows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
+    text = "很长的回复 " * 600
+    box.show(text, 1, (500, 600))
+    box.pull((600, 400), (600, 200))
+    assert box.show(text)[:2] == (518, 102)
+    box.capsule = (450, 12, 540, 150)
+    assert box.show(text)[:2] == (518, 170)
+    box.capsule = (610, 12, 220, 44)
+    assert box.show(text)[:2] == (518, 170)
 
 
 def test_the_native_reply_stays_whole_on_the_display_it_is_on(
@@ -1289,8 +1387,8 @@ def test_the_native_reply_stays_whole_on_the_display_it_is_on(
     box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
     text = "很长的回复 " * 600
     box.show(text, 1, (500, 600))
-    box.pull((530, 400), (1439, 890))
-    assert box.box.display_mark() == (1438.5, 889.5, 1, 1)
+    box.pull((530, 360), (1439, 850))
+    assert box.box.display_mark() == (1438.5, 849.5, 1, 1)
     assert box.show(text) == (1100, 660, BOX_WIDTH, BOX_HEIGHT)
     # The pointer takes it to the next display.
     box.pull((1112, 700), (2000, 300))

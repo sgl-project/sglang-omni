@@ -243,7 +243,7 @@ class ModelCalls:
         if self.reasoning == "none":
             # Note (Jiaxuan Huang): a step can type a long text, which the plain limit cut while the step still succeeded.
             body["max_tokens"] += REASONING_TOKENS
-        return with_reasoning(body, self.reasoning)
+        return with_reasoning(body, self.reasoning, self.base_url)
 
     @property
     def pixel_coordinates(self) -> bool:
@@ -371,7 +371,7 @@ class ModelCalls:
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=with_call_id(self.request(body), call_id),
+                json=with_call_id(self.request(body), call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):
@@ -869,7 +869,7 @@ class ModelCalls:
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=with_call_id(body, call_id),
+                json=with_call_id(body, call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):

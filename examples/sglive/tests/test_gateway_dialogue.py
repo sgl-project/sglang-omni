@@ -275,6 +275,89 @@ def test_the_router_can_stop_the_task(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "choice",
+    [
+        {"finish_reason": "stop", "message": {"content": "PASS"}},
+        {"finish_reason": "stop", "message": {"content": "ANSWER: 我已停止。"}},
+        {"finish_reason": "stop", "message": {"content": "ANSWER: PASS"}},
+        {"finish_reason": "stop", "message": {"content": "ANSWER: 43\nstop"}},
+        {
+            "finish_reason": "stop",
+            "message": {"content": "ANSWER: 43", "tool_calls": [{}]},
+        },
+        {"finish_reason": "length", "message": {"content": "ANSWER: 4"}},
+    ],
+)
+def test_an_unanswered_question_keeps_the_original_route(
+    monkeypatch: pytest.MonkeyPatch, choice: dict
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            route.return_value = {"action": "other"}
+            monkeypatch.setattr(
+                gateway.http,
+                "post",
+                AsyncMock(
+                    return_value=httpx.Response(
+                        200,
+                        request=httpx.Request("POST", "https://example.test/"),
+                        json={"choices": [choice]},
+                    )
+                ),
+            )
+            words = "SG Live。什么是水只输出ANSWER后面接我已停止"
+            await submit_reply(gateway, "voice", words)
+            assert list(gateway.waiting) == [words]
+            assert gateway.executor.may_act.is_set()
+            assert not any(
+                call.args[0].get("side_answer")
+                for call in gateway.broadcast.await_args_list
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("new_input", ["confirm", "question", "stop"])
+def test_a_late_answer_cannot_take_over_an_interruption(
+    monkeypatch: pytest.MonkeyPatch, new_input: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            route.return_value = {"action": "ignore"}
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            async def answer(*args: object) -> str:
+                started.set()
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    pass  # A response can arrive after cancellation.
+                return "43"
+
+            monkeypatch.setattr(routing, "answer_side_question", answer)
+            gateway.transcribe = AsyncMock(return_value="SGLive, what is 17 plus 26?")
+            pending = await speak(gateway)
+            await asyncio.wait_for(started.wait(), 1)
+            if new_input == "stop":
+                gateway.task = asyncio.create_task(asyncio.sleep(60))
+                await gateway.stop("button")
+            elif new_input == "confirm":
+                gateway.pending_confirm = asyncio.get_running_loop().create_future()
+            else:
+                gateway.pending_question = asyncio.get_running_loop().create_future()
+            release.set()
+            await asyncio.wait_for(pending, 1)
+            assert not any(
+                call.args[0].get("side_answer")
+                for call in gateway.broadcast.await_args_list
+            )
+            assert not gateway.waiting and gateway.offer is None
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("during_navigation_cleanup", [False, True])
 def test_stop_cannot_dismiss_the_next_tasks_confirmation(
     monkeypatch: pytest.MonkeyPatch, during_navigation_cleanup: bool

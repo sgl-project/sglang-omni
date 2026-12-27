@@ -240,9 +240,19 @@ class PageChecks:
     async def is_mark_needless(self, action: dict) -> bool:
         # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
         name = " ".join(str(action.get("element") or "").split())
-        # The controls that a desktop lists leave out plain text, such as an amount or a warning.
-        if DESKTOP or action["action"] != "click" or not name:
+        # Windows lists only controls, which leaves out plain text such as an amount or a warning.
+        if (DESKTOP and not MACOS) or action["action"] != "click" or not name:
             return False
+        elif MACOS:
+            around = await self.page.surrounding_text(action)
+            if around is None:
+                return False
+            else:
+                # The model may name a Send button "Send to Kai", so what the button says counts too.
+                label, shown = around
+                return opens_only(name, shown) and opens_only(label, shown)
+        else:
+            pass
         try:
             shown = await self.answered(
                 asyncio.gather(
@@ -284,18 +294,35 @@ class PageChecks:
             and not activates
         ):
             return named
+        else:
+            return await self.risky_press(action, named=named, activates=activates)
+
+    async def risky_press(
+        self,
+        action: dict,
+        *,
+        named: bool = False,
+        activates: bool = False,
+        first_click: dict | None = None,
+    ) -> bool:
+        """Check what a press would do now, including between the clicks of a double-click."""
         try:
             label, posts, disabled, *details = await self.read_target(action, activates)
             if details:
                 content, names = details
+                button = not content
                 marked = any(risky_control(name) for name in names)
                 risky = (
                     named or posts or marked or risky_control(label, content=content)
                 )
             else:
+                button = False
                 risky = named or risky_control(label) or (posts and not label.strip())
             # The model can call the button "Send to Kai", which hides from is_mark_needless that it sends.
-            risky = risky or bool(action.get("ask") and SENDS.fullmatch(label))
+            risky = risky or bool(
+                (action.get("ask") or first_click is not None)
+                and SENDS.fullmatch(label)
+            )
             if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
                 context = await self.read_pressed(
                     "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
@@ -324,7 +351,17 @@ class PageChecks:
             action["disabled"] = True
         if checkout:
             action["checkout"] = True
-        return risky or checkout
+        # note (Songyi Li): Selecting a row can change its text. A different button at the same point needs its own click.
+        if first_click is not None and button:
+            return (
+                risky
+                or checkout
+                or not first_click.get("target")
+                or not action.get("target")
+                or not same_target(first_click, action)
+            )
+        else:
+            return risky or checkout
 
     async def deletes_an_item(self, focus: object | None) -> bool:
         """Whether Backspace deletes a message or a file here, and not a letter of a text."""
@@ -446,8 +483,8 @@ class PageChecks:
         """Two drafts can have identical Send buttons. Compare the buttons, even if they moved."""
         matching = [done for done in self.irreversible if same_target(done, action)]
         prior = [
-            button
-            for sent, button in self.send_buttons
+            (button, item)
+            for sent, button, item in self.send_buttons
             if any(done is sent for done in matching)
         ]
         try:
@@ -467,17 +504,33 @@ class PageChecks:
                     "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
                 )
             )
-            self.send_buttons.append((action, button))
-            if not prior or len(prior) != len(matching):
-                return bool(matching)
-            # A button drawn anew can still send the same draft.
-            return await self.answered(
+            # A counter such as "(2)", "?tab=comments", "#comments" or a lesser heading does not make it another item.
+            item = await self.answered(
                 button.evaluate(
-                    "(now,old)=>!now||old.some(s=>!s?.b.isConnected||s.b===now.b&&"
-                    "(!now.text||s.field!==now.field||s.text===now.text))",
-                    prior,
+                    "()=>[location.origin+location.pathname+location.hash.replace(/\\?.*|^#[^\\/]*$/,''),...[document.title,"
+                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText??''].map(t=>t.replace(/\\(\\d+\\+?\\)|\\s/g,''))].join('\\n')"
                 )
             )
+            self.send_buttons.append((action, button, item))
+            if not prior or len(prior) != len(matching):
+                return bool(matching)
+            for old, shown in prior:
+                try:
+                    repeats = await self.answered(
+                        button.evaluate(
+                            "(now,s)=>!now||!s||(s.b.isConnected?s.b===now.b&&"
+                            "(!now.text||s.field!==now.field||s.text===now.text):null)",
+                            old,
+                        )
+                    )
+                except PlaywrightError:
+                    repeats = None  # The button went away with its document.
+                # A button drawn anew can still send the same draft, unless the page now shows another item.
+                if repeats or repeats is None and shown == item:
+                    return True
+                else:
+                    pass
+            return False
         except PlaywrightError:
             return bool(matching)
 
@@ -707,7 +760,7 @@ class PageChecks:
         try:
             yield
         finally:
-            self.handles.extend(button for _, button in self.send_buttons)
+            self.handles.extend(button for _, button, _ in self.send_buttons)
             self.send_buttons.clear()
             await self.release()
 
