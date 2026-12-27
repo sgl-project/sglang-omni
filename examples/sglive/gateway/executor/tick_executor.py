@@ -85,7 +85,13 @@ class TickExecutor(Executor):
         async def gate(action: dict) -> bool:
             nonlocal judged
             judged = gated(action)
-            return await self.allowed(judged, None)
+            if not await self.allowed(
+                judged, None, decision_permission=episode.permission
+            ):
+                return False
+            else:
+                episode.permission = self.may_act.generation
+                return True
 
         async def on_action(action: dict, rec: dict) -> None:
             if rec["kind"] == "dropped":

@@ -26,7 +26,7 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Protocol
 
 import httpx
 from playwright.async_api import Error as PlaywrightError
@@ -492,6 +492,12 @@ Gate = Callable[[dict], Awaitable[bool]]
 OnAction = Callable[[dict, dict], Awaitable[None]]
 
 
+class Permission(Protocol):
+    generation: int
+
+    def is_set(self) -> bool: ...
+
+
 class TickPolicy:
     """The policy's server and sampling; episode() and run() play a task with it."""
 
@@ -552,7 +558,7 @@ class TickEpisode:
         limit_s: float = math.inf,
         stopped: asyncio.Event | None = None,
         gate: Gate | None = None,
-        may_act: asyncio.Event | None = None,
+        may_act: Permission | None = None,
         on_action: OnAction | None = None,
         step_request: Callable[[dict], AbstractAsyncContextManager[dict]] = nullcontext,
         client: httpx.AsyncClient | None = None,
@@ -567,6 +573,7 @@ class TickEpisode:
             on_action,
         )
         self.may_act = may_act
+        self.permission = self.current_permission()
         self.step_request = step_request
         self.client = client
         self.cast = Screencast(page, policy.config.frame_box)
@@ -584,8 +591,14 @@ class TickEpisode:
     async def elapsed(self) -> float:
         return time.monotonic() - self.t0
 
-    def is_paused(self) -> bool:
-        return self.may_act is not None and not self.may_act.is_set()
+    def current_permission(self) -> int | None:
+        if self.may_act is None:
+            return 0
+        else:
+            return self.may_act.generation if self.may_act.is_set() else None
+
+    def interrupted(self) -> bool:
+        return self.permission is None or self.permission != self.current_permission()
 
     async def play(self) -> None:
         config = self.policy.config
@@ -635,7 +648,7 @@ class TickEpisode:
                     break
                 if inflight is not None:
                     self.skipped += 1
-                elif self.is_paused():
+                elif (permission := self.current_permission()) is None:
                     pass
                 else:
                     # A frame from before a tap on Send can make the policy tap its replacement.
@@ -655,6 +668,7 @@ class TickEpisode:
                         pass
                     self.phone.page_scale = self.cast.view[0]
                     self.revision = self.cast.frame_revision
+                    self.permission = permission
                     inflight = asyncio.create_task(
                         self.decide(self.ticks - 1, list(window), list(walls), now)
                     )
@@ -696,14 +710,11 @@ class TickEpisode:
         def found(answer: str) -> str:
             rec["answer_s"] = time.monotonic() - sent
             rec["kind"], action = decision(answer)
-            if rec["kind"] != "act":
-                pass
-            elif self.is_paused():
-                # note (XXXXRT666): by the time the episode goes on, the screen it was decided on is old; the policy looks again.
-                rec["kind"] = "dropped"
-            else:
+            if rec["kind"] == "act" and not self.interrupted():
                 rec["action"] = action_line(action)
                 self.acting = asyncio.create_task(self.execute(action, rec))
+            else:
+                pass
             return rec["kind"]
 
         async with (
@@ -745,9 +756,16 @@ class TickEpisode:
             rec["kind"] = kind = "invalid"
         if self.acting is not None:
             await self.acting
+        elif self.interrupted():
+            # A pause can begin and end while a completion or its memo is streaming.
+            rec["kind"] = "dropped"
+            self.refresh_view = True
+        else:
+            pass
         memo = MEMO_RE.search(text)
         if (
             rec["kind"] != "dropped"
+            and not self.interrupted()
             and not rec.get("held")
             and not rec.get("error")
             and memo
@@ -757,7 +775,7 @@ class TickEpisode:
             self.log.append(f"t={t:.1f}s 备忘：{memo.group(1).strip()}")
         rec["t_done"] = await self.clock()
         self.requests.append(rec)
-        return kind == "done"
+        return rec["kind"] == "done"
 
     async def drop_press(self, rec: dict) -> None:
         rec["kind"] = "dropped"
@@ -816,7 +834,7 @@ class TickEpisode:
                 pass
         rec["exec_s"] = 0.0 if started is None else time.monotonic() - started
         rec["action_done_wall"] = time.time()
-        if action["action"] == "ANSWER":
+        if action["action"] == "ANSWER" and "error" not in rec:
             self.answers.append(str(action.get("value", "")))
         if self.on_action is not None:
             await self.on_action(action, rec)

@@ -570,6 +570,7 @@ class PageChecks:
         focus: object | None = None,
         entry: dict | None = None,
         dictating: bool = False,
+        decision_permission: int | None = None,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
@@ -666,6 +667,13 @@ class PageChecks:
             await self.may_act.wait()
             if self.stopped.is_set():
                 return False
+            if (
+                decision_permission is not None
+                and decision_permission != self.may_act.generation
+            ):
+                raise PlaywrightError("Press interrupted before confirmation")
+            else:
+                pass
             # Only the model's extra question can be reused. An unchanged frame cannot prove a payment failed.
             repeated = (
                 not DESKTOP
@@ -686,7 +694,11 @@ class PageChecks:
         if self.stopped.is_set():
             return False
         # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
-        permission = self.may_act.generation if STYLE == "tick" else None
+        permission = decision_permission
+        if STYLE == "tick" and (sensitive or permission is None):
+            permission = self.may_act.generation
+        else:
+            pass
         try:
             if pressed is not None and not await self.answered(
                 pressed.evaluate("same=>same()")

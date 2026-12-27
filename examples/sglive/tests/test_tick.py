@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from gateway.executor.executor import ActionPermission
 from gateway.executor.tabs import Tabs
 from gateway.executor.tick_executor import TickExecutor, gated
 from gateway.session import gateway as session_gateway
@@ -201,7 +202,7 @@ class StreamTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_decision_made_while_the_user_speaks_is_dropped(self):
         _, episode, phone = await self.play(
-            stream(f"{CLICK}<MEMO>接了电话</MEMO>"), may_act=asyncio.Event()
+            stream(f"{CLICK}<MEMO>接了电话</MEMO>"), may_act=ActionPermission()
         )
         phone.run.assert_not_awaited()
         self.assertEqual(episode.log, [])
@@ -802,6 +803,53 @@ def test_a_press_waiting_for_the_model_or_for_confirmation(change: str) -> None:
         if (performance.getEntriesByType('navigation')[0].type==='reload') target.textContent='Delete'
         document.addEventListener('click',e=>console.log(e.target.textContent))
         </script>""",
+        check,
+    )
+
+
+@pytest.mark.parametrize("old_reply", [CLICK, COMPLETE, "<ANSWER>WAIT</ANSWER>"])
+def test_a_resume_ignores_the_old_reply_and_runs_the_next_one(old_reply: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        executor = TickExecutor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        )
+        histories = []
+
+        async def interrupted() -> AsyncIterator[bytes]:
+            if old_reply != CLICK:
+                yield stream(old_reply).removesuffix("data: [DONE]\n\n").encode()
+            else:
+                pass
+            executor.may_act.clear()
+            await page.evaluate("target.textContent='Details'")
+            executor.may_act.set()
+            yield stream(
+                (CLICK if old_reply == CLICK else "") + "<MEMO>stale</MEMO>"
+            ).encode()
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            content = json.loads(request.content)["messages"][1]["content"]
+            histories.append(content[0]["text"])
+            if len(histories) == 1:
+                return httpx.Response(200, content=interrupted())
+            elif len(histories) == 2:
+                return httpx.Response(200, text=stream(CLICK + "<MEMO>fresh</MEMO>"))
+            else:
+                return httpx.Response(200, text=stream(COMPLETE))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(5):
+                await executor.run("Open Details")
+        assert await page.evaluate("hits") == ["Details"]
+        before, resumed, after = histories
+        assert resumed == before
+        assert "fresh" in after and "stale" not in after
+
+    on_a_phone(
+        "<script>window.hits=[]</script>"
+        '<button id=target style="position:fixed;inset:0" onclick="hits.push(this.textContent)">Next</button>',
         check,
     )
 
