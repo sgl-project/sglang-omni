@@ -121,6 +121,8 @@
   "Connect one, and set the order to try them in": "连接一个，并设好依次尝试的顺序",
   "Your data": "你的数据",
   "If one fails": "如果出错",
+  "Backup models": "备用模型",
+  "Try the next model when one fails, in your order. Each model receives the same text.": "出错时按顺序改用下一个模型，每个模型都会收到相同的文字。",
   "Across features": "跨功能",
   "Voice and AI": "语音与 AI",
   "Speech models": "语音识别模型",
