@@ -176,6 +176,8 @@ exec /usr/bin/mktemp "$@"
   params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + home, '-D', 'VOXT_MKTEMP=' + mktemp);
   const rules = exception => ' (deny file-read-data file-write* ' + paths + ')' +
     ' (deny file-read-data file-write-unlink (require-all ' + exception + ' (require-not (literal (param "VOXT_MKTEMP"))) (require-not (subpath (param "VOXT_WORKSPACE")))' +
+    // The system's public time zone data. Without it, commands use UTC.
+    ' (require-not (subpath "/private/var/db/timezone"))' +
     ' (require-any (subpath (param "VOXT_HOME")) (subpath "/Users") (subpath "/Volumes")' +
     ' (subpath "/private/tmp") (subpath "/private/var"))))';
   for (const method of ['spawn', 'spawnTerminal']) {
