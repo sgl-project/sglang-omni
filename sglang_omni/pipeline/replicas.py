@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -323,13 +323,19 @@ class RoundRobinBindingPolicy:
         return index % num_replicas
 
 
+class ReplicaRequestCounter(Protocol):
+    """Counts the unfinished requests on each replica of a process."""
+
+    def __call__(self, process: LogicalProcess) -> list[int]: ...
+
+
 class FillFirstBindingPolicy:
     """Fills each replica to its process's fill_requests before the next one, then picks the least loaded."""
 
     def __init__(
         self,
         plan: LogicalProcessPlan,
-        count_requests_by_replica: Callable[[LogicalProcess], list[int]],
+        count_requests_by_replica: ReplicaRequestCounter,
     ) -> None:
         self.plan = plan
         self.count_requests_by_replica = count_requests_by_replica
