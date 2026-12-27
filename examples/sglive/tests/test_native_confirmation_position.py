@@ -1364,6 +1364,20 @@ def test_the_native_caption_follows_the_agent_but_not_away_from_the_user(
     assert box.box.follows(2, (300, 500))
 
 
+def test_the_native_caption_makes_way_for_a_capsule_that_grows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44), is_free=True)
+    text = "很长的回复 " * 600
+    box.show(text, 1, (500, 600))
+    box.pull((600, 400), (600, 200))
+    assert box.show(text)[:2] == (518, 102)
+    box.capsule = (450, 12, 540, 150)
+    assert box.show(text)[:2] == (518, 170)
+    box.capsule = (610, 12, 220, 44)
+    assert box.show(text)[:2] == (518, 170)
+
+
 def test_the_native_reply_stays_whole_on_the_display_it_is_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

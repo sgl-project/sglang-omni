@@ -21,6 +21,7 @@ from gateway.bar.state import (
     box_content,
     box_edges,
     clear_height,
+    clear_of,
     overlap_area,
     reply_view,
 )
@@ -324,6 +325,51 @@ def test_the_windows_caption_follows_the_agent_but_not_away_from_the_user(
         assert not caption.is_shown
         show({"type": "error", "message": "E", "terminal": True})
         assert caption.is_shown
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize(
+    "box, expected",
+    [
+        ((300, 100, 340, 200), (300, 100)),
+        ((300, 500, 340, 200), (300, 392)),
+        ((300, 630, 340, 200), (300, 652)),
+        ((0, 520, 200, 380), (0, 520)),
+        ((150, 100, 180, 700), (12, 100)),
+        # No side has the room.
+        ((190, 100, 200, 700), (190, 100)),
+    ],
+)
+def test_a_caption_that_stays_makes_way_for_the_capsule(
+    box: tuple[float, ...], expected: tuple[float, float]
+) -> None:
+    assert clear_of(box, (0, 0, 1000, 900), (200, 600, 700, 44)) == expected
+
+
+def test_the_windows_caption_makes_way_for_a_long_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    caption = windows.reply
+
+    def show(*events: dict[str, object]) -> None:
+        for event in events:
+            windows.show(session.follow(event))
+
+    def script() -> None:
+        windows.show(session.view)
+        show(TASK, click(400, 300), done("好了。"))
+        left, top, _, height = caption.frame
+        capsule_top = windows.places[-1][1]
+        near = capsule_top - height - 1
+        caption.pull((left + 60, top + 14), (left + 60, top + 14 + near - top))
+        assert caption.frame[1] == near
+        show(TASK | {"text": "核对日期和编号，" * 24})
+        assert windows.places[-1][1] < near + height
+        assert caption.frame[1] + height == windows.places[-1][1] - 8
 
     windows.run(script)
 

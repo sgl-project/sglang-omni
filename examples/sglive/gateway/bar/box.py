@@ -19,6 +19,7 @@ from gateway.bar.state import (
     beside_pointer,
     box_edges,
     clear_height,
+    clear_of,
     inside_screen,
     is_at_caption,
 )
@@ -342,6 +343,10 @@ class TaskBox:
             # More text goes on below, so that the lines the user reads do not move.
             bottom = shown.origin.y + shown.size.height - size[1]
             frame = inside_screen((shown.origin.x, bottom), size, screen), size
+        if self.is_free and self.drag is None:
+            frame = clear_of((*frame[0], *size), screen, capsule), size
+        else:
+            pass
         if frame != self.placed:
             self.placed = frame
             self.panel.setFrame_display_(frame, True)

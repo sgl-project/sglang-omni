@@ -194,6 +194,28 @@ def inside_screen(
     return x, y
 
 
+def clear_of(
+    box: Rectangle, screen: Rectangle, capsule: Rectangle
+) -> tuple[float, float]:
+    """The nearest place beside the capsule for a box that would cover it. The box stays where it is without such a place."""
+    x, y, width, height = box
+    left, start, capsule_width, capsule_height = capsule
+    if not overlap_area(box, capsule):
+        return x, y
+    else:
+        places = (
+            (x, start - GAP - height),
+            (x, start + capsule_height + GAP),
+            (left - GAP - width, y),
+            (left + capsule_width + GAP, y),
+        )
+    return min(
+        (at for at in places if inside_screen(at, (width, height), screen) == at),
+        key=lambda at: math.dist(at, (x, y)),
+        default=(x, y),
+    )
+
+
 def clear_height(screen: Rectangle, capsule: Rectangle) -> float:
     """How high a box can be on the higher of the two parts of the screen over and under the capsule."""
     under = capsule[1] - screen[1]
@@ -1129,7 +1151,11 @@ class Bar:
         return self.view(pointer_press_count=press_count)
 
     def drop_snapshot(self) -> None:
-        if self.is_snapshot and self.assistant_kind == "progress":
+        if (
+            self.is_snapshot
+            and self.assistant_kind == "progress"
+            and not self.is_box_over
+        ):
             self.assistant_text, self.is_snapshot = "", False
         else:
             pass

@@ -48,6 +48,7 @@ from gateway.bar.state import (
     box_edges,
     button_command,
     clear_height,
+    clear_of,
     inside_screen,
     is_at_caption,
     is_inside,
@@ -661,6 +662,10 @@ def main() -> None:
             )
         else:
             place = inside_screen(points(reply_left, reply_top), size, screen)
+            if reply.drag is None:
+                place = clear_of((*place, *size), screen, bar_frame())
+            else:
+                pass
         reply_left, reply_top = (round(value * scale) for value in place)
         redraw_reply()
         reply_panel.set_visible(True)
@@ -928,6 +933,13 @@ def main() -> None:
             reply_panel.set_visible(False)
         elif is_new or (current.reply_point != caption_point and can_follow()):
             show_caption(view)
+        elif reply.drag is None:
+            # The capsule has grown or moved under a caption that stays.
+            frame = reply_frame()
+            if clear_of(frame, screen, bar_frame()) != frame[:2]:
+                show_caption(view)
+            else:
+                pass
         else:
             pass
         if current.step:

@@ -185,6 +185,19 @@ def test_an_answer_about_the_progress_repeats_no_line_and_does_not_get_old() -> 
     assert follow(TASK, answer("丙：好了"))[1].assistant_text == "丙：好了"
 
 
+def test_the_next_task_does_not_take_away_the_last_reply() -> None:
+    """The first action of the next task took the last reply for an old answer about the progress."""
+    asked = progress("还在核对第二份", requested=True, snapshot=True)
+    done = {"type": "done", "answer": "三份都整理好了。"}
+    bar, before = follow(TASK, asked, done)
+    left = box_content(before)
+    assert left.text == "三份都整理好了。"
+    bar.apply(TASK | {"text": "查天气"})
+    for kind in ("action_started", "action"):
+        assert box_content(bar.apply({"type": kind, "step": 0, "action": SEND})) == left
+    assert box_content(bar.apply(progress("北京：晴"))).text == "北京：晴"
+
+
 @pytest.mark.parametrize("ending", ["done", "stopped"])
 def test_speech_without_a_request_leaves_the_capsule_as_it_was(ending: str) -> None:
     """The capsule used to change to the start of the old reply, cut to one line."""
