@@ -89,6 +89,11 @@ func (k *tokens) Ink(a float32) ui.Color { return k.ink.Alpha(a) }
 func (k *tokens) Shade(a float32) ui.Color { return k.shade.Alpha(a * k.shadeK) }
 
 func makeTokens(dark bool, b brand) *tokens {
+	return makeTokensMode(dark, b, false)
+}
+
+func makeTokensMode(dark bool, b brand, black bool) *tokens {
+	black = black && dark
 	k := &tokens{
 		ink: ui.RGB(14, 28, 25), shade: ui.RGB(10, 40, 34), shadeK: .45,
 		Bg: ui.Hex("#F3F7F5"), Sidebar: ui.RGBA(226, 236, 232, .9), Pop: ui.RGBA(255, 255, 255, .97), PopWindow: ui.RGBA(255, 255, 255, 1),
@@ -106,6 +111,17 @@ func makeTokens(dark bool, b brand) *tokens {
 			Success: ui.Hex("#34C759"), Warning: ui.Hex("#FFB340"), Danger: ui.Hex("#FF6961"), Yellow: ui.Hex("#FFD60A"),
 		}
 		k.Subtle, k.NodeHover, subtleLine = k.Ink(.035), k.Ink(.07), .07
+	}
+	if black {
+		// Neutral, not merely very dark: no green cast in the ink, cards or
+		// sidebar. The existing brand colour remains the user's accent.
+		k.ink = ui.RGB(255, 255, 255)
+		k.Bg = ui.Hex("#000000")
+		k.Sidebar = ui.Hex("#000000")
+		k.Pop = ui.RGBA(18, 18, 18, .97)
+		k.PopWindow = ui.Hex("#000000")
+		k.Raised = ui.Hex("#181818")
+		k.Subtle, k.NodeHover = k.Ink(.035), k.Ink(.07)
 	}
 	k.PopLine, k.SubtleLine, k.Field = k.Ink(.14), k.Ink(subtleLine), k.Shade(.25)
 	k.RowHover, k.Hover, k.Fill, k.Pressed, k.Line = k.Ink(.05), k.Ink(.06), k.Ink(.08), k.Ink(.12), k.Ink(.07)
@@ -132,17 +148,22 @@ func cardFace(t *ui.Theme, e ui.Element, fill, line float32) ui.Element {
 const focusAlpha = .6
 
 func tok(t *ui.Theme) *tokens {
-	defaults := paletteTokens("", t.Dark)
+	black := t.Dark && t.Background == ui.Hex("#000000")
+	defaults := paletteTokensMode("", t.Dark, black)
 	accent := ui.RGB(t.Focus.R, t.Focus.G, t.Focus.B)
 	if accent != defaults.Accent && t.Focus == accent.Alpha(focusAlpha) && t.Selection == accent.Alpha(.22) {
-		return makeTokens(t.Dark, customBrand(accent, t.Dark))
+		return makeTokensMode(t.Dark, customBrand(accent, t.Dark), black)
 	}
 	return defaults
 }
 
 // styleTheme puts the tokens into th, MyGo's theme.
 func styleTheme(th *ui.Theme, palette string) {
-	styleThemeTokens(th, paletteTokens(palette, th.Dark))
+	styleThemeMode(th, palette, false)
+}
+
+func styleThemeMode(th *ui.Theme, palette string, black bool) {
+	styleThemeTokens(th, paletteTokensMode(palette, th.Dark, black))
 }
 
 func styleThemeTokens(th *ui.Theme, k *tokens) {

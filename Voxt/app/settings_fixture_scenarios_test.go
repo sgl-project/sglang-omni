@@ -135,6 +135,9 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	appearance.settings.preferences.Appearance.RailChosen = true
 	appearance.settings.preferences.Appearance.ReduceMotion = true
 	scenarios = append(scenarios, appearance)
+	blackAppearance := newSettingsFixtureScenario("settings-appearance-pure-black", "appearance")
+	blackAppearance.settings.preferences.Appearance.Theme = settings.ThemeBlack
+	scenarios = append(scenarios, blackAppearance)
 	lightAppearance := newSettingsFixtureScenario("settings-appearance-light", "appearance")
 	lightAppearance.settings.preferences.Appearance.Theme = "light"
 	scenarios = append(scenarios, lightAppearance)

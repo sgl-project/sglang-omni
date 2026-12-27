@@ -11,8 +11,9 @@ from collections.abc import Callable
 from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
+from gateway.config import settings
 from gateway.executor.options import DESKTOP, MACOS
-from gateway.session.options import ROOT
+from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
 
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
@@ -27,9 +28,23 @@ class BarControl:
 
     def start_bar(self) -> None:
         args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
-        if DESKTOP and MACOS:
+        args += ["--bar-theme", settings.bar_theme]
+        if sys.platform == "darwin":
+            args += ["--bar-font", settings.bar_font]
+        else:
+            pass
+        if settings.bar_color is not None:
+            args += ["--bar-color", settings.bar_color]
+        else:
+            pass
+        if DESKTOP:
+            args += ["--controls", *(["--cursor"] if MACOS else [])]
+            if REPLY_SECONDS is not None:
+                args += ["--reply-seconds", str(REPLY_SECONDS)]
+            else:
+                pass
             process = subprocess.Popen(
-                [*args, "--controls", "--cursor"],
+                args,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 cwd=ROOT,
@@ -83,7 +98,17 @@ class BarControl:
         if composing:
             if self.executor:
                 self.executor.may_act.clear()
+            else:
+                pass
+            if self.pending_executor:
+                self.pending_executor.may_act.clear()
+            else:
+                pass
         else:
+            if self.pending_executor:
+                self.pending_executor.may_act.set()
+            else:
+                pass
             self.bar_progress = None
             self.release()
 
@@ -108,13 +133,35 @@ class BarControl:
             asyncio.create_task(self.answer_question(question_id, text))
             self.set_composing(False)
 
+    def set_stop_keys(self, keys: str) -> None:
+        """What the user presses to stop, as the bar writes it; empty: Esc. The supervisor watches for any other shortcut."""
+        if self.tabs and hasattr(self.tabs.page, "monitor"):
+            self.tabs.page.monitor.escape_stops = not keys
+        else:
+            pass
+        if self.bar:
+            self.bar.send({"type": "stop_keys", "keys": keys})
+        else:
+            pass
+
+    def is_working(self) -> bool:
+        """Whether there is something to stop. Speech alone is not: the microphone may be open all the time."""
+        return bool(
+            self.pending
+            or self.dictating
+            or self.pending_question
+            or (self.pending_confirm and not self.pending_confirm.done())
+            or (self.task and not self.task.done())
+        )
+
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
             return
-        # Note (Jinyan): the Windows bar is read-only, so a browser client without hello.pid receives the clicks and keys used to answer.
+        # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.
         if (
             DESKTOP
             and not MACOS
+            and not self.native_controls_active
             and not is_escape
             and self.client_process_id is None
             and self.pending_confirm is None
@@ -124,16 +171,26 @@ class BarControl:
             return
         # The user may have sent the dictated words, or put the cursor elsewhere.
         self.typed_target = None
-        if (
+        if self.input_stop and not self.input_stop.done():
+            # A busy loop can run several hook callbacks (a touchpad scroll sends many) before the queued stop begins; it covers them all.
+            self.input_stop_reason = "key" if is_escape else self.input_stop_reason
+        elif (
             is_escape
             or self.pending
             or self.speech
             or self.dictating
             or (self.task and not self.task.done())
         ):
-            asyncio.create_task(
-                self.stop("key" if is_escape else "user input", time.perf_counter())
+            self.input_stop_reason = "key" if is_escape else "user input"
+            self.input_stop = asyncio.create_task(
+                self.stop_for_input(time.perf_counter())
             )
+        else:
+            pass
+
+    async def stop_for_input(self, since: float) -> None:
+        self.input_stop = None
+        await self.stop(self.input_stop_reason, since)
 
     async def handle_bar_command(self, command: str) -> None:
         if (
@@ -176,6 +233,11 @@ class BarControl:
             or not isinstance(message, str)
         ):
             return
+        if active and not self.mic_active:
+            self.is_first_reply_awaited = MACOS and settings.native_client
+            self.is_loud_chunk_held = False
+        else:
+            pass
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
             if self.dictating:
@@ -203,11 +265,16 @@ class BarControl:
         if self.bar:
             bar, self.bar = self.bar, None
             await asyncio.to_thread(bar.close)
-            if MACOS and self.tabs:
+            if DESKTOP and self.tabs:
                 self.tabs.page.pointer_bar = None
-                self.tabs.page.hidden_process_id = None
-                if hasattr(self.tabs.page, "monitor"):
-                    self.tabs.page.monitor.ignored_process_id = None
+                if MACOS:
+                    self.tabs.page.hidden_process_id = None
+                    if hasattr(self.tabs.page, "monitor"):
+                        self.tabs.page.monitor.ignored_process_id = None
+                    else:
+                        pass
+                else:
+                    pass
         if (
             self.bar_cleanup is not None
             and self.bar_cleanup is not asyncio.current_task()

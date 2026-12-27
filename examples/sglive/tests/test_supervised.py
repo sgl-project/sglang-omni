@@ -21,12 +21,14 @@ from gateway.executor.requests import (
     LINE_MAX_TOKENS,
     REASONING_TOKENS,
     line_body,
+    with_call_id,
     with_reasoning,
 )
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
 ROOT = Path(__file__).parents[1]
+LOCAL_URL = "http://localhost/v1"
 KEY = "sk-test-key-of-the-user"
 TOKEN = "test-token-0123456789-0123456789"
 COMMAND = [sys.executable, "-m", "gateway", "--supervised", "--client-screen"]
@@ -351,10 +353,15 @@ def test_a_request_shape_replaces_the_sglang_fields(
     monkeypatch: pytest.MonkeyPatch, reasoning: str | None
 ) -> None:
     def request() -> dict:
-        return with_reasoning(line_body("m", "image", "text"), reasoning)
+        return with_reasoning(line_body("m", "image", "text"), reasoning, LOCAL_URL)
 
     plain = request()
+    assert ("chat_template_kwargs" in plain) == (reasoning is None)
     assert plain["stream_options"]["continuous_usage_stats"]
+    own = "http://127.0.0.1:30000/v1"
+    assert with_call_id(plain, "call", own)["rid"] == "call"
+    # A custom service of Voxt has no shape and can be a hosted API, which rejects the field.
+    assert with_call_id(plain, "call", "https://api.example.com/v1") == plain
     shape = config.RequestShape(
         max_tokens_field="max_completion_tokens",
         extra_body={"stream_options": {"extra": 1}, "temperature": None, "top_p": 0.5},
@@ -371,6 +378,19 @@ def test_a_request_shape_replaces_the_sglang_fields(
         "stream_options": {"include_usage": True, "extra": 1},
         "top_p": 0.5,
     }
+    assert "rid" not in with_call_id(request(), "call", own)
+
+
+def test_a_public_sglang_server_can_still_turn_thinking_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extra = {"chat_template_kwargs": {"enable_thinking": False}}
+    monkeypatch.setattr(config, "request_shape", config.RequestShape(extra_body=extra))
+    body = with_reasoning(
+        line_body("m", "image", "text"), None, "https://api.example.org/v1"
+    )
+    assert body["chat_template_kwargs"] == extra["chat_template_kwargs"]
+    assert body["stream_options"] == {"include_usage": True}
 
 
 @pytest.mark.parametrize("is_known_to_voxt", [False, True])
@@ -393,7 +413,7 @@ def test_kimi_k3_gets_no_temperature(
     """Moonshot answers with an error to any temperature but 1 for Kimi K3."""
     shape = config.RequestShape() if is_known_to_voxt else None
     monkeypatch.setattr(config, "request_shape", shape)
-    body = with_reasoning(line_body(model, "image", "text"), "low")
+    body = with_reasoning(line_body(model, "image", "text"), "low", LOCAL_URL)
     assert body.get("temperature") == temperature
 
 
@@ -405,7 +425,7 @@ def test_a_request_shape_keeps_its_token_field_for_openai_models(
     extra_body = {} if temperature is None else {"temperature": temperature}
     shape = config.RequestShape(max_tokens_field="max_tokens", extra_body=extra_body)
     monkeypatch.setattr(config, "request_shape", shape)
-    body = with_reasoning(line_body("openai/gpt-6", "image", "text"), None)
+    body = with_reasoning(line_body("openai/gpt-6", "image", "text"), None, LOCAL_URL)
     assert body.get("temperature") == temperature
     assert body["max_tokens"] == LINE_MAX_TOKENS
     assert "max_completion_tokens" not in body
@@ -432,7 +452,7 @@ def test_kimi_k3_thinks_at_low_effort_where_voxt_turns_thinking_off(
     shape = config.RequestShape(extra_body={"thinking": {"type": thinking}})
     monkeypatch.setattr(config, "request_shape", shape)
     for _ in range(2):
-        body = with_reasoning(line_body(model, "image", "text"), reasoning)
+        body = with_reasoning(line_body(model, "image", "text"), reasoning, LOCAL_URL)
         assert body.get("reasoning_effort") == effort
         assert body.get("thinking") == ({"type": sent} if sent else None)
         assert body["max_tokens"] == LINE_MAX_TOKENS + bool(effort) * REASONING_TOKENS
@@ -444,11 +464,11 @@ def test_an_effort_set_in_voxt_wins_for_kimi_k3(
     extra_body = {"thinking": {"type": "disabled"}, "reasoning_effort": "max"}
     shape = config.RequestShape(extra_body=extra_body)
     monkeypatch.setattr(config, "request_shape", shape)
-    body = with_reasoning(line_body("kimi-k3", "image", "text"), None)
+    body = with_reasoning(line_body("kimi-k3", "image", "text"), None, LOCAL_URL)
     assert body["reasoning_effort"] == "max"
 
 
 def test_kimi_k3_keeps_its_own_effort_when_nothing_is_set() -> None:
     """At low effort it finished a third sooner, but fewer tasks succeeded."""
-    body = with_reasoning(line_body("kimi-k3", "image", "text"), None)
+    body = with_reasoning(line_body("kimi-k3", "image", "text"), None, LOCAL_URL)
     assert "reasoning_effort" not in body

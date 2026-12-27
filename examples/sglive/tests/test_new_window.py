@@ -12,6 +12,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 OPENER = """<title>opener</title><style>button {position:absolute; left:0; width:640px; height:200px}</style>
@@ -309,5 +310,34 @@ def test_a_window_opened_by_a_window_outlives_it(
             tabs.follow()
             assert tabs.page is first
             assert tabs.pages == [first, tabs.pages[1]] and not tabs.openers
+
+    asyncio.run(scenario())
+
+
+def test_a_form_sent_to_a_window_that_never_comes_is_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A form answered with no content opens no window, and its request stayed remembered for good."""
+
+    class Sent:
+        method = "POST"
+
+        def is_navigation_request(self) -> bool:
+            return True
+
+        @property
+        def frame(self):
+            raise PlaywrightError("Frame for this navigation request is not available")
+
+    monkeypatch.setattr(executor_tabs, "OPENING_LIMIT_S", 0.05)
+
+    async def scenario() -> None:
+        tabs, request = Tabs([]), Sent()
+        tabs.expect(request)
+        assert tabs.windows == {request: True}
+        tabs.finish_request(request)
+        assert tabs.windows == {request: True}
+        await asyncio.sleep(0.2)
+        assert tabs.windows == {}
 
     asyncio.run(scenario())

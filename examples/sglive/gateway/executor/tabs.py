@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urldefrag
 
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
-from playwright.async_api import BrowserContext
+from playwright.async_api import BrowserContext, Dialog
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Frame, Page, Request
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -19,6 +20,22 @@ ANSWER_S = 1.0
 TITLE_TIMEOUT_S = 0.2
 # A window that has not loaded after this long is shown as far as it came, and one that cannot be shown is no longer waited for.
 OPENING_LIMIT_S = 10.0
+# As much of a dialog's text as the model is told.
+DIALOG_TEXT_LIMIT = 300
+# Nobody can answer a page's dialog here, so it is closed as before, and the model is told what it said. Untold, a click
+# that opened one looked as if it had done nothing: gemma4 clicked Delete and Save 25 times each. Told only that the box
+# was cancelled, it still clicked again, so the notes say what to do instead.
+DIALOG_NOTES = {
+    "alert": "THE PAGE SAID in a message box, now closed: {}. If that is about the request, tell the user",
+    "confirm": (
+        "THE PAGE ASKED in a box with OK and Cancel: {}. It cannot be answered here and was closed with Cancel, so "
+        "the action did not happen. Do not repeat it: write done and tell the user what the page asked"
+    ),
+    "prompt": (
+        "THE PAGE ASKED for text in a box: {}. It cannot be answered here and was closed without text. "
+        "Do not repeat the action: write done and tell the user what the page asked"
+    ),
+}
 
 
 @dataclass
@@ -37,10 +54,14 @@ class Tabs:
     # The pages that show the answer to a form they sent, which a reload sends again.
     posted: set[Page] = field(default_factory=set, init=False)
     navigations: dict[Frame, Request] = field(default_factory=dict, init=False)
+    # The requests of windows that Playwright has not reported yet, in the order sent, and whether each sends a form.
+    windows: dict[Request, bool] = field(default_factory=dict, init=False)
     # When each request that has no answer yet was sent.
     requests: dict[Request, float] = field(default_factory=dict, init=False)
     # The tabs that have not said their title in time, until they do.
     unanswered: set[Page] = field(default_factory=set, init=False)
+    # The dialogs that pages opened since the model was last told of them, as their kind and text.
+    dialogs: list[tuple[str, str]] = field(default_factory=list, init=False)
     # The tabs that crashed, as when memory runs out, until they are opened again.
     crashed: set[Page] = field(default_factory=set, init=False)
     reopening: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
@@ -60,13 +81,54 @@ class Tabs:
             page.on("crash", self.crashed.add)
             page.on("framenavigated", self.navigated)
         context.on("page", self.add)
+        context.on("dialog", self.close_dialog)
         context.on("request", self.expect)
         context.on("requestfinished", self.finish_request)
         context.on("requestfailed", self.finish_request)
 
+    async def close_dialog(self, dialog: Dialog) -> None:
+        """Answers a dialog as Playwright does when nothing listens, and keeps what it said."""
+        try:
+            if dialog.type == "beforeunload":
+                # The question before a page is left is asked of the user before the step, in leaving_loses.
+                await dialog.accept()
+            else:
+                self.dialogs.append((dialog.type, dialog.message))
+                await dialog.dismiss()
+        except PlaywrightError:
+            # Its page closed first.
+            pass
+
+    def dialog_note(self) -> str:
+        """What the pages said in dialogs since the last call, for the model."""
+        dialogs, self.dialogs = self.dialogs, []
+        notes = []
+        for kind, text in dialogs:
+            text = " ".join(text.split())
+            if len(text) > DIALOG_TEXT_LIMIT:
+                text = text[:DIALOG_TEXT_LIMIT] + "..."
+            else:
+                pass
+            note = DIALOG_NOTES.get(kind, DIALOG_NOTES["alert"]).format(
+                json.dumps(text, ensure_ascii=False)
+            )
+            # A page that asks the same thing at every click is quoted once.
+            if note not in notes:
+                notes.append(note)
+            else:
+                pass
+        return "   ".join(notes)
+
     def finish_request(self, request: Request) -> None:
         if request.is_navigation_request() and request in self.navigations.values():
             self.navigations.pop(request.frame)
+        else:
+            pass
+        if request in self.windows:
+            # A window still comes after a request that failed, with an error page, but never after one answered with no content.
+            asyncio.get_running_loop().call_later(
+                OPENING_LIMIT_S, self.windows.pop, request, None
+            )
         else:
             pass
         self.opening.discard(request)
@@ -91,6 +153,7 @@ class Tabs:
             frame = request.frame
         except PlaywrightError:
             self.expect_window(request)
+            self.windows[request] = request.method == "POST"
             return
         if frame.parent_frame is not None:
             return
@@ -122,6 +185,22 @@ class Tabs:
     async def add(self, page: Page) -> None:
         page.on("crash", self.crashed.add)
         page.on("framenavigated", self.navigated)
+        # F5 on the answer to a form with target=_blank sent the form again unasked: its request came before the page.
+        # Only the last request counts, as a form answered with a redirect is not sent again.
+        resends = False
+        for request in list(self.windows):
+            try:
+                if request.frame is page.main_frame:
+                    resends = self.windows.pop(request)
+                else:
+                    pass
+            except PlaywrightError:
+                # The request of another window that is not reported yet.
+                pass
+        if resends:
+            self.posted.add(page)
+        else:
+            pass
         # A window whose link downloaded a file has no address and never loads.
         if page.url:
             self.expect_window(page)

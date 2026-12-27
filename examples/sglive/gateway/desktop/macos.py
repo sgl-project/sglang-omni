@@ -40,16 +40,20 @@ from gateway.desktop.macos_input import (
 from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
+    DELETE,
     LEAVES,
-    RISKY,
+    PLAN,
+    contextual_risk,
     is_checkout,
     presses_enter,
     presses_focused,
+    risky_control,
     split_shortcut,
 )
 from gateway.executor.browser import check_hold_time
 from gateway.executor.checks import Unanswered
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
+from gateway.executor.targets import CHINESE_ROLES
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -104,19 +108,9 @@ TARGET_ROLE_MAP = {
     "textarea": {"text", "field"},
     "menu": {"menu"},
     "tab": {"tab", "tabs"},
-    "按钮": {"button", "link", "menu", "tab", "item"},
-    "链接": {"link"},
-    "复选框": {"checkbox"},
-    "单选框": {"radio"},
-    "下拉框": {"dropdown"},
-    "输入框": {"field", "text"},
-    "文本框": {"text", "field"},
-    "菜单": {"menu"},
-    "标签页": {"tab", "tabs"},
 }
-CHINESE_ROLE_SUFFIX = re.compile(
-    r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
-)
+TARGET_ROLE_MAP |= {word: TARGET_ROLE_MAP[role] for word, role in CHINESE_ROLES.items()}
+CHINESE_ROLE_SUFFIX = re.compile(rf"({'|'.join(CHINESE_ROLES)})(?=\W*$)")
 ROLE_SUFFIX = re.compile(rf"(.*?)\s*\b({'|'.join(TARGET_ROLE_MAP)})\W*")
 CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
 # These can be all that tells two controls apart, as in C# and C++ or A+ and A-. The hyphen of Sign-in is not one.
@@ -668,9 +662,38 @@ class DesktopPage:
             return None
         if element is None:
             return None
+        return element, self.pressed_label(element)
+
+    async def surrounding_text(self, action: dict) -> tuple[str, str, bool] | None:
+        """The label at the point of an action, what is written around it and whether that is all; None if it cannot be read."""
+        hit = self.hit(self.foreground(), action)
+        if hit is None:
+            return None
+
+        def read() -> tuple[str | None, bool]:
+            # Note (Jiaxin Deng): a native window may draw an amount itself, which is not in its tree.
+            return ax.surrounding_text(hit[0]), any(True for _ in ax.web_pages(hit[0]))
+
+        text, is_page = await asyncio.to_thread(read)
+        return None if text is None else (hit[1], text, is_page)
+
+    @staticmethod
+    def pressed_label(element: AX.AXUIElementRef) -> str:
         labels = ax.pressed_labels(element)
-        risky = (text for text in labels if RISKY.search(text))
-        return element, next(risky, labels[0] if labels else "")
+        role, control = ax.control_around(element)
+        if role in ("row", "checkbox"):
+            return next((text for text in labels if not risky_control(text)), "")
+        if role == "link":
+            return next(
+                (text for text in labels if risky_control(text, content=True)), ""
+            )
+        if role == "button":
+            labels.extend(
+                str(ax.attribute(control, key) or "")
+                for key in ("AXTitle", "AXDescription", "AXHelp")
+            )
+        risky = (text for text in labels if risky_control(text))
+        return next(risky, labels[0] if labels else "")
 
     @staticmethod
     def presses_checkout(
@@ -680,6 +703,25 @@ class DesktopPage:
         if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
             return any(map(is_checkout, ax.page_urls(hit[0])))
         button = ax.pressed_button(hit[0])
+        if button is not None and (PLAN.match(hit[1]) or DELETE.match(hit[1])):
+            parent = ax.attribute(button, "AXParent")
+            nearby = (
+                [
+                    (
+                        str(ax.attribute(child, "AXValue") or ax.label(child))
+                        if ax.role_of(child) == "AXStaticText"
+                        else ax.label(child)
+                    )
+                    for child in ax.visible_children(parent)[:24]
+                ]
+                if parent
+                else []
+            )
+            window = ax.attribute(button, "AXWindow")
+            if window:
+                nearby.append(ax.label(window))
+            if contextual_risk(hit[1], "\n".join(nearby)):
+                return True
         return (
             button is not None
             and not LEAVES.search(ax.label(button))
@@ -1066,7 +1108,7 @@ class DesktopPage:
                 return True
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
-            if RISKY.search(b[1]) and not RISKY.search(a[1]):
+            if risky_control(b[1]) and not risky_control(a[1]):
                 return False
             if self.presses_checkout(b) and not self.presses_checkout(a):
                 return False
@@ -1160,7 +1202,7 @@ class DesktopPage:
             check_input()
 
         async def page_is_ours() -> None:
-            """The last check before a click. A page of Chromium must have answered since the click before."""
+            """Check the browser after the hover, before dispatching the press."""
             if is_chromium(target.pid):
                 page = self.clicked.setdefault(target.pid, ClickedPage())
                 point = target.point(action["x"], action["y"])
@@ -1176,6 +1218,15 @@ class DesktopPage:
                     )
                 # Before the press, as the app may not confirm one that it did.
                 page.pressed_at, page.seen = time.monotonic(), False
+            elif bundle_id(target.pid) == APP_IDS["safari"]:
+                point = target.point(action["x"], action["y"])
+                error, _ = AX.AXUIElementCopyElementAtPosition(
+                    AX.AXUIElementCreateSystemWide(), *point, None
+                )
+                if error == AX.kAXErrorCannotComplete:
+                    raise PlaywrightError(
+                        "Safari did not answer, so nothing was pressed. Wait, then look again."
+                    )
             await still_ours()
 
         async with self.pointer_guard(target, action):

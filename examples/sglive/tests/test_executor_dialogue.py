@@ -16,10 +16,12 @@ from gateway.executor import actions
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor, model
 from gateway.executor import prompts as executor_prompts
-from gateway.executor.executor import Ask, Executor
+from gateway.executor import wait as executor_wait
+from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from PIL import Image
+from playwright.async_api import Error as PlaywrightError
 
 
 def test_cli_main_enables_execution_and_asks_free_text_separately_from_confirmation(
@@ -100,6 +102,30 @@ def line_executor(
             closed[index].set()
 
     monkeypatch.setattr(agent, "deltas", deltas)
+    return agent, prompts, closed
+
+
+def fake_browser_executor(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str]
+) -> tuple[Executor, list[str], list[asyncio.Event]]:
+    """A browser-mode run whose adaptive waits never show a visible change."""
+    agent, prompts, closed = line_executor(monkeypatch, replies)
+    page = agent.page
+    page.url = "http://fake.test/calendar"
+    page.is_closed = Mock(return_value=False)
+    handle = Mock()
+    handle.dispose = AsyncMock()
+    page.evaluate_handle = AsyncMock(return_value=handle)
+    page.evaluate = AsyncMock(return_value=None)
+    patch_all(monkeypatch, "executor", "DESKTOP", False)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    patch_all(monkeypatch, "executor", "EVENT_DRIVEN", True)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 25)
+
+    async def no_visible_change(self, capture, **kwargs):
+        return None
+
+    monkeypatch.setattr(executor_wait.WaitPace, "wait", no_visible_change)
     return agent, prompts, closed
 
 
@@ -517,6 +543,76 @@ def test_progress_cannot_hide_three_repeated_dead_screen_actions(
     asyncio.run(run())
 
 
+def test_observed_wait_repeated_calendar_round_does_not_reach_step_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        reply = "progress Checking whether the event was created\nclick 500 450 Create event\nwait\n"
+        agent, prompts, closed = fake_browser_executor(monkeypatch, [reply] * 30)
+        agent.may_act.set()
+        assert await agent.run("Create a calendar event") is None
+        assert len(prompts) < 25
+        assert len(agent.metrics) < 50
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("screen_changes", [True, False])
+def test_observed_wait_counts_only_an_unchanged_screen(
+    monkeypatch: pytest.MonkeyPatch, screen_changes: bool
+) -> None:
+    """Jiaxin's review: six changing pages finish; a screen that stays put stops."""
+
+    async def run() -> None:
+        reply = "click 500 500 Next\nwait\n"
+        agent, prompts, closed = fake_browser_executor(
+            monkeypatch, [reply] * 6 + ["done Finished\n"]
+        )
+        agent.moved_on = AsyncMock(return_value=False)
+        shots = []
+        for color in ("red", "green", "blue", "yellow", "white", "black", "purple"):
+            image = io.BytesIO()
+            Image.new("RGB", (16, 10), color).save(image, "PNG")
+            shots.append(image.getvalue())
+        agent.screenshot = AsyncMock(
+            side_effect=lambda: (
+                shots[min(len(prompts), 6)] if screen_changes else shots[0]
+            )
+        )
+        agent.may_act.set()
+        answer = await agent.run("Visit all six pages")
+        if screen_changes:
+            assert answer == "Finished"
+            assert len(agent.metrics) == 12
+        else:
+            assert answer is None
+            events = [call.args[0] for call in agent.emit.await_args_list]
+            assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+def test_repeated_unopenable_website_does_not_reach_step_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = fake_browser_executor(
+            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 30
+        )
+        agent.execute = AsyncMock(
+            side_effect=PlaywrightError("net::ERR_CONNECTION_REFUSED")
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the website") is None
+        assert len(prompts) < 25
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("with_progress", [False, True])
 @pytest.mark.parametrize("style", ["line", "xml", "native"])
 def test_done_after_copy_does_not_claim_the_click_had_no_effect(
@@ -883,5 +979,78 @@ def test_encoded_multiline_text_counts_as_one_action_at_the_line_limit(
         agent.may_act.set()
         assert await agent.run("Enter the document") == "Finished"
         agent.execute.assert_awaited_once_with({"action": "type", "text": literal})
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reply", ["ignore", "progress Checking the page\nignore"])
+def test_an_unaccepted_follow_up_ignores_without_adopting_or_emitting_progress(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = line_executor(monkeypatch, [reply])
+        accept = AsyncMock()
+        agent.accept_request = accept
+        assert (
+            await asyncio.wait_for(agent.run("Background conversation"), 2) is IGNORED
+        )
+        accept.assert_not_awaited()
+        agent.execute.assert_not_awaited()
+        agent.confirm.assert_not_awaited()
+        assert not [
+            event.args[0]
+            for event in agent.emit.await_args_list
+            if event.args[0]["type"] == "assistant_message"
+        ]
+
+    asyncio.run(run())
+
+
+def test_a_follow_up_is_adopted_before_its_progress_and_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = line_executor(
+            monkeypatch, ["progress Opening the report\nkey Enter", "done Opened"]
+        )
+
+        async def accept() -> None:
+            agent.execute.assert_not_awaited()
+            agent.confirm.assert_not_awaited()
+            agent.may_act.set()
+
+        adoption = AsyncMock(side_effect=accept)
+        agent.accept_request = adoption
+        assert await asyncio.wait_for(agent.run("Open the report"), 2) == "Opened"
+        adoption.assert_awaited_once()
+        agent.execute.assert_awaited_once()
+        assert [
+            event.args[0]["kind"]
+            for event in agent.emit.await_args_list
+            if event.args[0]["type"] == "assistant_message"
+        ] == ["progress"]
+
+    asyncio.run(run())
+
+
+def test_a_candidate_screenshot_cannot_stop_the_previous_tasks_loading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        patch_all(monkeypatch, "executor", "DESKTOP", False)
+        patch_all(monkeypatch, "executor", "MACOS", False)
+        page = AsyncMock()
+        page.is_closed = Mock(return_value=False)
+        page.screenshot.return_value = b"view"
+        agent = Executor(
+            "http://model/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        )
+        agent.accept_request = AsyncMock()
+        agent.capture = AsyncMock(side_effect=PlaywrightError("Page is loading"))
+        agent.stop_loading = AsyncMock(return_value=True)
+        monkeypatch.setattr(executor_browser.asyncio, "sleep", AsyncMock())
+        assert await agent.screenshot() == b"view"
+        agent.stop_loading.assert_not_awaited()
+        agent.accept_request.assert_not_awaited()
 
     asyncio.run(run())

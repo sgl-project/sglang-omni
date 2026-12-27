@@ -9,8 +9,12 @@ import ipaddress
 import itertools
 import json
 import os
+import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
@@ -44,6 +48,65 @@ async def screen_upload(emit: Callable[[dict], Awaitable[None]]) -> AsyncIterato
         await emit({**event, "state": "end"})
 
 
+@dataclass(frozen=True)
+class Turn:
+    """One utterance or typed request, and where the records of the model calls made for it go."""
+
+    id: str
+    emit: Callable[[dict], Awaitable[None]]
+
+
+TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
+
+
+def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) -> None:
+    """Names the model calls that follow in this task, and in the tasks it starts, after one turn: the client's
+    request when it sent an id, so its client can find them."""
+    TURN.set(Turn(request_id or f"turn-{uuid.uuid4().hex[:12]}", emit))
+
+
+@asynccontextmanager
+async def model_call(kind: str) -> AsyncIterator[str]:
+    """Gives one request to a model server its id, then records the request with its send and end times.
+
+    The times are wall-clock nanoseconds, the clock of the sglang-omni request profiler, so the server's own
+    records of the request can be found by its id and lined up with the gateway's.
+    """
+    turn = TURN.get()
+    # SGLang refuses a rid in use, and another gateway may send the same client id to one server.
+    call_id = f"{turn.id if turn else 'gateway'}-{kind}-{uuid.uuid4().hex[:12]}"
+    sent_ns = time.time_ns()
+    try:
+        yield call_id
+    finally:
+        if turn is not None:
+            await turn.emit(
+                {
+                    "type": "model_call",
+                    "turn": turn.id,
+                    "id": call_id,
+                    "kind": kind,
+                    "sent_ns": sent_ns,
+                    "ended_ns": time.time_ns(),
+                }
+            )
+        else:
+            pass
+
+
+def with_call_id(body: dict, call_id: str, base_url: str) -> dict:
+    """SGLang names its own records of a request after its rid; hosted APIs reject the field."""
+    # Note (Jiaxin Deng): Voxt gives a custom service no request shape, also when it is a hosted one.
+    if (
+        config.request_shape is None
+        and model_profile(body["model"]).sglang_extensions
+        and is_own_server(base_url)
+    ):
+        return {**body, "rid": call_id}
+    else:
+        return body
+
+
 def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
     key = os.environ.get(key_variable, "").strip()
@@ -64,7 +127,7 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def with_reasoning(body: dict, reasoning: str | None) -> dict:
+def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
     shape = config.request_shape
     profile = model_profile(body["model"])
@@ -80,7 +143,8 @@ def with_reasoning(body: dict, reasoning: str | None) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    if shape or not profile.sglang_extensions:
+    # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
+    if shape or not profile.sglang_extensions or not is_own_server(base_url):
         if not reasoning:
             body.pop("chat_template_kwargs", None)
         body.pop("priority", None)
@@ -199,6 +263,15 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         yield pending.decode(errors="replace")
     else:
         pass
+
+
+def action_choices(choices: list[dict[str, JsonValue]]) -> list[dict[str, JsonValue]]:
+    """Only choice zero supplies actions, even when alternatives stream out of order."""
+    return [
+        choice
+        for index, choice in enumerate(choices)
+        if choice.get("index", index) == 0
+    ]
 
 
 def sse_payload(line: str) -> str:

@@ -77,7 +77,7 @@ func sidebarSettings(c *ui.Context, actions settingsAppearanceActions, local *se
 // fontRow chooses the reading font preset for content surfaces.
 func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
 	title := i18n.T("Reading font")
-	settingRow(c, "font", title, i18n.T("Live text, cards, History, Notes and captions"), func() {
+	settingRow(c, "font", title, i18n.T("Main window, live text, cards, History, Notes and captions"), func() {
 		if segmented(c.Key("font-seg"), &local.font, state.FontOptions...).Label(title).Changed() {
 			if local.font >= 0 && local.font < len(state.FontValues) {
 				actions.setFont(state.FontValues[local.font])

@@ -40,6 +40,11 @@ from sglang_omni.proto.session import (
 from sglang_omni.serve.openai_api import create_app
 from sglang_omni.utils.hf import try_resolve_arch_from_miburi_layout
 from sglang_omni.utils.imports import import_string
+from tests.unit_test.fixtures.personaplex_checkpoint import (
+    MOSHI_DEPFORMER_STEPS,
+    PERSONAPLEX_DEPFORMER_STEPS,
+    write_lm_weights,
+)
 
 SPEECH_STAGES = ("preprocessing", "mimi_encode", "lm", "code2wav")
 CALL = SessionIdentity("call")
@@ -200,6 +205,7 @@ def test_the_moshiko_backbone_opens_sessions_without_voice_or_role_prompt():
 
 @pytest.mark.parametrize("voices", [(), ("NATF2", "NATM1")])
 def test_the_realtime_voices_are_the_speech_checkpoints(tmp_path, voices):
+    write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
     (tmp_path / "voices").mkdir()
     for voice in voices:
         (tmp_path / "voices" / f"{voice}.pt").write_bytes(b"")
@@ -286,6 +292,7 @@ class ScriptedPipeline:
 def test_a_realtime_session_advertises_motion_and_streams_it_beside_the_reply(
     tmp_path,
 ):
+    write_lm_weights(tmp_path, MOSHI_DEPFORMER_STEPS)
     config = MiburiPipelineConfig(
         model_path="miburi-checkpoint", speech_model_path=str(tmp_path)
     )
