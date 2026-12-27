@@ -326,7 +326,7 @@ def encode_with_pyav(
         try:
             stream = container.add_stream(codec, rate=sample_rate)
             break
-        except av.CodecError:
+        except av.codec.codec.UnknownCodecError:
             continue
 
     if stream is None:

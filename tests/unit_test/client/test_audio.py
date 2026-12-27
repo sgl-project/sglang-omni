@@ -190,6 +190,27 @@ def test_encode_audio_flac_preserves_mono():
     assert decoded.shape[0] == 1
 
 
+def test_pyav_uses_available_encoder_after_unknown_codec() -> None:
+    """An unavailable first encoder must not prevent encoding with the next one."""
+    audio, sample_rate = stereo_test_signal()
+    encoded = client_audio.encode_with_pyav(
+        audio, sample_rate, "mp3", ("missing_encoder", "mp3")
+    )
+
+    decoded_sample_rate, decoded = decode_audio(encoded)
+    assert decoded_sample_rate == sample_rate
+    assert_stereo_content(decoded, decoded_sample_rate)
+
+
+def test_pyav_reports_unavailable_codecs() -> None:
+    """When no encoder is available, the error must identify the attempted codecs."""
+    audio, sample_rate = stereo_test_signal()
+    with pytest.raises(RuntimeError, match="missing_first.*missing_second"):
+        client_audio.encode_with_pyav(
+            audio, sample_rate, "mp3", ("missing_first", "missing_second")
+        )
+
+
 def test_encode_audio_opus():
     sr = 24000
     t = np.linspace(0, 1, sr, endpoint=False)
