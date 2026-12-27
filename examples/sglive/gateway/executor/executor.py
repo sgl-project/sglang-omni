@@ -217,6 +217,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     send_buttons: list[tuple[dict, JSHandle]] = field(default_factory=list, init=False)
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
+    acted_at_s: float = 0.0
     focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
@@ -850,6 +851,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and len(set(recent_screen_actions)) == 1
                         and (
                             STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
+                            or browser.NOT_TYPED in recent_screen_actions[-1]
                             or (
                                 history_parts(recent_screen_actions[-1])[1].startswith(
                                     "NO EFFECT:"

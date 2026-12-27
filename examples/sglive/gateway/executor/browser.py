@@ -101,6 +101,19 @@ NON_TEXT_CONTROLS = (
     "input[type=checkbox],input[type=radio],input[type=range],"
     "input[type=color],input[type=file],input[type=image]"
 )
+# Whether the element with the focus takes text ("text"), is pressed instead ("press"), or only the page can show it ("").
+# Note (Jiaxin Deng): a closed shadow root or a frame hides its field, and a canvas may draw the keys late.
+FOCUS_JS = (
+    "e=>{const press='[role=button],[role=link],[role=tab],[role=switch],[role=checkbox],[role=radio],[role^=menuitem],a,summary';"
+    f"if(e.isContentEditable||e.ownerDocument.designMode==='on')return 'text';if(e.matches('{NON_TEXT_CONTROLS}'))return 'press';"
+    "if(e.matches('[role=combobox],[aria-haspopup=listbox],[role=listbox],[role=option],[role=textbox],[role=searchbox]'))return 'text';"
+    "if(e.matches(press))return 'press';if(e.matches('input,textarea'))return e.readOnly?'':'text';"
+    "return e.matches('canvas,iframe,frame,embed,object')||e.localName.includes('-')&&!e.shadowRoot"
+    "||e.querySelector('canvas:hover')?'text':''}"
+)
+NOT_TYPED = "nothing was typed"
+# Note (Jiaxin Deng): a dialog often moves the focus to its field only when it has faded in, 0.3 s after the click.
+REACTION_S = 0.6
 # Browser mode: CLICK_MARK=1 leaves a ring where the last click landed, for the user and the next screenshot.
 CLICK_MARK = os.environ.get("CLICK_MARK") == "1" and not DESKTOP
 SETTLE_S = 0.4
@@ -660,6 +673,54 @@ class BrowserActions:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
             await self.page.keyboard.insert_text(text)
 
+    async def focused_kind(self) -> str:
+        """What FOCUS_JS reads; "text" while the page cannot say, as it still takes keystrokes then."""
+        try:
+            focused = await self.answered(self.innermost())
+            return (
+                await self.answered(focused.evaluate(FOCUS_JS)) if focused else "text"
+            )
+        except PlaywrightError:
+            return "text"
+
+    async def glimpse(self) -> bytes | None:
+        """A screenshot, or None while the page cannot be drawn."""
+        # Note (Jiaxin Deng): the first key after a click draws a focus ring, which is no reaction of the page.
+        style = ":focus{outline:none!important;box-shadow:none!important}"
+        try:
+            return await self.answered(
+                self.page.screenshot(type="jpeg", quality=70, style=style)
+            )
+        except PlaywrightError:
+            return None
+
+    def check_uninterrupted(self) -> None:
+        if self.stopped.is_set() or not self.may_act.is_set():
+            raise PlaywrightError("Action interrupted by user input")
+        else:
+            pass
+
+    async def type_into_page(self, text: str) -> None:
+        """Types where no text field has the focus, as into a game; fails if neither the screen nor the focus changes."""
+        text = text.lstrip()
+        # Note (Jiaxin Deng): a space scrolls the page, which would look like a reaction.
+        first = text if "\n" in text.rstrip() else text.split(" ")[0]
+        before = await self.glimpse()
+        self.check_uninterrupted()
+        await self.enter_text(first)
+        deadline = time.perf_counter() + REACTION_S
+        changed = before is None
+        while not changed and time.perf_counter() < deadline:
+            await asyncio.sleep(0.05)
+            changed = await self.glimpse() != before or await self.focused_kind() != ""
+        if not changed:
+            raise PlaywrightError(
+                f"{NOT_TYPED}, no text field has the focus and the screen did not change; click the text field first"
+            )
+        else:
+            self.check_uninterrupted()
+            await self.enter_text(text[len(first) :])
+
     async def enter_part(self, action: dict, kept: bool) -> bool:
         """Enters more of a long text after action["typed"]. kept: the editor has had all of it so far; returns that again."""
         text = action["typed"] + action["text"]
@@ -785,14 +846,24 @@ class BrowserActions:
                 return
             else:
                 pass
-            if focused is not None and await self.answered(
-                focused.evaluate(
-                    f"e=>!e.isContentEditable&&e.matches('{NON_TEXT_CONTROLS}')"
-                )
-            ):
+            focus = "text" if DESKTOP else await self.focused_kind()
+            if focus != "text":
+                while (
+                    focus != "text"
+                    and time.perf_counter() < self.acted_at_s + REACTION_S
+                ):
+                    await asyncio.sleep(0.05)
+                    focus = await self.focused_kind()
+                self.check_uninterrupted()
+            else:
+                pass
+            if focus == "press":
                 raise PlaywrightError(
-                    "the focused control is not a text field; click a text field first"
+                    f"{NOT_TYPED}, the focused control is not a text field; click a text field first"
                 )
+            elif not focus:
+                action.pop("inserted", None)
+                return await self.type_into_page(action["text"])
             else:
                 pass
             inserted = action.pop("inserted", False)
@@ -959,6 +1030,7 @@ class BrowserActions:
             await self.page.bring_to_front()
         else:
             raise ValueError(f"unknown action {kind}")
+        self.acted_at_s = time.perf_counter()
 
     async def hold(self, keys: list[str], ms: int) -> None:
         check_hold_time(ms)
