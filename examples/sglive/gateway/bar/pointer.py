@@ -10,6 +10,7 @@ from gateway.bar.state import (
     GLASS_OPACITY,
     STEP_HEIGHT,
     STEP_WIDTH,
+    TEXT_SIZE,
     BarView,
     CursorMotion,
     Rectangle,
@@ -152,7 +153,7 @@ class StepLine:
         )
         self.label = AppKit.NSTextField.labelWithString_("")
         self.label.setAccessibilityElement_(False)
-        self.label.setFont_(AppKit.NSFont.systemFontOfSize_(13.5))
+        self.label.setFont_(AppKit.NSFont.systemFontOfSize_(TEXT_SIZE))
         self.label.setTextColor_(AppKit.NSColor.whiteColor())
         self.label.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         background.addSubview_(self.label)

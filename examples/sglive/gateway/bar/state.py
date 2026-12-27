@@ -29,10 +29,13 @@ VOICE_TITLE = "LIVE VOICE"
 # The look both windows draw, in points: a card for the voice above a capsule for the agent.
 WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
 # The box over the capsule scrolls instead of growing past this height until the user drags its edge, and the screen shows through both.
-BOX_HEIGHT, GLASS_OPACITY = 240, 0.8
+BOX_HEIGHT, GLASS_OPACITY = 256, 0.8
 BOX_MIN_HEIGHT = 120
-# The width of the box on macOS, and of the reply beside the pointer.
-BOX_WIDTH = 340
+# As wide and with the letters of the live text of Voxt, and the lines as far apart as in its long answers (Voxt/internal/overlay/layout).
+BOX_WIDTH, BOX_MIN_WIDTH = 508, 330
+PADDING, TEXT_SIZE, TITLE_SIZE, LINE_HEIGHT = 16, 14, 12, 24
+# Under the title, over the hint at the lower end, and at the right of the text for the cross.
+TITLE_GAP, HINT_GAP, CROSS_ROOM = 8, 4, 48
 # The line beside the pointer is at most this wide.
 STEP_WIDTH, STEP_HEIGHT = 320, 32
 POINTER_GAP, SCREEN_MARGIN = 18, 8
@@ -1143,6 +1146,11 @@ class Bar:
                 self.assistant_kind = "progress"
                 self.assistant_revision += 1
                 self.is_box_over = True
+            elif not self.is_box_over:
+                # Nothing is left, so the next caption has a place of its own.
+                self.box_id += 1
+            else:
+                pass
         if not self.is_box_over:
             self.reply_point = self.cursor_point if self.has_acted else None
         else:

@@ -30,6 +30,7 @@ from gateway.bar.image import (
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
+    BOX_MIN_WIDTH,
     BOX_WIDTH,
     CAPTION_GAP,
     CARD_HEIGHT,
@@ -37,6 +38,7 @@ from gateway.bar.state import (
     GLASS,
     SCREEN_MARGIN,
     TEXT,
+    TEXT_SIZE,
     WIDTH,
     BarView,
     BoxDrag,
@@ -316,7 +318,7 @@ class TextBox:
     ) -> None:
         self.scale = scale
         self.fonts = fonts
-        self.minimum_width = width
+        self.minimum_width = min(width, BOX_MIN_WIDTH) if is_free else width
         self.is_free = is_free
         self.size: tuple[float, float] = width, BOX_HEIGHT
         self.room: tuple[float, float] = self.size
@@ -407,7 +409,7 @@ class TextField:
         # A negative size is in pixels, so it follows the scaling of the bar and not that of Tk.
         self.entry = tkinter.Entry(
             self.window,
-            font=("Microsoft YaHei UI", -round(13.5 * scale)),
+            font=("Microsoft YaHei UI", -round(TEXT_SIZE * scale)),
             background=GLASS,
             foreground=TEXT,
             insertbackground=TEXT,
@@ -492,7 +494,7 @@ def main() -> None:
     top = work_area.bottom - height - round(MARGIN * scale)
     fonts = BarFonts(
         label=load_font(LABEL_FONTS, round(11 * scale)),
-        body=load_font(BODY_FONTS, round(13.5 * scale)),
+        body=load_font(BODY_FONTS, round(TEXT_SIZE * scale)),
     )
     root = tkinter.Tk()
     panel = PictureWindow(
@@ -622,9 +624,11 @@ def main() -> None:
 
     def can_follow() -> bool:
         """Whether the caption goes along with the pointer of the agent, which it does not while the user has it or is at it."""
-        if caption_id != current.box_id:
+        if reply.drag is not None:
+            return False
+        elif caption_id != current.box_id:
             return True
-        elif is_caption_held or reply.drag is not None:
+        elif is_caption_held:
             return False
         else:
             return not is_at_caption(
@@ -637,7 +641,8 @@ def main() -> None:
         nonlocal reply_left, reply_top, caption_id, caption_point, is_caption_held
         follows = can_follow()
         if caption_id != view.box_id:
-            caption_id, is_caption_held, reply.drag = view.box_id, False, None
+            # Another task takes nothing out of the hand of the user.
+            caption_id, is_caption_held = view.box_id, reply.drag is not None
         else:
             pass
         if follows:

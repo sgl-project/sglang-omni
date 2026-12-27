@@ -296,18 +296,18 @@ def test_the_windows_caption_follows_the_agent_but_not_away_from_the_user(
         assert show(click(200, 100)) == (218, 158)
         # The user reads it, and it goes on once they are done.
         pointer.return_value = 300, 170
-        assert show(click(700, 300)) == (218, 158)
+        assert show(click(600, 300)) == (218, 158)
         pointer.return_value = 5, 5
         windows.polls.pop()()
-        assert caption.frame[:2] == (718, 358)
+        assert caption.frame[:2] == (618, 358)
         # A click of the agent under the caption takes the pointer there, and that is not the user.
-        pointer.return_value = 760, 370
-        assert show(click(760, 370)) == (778, 428)
+        pointer.return_value = 660, 370
+        assert show(click(660, 370)) == (678, 428)
         # Once moved by hand it stays for the rest of the task.
         pointer.return_value = 5, 5
         caption.pull((900, 440), (500, 240))
-        assert show(click(300, 200), done("好了。")) == (378, 228)
-        assert show(TASK, click(100, 100)) == (378, 228)
+        assert show(click(300, 200), done("好了。")) == (278, 228)
+        assert show(TASK, click(100, 100)) == (278, 228)
         assert show(PROGRESS) == (118, 158)
         # Only a question cannot be closed.
         before = windows.places[-1]
@@ -315,11 +315,11 @@ def test_the_windows_caption_follows_the_agent_but_not_away_from_the_user(
         # It is not over the capsule as well.
         assert windows.places[-1] == before
         left, top, width, _ = caption.frame
-        caption.pull((left + width - 16, top + 16), (left + width - 16, top + 16))
+        caption.pull((left + width - 28, top + 28), (left + width - 28, top + 28))
         assert caption.is_shown
         show({"type": "question_answered", "id": 1})
         left, top, width, _ = caption.frame
-        caption.pull((left + width - 16, top + 16), (left + width - 16, top + 16))
+        caption.pull((left + width - 28, top + 28), (left + width - 28, top + 28))
         assert not caption.is_shown
         show(click(500, 500))
         assert not caption.is_shown
@@ -370,6 +370,93 @@ def test_the_windows_caption_makes_way_for_a_long_request(
         show(TASK | {"text": "核对日期和编号，" * 24})
         assert windows.places[-1][1] < near + height
         assert caption.frame[1] + caption.frame[3] == windows.places[-1][1] - 8
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("place", ["text", "blank", "scroller", "beside the cross"])
+@pytest.mark.parametrize(
+    "events",
+    [
+        [done("好了。")],
+        [done(LONG)],
+        [PROGRESS],
+        [done("好了。"), {**TASK, "text": "下一个"}],
+        [QUESTION],
+        [PROGRESS, {"type": "speech_started"}],
+    ],
+)
+def test_the_windows_caption_is_dragged_at_any_text_or_empty_place(
+    monkeypatch: pytest.MonkeyPatch, events: list[dict[str, object]], place: str
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    caption = windows.reply
+
+    def script() -> None:
+        for event in (TASK, click(400, 300), *events):
+            windows.show(session.follow(event))
+        left, top, width, height = caption.frame
+        x, y = {
+            "text": (left + 20, top + 28),
+            "blank": (left + width // 2, top + height - 8),
+            "scroller": (left + width - 7, top + height // 2),
+            "beside the cross": (left + width - 48, top + 28),
+        }[place]
+        caption.pull((x, y), (x - 70, y + 30))
+        assert caption.frame == (left - 70, top + 30, width, height)
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("ending", [[{"type": "stopped", "reason": "key"}], []])
+def test_a_caption_that_left_nothing_does_not_hold_the_place_of_the_next(
+    monkeypatch: pytest.MonkeyPatch, ending: list[dict[str, object]]
+) -> None:
+    """The answer of the next task opened where the user had dragged a question that was gone."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    windows.root.winfo_pointerxy.return_value = 5, 5
+    session = Session()
+    caption = windows.reply
+
+    def show(*events: dict[str, object]) -> None:
+        for event in events:
+            windows.show(session.follow(event))
+
+    def script() -> None:
+        show(TASK, click(400, 300), QUESTION)
+        left, top, *_ = caption.frame
+        caption.pull((left + 60, top + 28), (left - 100, top - 100))
+        show(*ending, {**TASK, "text": "下一个"})
+        assert not caption.is_shown
+        show(click(600, 200), done("好了。"))
+        assert caption.frame[:2] == (618, 258)
+
+    windows.run(script)
+
+
+def test_the_caption_of_another_task_stays_in_the_hand_of_the_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    caption = windows.reply
+
+    def script() -> None:
+        for event in (TASK, click(400, 300), PROGRESS):
+            windows.show(session.follow(event))
+        left, top, *_ = caption.frame
+        caption.mouse("<ButtonPress-1>", left + 60, top + 24)
+        caption.mouse("<B1-Motion>", left + 50, top + 24)
+        for event in (done("好了。"), TASK, click(600, 200), PROGRESS):
+            windows.show(session.follow(event))
+        assert caption.frame[:2] == (left - 10, top)
+        caption.mouse("<B1-Motion>", left + 40, top + 34)
+        caption.mouse("<ButtonRelease-1>", left + 40, top + 34)
+        assert caption.frame[:2] == (left - 20, top + 10)
 
     windows.run(script)
 
@@ -479,7 +566,7 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         windows.show(session.view)
         show(TASK, click(1200, 300), done(LONG))
         left, top, width, height = reply.frame
-        assert (left, top) == (842, 358)
+        assert (left, top) == (674, 358)
         windows.sent()
         reply.pull((left + 100, top + 100), (left, top + 50))
         assert reply.frame == (left - 100, top - 50, width, height)
@@ -501,7 +588,7 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         show({**TASK, "text": "下一个"})
         assert reply.frame == placed
         right = placed[0] + placed[2]
-        reply.pull((right - 16, top + 16), (right - 16, top + 16))
+        reply.pull((right - 28, top + 28), (right - 28, top + 28))
         assert not reply.is_shown
         windows.root.winfo_pointerxy.return_value = 5, 5
         show(click(300, 200))
@@ -539,14 +626,14 @@ def test_a_drag_that_the_agent_interrupts_does_not_close_the_windows_reply(
         for kind in ("pointer_lock", "pointer_unlock"):
             windows.show(session.follow({"type": kind, "id": 1}))
         left, top, width, _ = reply.frame
-        cross = left + width - 16, top + 16
+        cross = left + width - 28, top + 28
         reply.mouse("<ButtonRelease-1>", *cross)
         assert reply.is_shown
         # Nor does a press on the cross of the reply before.
         reply.mouse("<ButtonPress-1>", *cross)
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 2)))
         left, top, width, _ = reply.frame
-        cross = left + width - 16, top + 16
+        cross = left + width - 28, top + 28
         reply.mouse("<ButtonRelease-1>", *cross)
         assert reply.is_shown
         reply.pull(cross, cross)
