@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client import GenerateChunk
 from sglang_omni.client.types import CompletionResult, GenerateRequest
+from sglang_omni.pipeline.replicas import RoundRobinBindingPolicy
 from sglang_omni.serve import create_app
 
 WHISPER_MODEL = "openai/whisper-large-v3"
@@ -27,8 +28,12 @@ class RecordingTranslationClient:
         timestamp_text: str = "<|0.00|>hello world<|1.50|>",
     ) -> None:
         self.requests: list[GenerateRequest] = []
+        self.binding_policy = RoundRobinBindingPolicy()
         self.detected_language = detected_language
         self.timestamp_text = timestamp_text
+
+    def assign_replica_bindings(self, request_id: str) -> dict[str, int]:
+        return {"asr": self.binding_policy.bind("asr", 2, request_id)}
 
     async def completion(
         self,
@@ -125,6 +130,7 @@ def test_whisper_translation_sets_translate_task_and_preserves_language() -> Non
     assert request.model == WHISPER_MODEL
     assert request.extra_params["task"] == "translate"
     assert request.extra_params["language"] == "fr"
+    assert request.replica_bindings is None
 
 
 @pytest.mark.parametrize(
@@ -209,6 +215,22 @@ def test_translation_response_format_matrix(
         assert backend.requests[-1].extra_params["segment_timestamps"] is True
 
 
+def test_translation_shares_a_replica_with_language_detection() -> None:
+    """Round robin sent all detections to one replica and translations to another."""
+    app, backend = translation_client()
+    for replica_id, stream in enumerate((False, True)):
+        response = post_translation(app, language=None, stream=stream)
+        assert response.status_code == 200
+        detection, translation = backend.requests[-2:]
+        assert detection.extra_params["detect_language"] is True
+        assert translation.extra_params["task"] == "translate"
+        assert (
+            detection.replica_bindings
+            == translation.replica_bindings
+            == {"asr": replica_id}
+        )
+
+
 def test_omitted_language_detects_the_source() -> None:
     client, backend = translation_client()
 
@@ -248,6 +270,7 @@ def test_translation_without_language_detection(
     assert len(backend.requests) == 1
     assert backend.requests[0].extra_params["task"] == "translate"
     assert not backend.requests[0].extra_params.get("detect_language")
+    assert backend.requests[0].replica_bindings is None
 
 
 def test_echo_translation_returns_bilingual_subtitles() -> None:

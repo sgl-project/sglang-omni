@@ -345,16 +345,20 @@ async def detect_speech_language(
     content_type: str | None,
     model: str,
     request_id: str,
+    replica_bindings: dict[str, int] | None = None,
 ) -> str | None:
     """Identify the spoken language with one greedy decoder step."""
-    gen_req = build_language_detection_request(
+    detection_request = build_language_detection_request(
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
         model=model,
     )
+    detection_request.replica_bindings = replica_bindings
     try:
-        result = await client.completion(gen_req, request_id=f"{request_id}-lang")
+        result = await client.completion(
+            detection_request, request_id=f"{request_id}-lang"
+        )
     except Exception:
         logger.warning(
             "Language detection failed for %s; using the default language",

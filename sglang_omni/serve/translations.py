@@ -135,6 +135,7 @@ def register_translations(app: FastAPI) -> None:
 
         language = form.language
         if language is None and adapter.supports_language_detection:
+            replica_bindings = client.assign_replica_bindings(request_id)
             language = await speech_to_text.detect_speech_language(
                 client,
                 audio_bytes=audio_bytes,
@@ -142,9 +143,10 @@ def register_translations(app: FastAPI) -> None:
                 content_type=form.file.content_type,
                 model=model,
                 request_id=request_id,
+                replica_bindings=replica_bindings,
             )
         else:
-            pass
+            replica_bindings = None
 
         gen_req = speech_to_text.build_speech_to_text_generate_request(
             audio_bytes=audio_bytes,
@@ -159,6 +161,7 @@ def register_translations(app: FastAPI) -> None:
             task="translate",
             segment_timestamps=segment_timestamps,
         )
+        gen_req.replica_bindings = replica_bindings
         if form.stream:
             try:
                 return await speech_to_text.create_speech_to_text_streaming_response(
