@@ -662,3 +662,40 @@ def test_the_windows_bar_is_hidden_before_it_is_layered(
     windows.run(lambda: None)
     calls = [name for name, *_ in windows.user.method_calls]
     assert calls.index("ShowWindow") < calls.index("SetWindowLongW")
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_side_answer_and_the_task_result_can_arrive_in_either_order(
+    late: bool,
+) -> None:
+    side = progress("43", requested=True, side_answer=True)
+    done = {"type": "done", "answer": "蓝组有七项。"}
+    events = (done, side) if late else (side, done)
+    bar, view = follow(TASK, progress("甲：好了"), *events)
+    text = box_content(view).text
+    assert "43" in text and "蓝组有七项。" in text
+    assert view.is_box_over and view.rows == ("甲：好了",)
+    assert capsule_lines(view, view.status) == ("整理三份报告", "✓ 已完成")
+    assert "43" not in box_content(bar.apply(TASK)).text
+
+
+def test_a_side_answer_survives_updates_but_does_not_answer_a_question() -> None:
+    side = progress("43", requested=True, side_answer=True)
+    bar, view = follow(
+        TASK, progress("进行中", requested=True), side, progress("甲：好了")
+    )
+    assert box_content(view).text == "甲：好了\n\n43"
+    question = {
+        "type": "assistant_message",
+        "kind": "question",
+        "id": 1,
+        "text": "谁？",
+    }
+    bar.apply(question)
+    view = bar.apply(side)
+    assert view.question_id == 1 and "43" not in box_content(view).text
+    assert box_content(view).text.endswith("谁？")
+    bar, view = follow(TASK, {"type": "confirm_request", "action": SEND}, side)
+    assert view.confirming and box_content(view) is None
+    bar, view = follow(TASK, {"type": "stopped", "reason": "bar"}, side)
+    assert box_content(view) is None

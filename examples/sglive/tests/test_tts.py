@@ -80,6 +80,13 @@ def test_invalid_pcm_never_reaches_playback(headers: dict[str, str]) -> None:
         {"type": "done", "answer": "  "},
         {"type": "assistant_message", "kind": "question", "text": " "},
         {"type": "assistant_message", "kind": "progress", "text": None},
+        {
+            "type": "assistant_message",
+            "kind": "progress",
+            "requested": True,
+            "side_answer": True,
+            "text": "Yes.",
+        },
         {"type": "assistant_message", "kind": "internal", "text": "Thinking"},
         {"type": "confirm_request", "action": {}},
         {"type": "front_text", "text": "Already spoken"},

@@ -208,15 +208,18 @@ class Speech:
         if self.executor:
             self.executor.may_act.clear()
 
-    def release(self) -> None:
-        if self.speech or self.pending:
+    def release(self, *, answering: bool = False) -> None:
+        if self.speech or (self.pending and not answering):
             return
         elif self.partials:
             # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
             self.partials.reset()
         else:
             pass
-        self.held_progress = None
+        if not answering:
+            self.held_progress = None
+        else:
+            pass
         if self.held_change is not None and self.hooks.may_release():
             self.pending = self.held_change.planning
             self.pending_text = self.held_change.typed_text
