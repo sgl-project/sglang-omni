@@ -80,7 +80,7 @@ func Listen(recognize Recognize, polish Polish, log func(level, message string))
 		text, err := polish(ctx, said.Text)
 		if err != nil {
 			if r.Context().Err() == nil {
-				log("warning", "a request for SGLive was not polished: "+err.Error())
+				log("warning", "a request for SGLive was not polished") // the error can quote the words
 			}
 			text = said.Text
 		}

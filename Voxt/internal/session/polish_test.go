@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -56,5 +57,42 @@ func TestPolishFailures(t *testing.T) {
 	ready.LLM = nil
 	if _, err := h.m.Polish(t.Context(), "um open gom"); !errors.Is(err, ErrNoLLM) {
 		t.Errorf("no model: %v", err)
+	}
+}
+
+// TestPolishHidesErrors: a service can quote the words in its error, and none of them
+// reach the log, whichever way the clean-up goes.
+func TestPolishHidesErrors(t *testing.T) {
+	const secret = "swordfish"
+	quoting := &llm.Error{Code: llm.CodeBadRequest, Params: map[string]string{"detail": "cannot read: " + secret}}
+	long := strings.Repeat("please open the "+secret+" file. ", 600)
+	for _, test := range []struct {
+		name, words string
+		remote      bool
+	}{
+		{"one piece", "um open " + secret, false},
+		{"pieces", long, false},
+		{"pieces together", long, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newHarness(t, &fakeFile{}, nil, func(cfg *Config, s *settings.Settings) {
+				s.Privacy.LogText = false
+				cfg.ResolveLLM = func(context.Context, Kind, settings.Settings) LLMReadiness {
+					return LLMReadiness{
+						LLM: &fakeLLM{err: quoting}, LLMInfo: Model{ID: "first", Remote: test.remote},
+						Fallback: &fakeLLM{text: "Open it."}, FallbackInfo: Model{ID: "second"},
+					}
+				}
+			})
+			if _, err := h.m.Polish(t.Context(), test.words); err != nil {
+				t.Fatalf("the second model: %v", err)
+			}
+			if h.logged(secret) || !h.logged("asking the fallback second") || !h.logged(llm.CodeBadRequest) {
+				t.Errorf("logs %q", h.logs)
+			}
+			if pieces := h.logged("kept as recognised"); pieces != (test.words == long) {
+				t.Errorf("in pieces: %t", pieces)
+			}
+		})
 	}
 }

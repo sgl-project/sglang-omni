@@ -17,7 +17,7 @@ var ErrNoLLM = errors.New("session: no language model is ready")
 // leaves nothing in the history or the log.
 func (m *Manager) Polish(ctx context.Context, text string) (string, error) {
 	cfg := m.cfg
-	r := &run{m: m, id: "sglive", req: StartRequest{Kind: store.KindTranscribe}, settings: cfg.Settings(), ctx: ctx, llmCtx: ctx, pcm: newPCMBuffer(), historyRetry: true}
+	r := &run{m: m, id: "sglive", req: StartRequest{Kind: store.KindTranscribe}, settings: cfg.Settings(), ctx: ctx, llmCtx: ctx, pcm: newPCMBuffer(), historyRetry: true, hideErrors: true}
 	r.settings.Features.Transcribe.Enhance = true
 	r.sc.done = make(chan struct{})
 	r.setScene(appctx.Match{Source: appctx.SourceGlobal}, false)

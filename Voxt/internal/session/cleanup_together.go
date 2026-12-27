@@ -77,7 +77,7 @@ func (r *run) cleanPartsTogether(text string, parts []compose.Part, answered []s
 		defer mu.Unlock()
 		if err != nil {
 			fails[i] = fmt.Errorf("piece %d of %d: %w", i+1, len(parts), err)
-			r.logf("warning", "%v: kept as recognised", fails[i])
+			r.logf("warning", "piece %d of %d: %s: kept as recognised", i+1, len(parts), r.logError(err))
 			answers[i] = p.Text
 		} else {
 			answers[i] = compose.CleanOutput(resp.Text, p.Text, p.Custom())

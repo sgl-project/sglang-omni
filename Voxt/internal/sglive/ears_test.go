@@ -138,7 +138,7 @@ func TestEarsPolish(t *testing.T) {
 	var logs []string
 	ears, err := Listen(nil, func(_ context.Context, words string) (string, error) {
 		if words == "um stop" {
-			return "", errors.New("no model")
+			return "", errors.New("the service refused: um stop")
 		}
 		return strings.TrimPrefix(words, "um "), nil
 	}, func(_, m string) { logs = append(logs, m) })
