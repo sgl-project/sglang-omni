@@ -6,7 +6,8 @@ import msgpack
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.testclient import WebSocketDenialResponse
+from starlette.testclient import WebSocketDenialResponse, WebSocketTestSession
+from starlette.types import Message, Scope
 from starlette.websockets import WebSocketDisconnect
 
 from sglang_omni.admission import QueueFullError
@@ -51,11 +52,17 @@ class FakeClient(FakeSessionClient):
         )
 
 
-def connect(client, limits=SessionLimits()):
+def session_app(client: FakeClient, limits: SessionLimits) -> FastAPI:
     app = FastAPI()
     app.state.client = client
     register_session_wire(app, limits=limits, readiness_denial=lambda: None)
-    return TestClient(app).websocket_connect("/v1/session")
+    return app
+
+
+def connect(
+    client: FakeClient, limits: SessionLimits = SessionLimits()
+) -> WebSocketTestSession:
+    return TestClient(session_app(client, limits)).websocket_connect("/v1/session")
 
 
 def send(websocket, message):
@@ -101,6 +108,35 @@ def test_open_append_outputs_close_round_trip():
     assert client.appended[0].payload == bytes([0]) * 4
     assert client.appended[0].turn == 4
     assert client.closed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_session_close_finishes_websocket_handshake() -> None:
+    """Clients received closed but reported an abnormal WebSocket disconnect."""
+    app = session_app(FakeClient(), SessionLimits())
+    incoming: list[Message] = [{"type": "websocket.connect"}]
+    for operation in ("open", "close"):
+        frame = msgpack.packb({"op": operation}, use_bin_type=True)
+        incoming.append({"type": "websocket.receive", "bytes": frame})
+    sent: list[Message] = []
+
+    async def receive_frame() -> Message:
+        return incoming.pop(0)
+
+    async def send_frame(message: Message) -> None:
+        sent.append(message)
+
+    scope: Scope = {
+        "type": "websocket",
+        "path": SESSION_WIRE_PATH,
+        "query_string": b"",
+        "headers": [],
+    }
+    await app(scope, receive_frame, send_frame)
+
+    assert sent[-1]["type"] == "websocket.close"
+    assert sent[-1]["code"] == 1000
+    assert msgpack.unpackb(sent[-2]["bytes"], raw=False) == {"op": "closed"}
 
 
 def test_rejected_append_keeps_its_seq_for_a_resend():

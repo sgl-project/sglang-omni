@@ -93,6 +93,7 @@ class SessionWire:
                 await self.close_session()
                 await output_task
                 await self.send({"op": "closed"})
+                await self.websocket.close()
             else:
                 raise RuntimeError("session output stream closed")
         finally:
