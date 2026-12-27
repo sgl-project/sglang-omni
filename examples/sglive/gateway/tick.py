@@ -356,6 +356,10 @@ class Screencast:
         await briefly(self.cdp.detach())
 
 
+class TaskExpired(Exception):
+    pass
+
+
 class Phone:
     """Runs the policy's actions on a page with touch input: points are on a 0-1000 grid over the screen."""
 
@@ -365,6 +369,11 @@ class Phone:
         self.page_scale = 1.0
         self.last_tap_wall: float | None = None
         self.pan = (0.0, 0.0)
+        self.expired: Callable[[], Awaitable[bool]] | None = None
+
+    async def check_time(self) -> None:
+        if self.expired is not None and await self.expired():
+            raise TaskExpired
 
     def css(self, point) -> tuple[float, float]:
         # note (luojiaxuan): a missing point means the middle of the screen, as in the environment the
@@ -384,6 +393,7 @@ class Phone:
             sent = time.time()
             await self.page.touchscreen.tap(x, y)
         except PlaywrightError:
+            await self.check_time()
             sent = time.time()
             await self.page.mouse.click(x, y)
         self.last_tap_wall = sent
@@ -391,10 +401,11 @@ class Phone:
     @asynccontextmanager
     async def button_down(self, x: float, y: float) -> AsyncIterator[None]:
         await self.page.mouse.move(x, y)
+        await self.check_time()
         try:
             await self.page.mouse.down()
             yield
-        except (asyncio.CancelledError, PlaywrightError):
+        except (asyncio.CancelledError, PlaywrightError, TaskExpired):
             await briefly(self.page.mouse.up())
             raise
         await self.page.mouse.up()
@@ -414,8 +425,10 @@ class Phone:
             )
 
         try:
+            await self.check_time()
             await touch("touchStart", start)
             for step in range(1, SWIPE_STEPS + 1):
+                await self.check_time()
                 done = step / SWIPE_STEPS
                 await touch(
                     "touchMove",
@@ -427,7 +440,7 @@ class Phone:
                 await asyncio.sleep(SWIPE_STEP_S)
             await asyncio.sleep(SWIPE_REST_S)
             await touch("touchEnd")
-        except (asyncio.CancelledError, PlaywrightError):
+        except (asyncio.CancelledError, PlaywrightError, TaskExpired):
             await briefly(touch("touchCancel"))
             raise
         finally:
@@ -436,6 +449,7 @@ class Phone:
     async def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
         async with self.button_down(*start):
             await asyncio.sleep(0.5)
+            await self.check_time()
             await self.page.mouse.move(*end, steps=10)
 
     async def back(self) -> None:
@@ -447,6 +461,7 @@ class Phone:
         # note (XXXXRT666): a browser tab starts on a blank page, which the policy could never leave again.
         earlier = history["entries"][: history["currentIndex"]]
         if earlier and earlier[-1]["url"] != "about:blank":
+            await self.check_time()
             await self.page.go_back(wait_until="commit")
         else:
             pass
@@ -457,9 +472,11 @@ class Phone:
     async def type(self, text: str, clear: bool) -> None:
         if clear:
             await self.page.keyboard.press("ControlOrMeta+a")
+            await self.check_time()
             await self.page.keyboard.press("Backspace")
         # note (XXXXRT666): Playwright finishes a call that is cancelled, so one call for the whole text would type on after a stop.
         for character in text:
+            await self.check_time()
             await self.page.keyboard.type(character)
 
     async def run(self, action: dict) -> None:
@@ -469,8 +486,10 @@ class Phone:
         elif name == "DOUBLE_TAP":
             point = self.css(action.get("point"))
             async with self.first_tap():
+                await self.check_time()
                 await self.tap(*point)
                 await asyncio.sleep(0.1)
+            await self.check_time()
             await self.tap(*point)
         elif name == "LONGPRESS":
             await self.long_press(*self.css(action.get("point")))
@@ -566,6 +585,7 @@ class TickEpisode:
         self.policy, self.page, self.task = policy, page, task
         self.phone = phone or Phone(page, policy.config)
         self.clock = clock or self.elapsed
+        self.phone.expired = self.expired
         self.limit_s, self.stopped, self.gate, self.on_action = (
             limit_s,
             stopped,
@@ -590,6 +610,9 @@ class TickEpisode:
 
     async def elapsed(self) -> float:
         return time.monotonic() - self.t0
+
+    async def expired(self) -> bool:
+        return self.limit_s < math.inf and await self.clock() >= self.limit_s
 
     def current_permission(self) -> int | None:
         if self.may_act is None:
@@ -625,10 +648,14 @@ class TickEpisode:
                 walls.append(self.cast.latest_wall)
                 self.ticks += 1
                 if inflight is not None and not inflight.done():
-                    await asyncio.wait([inflight], timeout=config.late_start_s)
+                    if now >= self.limit_s:
+                        break
+                    await asyncio.wait(
+                        [inflight], timeout=min(config.late_start_s, self.limit_s - now)
+                    )
+                    now = await self.clock()
                     if inflight.done():
                         # note (XXXXRT666): the late request sees the screen of the moment it is sent.
-                        now = await self.clock()
                         window[-1] = (now, self.cast.latest)
                         walls[-1] = self.cast.latest_wall
                         self.late += 1
@@ -642,7 +669,7 @@ class TickEpisode:
                 if (
                     self.completed
                     or self.held
-                    or now > self.limit_s
+                    or now >= self.limit_s
                     or (self.stopped is not None and self.stopped.is_set())
                 ):
                     break
@@ -672,11 +699,6 @@ class TickEpisode:
                     inflight = asyncio.create_task(
                         self.decide(self.ticks - 1, list(window), list(walls), now)
                     )
-            if inflight is not None and not (self.stopped and self.stopped.is_set()):
-                self.completed = await inflight or self.completed
-                inflight = None
-            else:
-                pass
         finally:
             # note (XXXXRT666): the action is a task of its own, which goes on when only its request is cancelled.
             running = [
@@ -756,7 +778,7 @@ class TickEpisode:
             rec["kind"] = kind = "invalid"
         if self.acting is not None:
             await self.acting
-        elif self.interrupted():
+        elif self.interrupted() or await self.expired():
             # A pause can begin and end while a completion or its memo is streaming.
             rec["kind"] = "dropped"
             self.refresh_view = True
@@ -813,18 +835,27 @@ class TickEpisode:
         started = None
         try:
             for step in inputs:
+                if self.gate is not None and await self.expired():
+                    raise TaskExpired
                 if self.gate is not None and not await self.gate(step):
                     rec["held"] = self.held = True
                     return
-                elif started is None:
-                    rec["t_sent_action"] = await self.clock()
-                    self.log.append(
-                        f"t={rec['t_sent_action']:.1f}s 动作：{rec['action']}"
-                    )
-                    started = time.monotonic()
-                else:
+                if started is not None:
                     await asyncio.sleep(0.1)
+                now = await self.clock()
+                if now >= self.limit_s:
+                    raise TaskExpired
+                if started is None:
+                    rec["t_sent_action"] = now
+                    self.log.append(f"t={now:.1f}s 动作：{rec['action']}")
+                    started = time.monotonic()
                 await self.phone.run(step)
+        except TaskExpired:
+            if started is None:
+                rec["kind"] = "dropped"
+                return
+            else:
+                rec["error"] = "Task time limit reached during input."
         except PlaywrightError as exc:
             rec["error"] = str(exc).splitlines()[0][:200]
             if started is None and press:

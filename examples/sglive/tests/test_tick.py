@@ -261,6 +261,83 @@ CLICK = '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>'
 COMPLETE = '<ANSWER>{"action": "COMPLETE"}</ANSWER>'
 
 
+@pytest.mark.parametrize(
+    "boundary", ["reply", "approval", "pending", "in_time", "release"]
+)
+def test_the_task_limit_applies_before_dispatch(boundary: str) -> None:
+    async def run() -> None:
+        clock = AsyncMock(return_value=119.0)
+        page = AsyncMock(viewport_size={"width": 360, "height": 800})
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            if boundary == "pending":
+                clock.return_value = 120.1
+                await asyncio.Future()
+            elif boundary == "reply":
+                clock.return_value = 120.0
+            reply = (
+                '<ANSWER>{"action":"LONGPRESS"}</ANSWER>'
+                if boundary == "release"
+                else CLICK
+            )
+            return httpx.Response(200, text=stream(reply))
+
+        async def approve(action: dict) -> bool:
+            if boundary == "approval":
+                clock.return_value = 120.01
+            return True
+
+        async def press(*args: object) -> None:
+            clock.return_value = 120.1
+
+        page.touchscreen.tap.side_effect = press
+        page.mouse.down.side_effect = press
+        policy = TickPolicy("https://example.org/v1", "test", TickConfig(tick_s=0.01))
+        gate = AsyncMock(side_effect=approve)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            episode = policy.episode(
+                page, "Next", clock=clock, limit_s=120, gate=gate, client=client
+            )
+            episode.cast = AsyncMock(
+                latest="Next", latest_wall=None, view=(1, 0, 0), frame_revision=0
+            )
+            async with asyncio.timeout(1):
+                await episode.play()
+        if boundary == "in_time":
+            page.touchscreen.tap.assert_awaited_once()
+        elif boundary == "release":
+            page.mouse.up.assert_awaited_once()
+        else:
+            page.touchscreen.tap.assert_not_awaited()
+            assert not episode.log
+        if boundary in ("reply", "pending"):
+            gate.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("action", ["DOUBLE_TAP", "TYPE"])
+def test_the_task_limit_applies_between_inputs(action: str) -> None:
+    async def run() -> None:
+        clock = AsyncMock(return_value=119.99)
+        page = AsyncMock(viewport_size={"width": 360, "height": 800})
+
+        async def expire(*args: object) -> None:
+            clock.return_value = 120.0
+
+        page.touchscreen.tap.side_effect = expire
+        page.keyboard.type.side_effect = expire
+        policy = TickPolicy("https://example.org/v1", "test")
+        episode = policy.episode(page, "Verify", clock=clock, limit_s=120)
+        await episode.execute({"action": action, "value": "ab"}, {"action": action})
+        if action == "DOUBLE_TAP":
+            page.touchscreen.tap.assert_awaited_once()
+        else:
+            page.keyboard.type.assert_awaited_once_with("a")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("repaint", [True, False])
 def test_an_old_frame_after_a_tap_costs_at_most_one_tick(repaint: bool) -> None:
     async def run() -> None:
