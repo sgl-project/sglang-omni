@@ -1,0 +1,447 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/minicpm_o.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 01a92772a5b2. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/minicpm_o.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/minicpm_o.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>64 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>41 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>2 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-minicpm-o">
+<h1 data-eq="1">MiniCPM-o</h1>
+<p class="mk mk-del" data-mk="b-82"><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-4_5">MiniCPM-o 4.5</a> is a Gemini 2.5 Flash level model for vision, speech, and full-duplex live streaming. SGLang-Omni serves it in two ways:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="2"><th class="head"><p>Mode</p></th>
+<th class="head"><p>Endpoint</p></th>
+<th class="head"><p>Use it for</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="3"><td><p>Chat</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code></p></td>
+<td><p>One request, one reply, in text or speech</p></td>
+</tr>
+<tr class="row-odd" data-eq="4"><td><p>Full duplex</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (WebSocket)</p></td>
+<td><p>A live voice or video call where the model listens and speaks at the same time</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="b-prerequisites">
+<h2 class="mk mk-del" data-mk="b-1076">Prerequisites</h2>
+<p class="mk mk-del" data-mk="b-1099">Follow <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then run from the repository root.</p>
+<p class="mk mk-del" data-mk="b-1269">For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#minicpm-o-4-5-omni-chat-and-speech-single-xpu"><span class="std std-ref">MiniCPM-o XPU recipe</span></a>.</p>
+<p class="mk mk-del" data-mk="b-1486">Chat with speech output:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-1581"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-del" data-mk="b-1882">Chat with text output only:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-1980"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--text-only<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+</section>
+<section id="b-ascend-npu">
+<h2 class="mk mk-mov" data-mk="b-2353">Ascend NPU</h2>
+<p class="mk mk-del" data-mk="b-2373">See <a class="reference internal" href="../../../other_platforms/installation_npu.html#minicpm-o"><span class="std std-ref">Installation — NPU</span></a>
+for the NPU launch command, configuration, and validated versions.</p>
+</section>
+<section id="b-normal-usage">
+<h2 class="mk mk-del" data-mk="b-2634">Normal Usage</h2>
+<div class="highlight-python notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-2721"><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">base64</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">openai</span><span class="w"> </span><span class="kn">import</span> <span class="n">OpenAI</span>
+
+<span class="n">client</span> <span class="o">=</span> <span class="n">OpenAI</span><span class="p">(</span><span class="n">base_url</span><span class="o">=</span><span class="s2">"http://localhost:8000/v1"</span><span class="p">,</span> <span class="n">api_key</span><span class="o">=</span><span class="s2">"unused"</span><span class="p">)</span>
+<span class="n">reference</span> <span class="o">=</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="s2">"docs/_static/audio/male-voice.wav"</span><span class="p">)</span><span class="o">.</span><span class="n">read_bytes</span><span class="p">())</span><span class="o">.</span><span class="n">decode</span><span class="p">(</span><span class="s2">"ascii"</span><span class="p">)</span>
+<span class="n">response</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">chat</span><span class="o">.</span><span class="n">completions</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+    <span class="n">model</span><span class="o">=</span><span class="s2">"MiniCPM-o-4_5"</span><span class="p">,</span>
+    <span class="n">messages</span><span class="o">=</span><span class="p">[{</span><span class="s2">"role"</span><span class="p">:</span> <span class="s2">"user"</span><span class="p">,</span> <span class="s2">"content"</span><span class="p">:</span> <span class="s2">"Please say hello."</span><span class="p">}],</span>
+    <span class="n">modalities</span><span class="o">=</span><span class="p">[</span><span class="s2">"text"</span><span class="p">,</span> <span class="s2">"audio"</span><span class="p">],</span>
+    <span class="n">audio</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"format"</span><span class="p">:</span> <span class="s2">"wav"</span><span class="p">,</span>
+        <span class="s2">"ref_audio"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"data:audio/wav;base64,</span><span class="si">{</span><span class="n">reference</span><span class="si">}</span><span class="s2">"</span><span class="p">,</span>
+    <span class="p">},</span>
+<span class="p">)</span>
+<span class="n">message</span> <span class="o">=</span> <span class="n">response</span><span class="o">.</span><span class="n">choices</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">message</span>
+<span class="n">Path</span><span class="p">(</span><span class="s2">"reply.wav"</span><span class="p">)</span><span class="o">.</span><span class="n">write_bytes</span><span class="p">(</span><span class="n">base64</span><span class="o">.</span><span class="n">b64decode</span><span class="p">(</span><span class="n">message</span><span class="o">.</span><span class="n">audio</span><span class="o">.</span><span class="n">data</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">message</span><span class="o">.</span><span class="n">audio</span><span class="o">.</span><span class="n">transcript</span> <span class="ow">or</span> <span class="n">message</span><span class="o">.</span><span class="n">content</span><span class="p">)</span>
+</pre></div>
+</div>
+</section>
+<section id="b-video-chat-inputs">
+<h2 class="mk mk-del" data-mk="b-6586">Video Chat Inputs</h2>
+<p class="mk mk-del" data-mk="b-6613">Chat accepts inline video_url content and top-level video or videos fields.
+Top-level requests without use_audio_in_video retain the existing shared video
+sampling and resizing policy. They place explicit images, video frames, and
+independent audio before the final user message’s text, in that order.
+Predecoded video tensors remain supported, including mixed file/tensor inputs.</p>
+<p class="mk mk-del" data-mk="b-7001">Top-level videos without use_audio_in_video decode on parallel decoders. Each of the four preprocessing workers gets min(16, the stage’s CPUs divided by four) FFmpeg threads, split evenly among a request’s videos. Set <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.video_decode_threads</span> <span class="pre">N</span></code> to choose that count. A value at or below the video reader’s own threads (<code class="docutils literal notranslate"><span class="pre">TORCHCODEC_NUM_THREADS</span></code>, 8 by default) decodes each video on the reader alone.</p>
+<p class="mk mk-del" data-mk="b-7600">Inline videos and top-level requests with use_audio_in_video use MiniCPM timed
+video sampling. Set use_audio on an inline video, or use_audio_in_video on a
+top-level request, to include interleaved audio from file or URL sources.
+Top-level interleaved videos follow explicit images and independent audio.</p>
+<p class="mk mk-del" data-mk="b-7912">Timed video frames retain native resolution by default; the MiniCPM image processor
+performs the final resize. video_max_frames limits the sampled frame count,
+while video_max_pixels and video_total_pixels resize frames after decoding.
+Those pixel options do not bound the initial native-resolution allocation.</p>
+</section>
+<section id="b-native-full-duplex-ability">
+<h2 class="mk mk-del" data-mk="b-8283">Native Full-Duplex Ability</h2>
+<p class="mk mk-del" data-mk="b-8319">MiniCPM-o 4.5 also serves live full-duplex voice and video calls on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>. Launching, settings, the browser demo, the protocol and benchmarking are in <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+</section>
+<section id="b-realtime-venus">
+<h2 class="mk mk-del" data-mk="b-8768">Realtime-Venus</h2>
+<p class="mk mk-del" data-mk="b-8792"><a class="reference external" href="https://huggingface.co/inclusionAI/Realtime-Venus">Realtime-Venus</a> is a pair of MiniCPM-o 4.5 fine-tunes from inclusionAI: Realtime-Venus-Omni for audio-visual full-duplex calls and Realtime-Venus-Audio for audio-only chat and calls. Both keep the MiniCPM-o weight layout and serve with the commands on this page.</p>
+<p class="mk mk-del" data-mk="b-9152">The two checkpoints are subdirectories of one repository, and each config.json points at the repository’s config.yaml, so download them with the repository’s script, which keeps config.yaml beside the model directories:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="b-9442"><span></span>hf<span class="w"> </span>download<span class="w"> </span>inclusionAI/Realtime-Venus<span class="w"> </span>download_models.py<span class="w"> </span>--local-dir<span class="w"> </span>.
+python<span class="w"> </span>download_models.py<span class="w"> </span>--model<span class="w"> </span>omni<span class="w"> </span>--local-dir<span class="w"> </span>Realtime-Venus
+</pre></div>
+</div>
+<p class="mk mk-del" data-mk="b-9848">Pass the model directory, not the repository id, and serve a full-duplex call with the session variant:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-10022"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Realtime-Venus/Realtime-Venus-Omni<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-del" data-mk="b-10441"><code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">audio</span></code> downloads Realtime-Venus-Audio instead; it serves chat, speech and full-duplex calls with the MiniCPM-o 4.5 commands.</p>
+</section>
+<section id="b-text-to-speech">
+<h2 data-eq="5">Text to speech</h2>
+<p class="mk mk-chg" data-mk="b-10745"><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> reads the given text aloud. MiniCPM-o prefills the text in one Thinker pass and conditions the Talker on each of its tokens, instead of generating the same words one token at a time. Set <code class="docutils literal notranslate"><span class="pre">language</span></code> to <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> for Chinese text, and pass a base64 audio data URI as <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> to clone a voice.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-11423"><span></span><span class="n">audio</span> <span class="o">=</span> <span class="n">client</span><span class="o">.</span><span class="n">audio</span><span class="o">.</span><span class="n">speech</span><span class="o">.</span><span class="n">create</span><span class="p">(</span>
+    <span class="n">model</span><span class="o">=</span><span class="s2">"MiniCPM-o-4_5"</span><span class="p">,</span>
+    <span class="n">voice</span><span class="o">=</span><span class="s2">"default"</span><span class="p">,</span>
+    <span class="nb">input</span><span class="o">=</span><span class="s2">"Hello!"</span><span class="p">,</span>
+    <span class="n">extra_body</span><span class="o">=</span><span class="p">{</span><span class="s2">"language"</span><span class="p">:</span> <span class="s2">"English"</span><span class="p">},</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p class="mk mk-del" data-mk="b-12303">The speech output is non-streaming. The sampling fields you set, such as <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code> and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code>, apply to the Talker, which generates the speech; the rest keep the Talker’s defaults.</p>
+<section id="b-hift-cuda-graphs">
+<h3 class="mk mk-del" data-mk="b-12765">HiFT CUDA graphs</h3>
+<p class="mk mk-del" data-mk="b-12791">Set the Code2Wav factory’s <code class="docutils literal notranslate"><span class="pre">hift_cuda_graph_capture_shapes</span></code> to <code class="docutils literal notranslate"><span class="pre">[batch_size,</span> <span class="pre">mel_frames]</span></code> buckets, for example <code class="docutils literal notranslate"><span class="pre">[[1,</span> <span class="pre">64],</span> <span class="pre">[2,</span> <span class="pre">64],</span> <span class="pre">[1,</span> <span class="pre">128]]</span></code>, to capture HiFT’s decode body at startup on CUDA. The default empty list disables capture. Inputs use the smallest bucket by batch-times-frames that fits both dimensions; inputs outside all buckets use the original decode body. Non-CUDA devices skip capture.</p>
+<p class="mk mk-del" data-mk="b-13569">The graph pads inputs and masks intermediate convolutions at the real frame length, preventing the padded tail from feeding back into valid audio. STFT still sees the unpadded excitation, and spectra are cropped before inverse STFT to preserve the original window envelope. Code2Wav still groups rows by their real length; buckets reuse graphs across these groups rather than combining mixed-length rows. Wider buckets save captures but increase padded computation, so choose nearby lengths for frequent inputs.</p>
+<p class="mk mk-del" data-mk="b-14088">Padding can select different convolution algorithms, including different TF32 rounding, so bucketed output is not guaranteed to meet the benchmark’s strict pointwise tolerance against an unpadded decode. The benchmark accepts <code class="docutils literal notranslate"><span class="pre">--capture-shapes</span></code> independently of input <code class="docutils literal notranslate"><span class="pre">--shapes</span></code>; use <code class="docutils literal notranslate"><span class="pre">--deterministic</span> <span class="pre">--disable-tf32</span> <span class="pre">--emulate-precision-casts</span></code> to reduce convolution and compiler rounding differences when investigating boundaries, and evaluate speech quality under the precision settings used for serving. These diagnostic flags do not guarantee a passing comparison for every batch size and do not change the serving precision settings.</p>
+<p class="mk mk-del" data-mk="b-15001">This captures the convolution, upsampling and activation body, including its compiled form when <code class="docutils literal notranslate"><span class="pre">enable_hift_torch_compile</span></code> is enabled. F0 prediction, random excitation, STFT and inverse STFT remain outside the graphs. Graph inputs and outputs consume additional device memory, so select shapes from your workload. Invalid shapes or capture failures fail startup. This setting applies to the chat speech Code2Wav stage, not the separate full-duplex vocoder.</p>
+</section>
+</section>
+<section id="b-speculative-decoding">
+<h2 class="mk mk-del" data-mk="b-15597">Speculative Decoding</h2>
+<p class="mk mk-del" data-mk="b-15627">The Thinker can verify tokens proposed by a DSpark draft trained on its own answers to text, audio, image and video prompts, <a class="reference external" href="https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm"><code class="docutils literal notranslate"><span class="pre">Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm</span></code></a>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-del" data-mk="b-16042"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_algorithm<span class="w"> </span>DSPARK<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.speculative_draft_model_path<span class="w"> </span>Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm
+</pre></div>
+</div>
+<p class="mk mk-del" data-mk="b-16669">An EAGLE3 draft for Qwen3-8B, such as <a class="reference external" href="https://huggingface.co/Tengyunw/qwen3_8b_eagle3"><code class="docutils literal notranslate"><span class="pre">Tengyunw/qwen3_8b_eagle3</span></code></a>, runs with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_algorithm</span> <span class="pre">EAGLE3</span></code>, <code class="docutils literal notranslate"><span class="pre">speculative_num_steps</span> <span class="pre">3</span></code>, <code class="docutils literal notranslate"><span class="pre">speculative_eagle_topk</span> <span class="pre">1</span></code> and <code class="docutils literal notranslate"><span class="pre">speculative_num_draft_tokens</span> <span class="pre">4</span></code>.</p>
+<ul class="simple">
+<li><p class="mk mk-del" data-mk="b-17471"><strong>Acceptance length.</strong> Send <code class="docutils literal notranslate"><span class="pre">return_spec_tokens_details:</span> <span class="pre">true</span></code> with a chat request to get its <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>: <code class="docutils literal notranslate"><span class="pre">spec_accept_length</span></code> (output tokens per verify, including the token sampled at prefill, so it can read higher than the scheduler log’s <code class="docutils literal notranslate"><span class="pre">accept</span> <span class="pre">len</span></code>, which counts only verified tokens), <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code>, the draft counts and the per-verify histogram. A streamed response sends it in a chunk with empty <code class="docutils literal notranslate"><span class="pre">choices</span></code> before <code class="docutils literal notranslate"><span class="pre">[DONE]</span></code>. <code class="docutils literal notranslate"><span class="pre">spec_accept_rate</span></code> and <code class="docutils literal notranslate"><span class="pre">spec_num_proposed_drafts</span></code> are left out when no drafts were proposed or the draft width is adaptive. Only the Thinker draft is reported for now, including on speech responses; a per-stage field can follow once the Talker has a draft too.</p></li>
+<li><p class="mk mk-del" data-mk="b-18922"><strong>Speech output.</strong> The Talker reads one Thinker row per text token, and the draft’s layer capture keeps the row of every verified token, so a speech server accepts drafts that verify one linear block per request: a chain EAGLE3 draft (<code class="docutils literal notranslate"><span class="pre">speculative_eagle_topk</span> <span class="pre">1</span></code>), DFlash or DSpark. Qwen3-8B DFlash drafts mask with token 151669, which is <code class="docutils literal notranslate"><span class="pre">&lt;image&gt;</span></code> in MiniCPM-o, so they accept almost no tokens here.</p></li>
+<li><p class="mk mk-del" data-mk="b-19528"><strong>Supported settings.</strong> DSpark uses static verification. DFlash and DSpark reject a request seed for sampled verification; greedy and prefill-only requests still accept a seed. Speech verification supports at most 8,192 rows per batch, including graph padding. Prefill storage follows the configured token ceiling; text-only serving does not allocate speech buffers.</p></li>
+<li><p class="mk mk-del" data-mk="b-19924"><strong>Sampling.</strong> <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code> applies to every verified token. Requests with <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">min_p</span></code> or logprobs are rejected, because the draft workers cannot reproduce them. A prefill-only request keeps them, since the runner’s own sampler draws its single token on the target prefill and never reaches a verify.</p></li>
+<li><p class="mk mk-del" data-mk="b-20681"><strong>Scheduling.</strong> Speculative decoding runs with async decode overlap enabled, while the stage’s own mixed-chunk default is turned off. An explicit <code class="docutils literal notranslate"><span class="pre">enable_mixed_chunk</span></code> is refused rather than silently turned off.</p></li>
+<li><p class="mk mk-del" data-mk="b-20994"><strong>Startup.</strong> The thinker serves EAGLE3, DFlash and DSpark only, and <code class="docutils literal notranslate"><span class="pre">speculative_algorithm</span></code> and <code class="docutils literal notranslate"><span class="pre">speculative_draft_model_path</span></code> are given together. <code class="docutils literal notranslate"><span class="pre">max_seq_len</span></code> stays within the draft’s own <code class="docutils literal notranslate"><span class="pre">max_position_embeddings</span></code>, so raising it for long video prompts needs a draft whose context reaches that far.</p></li>
+</ul>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-minicpm-o">
+<h1 data-eq="1">MiniCPM-o</h1>
+<p class="mk mk-add" data-mk="h-82"><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-4_5">MiniCPM-o 4.5</a> accepts text, images, audio, and video, and can respond with text or speech. It also supports live full-duplex conversations:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="2"><th class="head"><p>Mode</p></th>
+<th class="head"><p>Endpoint</p></th>
+<th class="head"><p>Use it for</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="3"><td><p>Chat</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/chat/completions</span></code></p></td>
+<td><p>One request, one reply, in text or speech</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-762"><td><p>Text to speech</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code></p></td>
+<td><p>Generate speech from text</p></td>
+</tr>
+<tr class="row-even" data-eq="4"><td><p>Full duplex</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> (WebSocket)</p></td>
+<td><p>A live voice or video call where the model listens and speaks at the same time</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="h-quick-start">
+<h2 class="mk mk-add" data-mk="h-1287">Quick start</h2>
+<section id="h-installation-requirements">
+<h3 class="mk mk-add" data-mk="h-1349">Installation requirements</h3>
+<p class="mk mk-add" data-mk="h-1384">Follow <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a> and install the <code class="docutils literal notranslate"><span class="pre">minicpm-o</span></code> extra before starting the default speech-enabled server (for a source install, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">-e</span> <span class="pre">'.[minicpm-o]'</span></code>), with the host’s FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the <a class="reference internal" href="../../../other_platforms/installation_xpu.html#minicpm-o-4-5-omni-chat-and-speech-single-xpu"><span class="std std-ref">MiniCPM-o XPU recipe</span></a>. For Ascend, see <a class="reference internal" href="#h-ascend-npu"><span class="std std-ref">Ascend NPU</span></a>.</p>
+</section>
+<section id="h-start-the-server-and-check-readiness">
+<h3 class="mk mk-add" data-mk="h-2448">Start the server and check readiness</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-2557"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-2795">This serves chat with speech output. Add <code class="docutils literal notranslate"><span class="pre">--text-only</span></code> to serve text output only.</p>
+<p class="mk mk-add" data-mk="h-2957">Code2Wav runs in its own process, and CUDA MPS (<code class="docutils literal notranslate"><span class="pre">mps:</span> <span class="pre">auto</span></code>) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, <code class="docutils literal notranslate"><span class="pre">--mps</span> <span class="pre">off</span></code> is faster.</p>
+<p class="mk mk-add" data-mk="h-3343">In another terminal, check readiness:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-3451"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-3573">The server is ready when this returns HTTP 200 with <code class="docutils literal notranslate"><span class="pre">&quot;status&quot;:</span> <span class="pre">&quot;healthy&quot;</span></code>. During startup, the endpoint may return HTTP 503 or refuse the connection.</p>
+</section>
+<section id="h-ascend-npu">
+<h3 class="mk mk-mov" data-mk="h-3885">Ascend NPU</h3>
+<p class="mk mk-add" data-mk="h-3905">Follow the <a class="reference internal" href="../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation guide</span></a> and start the speech server from the repository root.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-4178"><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/minicpm_o_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-4723">The <a class="reference internal" href="../../../other_platforms/installation_npu.html#minicpm-o"><span class="std std-ref">MiniCPM-o installation notes</span></a> list the tested software versions and explain how the encoders use NPU streams.</p>
+<p class="mk mk-add" data-mk="h-4968">For single-rank, non-speculative full-duplex Talker decode on Ascend, add <code class="docutils literal notranslate"><span class="pre">--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS</span> <span class="pre">0</span></code> to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires <code class="docutils literal notranslate"><span class="pre">paged_mtp_attention_decode</span></code> from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.</p>
+<p class="mk mk-add" data-mk="h-5780">For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured <code class="docutils literal notranslate"><span class="pre">speech.n_timesteps</span></code>. The example uses the default of five steps to match the performance measurements.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-6270"><span></span>env<span class="w"> </span>-u<span class="w"> </span>TASK_QUEUE_ENABLE<span class="w"> </span>-u<span class="w"> </span>PER_STREAM_QUEUE<span class="w"> </span>-u<span class="w"> </span>ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.dtype<span class="w"> </span>float32<span class="w"> </span>--speech.n_timesteps<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.enable_chunk_npu_graph<span class="w"> </span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.env.PER_STREAM_QUEUE<span class="w"> </span><span class="m">1</span><span class="w"> </span>--speech.env.TASK_QUEUE_ENABLE<span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--speech.env.ASCEND_LAUNCH_BLOCKING<span class="w"> </span><span class="m">0</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-7739">By default this records graphs for one stream. To replay batched Flow on Ascend, add <code class="docutils literal notranslate"><span class="pre">--speech.chunk_npu_graph_max_streams</span> <span class="pre">4</span></code> and set <code class="docutils literal notranslate"><span class="pre">--max_sessions</span> <span class="pre">4</span></code>. The limit accepts 1 through 4 and is capped by the session count. At four streams the worker captures widths 1, 2 and 4, padding a three-stream batch to four rows. Batches over the limit and histories longer than the default prompt plus the bounded streaming tail run eagerly.</p>
+<p class="mk mk-add" data-mk="h-8373">The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.</p>
+<p class="mk mk-add" data-mk="h-8631">The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set <code class="docutils literal notranslate"><span class="pre">--speech.enable_chunk_npu_graph</span> <span class="pre">false</span></code> and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.</p>
+</section>
+<section id="h-send-a-chat-request">
+<h3 class="mk mk-add" data-mk="h-9085">Send a chat request</h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-9177"><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/v1/chat/completions<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "messages": [{"role": "user", "content": "Please say hello."}],</span>
+<span class="s1">    "modalities": ["text"]</span>
+<span class="s1">  }'</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-9768">The answer is in <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code>.</p>
+<p class="mk mk-add" data-mk="h-9895">For a spoken reply, set <code class="docutils literal notranslate"><span class="pre">modalities</span></code> and <code class="docutils literal notranslate"><span class="pre">audio</span></code> in the same request:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-10181"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"messages"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"role"</span><span class="p">:</span><span class="w"> </span><span class="s2">"user"</span><span class="p">,</span><span class="w"> </span><span class="nt">"content"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Please say hello."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"modalities"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"text"</span><span class="p">,</span><span class="w"> </span><span class="s2">"audio"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"audio"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"wav"</span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-11238">The reply contains base64-encoded WAV audio in <code class="docutils literal notranslate"><span class="pre">message.audio.data</span></code> and a transcript in <code class="docutils literal notranslate"><span class="pre">message.audio.transcript</span></code>. To clone a voice, add <code class="docutils literal notranslate"><span class="pre">audio.ref_audio</span></code> as a base64 audio data URI, using a clip such as <code class="docutils literal notranslate"><span class="pre">docs/_static/audio/male-voice.wav</span></code>.</p>
+<p class="mk mk-add" data-mk="h-11779">For video input, use inline <code class="docutils literal notranslate"><span class="pre">video_url</span></code> content parts or the top-level <code class="docutils literal notranslate"><span class="pre">videos</span></code> field. To include the video’s audio, set <code class="docutils literal notranslate"><span class="pre">use_audio</span></code> (inline) or <code class="docutils literal notranslate"><span class="pre">use_audio_in_video</span></code> (top-level). See <a class="reference internal" href="../../../basic_usage/omni.html#video-and-audio-input"><span class="std std-ref">Video and Audio Input</span></a> for an example and <code class="docutils literal notranslate"><span class="pre">video_max_frames</span></code> for frame limits.</p>
+</section>
+</section>
+<section id="h-text-to-speech">
+<h2 data-eq="5">Text to speech</h2>
+<p class="mk mk-chg" data-mk="h-12609">Use <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> to generate speech from text. In the shared <a class="reference internal" href="../../../basic_usage/tts.html#use-curl"><span class="std std-ref">cURL example</span></a>, omit the Qwen3-TTS-specific <code class="docutils literal notranslate"><span class="pre">model</span></code> and <code class="docutils literal notranslate"><span class="pre">voice</span></code> fields; MiniCPM-o uses the served model and default voice. Set <code class="docutils literal notranslate"><span class="pre">language</span></code> to <code class="docutils literal notranslate"><span class="pre">Chinese</span></code> for Chinese text, or provide a base64 audio data URI as <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> for voice cloning. Output is non-streaming, and sampling fields such as <code class="docutils literal notranslate"><span class="pre">temperature</span></code>, <code class="docutils literal notranslate"><span class="pre">top_p</span></code>, and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> apply to the Talker.</p>
+</section>
+<section id="h-full-duplex">
+<h2 class="mk mk-add" data-mk="h-13840">Full duplex</h2>
+<p class="mk mk-add" data-mk="h-13861">MiniCPM-o 4.5 serves live voice and video calls on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-14171"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-14514">The server is ready when <code class="docutils literal notranslate"><span class="pre">curl</span> <span class="pre">--fail</span> <span class="pre">http://localhost:8000/v1/realtime/capabilities</span></code> returns JSON containing <code class="docutils literal notranslate"><span class="pre">&quot;native_full_duplex&quot;:true</span></code>. Then start the browser demo:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-14958"><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-15213">Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8080">http://localhost:8080</a> and click <strong>Start talking</strong>; the camera can be turned on during the call. Open the page through <code class="docutils literal notranslate"><span class="pre">localhost</span></code>, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#native-full-duplex-minicpm-o"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<section id="h-partial-audio-delivery">
+<h3 class="mk mk-add" data-mk="h-15949">Partial audio delivery</h3>
+<p class="mk mk-add" data-mk="h-15981">Set <code class="docutils literal notranslate"><span class="pre">--speech.stream_decode_chunks</span> <span class="pre">true</span> <span class="pre">--speech.deliver_partial_audio</span> <span class="pre">true</span></code> with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.</p>
+</section>
+<section id="h-realtime-venus-checkpoints">
+<h3 class="mk mk-add" data-mk="h-16695">Realtime-Venus checkpoints</h3>
+<p class="mk mk-add" data-mk="h-16731"><a class="reference external" href="https://huggingface.co/inclusionAI/Realtime-Venus">Realtime-Venus</a> provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.</p>
+<p class="mk mk-add" data-mk="h-17072">Download them with the repository’s script, which keeps the shared <code class="docutils literal notranslate"><span class="pre">config.yaml</span></code> beside the model directories. <code class="docutils literal notranslate"><span class="pre">--model</span> <span class="pre">audio</span></code> downloads Realtime-Venus-Audio instead.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-mov" data-mk="h-17480"><span></span>hf<span class="w"> </span>download<span class="w"> </span>inclusionAI/Realtime-Venus<span class="w"> </span>download_models.py<span class="w"> </span>--local-dir<span class="w"> </span>.
+python<span class="w"> </span>download_models.py<span class="w"> </span>--model<span class="w"> </span>omni<span class="w"> </span>--local-dir<span class="w"> </span>Realtime-Venus
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-17886">Pass the model directory, not the repository id:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-18005"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>Realtime-Venus/Realtime-Venus-Omni<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+</section>
+<section id="h-realtime-venus-delegated-tasks">
+<h3 class="mk mk-add" data-mk="h-18418">Realtime-Venus delegated tasks</h3>
+<p class="mk mk-add" data-mk="h-18458">Realtime-Venus hands off what it cannot answer by itself, such as today’s weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a <code class="docutils literal notranslate"><span class="pre">delegate</span></code> function call.</p>
+<p class="mk mk-add" data-mk="h-18776">The client runs the task. The session sends <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> with the name <code class="docutils literal notranslate"><span class="pre">delegate</span></code> and the arguments <code class="docutils literal notranslate"><span class="pre">{&quot;task&quot;:</span> <span class="pre">&quot;...&quot;}</span></code>, and the client answers with the result:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-19296"><span></span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"conversation.item.create"</span><span class="p">,</span><span class="w"> </span><span class="nt">"item"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"function_call_output"</span><span class="p">,</span><span class="w"> </span><span class="nt">"call_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;call_id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="s2">"It is sunny and 15 degrees in Shanghai."</span><span class="p">}}</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-20149">The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.</p>
+<p class="mk mk-add" data-mk="h-20307">A client may declare the function in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> along with its other settings, as OpenAI Realtime clients do: <code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;function&quot;,</span> <span class="pre">&quot;name&quot;:</span> <span class="pre">&quot;delegate&quot;,</span> <span class="pre">&quot;parameters&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;object&quot;,</span> <span class="pre">&quot;properties&quot;:</span> <span class="pre">{&quot;task&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;string&quot;}},</span> <span class="pre">&quot;required&quot;:</span> <span class="pre">[&quot;task&quot;]}}</span></code>. The session calls <code class="docutils literal notranslate"><span class="pre">delegate</span></code> whether the client declares it or not, and refuses any other function and any <code class="docutils literal notranslate"><span class="pre">tool_choice</span></code> but <code class="docutils literal notranslate"><span class="pre">auto</span></code>, since the model alone decides when it hands off a task.</p>
+</section>
+</section>
+<section id="h-speculative-decoding">
+<h2 class="mk mk-add" data-mk="h-21615">Speculative decoding</h2>
+<p class="mk mk-add" data-mk="h-21645">On one CUDA GPU, the Thinker serves with its multimodal <a class="reference external" href="https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm">DSpark draft</a> by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins, in the text and speech variants launched from <code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code>. The full-duplex session variant serves no draft. To serve without it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-22253"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--thinker.engine.disable_speculative_decoding<span class="w"> </span><span class="nb">true</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-22663">On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.</p>
+<p class="mk mk-add" data-mk="h-22865">Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
+</section>
+<section id="h-talker-speculative-decoding">
+<h2 class="mk mk-add" data-mk="h-23232">Talker speculative decoding</h2>
+<p class="mk mk-add" data-mk="h-23269">Use a DSpark draft to propose several codec tokens per Talker step:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-23407"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--talker.engine.speculative_algorithm<span class="w"> </span>DSPARK<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--talker.engine.speculative_draft_model_path<span class="w"> </span>Qun1023/MiniCPM-o-4_5-talker-DSpark
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-23947">Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker’s codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set <code class="docutils literal notranslate"><span class="pre">--talker.factory.enable_async_decode</span> <span class="pre">false</span></code> to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.</p>
+<p class="mk mk-add" data-mk="h-24592">On non-streaming speech requests, <code class="docutils literal notranslate"><span class="pre">seed</span></code> controls the Talker’s codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.</p>
+</section>
+<section id="h-known-limitations">
+<h2 class="mk mk-add" data-mk="h-25172">Known limitations</h2>
+<ul class="simple">
+<li><p class="mk mk-add" data-mk="h-25223"><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> output is non-streaming.</p></li>
+<li><p class="mk mk-add" data-mk="h-25356">With a draft, requests with <code class="docutils literal notranslate"><span class="pre">frequency_penalty</span></code> are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use <code class="docutils literal notranslate"><span class="pre">seed</span></code> and <code class="docutils literal notranslate"><span class="pre">min_p</span></code> only with DSpark at TP=1 with static verification; other drafts reject a sampled <code class="docutils literal notranslate"><span class="pre">min_p</span></code>. On CUDA, DSpark and DFlash support <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>. Single-token requests (<code class="docutils literal notranslate"><span class="pre">max_tokens=1</span></code>) are exempt.</p></li>
+<li><p class="mk mk-add" data-mk="h-26527">DSpark uses static verification by default; <code class="docutils literal notranslate"><span class="pre">SGLANG_RAGGED_VERIFY_MODE=compact</span></code> (with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.speculative_dspark_sps_table_path</span></code>) also rejects <code class="docutils literal notranslate"><span class="pre">length_penalty</span></code>, <code class="docutils literal notranslate"><span class="pre">presence_penalty</span></code> and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code>.</p></li>
+<li><p class="mk mk-add" data-mk="h-27124">The limits shared by all omni models are in <a class="reference internal" href="../../../basic_usage/omni.html#known-limitations"><span class="std std-ref">Known Limitations</span></a>.</p></li>
+</ul>
+</section>
+<section id="h-next-steps">
+<h2 class="mk mk-add" data-mk="h-27359">Next steps</h2>
+<p class="mk mk-add" data-mk="h-27379">For more request examples, see <a class="reference internal" href="../../../basic_usage/omni.html"><span class="std std-doc">Omni Model Usage</span></a>. Its examples use <code class="docutils literal notranslate"><span class="pre">qwen3-omni</span></code> on port 8008; use port 8000 for MiniCPM-o. You can omit <code class="docutils literal notranslate"><span class="pre">model</span></code> in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from <code class="docutils literal notranslate"><span class="pre">/v1/models</span></code>.</p>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-3885", "b-2353"], ["h-12609", "b-10745"], ["h-17480", "b-9442"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

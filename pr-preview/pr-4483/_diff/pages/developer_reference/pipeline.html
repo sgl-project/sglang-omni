@@ -1,0 +1,581 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: developer_reference/pipeline.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4483 at commit 01a92772a5b2. Nothing here is an approval.</div><div class="toolbar"><div><h1>developer_reference/pipeline.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../developer_reference/pipeline.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-pipeline-overview">
+<h1 data-eq="1">Pipeline Overview</h1>
+<section id="b-coordinator">
+<h2 data-eq="2">Coordinator</h2>
+<p data-eq="3"><code class="docutils literal notranslate"><span class="pre">Coordinator</span></code> is the global request router. It registers stage endpoints, sends
+new requests to the entry stage, receives <code class="docutils literal notranslate"><span class="pre">CompleteMessage</span></code> and <code class="docutils literal notranslate"><span class="pre">StreamMessage</span></code>
+events, and resolves client futures or streams.</p>
+<p data-eq="4">Key responsibilities:</p>
+<ul class="simple">
+<li><p data-eq="5">route new requests to <code class="docutils literal notranslate"><span class="pre">entry_stage</span></code></p></li>
+<li><p data-eq="6">track request state: pending, running, completed, failed, aborted</p></li>
+<li><p data-eq="7">collect terminal stage completions</p></li>
+<li><p data-eq="8">merge results when a pipeline has multiple terminal stages, such as <code class="docutils literal notranslate"><span class="pre">decode</span></code>
+and <code class="docutils literal notranslate"><span class="pre">code2wav</span></code></p></li>
+<li><p data-eq="9">broadcast abort messages to all stages</p></li>
+</ul>
+<p data-eq="10">The coordinator is stage-implementation agnostic. In a tensor
+parallel stage group, it only talks to rank 0. Peer ranks stay internal to the
+stage group.</p>
+</section>
+<section id="b-stage">
+<h2 data-eq="11">Stage</h2>
+<p data-eq="12"><code class="docutils literal notranslate"><span class="pre">Stage</span></code> is an IO shell. It handles all inter-stage communication. It receives control messages, reads
+and writes relay payloads, performs fan-in when needed, and pushes all executable
+work into <code class="docutils literal notranslate"><span class="pre">scheduler.inbox</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="13"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">Stage</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">,</span>
+        <span class="n">control_plane</span><span class="p">,</span>
+        <span class="n">relay</span><span class="p">,</span>
+        <span class="n">get_next</span><span class="p">,</span>
+        <span class="n">input_handler</span><span class="p">,</span>
+        <span class="n">scheduler</span><span class="p">,</span>
+        <span class="n">stream_targets</span><span class="p">,</span>
+        <span class="n">same_gpu_targets</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">scheduler</span> <span class="o">=</span> <span class="n">scheduler</span>
+</pre></div>
+</div>
+<p data-eq="14">Stage responsibilities:</p>
+<ul class="simple">
+<li><p data-eq="15">receive <code class="docutils literal notranslate"><span class="pre">SubmitMessage</span></code>, <code class="docutils literal notranslate"><span class="pre">DataReadyMessage</span></code>, <code class="docutils literal notranslate"><span class="pre">ShutdownMessage</span></code>, and profiler
+control messages over ZMQ</p></li>
+<li><p data-eq="16">receive <code class="docutils literal notranslate"><span class="pre">AbortMessage</span></code> over the coordinator broadcast channel</p></li>
+<li><p data-eq="17">read and write full <code class="docutils literal notranslate"><span class="pre">StagePayload</span></code> objects through relay</p></li>
+<li><p data-eq="18">aggregate inputs with <code class="docutils literal notranslate"><span class="pre">AggregatedInput</span></code> for fan-in stages</p></li>
+<li><p data-eq="19">route normal results to downstream stages or the coordinator</p></li>
+<li><p data-eq="20">route streaming chunks, including same-GPU CUDA IPC and cross-GPU relay</p></li>
+<li><p data-eq="21">drain <code class="docutils literal notranslate"><span class="pre">scheduler.outbox</span></code> and convert scheduler output into control-plane
+messages</p></li>
+</ul>
+<p data-eq="22">A stage whose config lists <code class="docutils literal notranslate"><span class="pre">http_routes</span></code> also serves the ASGI app its
+scheduler returns from <code class="docutils literal notranslate"><span class="pre">http_app()</span></code>, on a Unix socket in the pipeline’s IPC
+runtime directory, from a thread with its own event loop. The app’s lifespan
+starts before the stage reports ready and ends when the stage stops, and the
+Omni HTTP server relays every request under those path prefixes to the
+socket as ASGI messages, streaming bodies both ways and passing a client
+disconnect on. A runtime that already lives in the stage process, such as a
+native engine with its own HTTP API, therefore serves that API without being
+imported into the HTTP process, and its routes answer 503 with the cause when
+the stage stops serving.</p>
+<p data-eq="23">The important invariant is that <code class="docutils literal notranslate"><span class="pre">Stage</span></code> does not branch on scheduler type.
+<code class="docutils literal notranslate"><span class="pre">SimpleScheduler</span></code>, <code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code>, <code class="docutils literal notranslate"><span class="pre">SessionScheduler</span></code> (stages that keep state
+per session), and streaming schedulers all present the same surface.</p>
+</section>
+<section id="b-scheduler">
+<h2 data-eq="24">Scheduler</h2>
+<p data-eq="25">All schedulers implement the same interface:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="26"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">Scheduler</span><span class="p">:</span>
+    <span class="n">inbox</span><span class="p">:</span> <span class="n">Queue</span><span class="p">[</span><span class="n">IncomingMessage</span><span class="p">]</span>
+    <span class="n">outbox</span><span class="p">:</span> <span class="n">Queue</span><span class="p">[</span><span class="n">OutgoingMessage</span><span class="p">]</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">start</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">stop</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">abort</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</pre></div>
+</div>
+<p data-eq="27">Scheduler messages are used to communicate with stage layer:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="28"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">IncomingMessage</span><span class="p">:</span>
+    <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="nb">type</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"new_request"</span><span class="p">,</span> <span class="s2">"stream_chunk"</span><span class="p">,</span> <span class="s2">"stream_done"</span><span class="p">]</span>
+    <span class="n">data</span><span class="p">:</span> <span class="n">Any</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">OutgoingMessage</span><span class="p">:</span>
+    <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="nb">type</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"result"</span><span class="p">,</span> <span class="s2">"stream"</span><span class="p">,</span> <span class="s2">"error"</span><span class="p">]</span>
+    <span class="n">data</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="n">target</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span>
+    <span class="n">metadata</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span>
+</pre></div>
+</div>
+<section id="b-omnischeduler">
+<h3 data-eq="29">OmniScheduler</h3>
+<p class="mk mk-chg" data-mk="b-8790"><code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code> is used by autoregressive stages. It composes with SGLang’s
+upstream scheduler. The goal is to reuse SGLang’s
+batch selection, KV cache management, prefill/decode scheduling, and tree cache
+while keeping SGLang-Omni’s transport, request objects, and streaming behavior
+outside the upstream scheduler. (Overlap scheduling is explicitly unsupported:
+<code class="docutils literal notranslate"><span class="pre">OmniScheduler._event_loop_overlap</span></code> refuses to run because the
+<code class="docutils literal notranslate"><span class="pre">Req.inflight_middle_chunks</span></code> decrement would lag one iteration on that loop.)</p>
+<p data-eq="30">An AR stage can pair an <code class="docutils literal notranslate"><span class="pre">ARSessionAdapter</span></code> with synchronous DFlash or EAGLE3 decoding when its builder already opts into speculative decoding. This requires unquantized static NHD KV pools with page size 1, a shared request-to-token table, and a draft using shared full-dimension Neox RoPE without draft windowing; an EAGLE3 draft must also run on one draft runner (<code class="docutils literal notranslate"><span class="pre">enable_multi_layer_eagle</span></code> off). Other configurations are rejected at startup.</p>
+<p data-eq="31">Session admission reserves space for the draft block, including other pending appends. A finished speculative turn retains the same KV prefix as plain decoding: it ends before the final output token, which the next unit’s prefill recomputes. A history cut moves and repositions both target and draft KV before releasing their shared tail slots. Under TP above 1, each rank applies the same session edits to its own shard of both pools. Terminal session stages stream each committed token through the session adapter’s stream method.</p>
+<p data-eq="32">An EAGLE3 draft’s KV at a position also encodes the token after it. The retained prefix ends just before the final output token, which starts the next prefill, so the draft’s last retained position already holds that token and the next draft extend covers only the new positions. After a rewind or a history cut, the draft position just before each boundary keeps the token that used to follow it, which can lower acceptance there.</p>
+</section>
+<section id="b-simplescheduler">
+<h3 data-eq="33">SimpleScheduler</h3>
+<p data-eq="34"><code class="docutils literal notranslate"><span class="pre">SimpleScheduler</span></code> is for non-AR stages such as preprocessing, encoders,
+aggregation, and decode. It has no KV cache and no SGLang batching. The loop is:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="35"><span></span>inbox.get() -&gt; compute function -&gt; outbox.put(result or error)
+</pre></div>
+</div>
+<p data-eq="36">It supports a batch compute function for stages where local batching is
+useful.</p>
+</section>
+<section id="b-sessionscheduler">
+<h3 data-eq="37">SessionScheduler</h3>
+<p data-eq="38"><code class="docutils literal notranslate"><span class="pre">SessionScheduler</span></code> serves stages that keep state per session. Each request is
+one session operation: open, append, or close. The stage keeps one cursor per
+session, so a session’s operations run in arrival order.</p>
+<p data-eq="39">With <code class="docutils literal notranslate"><span class="pre">SessionHooks</span></code>, each call runs one unit and concurrent workers serve
+different sessions. With <code class="docutils literal notranslate"><span class="pre">BatchedSessionHooks</span></code>, <code class="docutils literal notranslate"><span class="pre">append_batch</span></code> runs the
+earliest ready unit of every ready session in one call; that one hook call
+replaces the concurrent workers. When fewer sessions are ready than open, an
+idle stage waits up to <code class="docutils literal notranslate"><span class="pre">gather_window_ms</span></code> for more appends; each stage derives
+that window from its own per-call floor, and 0 runs with what is ready.</p>
+<p data-eq="40">A session whose state exceeds <code class="docutils literal notranslate"><span class="pre">max_state_bytes_per_session</span></code> after an append
+is ended alone. An exception raised by <code class="docutils literal notranslate"><span class="pre">append_batch</span></code> ends every session in
+that call. Sessions outside the failed call continue.</p>
+</section>
+<section id="b-ummcontroller">
+<h3 data-eq="41">UMMController</h3>
+<p data-eq="42"><code class="docutils literal notranslate"><span class="pre">UMMController</span></code> serves interleaved (UMM) requests that alternate between model
+phases, such as understanding, generation, and inspection of the generated
+media, until the model’s adapter completes them. It is the scheduler of the
+entry stage, which loops through ordinary phase stages on main’s stage graph:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="43"><span></span>orchestrator -&gt; reasoner -&gt; orchestrator -&gt; generator -&gt; ... -&gt; output
+</pre></div>
+</div>
+<p data-eq="44">A model supplies a <code class="docutils literal notranslate"><span class="pre">UMMAdapter</span></code> with four callbacks. <code class="docutils literal notranslate"><span class="pre">start</span></code> and <code class="docutils literal notranslate"><span class="pre">advance</span></code>
+return a <code class="docutils literal notranslate"><span class="pre">UMMStep</span></code> that names the next phase and its request, or completes the
+request, together with the outputs accepted by that step. <code class="docutils literal notranslate"><span class="pre">usage</span></code> reports the
+bytes of the adapter’s retained state, and <code class="docutils literal notranslate"><span class="pre">close</span></code> releases that state once
+per request. Phase names are the model’s own: the orchestrator’s
+<code class="docutils literal notranslate"><span class="pre">factory.phases</span></code> maps each one to a stage, and two phases may share a stage.
+Each dispatch carries a continuation in its request metadata, so phase stages
+only need to return the request they received. Every callback receives the
+request’s <code class="docutils literal notranslate"><span class="pre">UMMContext</span></code>, whose <code class="docutils literal notranslate"><span class="pre">execution_id</span></code>, <code class="docutils literal notranslate"><span class="pre">request</span></code>, <code class="docutils literal notranslate"><span class="pre">deadline</span></code>,
+<code class="docutils literal notranslate"><span class="pre">remaining_dispatches</span></code>, <code class="docutils literal notranslate"><span class="pre">outputs</span></code>, and <code class="docutils literal notranslate"><span class="pre">shedding</span></code> the adapter only reads. An
+adapter that finds a request it cannot finish before its deadline, usually
+while it plans another one, calls <code class="docutils literal notranslate"><span class="pre">shed()</span></code> on that request’s context. The
+controller’s deadline sweep then fails it with the capacity error (HTTP 503,
+which tells the client to retry later), the pipeline aborts its queued and
+running phase work, and the request closes once with reason <code class="docutils literal notranslate"><span class="pre">shed</span></code>, just as a
+request that reaches its deadline fails with the <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> error (HTTP 500)
+and closes with reason <code class="docutils literal notranslate"><span class="pre">expired</span></code>.</p>
+<p data-eq="45">A step can also list phases in <code class="docutils literal notranslate"><span class="pre">dispatches</span></code> to run them at once, at most one per stage of a request. A step that starts no phase waits while others run, and <code class="docutils literal notranslate"><span class="pre">advance</span></code> reports each result as it returns, so an adapter whose phases finish out of order holds its outputs to publish them in model order.</p>
+<p data-eq="46">A pipeline config subclasses <code class="docutils literal notranslate"><span class="pre">UMMPipelineConfig</span></code> and declares an
+<code class="docutils literal notranslate"><span class="pre">orchestrator</span></code> stage (factory <code class="docutils literal notranslate"><span class="pre">create_umm_controller</span></code>, route_fn <code class="docutils literal notranslate"><span class="pre">route_umm</span></code>,
+stream_done_to_fn <code class="docutils literal notranslate"><span class="pre">umm_stream_done_targets</span></code>, <code class="docutils literal notranslate"><span class="pre">stream_to</span></code> and <code class="docutils literal notranslate"><span class="pre">next</span></code> naming
+<code class="docutils literal notranslate"><span class="pre">output</span></code>), an <code class="docutils literal notranslate"><span class="pre">output</span></code> stage in the same process (factory
+<code class="docutils literal notranslate"><span class="pre">create_umm_output_stage</span></code>, terminal, accepting streams before its payload),
+and the phase stages, each routing back to <code class="docutils literal notranslate"><span class="pre">orchestrator</span></code> without a
+<code class="docutils literal notranslate"><span class="pre">stream_to</span></code>. The orchestrator’s factory arguments set the adapter factory
+path, the phase map, and the required bounds: <code class="docutils literal notranslate"><span class="pre">max_dispatches</span></code>,
+<code class="docutils literal notranslate"><span class="pre">max_outputs</span></code>, <code class="docutils literal notranslate"><span class="pre">max_active</span></code> (which also caps the coordinator, never above the
+running+queued capacity of an engine phase stage), <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">timeout_s</span></code>. The config rejects any other wiring, and a missing or
+non-positive bound, at load time. Accepted segments stream to the client in
+order through the output stage when the request streams.</p>
+</section>
+<section id="b-code2wavscheduler">
+<h3 data-eq="47">Code2WavScheduler</h3>
+<p data-eq="48"><code class="docutils literal notranslate"><span class="pre">Code2WavScheduler</span></code> is a streaming vocoder scheduler. It handles:</p>
+<ul class="simple">
+<li><p data-eq="49"><code class="docutils literal notranslate"><span class="pre">new_request</span></code>: initialize per-request state</p></li>
+<li><p data-eq="50"><code class="docutils literal notranslate"><span class="pre">stream_chunk</span></code>: accumulate and decode code chunks</p></li>
+<li><p data-eq="51"><code class="docutils literal notranslate"><span class="pre">stream_done</span></code>: flush remaining audio and emit a final result</p></li>
+</ul>
+</section>
+</section>
+<section id="b-model-runner">
+<h2 data-eq="52">Model Runner</h2>
+<p data-eq="53">The model runner layer owns the AR forward path. The design target is:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="54"><span></span>ForwardBatch -&gt; before/custom forward hooks -&gt; model forward -&gt; post hook -&gt; output processing
+</pre></div>
+</div>
+<p data-eq="55">The shared base runner owns common mechanics: <code class="docutils literal notranslate"><span class="pre">ForwardBatch</span></code> construction,
+sampling, logit processing, repetition penalty handling, output processing, and
+conversion into scheduler output.</p>
+<section id="b-thinkermodelrunner">
+<h3 data-eq="56">ThinkerModelRunner</h3>
+<p data-eq="57"><code class="docutils literal notranslate"><span class="pre">ThinkerModelRunner</span></code> is for Qwen-omni thinker-style AR models. Its model-specific job is
+to prepare the forward batch by injecting multimodal embeddings such as image,
+video, audio, and deepstack inputs before the model forward.</p>
+</section>
+<section id="b-feedbackarmodelrunner">
+<h3 data-eq="58">FeedbackARModelRunner</h3>
+<p data-eq="59">The refactor design identifies a shared <code class="docutils literal notranslate"><span class="pre">FeedbackARModelRunner</span></code> role for AR
+models whose next decode step depends on feedback produced by the previous step
+inside the same model runner. Qwen3-Omni talker and Fish Audio S2-Pro both fit
+this shape; Qwen3 currently implements the pattern in its talker runner.</p>
+<p data-eq="60">The abstraction covers self-contained feedback loops only:</p>
+<ul class="simple">
+<li><p data-eq="61">write previous-step feedback into model buffers before forward</p></li>
+<li><p data-eq="62">run the AR backbone and secondary head inside model <code class="docutils literal notranslate"><span class="pre">forward()</span></code></p></li>
+<li><p data-eq="63">extract codebook outputs and feedback tensors after forward</p></li>
+<li><p data-eq="64">push stream or result output to the scheduler outbox</p></li>
+</ul>
+<p data-eq="65">Cross-stage feedback, where the producer and consumer live in different
+schedulers and communicate through relay, is out of scope for this runner.</p>
+<p data-eq="66">The design groups model-specific feedback behavior into a small strategy:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="67"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">FeedbackStrategy</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">write_buffers</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">schedule_batch</span><span class="p">,</span> <span class="n">requests</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">extract_output</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">schedule_batch</span><span class="p">,</span> <span class="n">requests</span><span class="p">,</span> <span class="n">outbox</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">prefill_forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">tp_worker</span><span class="p">,</span> <span class="n">forward_batch</span><span class="p">,</span> <span class="o">...</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">object</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</pre></div>
+</div>
+</section>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-pipeline-overview">
+<h1 data-eq="1">Pipeline Overview</h1>
+<section id="h-coordinator">
+<h2 data-eq="2">Coordinator</h2>
+<p data-eq="3"><code class="docutils literal notranslate"><span class="pre">Coordinator</span></code> is the global request router. It registers stage endpoints, sends
+new requests to the entry stage, receives <code class="docutils literal notranslate"><span class="pre">CompleteMessage</span></code> and <code class="docutils literal notranslate"><span class="pre">StreamMessage</span></code>
+events, and resolves client futures or streams.</p>
+<p data-eq="4">Key responsibilities:</p>
+<ul class="simple">
+<li><p data-eq="5">route new requests to <code class="docutils literal notranslate"><span class="pre">entry_stage</span></code></p></li>
+<li><p data-eq="6">track request state: pending, running, completed, failed, aborted</p></li>
+<li><p data-eq="7">collect terminal stage completions</p></li>
+<li><p data-eq="8">merge results when a pipeline has multiple terminal stages, such as <code class="docutils literal notranslate"><span class="pre">decode</span></code>
+and <code class="docutils literal notranslate"><span class="pre">code2wav</span></code></p></li>
+<li><p data-eq="9">broadcast abort messages to all stages</p></li>
+</ul>
+<p data-eq="10">The coordinator is stage-implementation agnostic. In a tensor
+parallel stage group, it only talks to rank 0. Peer ranks stay internal to the
+stage group.</p>
+</section>
+<section id="h-stage">
+<h2 data-eq="11">Stage</h2>
+<p data-eq="12"><code class="docutils literal notranslate"><span class="pre">Stage</span></code> is an IO shell. It handles all inter-stage communication. It receives control messages, reads
+and writes relay payloads, performs fan-in when needed, and pushes all executable
+work into <code class="docutils literal notranslate"><span class="pre">scheduler.inbox</span></code>.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="13"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">Stage</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span>
+        <span class="n">name</span><span class="p">,</span>
+        <span class="n">control_plane</span><span class="p">,</span>
+        <span class="n">relay</span><span class="p">,</span>
+        <span class="n">get_next</span><span class="p">,</span>
+        <span class="n">input_handler</span><span class="p">,</span>
+        <span class="n">scheduler</span><span class="p">,</span>
+        <span class="n">stream_targets</span><span class="p">,</span>
+        <span class="n">same_gpu_targets</span><span class="p">,</span>
+    <span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">scheduler</span> <span class="o">=</span> <span class="n">scheduler</span>
+</pre></div>
+</div>
+<p data-eq="14">Stage responsibilities:</p>
+<ul class="simple">
+<li><p data-eq="15">receive <code class="docutils literal notranslate"><span class="pre">SubmitMessage</span></code>, <code class="docutils literal notranslate"><span class="pre">DataReadyMessage</span></code>, <code class="docutils literal notranslate"><span class="pre">ShutdownMessage</span></code>, and profiler
+control messages over ZMQ</p></li>
+<li><p data-eq="16">receive <code class="docutils literal notranslate"><span class="pre">AbortMessage</span></code> over the coordinator broadcast channel</p></li>
+<li><p data-eq="17">read and write full <code class="docutils literal notranslate"><span class="pre">StagePayload</span></code> objects through relay</p></li>
+<li><p data-eq="18">aggregate inputs with <code class="docutils literal notranslate"><span class="pre">AggregatedInput</span></code> for fan-in stages</p></li>
+<li><p data-eq="19">route normal results to downstream stages or the coordinator</p></li>
+<li><p data-eq="20">route streaming chunks, including same-GPU CUDA IPC and cross-GPU relay</p></li>
+<li><p data-eq="21">drain <code class="docutils literal notranslate"><span class="pre">scheduler.outbox</span></code> and convert scheduler output into control-plane
+messages</p></li>
+</ul>
+<p data-eq="22">A stage whose config lists <code class="docutils literal notranslate"><span class="pre">http_routes</span></code> also serves the ASGI app its
+scheduler returns from <code class="docutils literal notranslate"><span class="pre">http_app()</span></code>, on a Unix socket in the pipeline’s IPC
+runtime directory, from a thread with its own event loop. The app’s lifespan
+starts before the stage reports ready and ends when the stage stops, and the
+Omni HTTP server relays every request under those path prefixes to the
+socket as ASGI messages, streaming bodies both ways and passing a client
+disconnect on. A runtime that already lives in the stage process, such as a
+native engine with its own HTTP API, therefore serves that API without being
+imported into the HTTP process, and its routes answer 503 with the cause when
+the stage stops serving.</p>
+<p data-eq="23">The important invariant is that <code class="docutils literal notranslate"><span class="pre">Stage</span></code> does not branch on scheduler type.
+<code class="docutils literal notranslate"><span class="pre">SimpleScheduler</span></code>, <code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code>, <code class="docutils literal notranslate"><span class="pre">SessionScheduler</span></code> (stages that keep state
+per session), and streaming schedulers all present the same surface.</p>
+</section>
+<section id="h-scheduler">
+<h2 data-eq="24">Scheduler</h2>
+<p data-eq="25">All schedulers implement the same interface:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="26"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">Scheduler</span><span class="p">:</span>
+    <span class="n">inbox</span><span class="p">:</span> <span class="n">Queue</span><span class="p">[</span><span class="n">IncomingMessage</span><span class="p">]</span>
+    <span class="n">outbox</span><span class="p">:</span> <span class="n">Queue</span><span class="p">[</span><span class="n">OutgoingMessage</span><span class="p">]</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">start</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">stop</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">abort</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</pre></div>
+</div>
+<p data-eq="27">Scheduler messages are used to communicate with stage layer:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="28"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">IncomingMessage</span><span class="p">:</span>
+    <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="nb">type</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"new_request"</span><span class="p">,</span> <span class="s2">"stream_chunk"</span><span class="p">,</span> <span class="s2">"stream_done"</span><span class="p">]</span>
+    <span class="n">data</span><span class="p">:</span> <span class="n">Any</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">OutgoingMessage</span><span class="p">:</span>
+    <span class="n">request_id</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="nb">type</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="s2">"result"</span><span class="p">,</span> <span class="s2">"stream"</span><span class="p">,</span> <span class="s2">"error"</span><span class="p">]</span>
+    <span class="n">data</span><span class="p">:</span> <span class="n">Any</span>
+    <span class="n">target</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span>
+    <span class="n">metadata</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span>
+</pre></div>
+</div>
+<section id="h-omnischeduler">
+<h3 data-eq="29">OmniScheduler</h3>
+<p class="mk mk-chg" data-mk="h-8790"><code class="docutils literal notranslate"><span class="pre">OmniScheduler</span></code> is used by autoregressive stages. It composes with SGLang’s
+upstream scheduler. The goal is to reuse SGLang’s
+batch selection, KV cache management, prefill/decode scheduling, and tree cache
+while keeping SGLang-Omni’s transport, request objects, and streaming behavior
+outside the upstream scheduler. (SGLang’s overlap loop is not used:
+<code class="docutils literal notranslate"><span class="pre">OmniScheduler.event_loop_overlap</span></code> raises, because that loop has no handling
+for SGLang-Omni’s chunk boundaries. A stage with a speculative worker overlaps
+through <code class="docutils literal notranslate"><span class="pre">event_loop_spec_overlap</span></code>.)</p>
+<p data-eq="30">An AR stage can pair an <code class="docutils literal notranslate"><span class="pre">ARSessionAdapter</span></code> with synchronous DFlash or EAGLE3 decoding when its builder already opts into speculative decoding. This requires unquantized static NHD KV pools with page size 1, a shared request-to-token table, and a draft using shared full-dimension Neox RoPE without draft windowing; an EAGLE3 draft must also run on one draft runner (<code class="docutils literal notranslate"><span class="pre">enable_multi_layer_eagle</span></code> off). Other configurations are rejected at startup.</p>
+<p data-eq="31">Session admission reserves space for the draft block, including other pending appends. A finished speculative turn retains the same KV prefix as plain decoding: it ends before the final output token, which the next unit’s prefill recomputes. A history cut moves and repositions both target and draft KV before releasing their shared tail slots. Under TP above 1, each rank applies the same session edits to its own shard of both pools. Terminal session stages stream each committed token through the session adapter’s stream method.</p>
+<p data-eq="32">An EAGLE3 draft’s KV at a position also encodes the token after it. The retained prefix ends just before the final output token, which starts the next prefill, so the draft’s last retained position already holds that token and the next draft extend covers only the new positions. After a rewind or a history cut, the draft position just before each boundary keeps the token that used to follow it, which can lower acceptance there.</p>
+</section>
+<section id="h-simplescheduler">
+<h3 data-eq="33">SimpleScheduler</h3>
+<p data-eq="34"><code class="docutils literal notranslate"><span class="pre">SimpleScheduler</span></code> is for non-AR stages such as preprocessing, encoders,
+aggregation, and decode. It has no KV cache and no SGLang batching. The loop is:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="35"><span></span>inbox.get() -&gt; compute function -&gt; outbox.put(result or error)
+</pre></div>
+</div>
+<p data-eq="36">It supports a batch compute function for stages where local batching is
+useful.</p>
+</section>
+<section id="h-sessionscheduler">
+<h3 data-eq="37">SessionScheduler</h3>
+<p data-eq="38"><code class="docutils literal notranslate"><span class="pre">SessionScheduler</span></code> serves stages that keep state per session. Each request is
+one session operation: open, append, or close. The stage keeps one cursor per
+session, so a session’s operations run in arrival order.</p>
+<p data-eq="39">With <code class="docutils literal notranslate"><span class="pre">SessionHooks</span></code>, each call runs one unit and concurrent workers serve
+different sessions. With <code class="docutils literal notranslate"><span class="pre">BatchedSessionHooks</span></code>, <code class="docutils literal notranslate"><span class="pre">append_batch</span></code> runs the
+earliest ready unit of every ready session in one call; that one hook call
+replaces the concurrent workers. When fewer sessions are ready than open, an
+idle stage waits up to <code class="docutils literal notranslate"><span class="pre">gather_window_ms</span></code> for more appends; each stage derives
+that window from its own per-call floor, and 0 runs with what is ready.</p>
+<p data-eq="40">A session whose state exceeds <code class="docutils literal notranslate"><span class="pre">max_state_bytes_per_session</span></code> after an append
+is ended alone. An exception raised by <code class="docutils literal notranslate"><span class="pre">append_batch</span></code> ends every session in
+that call. Sessions outside the failed call continue.</p>
+</section>
+<section id="h-ummcontroller">
+<h3 data-eq="41">UMMController</h3>
+<p data-eq="42"><code class="docutils literal notranslate"><span class="pre">UMMController</span></code> serves interleaved (UMM) requests that alternate between model
+phases, such as understanding, generation, and inspection of the generated
+media, until the model’s adapter completes them. It is the scheduler of the
+entry stage, which loops through ordinary phase stages on main’s stage graph:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="43"><span></span>orchestrator -&gt; reasoner -&gt; orchestrator -&gt; generator -&gt; ... -&gt; output
+</pre></div>
+</div>
+<p data-eq="44">A model supplies a <code class="docutils literal notranslate"><span class="pre">UMMAdapter</span></code> with four callbacks. <code class="docutils literal notranslate"><span class="pre">start</span></code> and <code class="docutils literal notranslate"><span class="pre">advance</span></code>
+return a <code class="docutils literal notranslate"><span class="pre">UMMStep</span></code> that names the next phase and its request, or completes the
+request, together with the outputs accepted by that step. <code class="docutils literal notranslate"><span class="pre">usage</span></code> reports the
+bytes of the adapter’s retained state, and <code class="docutils literal notranslate"><span class="pre">close</span></code> releases that state once
+per request. Phase names are the model’s own: the orchestrator’s
+<code class="docutils literal notranslate"><span class="pre">factory.phases</span></code> maps each one to a stage, and two phases may share a stage.
+Each dispatch carries a continuation in its request metadata, so phase stages
+only need to return the request they received. Every callback receives the
+request’s <code class="docutils literal notranslate"><span class="pre">UMMContext</span></code>, whose <code class="docutils literal notranslate"><span class="pre">execution_id</span></code>, <code class="docutils literal notranslate"><span class="pre">request</span></code>, <code class="docutils literal notranslate"><span class="pre">deadline</span></code>,
+<code class="docutils literal notranslate"><span class="pre">remaining_dispatches</span></code>, <code class="docutils literal notranslate"><span class="pre">outputs</span></code>, and <code class="docutils literal notranslate"><span class="pre">shedding</span></code> the adapter only reads. An
+adapter that finds a request it cannot finish before its deadline, usually
+while it plans another one, calls <code class="docutils literal notranslate"><span class="pre">shed()</span></code> on that request’s context. The
+controller’s deadline sweep then fails it with the capacity error (HTTP 503,
+which tells the client to retry later), the pipeline aborts its queued and
+running phase work, and the request closes once with reason <code class="docutils literal notranslate"><span class="pre">shed</span></code>, just as a
+request that reaches its deadline fails with the <code class="docutils literal notranslate"><span class="pre">timeout_s</span></code> error (HTTP 500)
+and closes with reason <code class="docutils literal notranslate"><span class="pre">expired</span></code>.</p>
+<p data-eq="45">A step can also list phases in <code class="docutils literal notranslate"><span class="pre">dispatches</span></code> to run them at once, at most one per stage of a request. A step that starts no phase waits while others run, and <code class="docutils literal notranslate"><span class="pre">advance</span></code> reports each result as it returns, so an adapter whose phases finish out of order holds its outputs to publish them in model order.</p>
+<p data-eq="46">A pipeline config subclasses <code class="docutils literal notranslate"><span class="pre">UMMPipelineConfig</span></code> and declares an
+<code class="docutils literal notranslate"><span class="pre">orchestrator</span></code> stage (factory <code class="docutils literal notranslate"><span class="pre">create_umm_controller</span></code>, route_fn <code class="docutils literal notranslate"><span class="pre">route_umm</span></code>,
+stream_done_to_fn <code class="docutils literal notranslate"><span class="pre">umm_stream_done_targets</span></code>, <code class="docutils literal notranslate"><span class="pre">stream_to</span></code> and <code class="docutils literal notranslate"><span class="pre">next</span></code> naming
+<code class="docutils literal notranslate"><span class="pre">output</span></code>), an <code class="docutils literal notranslate"><span class="pre">output</span></code> stage in the same process (factory
+<code class="docutils literal notranslate"><span class="pre">create_umm_output_stage</span></code>, terminal, accepting streams before its payload),
+and the phase stages, each routing back to <code class="docutils literal notranslate"><span class="pre">orchestrator</span></code> without a
+<code class="docutils literal notranslate"><span class="pre">stream_to</span></code>. The orchestrator’s factory arguments set the adapter factory
+path, the phase map, and the required bounds: <code class="docutils literal notranslate"><span class="pre">max_dispatches</span></code>,
+<code class="docutils literal notranslate"><span class="pre">max_outputs</span></code>, <code class="docutils literal notranslate"><span class="pre">max_active</span></code> (which also caps the coordinator, never above the
+running+queued capacity of an engine phase stage), <code class="docutils literal notranslate"><span class="pre">max_retained_bytes</span></code>, and
+<code class="docutils literal notranslate"><span class="pre">timeout_s</span></code>. The config rejects any other wiring, and a missing or
+non-positive bound, at load time. Accepted segments stream to the client in
+order through the output stage when the request streams.</p>
+</section>
+<section id="h-code2wavscheduler">
+<h3 data-eq="47">Code2WavScheduler</h3>
+<p data-eq="48"><code class="docutils literal notranslate"><span class="pre">Code2WavScheduler</span></code> is a streaming vocoder scheduler. It handles:</p>
+<ul class="simple">
+<li><p data-eq="49"><code class="docutils literal notranslate"><span class="pre">new_request</span></code>: initialize per-request state</p></li>
+<li><p data-eq="50"><code class="docutils literal notranslate"><span class="pre">stream_chunk</span></code>: accumulate and decode code chunks</p></li>
+<li><p data-eq="51"><code class="docutils literal notranslate"><span class="pre">stream_done</span></code>: flush remaining audio and emit a final result</p></li>
+</ul>
+</section>
+</section>
+<section id="h-model-runner">
+<h2 data-eq="52">Model Runner</h2>
+<p data-eq="53">The model runner layer owns the AR forward path. The design target is:</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre data-eq="54"><span></span>ForwardBatch -&gt; before/custom forward hooks -&gt; model forward -&gt; post hook -&gt; output processing
+</pre></div>
+</div>
+<p data-eq="55">The shared base runner owns common mechanics: <code class="docutils literal notranslate"><span class="pre">ForwardBatch</span></code> construction,
+sampling, logit processing, repetition penalty handling, output processing, and
+conversion into scheduler output.</p>
+<section id="h-thinkermodelrunner">
+<h3 data-eq="56">ThinkerModelRunner</h3>
+<p data-eq="57"><code class="docutils literal notranslate"><span class="pre">ThinkerModelRunner</span></code> is for Qwen-omni thinker-style AR models. Its model-specific job is
+to prepare the forward batch by injecting multimodal embeddings such as image,
+video, audio, and deepstack inputs before the model forward.</p>
+</section>
+<section id="h-feedbackarmodelrunner">
+<h3 data-eq="58">FeedbackARModelRunner</h3>
+<p data-eq="59">The refactor design identifies a shared <code class="docutils literal notranslate"><span class="pre">FeedbackARModelRunner</span></code> role for AR
+models whose next decode step depends on feedback produced by the previous step
+inside the same model runner. Qwen3-Omni talker and Fish Audio S2-Pro both fit
+this shape; Qwen3 currently implements the pattern in its talker runner.</p>
+<p data-eq="60">The abstraction covers self-contained feedback loops only:</p>
+<ul class="simple">
+<li><p data-eq="61">write previous-step feedback into model buffers before forward</p></li>
+<li><p data-eq="62">run the AR backbone and secondary head inside model <code class="docutils literal notranslate"><span class="pre">forward()</span></code></p></li>
+<li><p data-eq="63">extract codebook outputs and feedback tensors after forward</p></li>
+<li><p data-eq="64">push stream or result output to the scheduler outbox</p></li>
+</ul>
+<p data-eq="65">Cross-stage feedback, where the producer and consumer live in different
+schedulers and communicate through relay, is out of scope for this runner.</p>
+<p data-eq="66">The design groups model-specific feedback behavior into a small strategy:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre data-eq="67"><span></span><span class="k">class</span><span class="w"> </span><span class="nc">FeedbackStrategy</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">write_buffers</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">schedule_batch</span><span class="p">,</span> <span class="n">requests</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">extract_output</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">schedule_batch</span><span class="p">,</span> <span class="n">requests</span><span class="p">,</span> <span class="n">outbox</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">prefill_forward</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">tp_worker</span><span class="p">,</span> <span class="n">forward_batch</span><span class="p">,</span> <span class="o">...</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">object</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span> <span class="o">...</span>
+</pre></div>
+</div>
+</section>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-8790", "b-8790"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
