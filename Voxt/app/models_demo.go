@@ -16,9 +16,11 @@ func (host *meetingDemoHost) modelsViewState() *modelsViewState {
 		assignment.SGLiveChecked = host.modelsUI.assign.selected[4]
 		assignment.CanApply = false
 		for index, row := range assignment.Rows {
-			checked := assignment.Checked[index]
+			checked := false
 			if row.Key == hotkey.SGLive {
 				checked = assignment.SGLiveChecked
+			} else {
+				checked = assignment.Checked[index]
 			}
 			assignment.CanApply = assignment.CanApply || checked && !row.Disabled
 		}
