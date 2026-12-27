@@ -28,6 +28,16 @@ def scan_state_space(
 
     Shapes: inputs [tokens, heads, head_dim], time_steps [tokens, heads], projections [tokens, heads, state_dim], decay_rates [heads], state [heads, head_dim, state_dim].
     """
+    if inputs.shape[0] == 1:
+        # One token needs no pairwise terms, and every live frame takes this path in each layer.
+        state.mul_((time_steps[0] * decay_rates).exp()[:, None, None])
+        state.baddbmm_(
+            (inputs[0] * time_steps[0, :, None])[:, :, None],
+            input_projection[0, :, None, :],
+        )
+        return (state @ output_projection[0, :, :, None]).squeeze(-1)[None]
+    else:
+        pass
     output_chunks: list[torch.Tensor] = []
     for start in range(0, inputs.shape[0], SCAN_CHUNK_TOKENS):
         chunk = slice(start, start + SCAN_CHUNK_TOKENS)
