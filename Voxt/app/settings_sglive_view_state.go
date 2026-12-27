@@ -35,6 +35,9 @@ type settingsSGLiveViewState struct {
 	StopKey      keyButtonViewState `json:"stop_key"`
 	StopProblems []string           `json:"stop_problems"`
 
+	ReplySeconds        int                      `json:"reply_seconds"`
+	ReplySecondsOptions []historyChoiceViewState `json:"reply_seconds_options"`
+
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
 	Problem  string `json:"problem,omitempty"`
@@ -91,6 +94,18 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	}
 	state.StopKey = buildKeyButtonViewState(translator, in.Recording, sgliveStopID, translator.T("Stop"), stop)
 	state.StopProblems = sgliveStopProblems(translator, in.Features)
+	state.ReplySecondsOptions = sgliveReplySecondsOptions(translator)
+	state.ReplySeconds = s.ReplySeconds
+	knownReplySeconds := false
+	for _, option := range state.ReplySecondsOptions {
+		if option.Value == state.ReplySeconds {
+			knownReplySeconds = true
+			break
+		}
+	}
+	if !knownReplySeconds {
+		state.ReplySeconds = 0
+	}
 	shown := s.Model
 	if in.Check != nil && in.Check.running {
 		shown = in.Check.model
@@ -121,6 +136,18 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	buildSGLiveStatus(translator, in, &state)
 	state.Permission = buildSGLivePermission(translator, in.View)
 	return state
+}
+
+// sgliveReplySecondsOptions are the finished-caption choices. Zero means the
+// default: keep the caption until the next reply.
+func sgliveReplySecondsOptions(translator *i18n.Translator) []historyChoiceViewState {
+	options := []historyChoiceViewState{{Label: translator.T("Keep until the next reply")}}
+	for _, seconds := range []int{5, 10, 20, 30} {
+		options = append(options, historyChoiceViewState{
+			Label: translator.T("%d seconds", seconds), Value: seconds,
+		})
+	}
+	return options
 }
 
 // sgliveStopProblems checks the gateway-only stop shortcut against every

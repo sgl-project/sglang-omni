@@ -13,6 +13,9 @@ type SGLive struct {
 	// StopShortcut stops the running task inside the gateway. Empty means
 	// DefaultSGLiveStop. It may be the same as Shortcut.
 	StopShortcut Hotkey `json:"stopShortcut,omitzero"`
+	// ReplySeconds closes a finished caption after this many seconds. Zero keeps
+	// it until the next reply, the default.
+	ReplySeconds int `json:"replySeconds,omitempty"`
 	// Model sees the screen. The zero value: none chosen yet.
 	Model TaskModel `json:"model,omitzero"`
 	// ToldModel is the Model that the user agreed to send the screen to.

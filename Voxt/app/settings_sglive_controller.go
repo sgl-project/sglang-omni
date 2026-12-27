@@ -36,6 +36,15 @@ func (a *app) setSGLiveOn(on bool) {
 	a.updateSGLive(func(s *settings.SGLive) { s.On = on })
 }
 
+// setSGLiveReplySeconds controls only the gateway's finished-reply timer. Zero
+// is the default: keep the caption until the next reply.
+func (a *app) setSGLiveReplySeconds(seconds int) {
+	if seconds < 0 {
+		return
+	}
+	a.updateSGLive(func(s *settings.SGLive) { s.ReplySeconds = seconds })
+}
+
 // cloudRecognizerAddress is where a speech service of the user's gets the
 // sound, without what a typed address may hide in it.
 func (a *app) cloudRecognizerAddress(id string) string {

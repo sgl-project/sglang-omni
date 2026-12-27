@@ -122,6 +122,29 @@
         "text": "Esc"
       },
       "stop_problems": null,
+      "reply_seconds": 0,
+      "reply_seconds_options": [
+        {
+          "label": "留到下一条",
+          "value": 0
+        },
+        {
+          "label": "5 秒",
+          "value": 5
+        },
+        {
+          "label": "10 秒",
+          "value": 10
+        },
+        {
+          "label": "20 秒",
+          "value": 20
+        },
+        {
+          "label": "30 秒",
+          "value": 30
+        }
+      ],
       "status": "SGLive 未打开",
       "next": "请先选择模型"
     }

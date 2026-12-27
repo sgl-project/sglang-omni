@@ -147,12 +147,15 @@ func (host *meetingDemoHost) setTaskBackup(on bool)      { host.record("setTaskB
 func (host *meetingDemoHost) setTaskCapsule(on bool)     { host.record("setTaskCapsule %t", on) }
 func (host *meetingDemoHost) setSGLiveOn(on bool)        { host.record("setSGLiveOn %t", on) }
 func (host *meetingDemoHost) setSGLiveModel(code string) { host.record("setSGLiveModel %q", code) }
-func (host *meetingDemoHost) retryPictureCheck()         { host.record("retryPictureCheck") }
-func (host *meetingDemoHost) allowSGLiveScreen()         { host.record("allowSGLiveScreen") }
-func (host *meetingDemoHost) allowSGLiveHearing()        { host.record("allowSGLiveHearing") }
-func (host *meetingDemoHost) openSGLiveBar()             { host.record("openSGLiveBar") }
-func (host *meetingDemoHost) openSGLiveToSpeak()         { host.record("openSGLiveToSpeak") }
-func (host *meetingDemoHost) closeSGLive()               { host.record("closeSGLive") }
+func (host *meetingDemoHost) setSGLiveReplySeconds(seconds int) {
+	host.record("setSGLiveReplySeconds %d", seconds)
+}
+func (host *meetingDemoHost) retryPictureCheck()  { host.record("retryPictureCheck") }
+func (host *meetingDemoHost) allowSGLiveScreen()  { host.record("allowSGLiveScreen") }
+func (host *meetingDemoHost) allowSGLiveHearing() { host.record("allowSGLiveHearing") }
+func (host *meetingDemoHost) openSGLiveBar()      { host.record("openSGLiveBar") }
+func (host *meetingDemoHost) openSGLiveToSpeak()  { host.record("openSGLiveToSpeak") }
+func (host *meetingDemoHost) closeSGLive()        { host.record("closeSGLive") }
 
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)

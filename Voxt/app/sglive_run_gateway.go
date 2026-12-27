@@ -86,6 +86,7 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	defer ears.Close()
 	a.checkSGLiveModel(ctx, m, model.Key)
 	gateway.StopShortcut = settings.SGLiveStopShortcut(a.prefs.Features.SGLive)
+	gateway.ReplySeconds = a.prefs.Features.SGLive.ReplySeconds
 	process, err := gateway.Start(ctx, model, ears.Address)
 	if err != nil {
 		return err

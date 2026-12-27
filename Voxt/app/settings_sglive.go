@@ -30,6 +30,19 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 			func() { problemLines(c, state.Problems) }, func() { keyButton(c, state.Key, actions) })
 		settingRowWith(c, "sglive-stop-row", i18n.T("Stop"), i18n.T("Stops the running task. It can be the same shortcut as opening SGLive."), "",
 			func() { problemLines(c, state.StopProblems) }, func() { keyButton(c, state.StopKey, actions) })
+		title := i18n.T("Caption close time")
+		settingRow(c, "sglive-reply-seconds-row", title, "", func() {
+			selected := state.ReplySecondsOptions[0].Label
+			for _, option := range state.ReplySecondsOptions {
+				if option.Value == state.ReplySeconds {
+					selected = option.Label
+					break
+				}
+			}
+			if ui.Select(c.Key("sglive-reply-seconds"), &selected, historyChoiceLabels(state.ReplySecondsOptions)).Label(title).Width(px(c.Theme(), 160)).Changed() {
+				actions.setSGLiveReplySeconds(historyChoiceValue(selected, state.ReplySecondsOptions))
+			}
+		})
 		sgliveStatus(c, state, actions)
 	})
 }
