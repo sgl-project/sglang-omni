@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from gateway import config
 from gateway.executor import browser, executor, prompts
 from gateway.executor import requests as executor_requests
 from gateway.executor import wait
@@ -242,6 +243,30 @@ def test_unicode_separators_stay_in_the_answer(
     reply = Reply("done Heading\n", "unicode")
     run = Run([FIRST, reply, "done fresh"] if drafted else [reply])
     assert asyncio.run(run.answer()) == "Heading\n" + text
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
+@pytest.mark.parametrize("drafted", [False, True])
+def test_only_the_first_completion_can_act(
+    monkeypatch: pytest.MonkeyPatch, drafted: bool
+) -> None:
+    """The executor used to click from an alternative completion before answering."""
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"n": 2})
+    )
+    choices = [
+        {"index": 1, "delta": {"content": "click 80 80 other\n"}},
+        {"index": 0, "delta": {"content": "done ready"}, "finish_reason": "stop"},
+    ]
+    event = f"data: {json.dumps({'choices': choices})}\n\n".encode()
+    trailer = b'data: {"choices":[{"index":1,"finish_reason":"length"}]}\n\n'
+    monkeypatch.setitem(ENDS, "alternatives", [event, trailer, DONE])
+    reply = Reply("", "alternatives")
+    run = Run([FIRST, reply, "done retried"] if drafted else [reply, "done retried"])
+    answer = asyncio.run(run.answer())
+    assert run.clicks == int(drafted)
+    assert answer == "ready"
+    assert run.bodies[-1]["n"] == 2
     assert [event["drafted"] for event in run.events("done")] == [drafted]
 
 
