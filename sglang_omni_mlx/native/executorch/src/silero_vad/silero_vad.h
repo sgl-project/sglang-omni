@@ -39,8 +39,7 @@ public:
   const TimestampOptions &defaults() const { return defaults_; }
 
 private:
-  // Weights [outputs, kernel_size, inputs] and one bias for each output, or
-  // none.
+  // Weights [kernel_size, inputs, outputs] and one bias for each output.
   struct Layer {
     int outputs = 0;
     int kernel_size = 0;
@@ -53,7 +52,10 @@ private:
                                 int stride) const;
   };
 
-  float FeedChunk(const float *samples, StreamState &state) const;
+  // What the LSTM reads of a chunk: kLstmSize values.
+  std::vector<float> Features(const float *context, const float *samples) const;
+  // The probability of the chunk with these features; advances state's LSTM.
+  float Advance(const std::vector<float> &features, StreamState &state) const;
 
   std::map<std::string, Layer> layers_;
   TimestampOptions defaults_;

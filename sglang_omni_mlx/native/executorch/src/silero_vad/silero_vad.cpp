@@ -5,7 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <numeric>
+#include <functional>
+#include <future>
 #include <stdexcept>
 
 #include "common/files.h"
@@ -19,6 +20,9 @@ constexpr int kWindowSamples = kContextSamples + kChunkSamples;
 constexpr int kReflectedSamples = 64;
 constexpr int kStftHop = 128;
 constexpr int kFrequencies = 129;
+// A thread takes about as long to start as a chunk.
+constexpr int kChunksPerThread = 16;
+constexpr int kMostThreads = 4;
 
 float Sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 
@@ -29,6 +33,16 @@ std::vector<float> Padded(const std::vector<float> &input, int size) {
   return padded;
 }
 
+// The weights [outputs, values] of a layer as [values, outputs].
+std::vector<float> Transposed(const std::vector<float> &weights, int outputs) {
+  const size_t values = weights.size() / outputs;
+  std::vector<float> transposed(weights.size());
+  for (size_t i = 0; i < weights.size(); ++i) {
+    transposed[i % values * outputs + i / values] = weights[i];
+  }
+  return transposed;
+}
+
 } // namespace
 
 std::vector<float> SileroVAD::Layer::Convolve(const std::vector<float> &input,
@@ -36,14 +50,30 @@ std::vector<float> SileroVAD::Layer::Convolve(const std::vector<float> &input,
   const int kernel_values = kernel_size * inputs;
   const int steps =
       (static_cast<int>(input.size()) - kernel_values) / (stride * inputs) + 1;
-  std::vector<float> output(static_cast<size_t>(steps) * outputs);
+  std::vector<float> output;
+  output.reserve(static_cast<size_t>(steps) * outputs);
   for (int step = 0; step < steps; ++step) {
     const float *values = &input[static_cast<size_t>(step) * stride * inputs];
-    for (int i = 0; i < outputs; ++i) {
-      const float *kernel = &weights[static_cast<size_t>(i) * kernel_values];
-      output[static_cast<size_t>(step) * outputs + i] =
-          std::inner_product(kernel, kernel + kernel_values, values,
-                             biases.empty() ? 0.0f : biases[i]);
+    output.insert(output.end(), biases.begin(), biases.end());
+    float *sums = &output[static_cast<size_t>(step) * outputs];
+    // Every sum grows by itself, so the compiler can add several at once, and
+    // four values at a time need a quarter of the loads and stores.
+    int value = 0;
+    for (; value + 4 <= kernel_values; value += 4) {
+      const float *first = &weights[static_cast<size_t>(value) * outputs];
+      const float *second = first + outputs;
+      const float *third = second + outputs;
+      const float *fourth = third + outputs;
+      for (int i = 0; i < outputs; ++i) {
+        sums[i] += first[i] * values[value] + second[i] * values[value + 1] +
+                   third[i] * values[value + 2] + fourth[i] * values[value + 3];
+      }
+    }
+    for (; value < kernel_values; ++value) {
+      const float *last = &weights[static_cast<size_t>(value) * outputs];
+      for (int i = 0; i < outputs; ++i) {
+        sums[i] += last[i] * values[value];
+      }
     }
   }
   return output;
@@ -93,26 +123,30 @@ SileroVAD::SileroVAD(const std::filesystem::path &model_directory) {
   };
   for (const char *name :
        {"stft_conv", "conv1", "conv2", "conv3", "conv4", "final_conv"}) {
-    const std::string weight = std::string(name) + ".weight";
-    const nlohmann::json shape = header.at("vad_16k." + weight).at("shape");
-    layers_[name] = {shape.at(0), shape.at(1), shape.at(2), load(weight),
-                     name == std::string("stft_conv")
-                         ? std::vector<float>()
-                         : load(std::string(name) + ".bias")};
+    const std::string prefix(name);
+    const std::vector<int> shape =
+        header.at("vad_16k." + prefix + ".weight").at("shape");
+    layers_[name] = {shape.at(0), shape.at(1), shape.at(2),
+                     Transposed(load(prefix + ".weight"), shape.at(0)),
+                     prefix == "stft_conv" ? std::vector<float>(shape.at(0))
+                                           : load(prefix + ".bias")};
   }
-  layers_["lstm_input"] = {4 * kLstmSize, 1, kLstmSize, load("lstm.Wx"),
+  const int gates = 4 * kLstmSize;
+  layers_["lstm_input"] = {gates, 1, kLstmSize,
+                           Transposed(load("lstm.Wx"), gates),
                            load("lstm.bias")};
-  layers_["lstm_hidden"] = {4 * kLstmSize, 1, kLstmSize, load("lstm.Wh"), {}};
+  layers_["lstm_hidden"] = {gates, 1, kLstmSize,
+                            Transposed(load("lstm.Wh"), gates),
+                            std::vector<float>(gates)};
 }
 
-float SileroVAD::FeedChunk(const float *samples, StreamState &state) const {
-  std::vector<float> window = state.context;
+std::vector<float> SileroVAD::Features(const float *context,
+                                       const float *samples) const {
+  std::vector<float> window(context, context + kContextSamples);
   window.insert(window.end(), samples, samples + kChunkSamples);
   for (int i = 0; i < kReflectedSamples; ++i) {
     window.push_back(window[kWindowSamples - 2 - i]);
   }
-  state.context.assign(samples + kChunkSamples - kContextSamples,
-                       samples + kChunkSamples);
 
   const std::vector<float> spectrum =
       layers_.at("stft_conv").Convolve(window, kStftHop);
@@ -134,35 +168,59 @@ float SileroVAD::FeedChunk(const float *samples, StreamState &state) const {
                    [](float x) { return std::max(x, 0.0f); });
   }
 
-  const size_t steps = features.size() / kLstmSize;
-  float probability = 0;
-  for (size_t step = 0; step < steps; ++step) {
-    const auto first = features.begin() + step * kLstmSize;
-    std::vector<float> gates =
-        layers_.at("lstm_input").Convolve({first, first + kLstmSize}, 1);
-    const std::vector<float> hidden_gates =
-        layers_.at("lstm_hidden").Convolve(state.hidden, 1);
-    std::transform(gates.begin(), gates.end(), hidden_gates.begin(),
-                   gates.begin(), std::plus<float>());
-    std::vector<float> output(kLstmSize);
-    for (int i = 0; i < kLstmSize; ++i) {
-      // The input, forget, cell and output gates one after another.
-      state.cell[i] = Sigmoid(gates[kLstmSize + i]) * state.cell[i] +
-                      Sigmoid(gates[i]) * std::tanh(gates[2 * kLstmSize + i]);
-      state.hidden[i] =
-          Sigmoid(gates[3 * kLstmSize + i]) * std::tanh(state.cell[i]);
-      output[i] = std::max(state.hidden[i], 0.0f);
-    }
-    probability += Sigmoid(layers_.at("final_conv").Convolve(output, 1)[0]);
+  return features;
+}
+
+float SileroVAD::Advance(const std::vector<float> &features,
+                         StreamState &state) const {
+  std::vector<float> gates = layers_.at("lstm_input").Convolve(features, 1);
+  const std::vector<float> hidden_gates =
+      layers_.at("lstm_hidden").Convolve(state.hidden, 1);
+  std::transform(gates.begin(), gates.end(), hidden_gates.begin(),
+                 gates.begin(), std::plus<float>());
+  std::vector<float> output(kLstmSize);
+  for (int i = 0; i < kLstmSize; ++i) {
+    // The input, forget, cell and output gates one after another.
+    state.cell[i] = Sigmoid(gates[kLstmSize + i]) * state.cell[i] +
+                    Sigmoid(gates[i]) * std::tanh(gates[2 * kLstmSize + i]);
+    state.hidden[i] =
+        Sigmoid(gates[3 * kLstmSize + i]) * std::tanh(state.cell[i]);
+    output[i] = std::max(state.hidden[i], 0.0f);
   }
-  return probability / static_cast<float>(steps);
+  return Sigmoid(layers_.at("final_conv").Convolve(output, 1)[0]);
 }
 
 std::vector<float> SileroVAD::Feed(const float *samples, int chunk_count,
                                    StreamState &state) const {
+  // Only the LSTM needs the chunks in order.
+  std::vector<std::vector<float>> features(chunk_count);
+  const auto fill = [&](int begin, int end) {
+    for (int chunk = begin; chunk < end; ++chunk) {
+      const float *start = samples + chunk * kChunkSamples;
+      features[chunk] = Features(
+          chunk == 0 ? state.context.data() : start - kContextSamples, start);
+    }
+  };
+  const int thread_count =
+      std::clamp(chunk_count / kChunksPerThread, 1, kMostThreads);
+  std::vector<std::future<void>> others;
+  for (int i = 1; i < thread_count; ++i) {
+    others.push_back(std::async(std::launch::async, fill,
+                                chunk_count * i / thread_count,
+                                chunk_count * (i + 1) / thread_count));
+  }
+  fill(0, chunk_count / thread_count);
+  for (std::future<void> &other : others) {
+    other.get();
+  }
   std::vector<float> probabilities(chunk_count);
   for (int chunk = 0; chunk < chunk_count; ++chunk) {
-    probabilities[chunk] = FeedChunk(samples + chunk * kChunkSamples, state);
+    probabilities[chunk] = Advance(features[chunk], state);
+  }
+  if (chunk_count > 0) {
+    const float *end = samples + chunk_count * kChunkSamples;
+    state.context.assign(end - kContextSamples, end);
+  } else {
   }
   return probabilities;
 }
