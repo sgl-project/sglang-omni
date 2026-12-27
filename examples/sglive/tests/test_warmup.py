@@ -197,8 +197,8 @@ def test_both_routing_prompts_start_as_the_users_does(
         gateway = await make_gateway(monkeypatch, models)
         async with server.lifespan(server.app):
             await warm_up_line(capsys)
-            # The session of the last sentence begins with what was typed, those before it with a request.
-            gateway.memory.recent_events = 5
+            # Note (Jiaxin Deng): the budget drops the first request before the last sentence, so that session begins with an action.
+            gateway.memory.budget_characters = 140
             for text, tool in (
                 ("Open the first result", "press_key"),
                 ("Now the second", "dictate"),
