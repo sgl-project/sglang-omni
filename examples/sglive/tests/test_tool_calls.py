@@ -548,8 +548,6 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         def respond(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
-            # Each request has an id of its own.
-            del body["rid"]
             bodies.append(body)
             if "tools" in body:
                 function = {"name": "key", "arguments": '{"key":"Enter"}'}
