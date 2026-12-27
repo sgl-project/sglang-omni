@@ -37,6 +37,11 @@ type settingsSGLiveViewState struct {
 	// Polish is that a spoken request is cleaned up first.
 	Polish        bool   `json:"polish,omitempty"`
 	PolishProblem string `json:"polish_problem,omitempty"`
+	KeysDo        string `json:"keys_do"`
+	// StopKeys stop what SGLive does, and StopKey changes them.
+	StopKey      keyButtonViewState `json:"stop_key"`
+	StopKeys     string             `json:"stop_keys"`
+	StopProblems []string           `json:"stop_problems,omitempty"`
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
@@ -81,10 +86,16 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 		On: s.On, Models: in.Models, Model: translator.T("Choose a model"), Check: buildSGLiveCheckViewState(translator, in.Check),
 		Problems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLive)[0],
 		Steps:    s.Steps(), ApproveAll: s.ApproveAll, Polish: s.Polish,
+		KeysDo:   translator.T("Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off."),
+		StopKeys: uitext.HotkeyTextFor(translator, hotkey.SGLiveStopKeys(in.Features)), StopProblems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLiveStop)[0],
 	}
 	if s.Polish && !in.CanPolish {
 		state.PolishProblem = translator.T("No model for text clean-up is ready, so SGLive acts on your words as you say them.")
 	}
+	if hotkey.SGLiveSharesKeys(in.Features) {
+		state.KeysDo = translator.T("Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.")
+	}
+	state.StopKey = buildKeyButtonViewState(translator, in.Recording, hotkey.ID(hotkey.SGLiveStop, 0), uitext.FeatureTitleFor(translator, hotkey.SGLiveStop), state.StopKeys)
 	keys := translator.T("Not set")
 	if s.Shortcut.Keys != "" {
 		keys = uitext.HotkeyTextFor(translator, s.Shortcut.Keys)

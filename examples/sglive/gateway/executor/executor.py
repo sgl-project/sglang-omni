@@ -214,6 +214,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
     may_act: ActionPermission = field(default_factory=ActionPermission)
+    untyped_dictation: tuple[tuple[int, int], str] | None = field(
+        default=None, init=False
+    )
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
@@ -713,7 +716,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.page,
                         self.page.url,
                         self.tabs.generation,
-                        self.tabs.document_revision,
+                        self.tabs.main_frame_revision,
                         self.may_act.generation,
                     )
                     if (
