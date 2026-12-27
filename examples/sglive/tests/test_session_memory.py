@@ -75,18 +75,40 @@ def random_history(seed: int, requests: int) -> History:
 
 @pytest.mark.parametrize("seed", range(5))
 def test_recent_events_read_exactly_as_the_plain_log_did(seed: int) -> None:
-    """The newest 16 events keep the wording the router prompt was written against, at every length of history."""
+    """The router keeps the newest events and recent user instructions at every history length."""
     history = random_history(seed, requests=12)
     for length in range(len(history) + 1):
         memory = replay(history[:length], budget_characters=100_000)
         lines = memory.lines()
         expected_tail = raw_lines(history[:length])[-16:]
-        # The router reads exactly what the 16-line log tail gave it.
-        assert memory.recent_lines() == expected_tail
+        # The router keeps earlier user instructions in addition to the log tail.
+        recent = memory.recent_lines()
+        assert recent[-16:] == expected_tail
+        earlier = [
+            line
+            for line in memory.lines()
+            if line.startswith(('User: "', "User dictated"))
+            and line not in expected_tail
+        ][-3:]
+        assert recent[:-16] == earlier
         if length <= 16:
             assert lines == expected_tail
         else:
             assert lines[-16:] == expected_tail
+
+
+def test_recent_lines_reserves_space_for_earlier_user_instructions() -> None:
+    """The router must still know Numbers is a spreadsheet after many steps."""
+    memory = SessionMemory(recent_events=4, budget_characters=100_000)
+    memory.record(EventKind.INSTRUCTION, "open Numbers and make an expense sheet")
+    memory.record(EventKind.INSTRUCTION, "enter the date in column A")
+    for index in range(10):
+        memory.record(EventKind.ACTION, f"click {index}")
+    recent = memory.recent_lines()
+    assert 'User: "open Numbers and make an expense sheet"' in recent
+    assert 'User: "enter the date in column A"' in recent
+    assert recent[-4:] == [f"  you: click {index}" for index in range(6, 10)]
+    assert 'User: "open Numbers and make an expense sheet"' in memory.lines()
 
 
 def test_reset_forgets_folded_and_recent_history() -> None:
@@ -193,7 +215,9 @@ def test_clarification_straddles_a_fold_without_losing_or_repeating_the_question
     memory = replay(history)
     question = "  conversation: Question: Which day?"
     reply = "  conversation: User reply: Friday"
-    assert memory.recent_lines()[0] == reply
+    assert reply in memory.recent_lines()
+    expected_tail = [kind.value.format(text) for kind, text in history][-16:]
+    assert memory.recent_lines()[-16:] == expected_tail
     assert memory.lines().count(question) == memory.lines().count(reply) == 1
     for _ in range(FOLD_EVENTS + 1):
         memory.record(EventKind.ACTION, "click")
@@ -206,7 +230,11 @@ def test_clarification_straddles_a_fold_without_losing_or_repeating_the_question
         "  you: 7 actions, done Ready",
         'User: "Fill the form"',
     ]
-    assert memory.recent_lines() == ["  you: click"] * 16
+    assert memory.recent_lines() == [
+        'User: "Prepare a report"',
+        'User: "Fill the form"',
+        *["  you: click"] * 16,
+    ]
     memory.reset()
     assert memory.lines() == []
 
@@ -531,7 +559,8 @@ def test_the_executor_reads_the_session_memory_and_the_router_its_newest_events(
     gateway = asyncio.run(run())
     earlier_request = 'User: "my email is ada@example.com"'
     assert route.await_args.args[4] == [
-        f"  you: click {step} 0 Field" for step in range(14, 30)
+        earlier_request,
+        *[f"  you: click {step} 0 Field" for step in range(14, 30)],
     ]
     session_context = execute.await_args.args[0].split("Session so far:\n")[1]
     assert session_context.startswith(earlier_request)
