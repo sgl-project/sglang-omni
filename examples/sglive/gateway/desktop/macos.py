@@ -882,9 +882,10 @@ class DesktopPage:
         pending_insert = None
 
         previous_count = None
+        previous_value = None
 
         async def check_typing() -> None:
-            nonlocal previous_count
+            nonlocal previous_count, previous_value
             check_input()
             self.check(target)
             ax.check_input(element, for_typing=True)
@@ -894,6 +895,7 @@ class DesktopPage:
                 )
             if previous_count is None:
                 previous_count = ax.attribute(element, "AXNumberOfCharacters")
+                previous_value = ax.attribute(element, "AXValue")
                 return
             deadline = time.monotonic() + 1.0
             while True:
@@ -901,16 +903,23 @@ class DesktopPage:
                     raise PlaywrightError(
                         "Text focus changed while typing; action cancelled"
                     )
+                value = ax.attribute(element, "AXValue")
                 count = ax.attribute(element, "AXNumberOfCharacters")
-                if count is None:
-                    return
-                # Selecting the old text can make the first chunk shrink it.
-                if count != previous_count:
-                    previous_count = count
+                if value is not None and previous_value is not None:
+                    # Replacing a selection can leave the count unchanged.
+                    if value != previous_value:
+                        previous_value = value
+                        previous_count = count
+                        return
+                elif count is not None and previous_count is not None:
+                    if count != previous_count:
+                        previous_count = count
+                        return
+                else:
                     return
                 if time.monotonic() >= deadline:
                     raise PlaywrightError(
-                        "Text did not grow while typing; action cancelled"
+                        "Text did not change while typing; action cancelled"
                     )
                 await asyncio.sleep(0.01)
 

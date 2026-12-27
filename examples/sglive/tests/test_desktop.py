@@ -4158,7 +4158,7 @@ def test_typing_checks_character_growth_when_the_field_reports_it(
         asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
         assert posted_keys() == 64
     else:
-        with pytest.raises(PlaywrightError, match="Text did not grow"):
+        with pytest.raises(PlaywrightError, match="Text did not change"):
             asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
         assert posted_keys() == 32
 
@@ -4183,6 +4183,35 @@ def test_typing_allows_the_first_chunk_to_replace_selected_text(
     def attribute(element, name):
         if name == "AXNumberOfCharacters":
             return next(counts)
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert sum(event in ("key", "release") for event in events) == 64
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_allows_replacing_a_sixteen_character_selection(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtong's 16-character selection has no count growth but new content."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+    values = iter(["old-old-old-old-old-old", "new-new-new-new-new-new"])
+
+    def attribute(element, name):
+        if name == "AXNumberOfCharacters":
+            return 16
+        if name == "AXValue":
+            return next(values)
         return original_attribute(element, name)
 
     monkeypatch.setattr(ax, "attribute", attribute)
