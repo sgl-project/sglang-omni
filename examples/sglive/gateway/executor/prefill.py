@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 import httpx
 from gateway.config import settings
 from gateway.executor.requests import (
-    action_choices,
     executor_headers,
     model_call,
     request_key,
@@ -21,6 +20,7 @@ from gateway.executor.requests import (
     sse_payload,
     with_call_id,
 )
+from gateway.tool_calls import action_choices
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
 DRAFT_STEPS = settings.draft_steps
