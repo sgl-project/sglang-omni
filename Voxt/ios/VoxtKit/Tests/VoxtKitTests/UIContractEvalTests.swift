@@ -338,13 +338,15 @@ struct UIContractEvalTests {
         #expect(kbModel.contains("peekRetryableInKeyboardTake"))
     }
 
-    @Test func speechTransportModeDeveloperGateAndKeyboardOptionAContracts() throws {
+    @Test func speechTransportAdvancedPickerAndKeyboardOptionAContracts() throws {
         let uiDir = Self.uiSourcesURL()
         let kbDir = uiDir.deletingLastPathComponent().appendingPathComponent("VoxtKeyboard")
 
         let providers = try String(contentsOf: uiDir.appendingPathComponent("ProvidersHubView.swift"), encoding: .utf8)
         #expect(providers.contains("\"provider.detail.speechTransportMode\""))
-        #expect(providers.contains("model.settings.developer.enabled"))
+        #expect(providers.contains("\"provider.detail.advanced\""))
+        #expect(providers.contains("\"Change recognition mode?\""))
+        #expect(!providers.contains("model.settings.developer.enabled, supportedSpeechTransports"))
         #expect(providers.contains(".pickerStyle(.menu)"))
         #expect(providers.contains("ContinuousClock.now"))
 

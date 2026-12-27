@@ -1108,15 +1108,20 @@ struct ProviderAccountDetailView: View {
                                 .noAutoCap()
                                 .autocorrectionDisabled()
                         }
-                        if model.settings.developer.enabled, supportedSpeechTransports.count >= 2 {
+                        if supportedSpeechTransports.count >= 2 {
                             speechTransportPicker
                         }
                     } label: {
                         Text(L("Advanced"))
                             .accessibilityIdentifier("provider.detail.advanced")
                     }
-                } else if supportsSpeech, model.settings.developer.enabled, supportedSpeechTransports.count >= 2 {
-                    speechTransportPicker
+                } else if supportsSpeech, supportedSpeechTransports.count >= 2 {
+                    DisclosureGroup(isExpanded: $showAdvanced) {
+                        speechTransportPicker
+                    } label: {
+                        Text(L("Advanced"))
+                            .accessibilityIdentifier("provider.detail.advanced")
+                    }
                 }
 
                 HStack(spacing: VoxtSpacing.sp2) {
