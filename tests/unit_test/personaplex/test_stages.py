@@ -28,6 +28,7 @@ from sglang_omni.models.personaplex.prompts import (
     VoicePrompt,
     tokenize_text_prompt,
 )
+from sglang_omni.models.personaplex.timeline import REFERENCE_CACHE_POSITIONS
 from sglang_omni.preprocessing import resource_connector
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
@@ -51,7 +52,7 @@ def preprocess(monkeypatch, tmp_path):
     loads = []
 
     def load_voice_prompt(path, *, load_audio):
-        loads.append(path)
+        loads.append(path.name)
         return VoicePrompt(
             frames=3,
             embeddings=torch.zeros(2, 4),
@@ -69,7 +70,10 @@ def preprocess(monkeypatch, tmp_path):
         return caller
 
     monkeypatch.setattr(stages, "load_audio", load_audio)
-    monkeypatch.setattr(stages, "resolve_voice_path", lambda _, voice: f"{voice}.pt")
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    for voice in (DEFAULT_VOICE, "NATM1", "a", "b"):
+        (voices / f"{voice}.pt").write_text(voice)
     monkeypatch.setattr(stages, "load_voice_prompt", load_voice_prompt)
     write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
     scheduler = stages.create_preprocessing_executor(str(tmp_path))
@@ -121,6 +125,21 @@ def test_voice_default_empty_and_cached(preprocess):
     state = preprocess(voice="")
     assert state.voice_frames == 0
     assert state.voice_embeddings is None and state.voice_tail_codes is None
+
+
+def test_voice_cache_reloads_a_replaced_file(tmp_path: Path) -> None:
+    """Replacing a voice at the same path left subsequent requests using the old embeddings."""
+    write_lm_weights(tmp_path, PERSONAPLEX_DEPFORMER_STEPS)
+    prepare = stages.prompt_preparer(
+        tmp_path, FakeTokenizer(), voice_prompt_cache_bytes=1024
+    )
+    path = tmp_path / "voice.pt"
+    request = OmniRequest(inputs=None, params={"voice": str(path)})
+    for value in (1.0, 2.0):
+        embeddings = torch.full((5, 8), value)
+        cache = torch.full((1, 17, REFERENCE_CACHE_POSITIONS), 4)
+        torch.save({"embeddings": embeddings, "cache": cache}, path)
+        torch.testing.assert_close(prepare(request).voice_embeddings, embeddings)
 
 
 def test_preprocessing_stage_params_override_top_level(preprocess):

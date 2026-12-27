@@ -61,6 +61,7 @@ from sglang_omni.models.personaplex.session_hooks import (
 )
 from sglang_omni.models.personaplex.timeline import no_codes
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.preprocessing.cache_key import reference_path_cache_key
 from sglang_omni.preprocessing.transcription import (
     police_request_audio,
     resolve_audio_source,
@@ -117,6 +118,10 @@ def prompt_preparer(
     def voice_prompt_size(prompt: VoicePrompt) -> int:
         return value_size_bytes((prompt.embeddings, prompt.tail_codes, prompt.waveform))
 
+    def voice_prompt_key(path: Path) -> str | None:
+        content_key = reference_path_cache_key(path)
+        return f"{path}:{content_key}" if content_key is not None else None
+
     voice_prompt_cache = StageOutputCache(
         max_bytes=voice_prompt_cache_bytes,
         size_fn=voice_prompt_size,
@@ -145,7 +150,8 @@ def prompt_preparer(
         voice = params.get("voice", DEFAULT_VOICE)
         if voice:
             path = resolve_voice_path(model_dir, str(voice))
-            prompt = voice_prompt_cache.get(str(path))
+            key = voice_prompt_key(path) if voice_prompt_cache_bytes else None
+            prompt = voice_prompt_cache.get(key)
             if prompt is None:
                 prompt = load_voice_prompt(
                     path,
@@ -153,7 +159,10 @@ def prompt_preparer(
                         source, source_name="PersonaPlex voice"
                     ),
                 )
-                voice_prompt_cache.put(str(path), prompt)
+                if key is not None and voice_prompt_key(path) == key:
+                    voice_prompt_cache.put(key, prompt)
+                else:
+                    pass
             else:
                 pass
             state.voice_frames = prompt.frames
