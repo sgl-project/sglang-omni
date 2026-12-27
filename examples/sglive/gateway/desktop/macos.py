@@ -332,7 +332,7 @@ def screenshot(
             raise PlaywrightTimeoutError("Screen capture timed out") from exc
 
     with objc.autorelease_pool():
-        capture_started = time.monotonic()
+        capture_started = time.perf_counter()
         content_result = Future()
         SC.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
             True,
@@ -371,7 +371,7 @@ def screenshot(
         image, error = wait(image_result)
         if error or image is None:
             raise PlaywrightError(f"Screen capture failed: {error}")
-        encoding_started = time.monotonic()
+        encoding_started = time.perf_counter()
         output = AppKit.NSMutableData.data()
         encoder = Q.CGImageDestinationCreateWithData(output, "public.jpeg", 1, None)
         Q.CGImageDestinationAddImage(
@@ -384,7 +384,7 @@ def screenshot(
         jpeg = bytes(output)
         logger.debug(
             f"Screen capture: acquisition_ms={(encoding_started - capture_started) * 1000:.2f} "
-            f"encoding_ms={(time.monotonic() - encoding_started) * 1000:.2f}"
+            f"encoding_ms={(time.perf_counter() - encoding_started) * 1000:.2f}"
         )
         return jpeg
 
