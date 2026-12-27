@@ -1115,7 +1115,7 @@ class BrowserActions:
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
             shortcut = normalize_shortcut(action["key"], desktop=DESKTOP)
-            await self.hold(shortcut.split("+"), action["ms"])
+            await self.hold(shortcut_key_names(shortcut), action["ms"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app" and not DESKTOP:
@@ -1138,6 +1138,9 @@ class BrowserActions:
 
     async def hold(self, keys: list[str], ms: int) -> None:
         check_hold_time(ms)
+        if DESKTOP and hasattr(self.page.keyboard, "hold"):
+            await self.page.keyboard.hold(keys, ms)
+            return
         async with self.keys_down(keys):
             await asyncio.sleep(ms / 1000)
 
@@ -1179,20 +1182,32 @@ class BrowserActions:
         if not keys:
             yield
             return
-        elif DESKTOP:
-            raise PlaywrightError("Holding a key is not supported here")
         keyboard, down = self.page.keyboard, []
+        if DESKTOP and not hasattr(keyboard, "down"):
+            raise PlaywrightError("Holding a key is not supported here")
         try:
             for key in keys:
-                down.append(key)
-                await keyboard.down(key)
+                if DESKTOP:
+                    await keyboard.down(key)
+                    down.append(key)
+                else:
+                    down.append(key)
+                    await keyboard.down(key)
             yield
         finally:
-            # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
-            releases = asyncio.gather(
-                *(keyboard.up(key) for key in down), return_exceptions=True
-            )
-        await asyncio.shield(releases)
+            if DESKTOP:
+                for key in reversed(down):
+                    try:
+                        await keyboard.up(key)
+                    except Exception:
+                        pass
+            else:
+                # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
+                releases = asyncio.gather(
+                    *(keyboard.up(key) for key in down), return_exceptions=True
+                )
+        if not DESKTOP:
+            await asyncio.shield(releases)
 
     async def wait_still(self) -> None:
         """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""
