@@ -316,12 +316,6 @@ class NcclRelay(Relay):
         else:
             pass
 
-        credit_id = await self.allocator.acquire_async()
-
-        work_handle = dist.isend(
-            tensor=tensor, dst=dst_rank, group=self.connection.group
-        )
-
         payload: NcclPutMetadata = {
             "engine_id": self.engine_id,
             "agent_meta": self.connection.get_agent_metadata(),
@@ -332,6 +326,15 @@ class NcclRelay(Relay):
                 "dtype": str(tensor.dtype),
             },
         }
+
+        credit_id = await self.allocator.acquire_async()
+        try:
+            work_handle = dist.isend(
+                tensor=tensor, dst=dst_rank, group=self.connection.group
+            )
+        except Exception:
+            self.allocator.release(credit_id)
+            raise
 
         return PutOperation(
             connection=self.connection,
