@@ -584,14 +584,15 @@ class AsrPartials:
         self.heard_s = 0.0
         # The words of the first settled_bytes of the speech, which are not transcribed again.
         self.settled_text, self.settled_bytes = "", 0
-        self.has_words = False
+        # The newest transcript of this speech that had words.
+        self.heard_text = ""
         self.job: asyncio.Task | None = None
         seam.sources.append(self)
 
     def reset(self) -> None:
         self.pause()
         self.settled_text, self.settled_bytes = "", 0
-        self.has_words = False
+        self.heard_text = ""
 
     def pause(self) -> None:
         """The user is silent for a moment and may go on with the same speech."""
@@ -620,8 +621,8 @@ class AsrPartials:
         if self.job is not asyncio.current_task():
             return
         elif text:
-            self.has_words = True
             text = f"{self.settled_text} {text}".strip()
+            self.heard_text = text
             if len(pcm) >= self.longest_s * 2 * MIC_RATE:
                 self.settled_text = text
                 self.settled_bytes += len(pcm) - int(OVERLAP_S * MIC_RATE) * 2
@@ -630,7 +631,7 @@ class AsrPartials:
             await self.seam.hear(text, False)
         elif (
             text is not None
-            and not self.has_words
+            and not self.heard_text
             and len(pcm) >= NO_WORDS_S * 2 * MIC_RATE
         ):
             self.seam.hear_noise()

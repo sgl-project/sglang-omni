@@ -3497,6 +3497,49 @@ def test_noise_without_words_lets_the_task_go_on(
     asyncio.run(run())
 
 
+def test_a_stop_heard_in_noise_counts_when_the_whole_sound_has_no_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stop held the task, and the empty transcript of all the typing let it go on again."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            words = ""
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                return words
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 2:
+                    await begin_talking(gateway)
+                else:
+                    pass
+                return tick(step) if step <= 5 else "done"
+
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            gateway.start_text("check all", 0)
+            await until(lambda: gateway.speech)
+            async with asyncio.timeout(15):
+                while await ticked(page) != [1, 2]:
+                    await asyncio.sleep(0.02)
+            words = "停。"
+            await keep_talking(gateway)
+            words = ""
+            await keep_talking(gateway)
+            await finish_talking(gateway)
+            await until(lambda: client.of("stopped") or client.of("done"))
+            assert client.of("stopped")
+            assert await ticked(page) == [1, 2]
+            # The next sound has no words of the last one.
+            loud = array("h", [20000] * (speech.MIC_RATE // 10)).tobytes()
+            await gateway.on_mic(loud)
+            await gateway.on_mic(loud)
+            assert gateway.speech and gateway.first_words.heard_text == ""
+
+    asyncio.run(run())
+
+
 def test_long_talk_is_not_transcribed_from_its_start_every_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

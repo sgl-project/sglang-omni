@@ -647,6 +647,7 @@ class Routing:
         else:
             pass
         is_recognizing = isinstance(utterance, bytes)
+        heard_text = self.first_words.heard_text
         try:
             from_text = isinstance(utterance, str)
             if not from_text and self.checking_stop:
@@ -686,6 +687,8 @@ class Routing:
                         return
                     else:
                         self.pending_asr = None
+                    # Note (Jiaxin Deng): a stop said while typing was heard at once, but the whole sound came back empty and the task went on.
+                    text = text or heard_text
                     await self.model_answered("asr")
                 if self.pending is not asyncio.current_task():
                     return
