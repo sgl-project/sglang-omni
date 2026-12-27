@@ -37,16 +37,18 @@ func (a *app) meetingVAD() vad.Model {
 	return nil
 }
 
-func (a *app) meetingMTDInstalled() bool {
+// meetingMTD is the id of the installed MOSS-Transcribe-Diarize, on either
+// backend, "" for none.
+func (a *app) meetingMTD() string {
 	if a.local == nil {
-		return false
+		return ""
 	}
 	for _, m := range a.local.Installed(local.ASR) {
-		if m.ID == models.ASRMoss {
-			return true
+		if models.Current(m.ID) == models.ASRMoss {
+			return m.ID
 		}
 	}
-	return false
+	return ""
 }
 
 // meetingMTDReady says whether meetingDiarizer would give MOSS, without
@@ -56,7 +58,7 @@ func (a *app) meetingMTDInstalled() bool {
 // meeting to end, so the summary came about a minute later, and
 // recognition made more errors.
 func (a *app) meetingMTDReady() bool {
-	if a.meetingANE() != nil || !a.prefs.Features.Meeting.Speakers || !a.meetingMTDInstalled() {
+	if a.meetingANE() != nil || !a.prefs.Features.Meeting.Speakers || a.meetingMTD() == "" {
 		return false
 	}
 	// MTD knows only zh and en: a meeting in another language keeps the
@@ -79,16 +81,17 @@ func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 	if !a.meetingMTDReady() {
 		return nil, nil
 	}
-	p, opened, err := a.local.ASR(ctx, models.ASRMoss)
+	id := a.meetingMTD()
+	p, opened, err := a.local.ASR(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if opened.ID != models.ASRMoss {
+	if opened.ID != id {
 		return nil, nil
 	}
 	d, ok := p.(asr.Diarizer)
 	if !ok {
-		return nil, fmt.Errorf("meeting: %s has no speaker diarization support", models.ASRMoss)
+		return nil, fmt.Errorf("meeting: %s has no speaker diarization support", id)
 	}
 	return d, nil
 }
@@ -104,7 +107,7 @@ func (a *app) meetingAutomaticASR(installed []local.Model) []local.Model {
 	}
 	var others, mtd []local.Model
 	for _, m := range gated {
-		if m.ID == models.ASRMoss {
+		if models.Current(m.ID) == models.ASRMoss {
 			mtd = append(mtd, m)
 		} else {
 			others = append(others, m)

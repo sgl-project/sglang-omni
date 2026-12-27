@@ -52,6 +52,19 @@ var systemProxy = models.SystemProxy(systemProxies, log.Printf)
 // familyEndpoints are the Hub endpoints a network.hfEndpoints value races.
 func familyEndpoints(v string) []string { return famsettings.Endpoints(v) }
 
+// packageHosts are the hosts of PyPI's files that it races: the official one,
+// mirrors, or both, as of the Hub.
+func packageHosts(v string) []string {
+	switch v {
+	case famsettings.EndpointsOfficial:
+		return []string{models.PyPI}
+	case famsettings.EndpointsMirror:
+		return models.PyPIMirrors
+	default:
+		return append([]string{models.PyPI}, models.PyPIMirrors...)
+	}
+}
+
 // managerOptions are the models' options: the family's library, the
 // network, onChange.
 func (a *app) managerOptions(onChange func()) models.Options {

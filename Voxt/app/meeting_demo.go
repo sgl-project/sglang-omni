@@ -245,8 +245,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	}
 	host.modelsUI = modelsLocalUI{}
 	if state := fixture.state.Models; state != nil {
-		host.modelsUI.modelKeepSel = state.Advanced.Selection
-		host.modelsUI.modelKeepFor = state.Advanced.Value + "\x00" + state.Advanced.Locale
+		host.modelsUI.modelKeep = modelsChoice{state.Advanced.Selection, state.Advanced.Value + "\x00" + state.Advanced.Locale}
 		host.modelsUI.netOpen = state.Network.Open
 		host.modelsUI.netForm = networkForm{proxyErr: state.Network.ProxyError}
 		host.modelsUI.netWas = host.modelsUI.netForm

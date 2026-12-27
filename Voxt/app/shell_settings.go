@@ -425,6 +425,9 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		pageNotice(c, "models-no-runtime", noticeWarn, i18n.T("Speech models can’t run here"), models.NoRuntimeText, nil)
 	}
 	settingGroup(c, i18n.T("Speech models"), func() {
+		if models.Backend != nil {
+			modelsBackend(c, models.Backend, actions, local)
+		}
 		modelCards(c, models.ASR, actions, local)
 		if models.Dictation != nil {
 			modelCard(c, *models.Dictation, actions, local)

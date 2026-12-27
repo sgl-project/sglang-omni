@@ -125,7 +125,7 @@ func (state *settingsMeetingViewState) buildMeetingSpeakers(translator *i18n.Tra
 	default:
 		return
 	}
-	switch model := status[meetingSpeakerModelID(meeting)]; {
+	switch model := status[meetingSpeakerModelID(meeting, status)]; {
 	case model.Installed:
 	case model.Downloading:
 		state.SpeakerModel = &meetingSpeakerModelViewState{Note: translator.T("Downloading speaker model… %d%%", percent(model.Done, model.Total)), Downloading: true}
@@ -136,12 +136,18 @@ func (state *settingsMeetingViewState) buildMeetingSpeakers(translator *i18n.Tra
 	}
 }
 
-// meetingSpeakerModelID is the model that tells a meeting's speakers apart.
-func meetingSpeakerModelID(meeting settings.Meeting) string {
-	if meeting.Speakers {
-		return models.ASRMoss
+// meetingSpeakerModelID is the model that tells a meeting's speakers apart: of
+// MOSS-Transcribe-Diarize's backends the installed one, else the default.
+func meetingSpeakerModelID(meeting settings.Meeting, status map[string]models.Status) string {
+	if !meeting.Speakers {
+		return models.SpeakerDiarization
 	}
-	return models.SpeakerDiarization
+	for model := range models.All() {
+		if models.Current(model.ID) == models.ASRMoss && status[model.ID].Installed {
+			return model.ID
+		}
+	}
+	return models.ASRMoss
 }
 
 // buildMeetingSpoken fills in Spoken language: the one the user mostly speaks, or one of Voxt's.

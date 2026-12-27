@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"slices"
 	"sync"
 	"time"
@@ -35,16 +36,20 @@ type Options struct {
 	ReserveBytes int64
 	// Catalog replaces the catalogue (tests: conformance's repos).
 	Catalog []Model
+	// Wheels replaces this system's CUDA libraries (tests).
+	Wheels []Wheel
 	// OnChange is called after a status changed, on any goroutine; at
 	// most every 200 ms while bytes arrive.
 	OnChange func()
 }
 
 // Network is the downloads' way to the Hub: the endpoints raced (nil:
-// hfhub's, $HF_ENDPOINT or huggingface.co and hf-mirror.com) and the HTTP
-// client (nil: hfhub's, through the system's proxy).
+// hfhub's, $HF_ENDPOINT or huggingface.co and hf-mirror.com), the package
+// hosts raced for the CUDA libraries, and the HTTP client (nil: hfhub's,
+// through the system's proxy).
 type Network struct {
 	Endpoints []string
+	Packages  []string
 	Client    *http.Client
 }
 
@@ -53,7 +58,8 @@ type Status struct {
 	// Installed: on disk at a commit VoxtNew runs, and VoxtNew's to use:
 	// VoxtNew claims it, or it is one of VoxtNew's own models no other app
 	// claims. OnDisk: on disk, whether or not (another app's model VoxtNew
-	// may use: "Use them", family spec §7.10.1).
+	// may use: "Use them", family spec §7.10.1). A model of BackendMLX is
+	// neither while CUDA libraries are missing: its download goes on.
 	Installed, OnDisk bool
 	// Revision is the commit on disk ("" when none is).
 	Revision    string
@@ -61,6 +67,9 @@ type Status struct {
 	// Done and Total are a download's bytes (of the model and the models
 	// it needs); Done is also what a stopped download kept.
 	Done, Total int64
+	// Libraries are the bytes of the CUDA libraries that its download gets
+	// besides.
+	Libraries int64
 	// WaitingFor is the bundle id of the app downloading what this
 	// download waits for (hfhub.UnknownOwner when unknown).
 	WaitingFor string
@@ -85,9 +94,11 @@ type Manager struct {
 	opt     Options
 	catalog []Model
 
-	refreshMu sync.Mutex // one Refresh at a time: a slow one never writes over a later one
+	cudaLock  chan struct{} // held by the one installing or removing the CUDA libraries
+	refreshMu sync.Mutex    // one Refresh at a time: a slow one never writes over a later one
 	mu        sync.Mutex
 	client    *hfhub.Client
+	network   Network
 	status    map[string]Status // by id; downloads' bytes live in jobs
 	jobs      map[string]*job
 	busy      map[string]*job // ids a job is installing, and that job (a speech model's VAD: one job)
@@ -112,11 +123,14 @@ func Open(opt Options) *Manager {
 		panic("models: Open without a Store")
 	}
 	m := &Manager{store: opt.Store, opt: opt, catalog: opt.Catalog,
-		status: map[string]Status{}, jobs: map[string]*job{}, busy: map[string]*job{}}
+		cudaLock: make(chan struct{}, 1), status: map[string]Status{}, jobs: map[string]*job{}, busy: map[string]*job{}}
 	if m.catalog == nil {
 		m.catalog = catalog
 	}
-	m.client = m.newClient(opt.Network)
+	if m.opt.Wheels == nil {
+		m.opt.Wheels = cudaWheels[runtime.GOOS]
+	}
+	m.client, m.network = m.newClient(opt.Network), opt.Network
 	m.refresh()
 	return m
 }
@@ -131,7 +145,7 @@ func (m *Manager) newClient(n Network) *hfhub.Client {
 func (m *Manager) SetNetwork(n Network) {
 	c := m.newClient(n)
 	m.mu.Lock()
-	m.client = c
+	m.client, m.network = c, n
 	m.mu.Unlock()
 }
 
@@ -212,6 +226,10 @@ func (m *Manager) refresh() {
 			survey[f.Want.Ref()] = append(survey[f.Want.Ref()], u.Name)
 		}
 	}
+	var libraries int64
+	for _, w := range m.wheelsLeft() {
+		libraries += w.Size
+	}
 	next := map[string]Status{}
 	for _, mod := range m.catalog {
 		var s Status
@@ -235,6 +253,12 @@ func (m *Manager) refresh() {
 				if t.Ref() == mod.Ref("") {
 					s.DeletedBy = t.RemovedBy
 				}
+			}
+		}
+		if mod.Backend == BackendMLX && libraries > 0 {
+			s.Libraries = libraries
+			if s.OnDisk {
+				s.OnDisk, s.Installed, s.Done = false, false, mod.Size()
 			}
 		}
 		next[mod.ID] = s
@@ -279,14 +303,15 @@ func (m *Manager) Download(id string) error {
 		j.total += l.Size()
 		m.busy[l.ID] = j
 	}
+	j.total += m.status[id].Libraries
 	m.jobs[id] = j
 	s := m.status[id]
 	s.Err, s.DeletedBy = nil, ""
 	m.status[id] = s
-	client := m.client
+	client, network := m.client, m.network
 	m.mu.Unlock()
 	m.note(true)
-	go m.run(ctx, client, id, j, list)
+	go m.run(ctx, client, network, id, j, list)
 	return nil
 }
 
@@ -316,7 +341,8 @@ func (m *Manager) Close() {
 	}
 }
 
-func (m *Manager) run(ctx context.Context, client *hfhub.Client, id string, j *job, list []Model) {
+func (m *Manager) run(ctx context.Context, client *hfhub.Client, network Network, id string, j *job, list []Model) {
+	backend := list[len(list)-1].Backend
 	fetch := func(mod Model) error {
 		err := client.Download(ctx, mod.Entry(""), func(p hfhub.Progress) {
 			m.mu.Lock()
@@ -364,6 +390,14 @@ func (m *Manager) run(ctx context.Context, client *hfhub.Client, id string, j *j
 		m.mu.Unlock()
 		list = append(list, n)
 		err = fetch(n)
+	}
+	if err == nil && backend == BackendMLX {
+		err = m.installCUDA(ctx, network, func(done int64) {
+			m.mu.Lock()
+			j.current = done
+			m.mu.Unlock()
+			m.note(false)
+		})
 	}
 	m.refresh() // before the job ends: never "not downloading" and "not installed" in between
 	m.mu.Lock()

@@ -626,7 +626,7 @@ func TestModelNotBuiltHidden(t *testing.T) {
 	omniRuns = func(id string) bool { return id != models.ASRWhisperTurbo }
 	whisper, _ := models.Lookup(models.ASRWhisperTurbo)
 	qwen, _ := models.Lookup(models.ASRFast)
-	if modelShown(whisper, models.Status{}) || !modelShown(qwen, models.Status{}) {
+	if modelShown(whisper, models.Status{}, models.BackendExecuTorch) || !modelShown(qwen, models.Status{}, models.BackendExecuTorch) {
 		t.Error("Whisper listed, or Qwen3-ASR not")
 	}
 }

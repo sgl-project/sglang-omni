@@ -3,6 +3,7 @@ package omni
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
@@ -327,11 +328,17 @@ func ASRModels() []Spec {
 	return out
 }
 
+// mlxSuffix ends the ids of the MLX weights of models that run as exported
+// programs without it (internal/models, on Windows and Linux).
+const mlxSuffix = ".mlx"
+
 // Lookup finds a curated model by its id.
 func Lookup(id string) (Spec, bool) {
 	for _, s := range specs {
-		if s.ID == id {
-			return s.clone(), true
+		if s.ID == strings.TrimSuffix(id, mlxSuffix) {
+			s = s.clone()
+			s.ID = id
+			return s, true
 		}
 	}
 	return Spec{}, false

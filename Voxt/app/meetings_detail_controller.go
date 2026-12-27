@@ -198,7 +198,7 @@ func (a *app) rebuildMeetingDetail() {
 	if a.mv.translator == nil || a.mv.locale != i18n.Locale() {
 		a.mv.translator = i18n.NewTranslator(i18n.Locale())
 	}
-	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
+	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTD() != "", a.meetingActive(), a.meetingFinishingSince(detail.id)
 	a.mv.detailPercent = a.meetingFinishingPercent(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
 		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat, Now: time.Now(),

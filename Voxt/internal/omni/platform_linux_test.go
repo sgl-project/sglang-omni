@@ -36,3 +36,36 @@ func TestLinuxKernelCache(t *testing.T) {
 		t.Errorf("overrode the user's folder: %q", env)
 	}
 }
+
+// TestLinuxCUDALibraries: an MLX server finds the downloaded libraries, before
+// the user's own folders, and an ExecuTorch server is not told of them.
+func TestLinuxCUDALibraries(t *testing.T) {
+	folder := t.TempDir()
+	t.Setenv("LD_LIBRARY_PATH", "/mine")
+	runtime, weights, programs := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, path := range []string{
+		filepath.Join(runtime, "bin", "qwen3_asr_server"), filepath.Join(runtime, "executorch", "qwen3_asr_server"), filepath.Join(programs, "decoder.ptd"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho \"libraries $LD_LIBRARY_PATH\" >&2\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec, _ := Lookup(ASRFast)
+	for _, c := range []struct{ cuda, dir, want string }{
+		{folder, weights, folder + ":/mine"},
+		{filepath.Join(folder, "gone"), weights, "/mine"},
+		{folder, programs, "/mine"},
+	} {
+		p, _, err := spawn(Config{Binary: filepath.Join(runtime, "bin", "qwen3_asr_server"), CUDA: c.cuda, Log: func(string, string) {}}, spec, c.dir, "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-p.exited
+		if got := p.tail.String(); !strings.Contains(got, "libraries "+c.want+"\n") && !strings.HasSuffix(got, "libraries "+c.want) {
+			t.Errorf("%+v: %q", c, got)
+		}
+	}
+}

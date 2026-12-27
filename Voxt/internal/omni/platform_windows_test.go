@@ -52,6 +52,18 @@ func TestPlatformEnvKernelCache(t *testing.T) {
 	}
 }
 
+// TestWindowsCUDALibraries: an MLX server is told of the folder of the
+// downloaded libraries once it is there.
+func TestWindowsCUDALibraries(t *testing.T) {
+	folder := t.TempDir()
+	if env := cudaEnv(folder); len(env) != 1 || env[0] != "MLX_CUDA_BIN_DIR="+shortPath(folder) {
+		t.Errorf("env %q", env)
+	}
+	if env := cudaEnv(filepath.Join(folder, "gone")); env != nil {
+		t.Errorf("env %q without the folder", env)
+	}
+}
+
 // TestLibraryFolder: the server of exported programs gets a temporary folder of
 // its own, which is gone once it has exited, as is what an earlier Voxt left.
 func TestLibraryFolder(t *testing.T) {

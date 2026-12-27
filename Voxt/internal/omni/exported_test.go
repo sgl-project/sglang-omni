@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+// TestLookupMLX: the MLX weights of a model that also has exported programs run
+// with that model's tuning, under their own id.
+func TestLookupMLX(t *testing.T) {
+	for _, id := range []string{ASRFast, ASRMoss} {
+		programs, _ := Lookup(id)
+		weights, ok := Lookup(id + ".mlx")
+		if !ok || weights.ID != id+".mlx" || weights.Kind != programs.Kind || weights.Binary != programs.Binary || weights.ASR.Instruction != programs.ASR.Instruction {
+			t.Errorf("%s on MLX: %+v", id, weights)
+		}
+	}
+	if !Runs(ASRWhisperTurbo + ".mlx") {
+		t.Error("Whisper Large v3 Turbo does not run on MLX")
+	}
+	if _, ok := Lookup("asr.none.mlx"); ok {
+		t.Error("found a model that is not there")
+	}
+}
+
 // TestExportedServer: a model folder with exported programs runs on the
 // ExecuTorch server of its kind, one with weights on MLX's, and Silero on the
 // ExecuTorch one where the runtime has it.

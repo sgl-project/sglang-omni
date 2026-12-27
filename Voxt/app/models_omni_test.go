@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
@@ -23,6 +24,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/resident"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // fakeOmni makes this test binary the app's Omni runtime (omnitest) and
@@ -523,5 +525,58 @@ func TestExportedModels(t *testing.T) {
 		if got := legacyLocalSpeech("mlx:" + repo); got != want {
 			t.Errorf("%s: %q, want %q", repo, got, want)
 		}
+	}
+}
+
+// TestSpeechBackend: on Windows the page offers the ExecuTorch models, or the
+// MLX ones once that backend is chosen, and lists what is downloaded either
+// way; a Mac has no choice of it. Speaker labels take MOSS of either backend.
+func TestSpeechBackend(t *testing.T) {
+	translator := i18n.NewTranslator("en")
+	listed := func(input modelsViewStateInput) (ids []string) {
+		for _, card := range buildModelsViewState(translator, input).ASR {
+			for _, row := range card.Rows {
+				ids = append(ids, row.ID)
+			}
+		}
+		return ids
+	}
+	input := modelsViewStateInput{Catalog: models.Catalog(), Settings: settings.Defaults()}
+	if buildModelsViewState(translator, input).Backend != nil {
+		t.Error("a Mac is offered a backend")
+	}
+
+	models.UseSystem("windows")
+	t.Cleanup(func() { models.UseSystem("darwin") })
+	fast, _ := models.Lookup(models.ASRFast + ".mlx")
+	input.Catalog = models.Catalog()
+	input.Status = map[string]models.Status{fast.ID: {Installed: true, OnDisk: true}}
+	ids := listed(input)
+	if !slices.Contains(ids, models.ASRAccurate) || !slices.Contains(ids, fast.ID) || slices.Contains(ids, models.ASRAccurate+".mlx") || slices.Contains(ids, models.ASRQwen6bit) {
+		t.Errorf("with ExecuTorch: %v", ids)
+	}
+	if state := buildModelsViewState(translator, input).Backend; state == nil || state.Value != "" || state.Selection != "ExecuTorch (default)" {
+		t.Errorf("%+v", state)
+	}
+	input.Settings.Models.Backend = "mlx"
+	input.Status[fast.ID] = models.Status{Libraries: 600_000_000}
+	ids = listed(input)
+	if slices.Contains(ids, models.ASRAccurate) || !slices.Contains(ids, models.ASRAccurate+".mlx") || !slices.Contains(ids, models.ASRQwen6bit) {
+		t.Errorf("with MLX: %v", ids)
+	}
+	if state := buildModelsViewState(translator, input).Backend; state == nil || state.Value != "mlx" || state.Selection != "MLX" {
+		t.Errorf("%+v", state)
+	}
+	if got, want := modelSizeTextFor(translator, fast, input.Status[fast.ID]), uitext.HumanBytes(fast.Size()+600_000_000)+" download"; got != want {
+		t.Errorf("size %q, want %q with the libraries", got, want)
+	}
+
+	meeting := settings.Meeting{Speakers: true}
+	moss := models.ASRMoss + ".mlx"
+	if id := meetingSpeakerModelID(meeting, map[string]models.Status{moss: {Installed: true}}); id != moss {
+		t.Errorf("speaker labels from %s, want %s", id, moss)
+	}
+	if id := meetingSpeakerModelID(meeting, nil); id != models.ASRMoss {
+		t.Errorf("speaker labels from %s", id)
 	}
 }

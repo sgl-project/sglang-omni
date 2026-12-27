@@ -92,6 +92,9 @@ func spawn(cfg Config, spec Spec, dir, draft string, cacheLimit bool) (*process,
 	}
 	cmd := exec.Command(shortPath(bin), args...)
 	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), kindEnv(spec.Kind)...)
+	if filepath.Dir(bin) == filepath.Dir(cfg.Binary) {
+		cmd.Env = append(cmd.Env, cudaEnv(cfg.CUDA)...)
+	}
 	if libraries != "" {
 		cmd.Env = append(cmd.Env, "TMP="+shortPath(libraries))
 	}
@@ -269,7 +272,7 @@ func knowsCacheLimit(cfg Config) bool {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, shortPath(cfg.Binary), "--model-kind", kindQwen3ASR,
 		"--model-directory", os.DevNull, "--cache-limit-mb", "-2")
-	cmd.Env = append(serverEnv(os.Environ(), cfg.Binary), cfg.Env...)
+	cmd.Env = append(append(serverEnv(os.Environ(), cfg.Binary), cudaEnv(cfg.CUDA)...), cfg.Env...)
 	noWindow(cmd)
 	out, _ := cmd.CombinedOutput()
 	return strings.Contains(string(out), "--cache-limit-mb must")

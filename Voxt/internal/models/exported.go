@@ -5,31 +5,31 @@ import (
 	"strings"
 )
 
-// withExported is catalog for system (runtime.GOOS): on Windows and Linux with
-// exportedModels in place of the MLX weights of the same id. The programs
-// include the draft and the tokenizer, so there is none to add. The weights are
-// retired, and so are Qwen3-ASR 1.7B's of 6 bits, which its programs have as
-// well, and the drafts that no other model uses, so that a user who has them
-// can delete them.
+// withExported is catalog for system (runtime.GOOS): on Windows and Linux the
+// speech models are exportedModels, under the ids that settings keep, followed
+// by the MLX weights for a user who chooses that backend. The programs include
+// the draft and the tokenizer, so there is none to add.
 func withExported(catalog []Model, system string) []Model {
 	if system != "windows" && system != "linux" {
 		return catalog
 	}
-	var out, retired []Model
-	drafts := map[string]bool{}
+	var out, weights []Model
 	for _, m := range catalog {
-		e, ok := exportedModels[m.ID]
-		if !ok {
-			if m.ID == ASRQwen6bit {
-				m.Retired, drafts[m.Draft] = true, true
-			}
+		if m.Kind != ASR || m.Runtime != Omni {
 			out = append(out, m)
 			continue
 		}
-		old := m
-		old.ID, old.Name, old.Default, old.Needs, old.Retired = m.ID+replacedSuffix, m.Name+" MLX", false, nil, true
-		retired, drafts[m.Draft] = append(retired, old), true
-		m.Name, m.Quant, m.Repo, m.Revision, m.Draft = e.Name, e.Quant, e.Repo, e.Revision, ""
+		e, exported := exportedModels[m.ID]
+		mlx := m
+		mlx.Name, mlx.Backend, mlx.Default = m.Name+" MLX", BackendMLX, false
+		if exported {
+			mlx.ID += mlxSuffix
+		}
+		weights = append(weights, mlx)
+		if !exported {
+			continue
+		}
+		m.Name, m.Quant, m.Backend, m.Repo, m.Revision, m.Draft = e.Name, e.Quant, BackendExecuTorch, e.Repo, e.Revision, ""
 		m.Needs = slices.DeleteFunc(slices.Clone(m.Needs), func(id string) bool { return id == AuxWhisperLarge })
 		m.Files = slices.DeleteFunc(slices.Clone(e.Files), func(f File) bool {
 			folder, _, nested := strings.Cut(f.Path, "/")
@@ -37,23 +37,15 @@ func withExported(catalog []Model, system string) []Model {
 		})
 		out = append(out, m)
 	}
-	for _, m := range out {
-		if !m.Retired {
-			delete(drafts, m.Draft)
-		}
-	}
-	for i := range out {
-		out[i].Retired = out[i].Retired || drafts[out[i].ID]
-	}
-	return append(out, retired...)
+	return append(out, weights...)
 }
 
-// replacedSuffix marks the MLX weights that exported programs replace.
-const replacedSuffix = ".mlx"
+// mlxSuffix ends the id of MLX weights whose model also has exported programs,
+// which have the id without it.
+const mlxSuffix = ".mlx"
 
-// Current is the id that settings keep for model id: of MLX weights that
-// exported programs replace, the programs'.
-func Current(id string) string { return strings.TrimSuffix(id, replacedSuffix) }
+// Current is the id of model id on the default backend.
+func Current(id string) string { return strings.TrimSuffix(id, mlxSuffix) }
 
 // UseSystem makes the catalogue another system's (a runtime.GOOS), for tests.
 func UseSystem(system string) { catalog = withExported(macCatalog, system) }

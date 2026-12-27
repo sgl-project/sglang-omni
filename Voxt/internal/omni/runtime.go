@@ -38,6 +38,9 @@ const (
 type Config struct {
 	// Binary is qwen3_asr_server (Locate finds it).
 	Binary string
+	// CUDA is the folder of NVIDIA's libraries that the MLX servers load
+	// (models.Manager.CUDADir); one that is not there is not used.
+	CUDA string
 	// Env is added to the servers' environment (VoxtNew's, without the
 	// dynamic loader's DYLD_ settings).
 	Env []string

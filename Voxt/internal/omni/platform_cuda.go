@@ -93,7 +93,7 @@ func Runs(id string) bool {
 	case kindWhisper:
 		// Note (Jiaxin Deng): on CUDA, Whisper Large v3 and Small decode wrong
 		// text without a language hint (no language token); Turbo does not.
-		return id == ASRWhisperTurbo
+		return strings.TrimSuffix(id, mlxSuffix) == ASRWhisperTurbo
 	default:
 		return false
 	}

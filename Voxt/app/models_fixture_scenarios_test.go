@@ -195,6 +195,12 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 			input.Settings.Models.KeepLoaded = value
 		})
 	}
+	addInput("models-backend", func() modelsViewStateInput {
+		programs, _ := models.Lookup(models.ASRFast)
+		weights, _ := models.Lookup(models.ASRQwen6bit)
+		programs.Backend, weights.Backend = models.BackendExecuTorch, models.BackendMLX
+		return modelsViewStateInput{Catalog: []models.Model{programs, weights}, Status: map[string]models.Status{}, Settings: settings.Defaults()}
+	}())
 	add("models-keep-unknown", func(input *modelsViewStateInput) {
 		input.Settings.Models.KeepLoaded = "unknown"
 	})

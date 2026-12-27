@@ -53,6 +53,17 @@ const (
 	CoreML Runtime = "coreml"
 )
 
+// Backend is the engine of a speech model where Voxt offers two of them, on
+// Windows and Linux.
+type Backend string
+
+const (
+	BackendExecuTorch Backend = "executorch" // the default
+	// BackendMLX loads NVIDIA's CUDA libraries, which come with the first
+	// model of it (cuda.go).
+	BackendMLX Backend = "mlx"
+)
+
 // NeuralEngine reports whether m is a speech model on the Neural Engine,
 // for power-saving meeting mode. These models are installed and removed in
 // Settings → Experimental and never appear in speech model lists or
@@ -121,6 +132,8 @@ type Model struct {
 	Name    string
 	Kind    Kind
 	Runtime Runtime
+	// Backend is "" where there is no choice of it.
+	Backend Backend
 	// Repo and Revision are the Hugging Face repo and the commit pinned,
 	// the family's pins table's (actnowkit models.PinsOfApp("voxtnew")).
 	Repo, Revision string

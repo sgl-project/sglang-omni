@@ -10,19 +10,18 @@ import (
 )
 
 type modelsLocalUI struct {
-	modelAsk     string
-	modelAskFree int64
-	modelShared  *sharedDelete
-	netOpen      bool
-	netForm      networkForm
-	netWas       networkForm
-	modelKeepSel string
-	modelKeepFor string
-	modelOpen    string // the speech model whose details show
-	orderOpen    bool   // If one fails shows its list
-	order        ui.ListState
-	onlineOpen   bool // the online speech services show
-	assign       modelAssignmentLocalUI
+	modelAsk                string
+	modelAskFree            int64
+	modelShared             *sharedDelete
+	netOpen                 bool
+	netForm                 networkForm
+	netWas                  networkForm
+	modelKeep, modelBackend modelsChoice
+	modelOpen               string // the speech model whose details show
+	orderOpen               bool   // If one fails shows its list
+	order                   ui.ListState
+	onlineOpen              bool // the online speech services show
+	assign                  modelAssignmentLocalUI
 }
 
 func modelCards(c *ui.Context, cards []modelCardViewState, actions modelsActions, local *modelsLocalUI) {

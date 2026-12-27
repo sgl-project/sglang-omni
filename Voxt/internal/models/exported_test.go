@@ -6,46 +6,52 @@ import (
 )
 
 // TestWithExported: Windows and Linux get the ExecuTorch programs of their own
-// system and the weights both share, under the ids that settings keep, and the
-// MLX weights only to delete them, as those of Qwen3-ASR 1.7B (6bit) and the
-// drafts, which the programs include; Macs keep the MLX weights.
+// system and the weights both share, under the ids that settings keep, and after
+// them the MLX weights of every speech model as the other backend; Macs keep
+// the MLX weights.
 func TestWithExported(t *testing.T) {
 	replaced := []string{ASRAccurate, ASRFast, ASRMoss, ASRWhisperTurbo, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron}
 	for _, m := range withExported(macCatalog, "darwin") {
-		if m.Repo == exportedRepo {
-			t.Errorf("a Mac gets %s", m.Repo)
+		if m.Repo == exportedRepo || m.Backend != "" {
+			t.Errorf("a Mac gets %s with backend %q", m.ID, m.Backend)
 		}
 	}
 	for _, system := range []string{"windows", "linux"} {
 		got := withExported(macCatalog, system)
-		for i, m := range got[len(macCatalog):] {
-			before := macCatalog[slices.IndexFunc(macCatalog, func(m Model) bool { return m.ID == replaced[i] })]
-			if m.ID != before.ID+".mlx" || m.Repo != before.Repo || !m.Retired || m.Default {
-				t.Errorf("%s: %+v is not %s retired", system, m, before.ID)
+		byID := map[string]Model{}
+		for _, m := range got {
+			if _, twice := byID[m.ID]; twice {
+				t.Errorf("%s: two models %s", system, m.ID)
+			}
+			byID[m.ID] = m
+		}
+		for _, before := range macCatalog {
+			id := before.ID
+			if slices.Contains(replaced, id) {
+				id += ".mlx"
+			}
+			m := byID[id]
+			if before.Kind != ASR || before.Runtime != Omni {
+				if m.Repo != before.Repo || m.Backend != "" || m.Retired != before.Retired {
+					t.Errorf("%s: %s changed to %+v", system, before.ID, m)
+				}
+				continue
+			}
+			if m.Backend != BackendMLX || m.Default || m.Retired || Current(m.ID) != before.ID || m.Name != before.Name+" MLX" ||
+				m.Repo != before.Repo || m.Revision != before.Revision || m.Draft != before.Draft || !slices.Equal(m.Needs, before.Needs) {
+				t.Errorf("%s: %+v is not %s on MLX", system, m, before.ID)
 			}
 		}
 		if len(got) != len(macCatalog)+len(replaced) {
 			t.Errorf("%s: %d models", system, len(got))
 		}
-		for _, m := range got {
-			i := slices.IndexFunc(got, func(d Model) bool { return d.ID == m.Draft })
-			if i >= 0 && got[i].Retired != m.Retired {
-				t.Errorf("%s: %s and its draft are not retired together", system, m.ID)
-			}
-			if m.ID == ASRQwen6bit && !m.Retired {
-				t.Errorf("%s: %s is offered beside the programs of the same weights", system, m.ID)
-			}
-		}
 		revisions := map[string]bool{}
-		for i, m := range got[:len(macCatalog)] {
-			before := macCatalog[i]
-			if !slices.Contains(replaced, m.ID) {
-				if m.Repo != before.Repo {
-					t.Errorf("%s: %s has %s", system, m.ID, m.Repo)
-				}
+		for _, before := range macCatalog {
+			if !slices.Contains(replaced, before.ID) {
 				continue
 			}
-			if m.ID != before.ID || m.Kind != ASR || m.Runtime != Omni || m.Family != before.Family || m.Default != before.Default || !slices.Equal(m.Needs, []string{VADSilero}) {
+			m := byID[before.ID]
+			if m.Backend != BackendExecuTorch || m.Kind != ASR || m.Runtime != Omni || m.Family != before.Family || m.Default != before.Default || !slices.Equal(m.Needs, []string{VADSilero}) {
 				t.Errorf("%s: %s changed to %+v", system, before.ID, m)
 			}
 			if m.Draft != "" {

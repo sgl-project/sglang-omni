@@ -254,6 +254,7 @@ func (a *app) networkFor(prefs settings.Settings) models.Network {
 	if os.Getenv("HF_ENDPOINT") == "" {
 		n.Endpoints = familyEndpoints(a.fam.Effective(prefs, actnow.KeyHFEndpoints))
 	}
+	n.Packages = packageHosts(a.fam.Effective(prefs, actnow.KeyHFEndpoints))
 	proxy := a.fam.Effective(prefs, actnow.KeyProxy)
 	n.Client = models.NewHTTPClient(models.ProxyFor(proxy, a.proxyUser(prefs, proxy), systemProxy))
 	return n

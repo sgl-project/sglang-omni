@@ -19,6 +19,9 @@ const WarmOnInstall = false
 // nothing.
 func platformEnv(env []string, binary string) []string { return nil }
 
+// cudaEnv is nothing: MLX uses Metal.
+func cudaEnv(folder string) []string { return nil }
+
 // kindEnv is what the servers of kind get besides: nothing.
 func kindEnv(kind string) []string { return nil }
 

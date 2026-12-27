@@ -21,6 +21,7 @@ type modelsActions interface {
 	useModel(id string)
 	confirmModelDelete(id string, allApps bool)
 	setModelsKeepLoaded(value string)
+	setModelsBackend(value string)
 	openModelAssignment(kind, id string)
 	applyModelAssignment()
 }

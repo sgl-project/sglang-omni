@@ -48,8 +48,20 @@ func (m *Manager) Delete(ctx context.Context, id string, scope fammodels.Scope) 
 	m.status[id] = s
 	m.mu.Unlock()
 	res, err := client.Delete(ctx, mod.Entry(rev), scope)
+	m.refresh()
+	if mod.Backend == BackendMLX && !m.usesCUDA() {
+		err = errors.Join(err, m.removeCUDA())
+	}
 	m.Refresh()
 	return res, err
+}
+
+// usesCUDA says whether a model of BackendMLX is on disk, whole or in part.
+func (m *Manager) usesCUDA() bool {
+	return slices.ContainsFunc(m.catalog, func(mod Model) bool {
+		s := m.Status(mod.ID)
+		return mod.Backend == BackendMLX && (s.OnDisk || s.Downloading || s.Done > 0)
+	})
 }
 
 // Use claims the installed models ids for VoxtNew (origin "reused"):
@@ -83,14 +95,15 @@ func (m *Manager) Migrate(ctx context.Context) error {
 // v1.0.9). Hard links, nothing downloaded, the sources untouched. VoxtNew's previous claims are made
 // again there; the others are left to Migrate and the reuse card. A
 // retired model is left where it is: a new user is never shown a model
-// Voxt no longer uses. It returns how many models it brought and their
+// Voxt no longer uses. So are the MLX weights, where they are only for a
+// user who chooses them (BackendMLX). It returns how many models it brought and their
 // bytes.
 func (m *Manager) Import(ctx context.Context, backup bool) (n int, bytes int64, err error) {
 	from := fammodels.LegacyHubs(m.store.Hub)
 	if def := fammodels.DefaultHubIn(m.store.Family); !fammodels.SameHub(def, m.store.Hub) {
 		from = append([]string{def}, from...) // 2.0.0's library (HubIn)
 	}
-	res, err := m.store.Import(ctx, from, backup, m.wanted()...)
+	res, err := m.store.Import(ctx, from, backup, m.wanted(func(mod Model) bool { return !mod.Retired && mod.Backend != BackendMLX })...)
 	for _, r := range res {
 		if r.Action == fammodels.ImportImported {
 			n++
@@ -101,11 +114,11 @@ func (m *Manager) Import(ctx context.Context, backup bool) (n int, bytes int64, 
 	return n, bytes, err
 }
 
-// wanted are the catalogue's models Import looks for (not the retired).
-func (m *Manager) wanted() []fammodels.Claim {
+// wanted are the catalogue's models that Import looks for, of those pick keeps.
+func (m *Manager) wanted(pick func(Model) bool) []fammodels.Claim {
 	var want []fammodels.Claim
 	for _, mod := range m.catalog {
-		if mod.Retired {
+		if !pick(mod) {
 			continue
 		}
 		for _, rev := range append([]string{mod.Revision}, mod.Accept...) {
@@ -132,7 +145,7 @@ func (m *Manager) wanted() []fammodels.Claim {
 func (m *Manager) MoveTo(ctx context.Context, hub string, backup bool, commit func() error) error {
 	from := m.store.Hub
 	srcs, want := m.others(hub, []string{from}, nil)
-	want = append(want, slices.DeleteFunc(m.wanted(), func(w fammodels.Claim) bool { return fammodels.Check(from, w).State != fammodels.Installed })...)
+	want = append(want, slices.DeleteFunc(m.wanted(func(mod Model) bool { return !mod.Retired }), func(w fammodels.Claim) bool { return fammodels.Check(from, w).State != fammodels.Installed })...)
 	mine, err := m.store.Claims()
 	if err != nil {
 		return err

@@ -115,7 +115,7 @@ func (a *app) setMeetingSpeakers(when string) {
 // downloadMeetingSpeakerModel fetches the model Tell speakers apart needs, or
 // takes the copy another app has.
 func (a *app) downloadMeetingSpeakerModel() {
-	id := meetingSpeakerModelID(a.prefs.Features.Meeting)
+	id := meetingSpeakerModelID(a.prefs.Features.Meeting, a.modelStatus)
 	a.speakersWanted = id
 	if a.modelStatus[id].OnDisk {
 		a.useModel(id)

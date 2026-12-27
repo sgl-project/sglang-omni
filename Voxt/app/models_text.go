@@ -22,13 +22,21 @@ var omniRuns = omni.Runs
 // omniWarmOnInstall is omni.WarmOnInstall (the tests set it).
 var omniWarmOnInstall = omni.WarmOnInstall
 
-func modelShown(m models.Model, status models.Status) bool {
+// speechBackend is the backend whose speech models the page offers.
+func speechBackend(m settings.Models) models.Backend {
+	if m.Backend == string(models.BackendMLX) {
+		return models.BackendMLX
+	}
+	return models.BackendExecuTorch
+}
+
+func modelShown(m models.Model, status models.Status, backend models.Backend) bool {
 	switch {
 	case m.NeuralEngine(): // listed in Settings → Experimental
 		return false
 	case m.Runtime == models.Omni && !omniRuns(m.ID): // not built for this platform
 		return false
-	case m.Retired:
+	case m.Retired, m.Backend != "" && m.Backend != backend:
 		return status.Installed || status.Downloading || status.Done > 0
 	case m.Borrowed:
 		return status.OnDisk
@@ -57,9 +65,10 @@ func modelsUsedBy(translator *i18n.Translator, prefs settings.Settings, installe
 	return translator.T("Used by %s", strings.Join(names, translator.T(", ")))
 }
 
-// modelSizeTextFor returns a model's size, or how much of it came.
+// modelSizeTextFor returns a model's size, with the libraries its download
+// gets, or how much of it came.
 func modelSizeTextFor(translator *i18n.Translator, m models.Model, status models.Status) string {
-	size := uitext.HumanBytes(m.Size())
+	size := uitext.HumanBytes(m.Size() + status.Libraries)
 	switch {
 	case status.Downloading:
 		return translator.T("Downloading: %s of %s (%s)", uitext.HumanBytes(status.Done), uitext.HumanBytes(status.Total), fmt.Sprintf("%d%%", percent(status.Done, status.Total)))

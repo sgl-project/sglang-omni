@@ -65,6 +65,16 @@ func libraryFolder() string {
 	return dir
 }
 
+// cudaEnv is what an MLX server gets to load NVIDIA's DLLs from folder
+// (sglang_omni_mlx/native/scripts/mlx-patches-windows/cuda-bin-dir-from-environment.patch);
+// without it mlx.dll looks beside itself.
+func cudaEnv(folder string) []string {
+	if !exists(folder) {
+		return nil
+	}
+	return []string{"MLX_CUDA_BIN_DIR=" + shortPath(folder)}
+}
+
 // createNoWindow is CREATE_NO_WINDOW: the process gets a console no
 // window shows.
 const createNoWindow = 0x08000000

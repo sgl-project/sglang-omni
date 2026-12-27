@@ -48,6 +48,9 @@ func (host *meetingDemoHost) confirmModelDelete(id string, allApps bool) {
 func (host *meetingDemoHost) setModelsKeepLoaded(value string) {
 	host.record("setModelsKeepLoaded %q", value)
 }
+func (host *meetingDemoHost) setModelsBackend(value string) {
+	host.record("setModelsBackend %q", value)
+}
 func (host *meetingDemoHost) openModelAssignment(kind, id string) {
 	host.modelsUI.assign.open = true
 	host.modelsUI.assign.kind = remoteKind(kind)

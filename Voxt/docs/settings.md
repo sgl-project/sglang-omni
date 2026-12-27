@@ -380,6 +380,7 @@ to Pat. The saved name stays in the meeting.
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `models.keepLoaded` | string | `""` | `""` (Automatic), `5m`, `15m`, `30m`, `1h`, `quit` | Models → Keep speech models loaded |
+| `models.backend` | string | `""` | `""` (ExecuTorch), `mlx`; Windows and Linux | Models → Backend: whose speech models the list offers |
 | `models.hidden` | array of strings | `[]` | speech model ids | In this file only: Settings → How it works lists it once changed, and puts it back. The features’ menus leave these out; the model list does not |
 | `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, `false` leaves it unused | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | In this file only: Settings → How it works lists it once changed, and puts it back |

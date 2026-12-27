@@ -247,7 +247,7 @@ func (a *app) modelHidden(id string) bool {
 }
 
 func (a *app) modelShown(model models.Model) bool {
-	return modelShown(model, a.modelStatus[model.ID])
+	return modelShown(model, a.modelStatus[model.ID], speechBackend(a.prefs.Models))
 }
 
 // keepIdle is the idle time of the speech models' servers that m sets.
@@ -283,6 +283,10 @@ func (a *app) applyKeepLoaded(m settings.Models) {
 
 func (a *app) setModelsKeepLoaded(value string) {
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = value })
+}
+
+func (a *app) setModelsBackend(value string) {
+	a.updateSettings(func(s *settings.Settings) { s.Models.Backend = value })
 }
 
 func (a *app) modelsPageModel() modelsViewState {

@@ -78,6 +78,7 @@ type modelsChoiceViewState struct {
 	Value string `json:"value"`
 }
 
+// modelsAdvancedViewState is a setting of the speech models, chosen from a list.
 type modelsAdvancedViewState struct {
 	Open      bool                    `json:"open"`
 	Locale    string                  `json:"locale"`
@@ -114,16 +115,18 @@ type modelsNetworkViewState struct {
 }
 
 type modelsViewState struct {
-	ASR           []modelCardViewState    `json:"asr"`
-	Dictation     *modelCardViewState     `json:"dictation,omitempty"`
-	LLM           []modelCardViewState    `json:"llm"`
-	ShowLLM       bool                    `json:"show_llm"`
-	Hidden        []modelCardViewState    `json:"hidden"`
-	HiddenOpen    bool                    `json:"hidden_open"`
-	Advanced      modelsAdvancedViewState `json:"advanced"`
-	Delete        modelsDeleteViewState   `json:"delete"`
-	Network       modelsNetworkViewState  `json:"network"`
-	SpeechContext string                  `json:"speech_context"`
+	ASR        []modelCardViewState    `json:"asr"`
+	Dictation  *modelCardViewState     `json:"dictation,omitempty"`
+	LLM        []modelCardViewState    `json:"llm"`
+	ShowLLM    bool                    `json:"show_llm"`
+	Hidden     []modelCardViewState    `json:"hidden"`
+	HiddenOpen bool                    `json:"hidden_open"`
+	Advanced   modelsAdvancedViewState `json:"advanced"`
+	// Backend is nil where there is no choice of it.
+	Backend       *modelsAdvancedViewState `json:"backend,omitempty"`
+	Delete        modelsDeleteViewState    `json:"delete"`
+	Network       modelsNetworkViewState   `json:"network"`
+	SpeechContext string                   `json:"speech_context"`
 	// SpeechContextUnused: every feature's speech model takes no context
 	// (#4067), so the editor says so.
 	SpeechContextUnused bool                      `json:"speech_context_unused"`
@@ -168,13 +171,14 @@ func buildModelsViewState(translator *i18n.Translator, input modelsViewStateInpu
 			"This version of Voxt cannot run speech models on this Mac: it has no local runtime. Use an online speech service below.",
 			"This version of Voxt cannot run speech models on this PC: it has no local runtime. Use an online speech service below.")
 	}
+	state.Backend = buildModelsBackendViewState(translator, input)
 	state.Dictation = buildDictationCard(translator, input)
 	if input.Assignment != nil {
 		assignment := buildModelAssignmentViewState(translator, *input.Assignment)
 		state.Assignment = &assignment
 	}
 	for _, model := range input.Catalog {
-		if model.Kind == models.LLM && modelShown(model, input.Status[model.ID]) {
+		if model.Kind == models.LLM && modelShown(model, input.Status[model.ID], speechBackend(input.Settings.Models)) {
 			state.ShowLLM = true
 			break
 		}
@@ -186,7 +190,7 @@ func buildModelCards(translator *i18n.Translator, input modelsViewStateInput, ki
 	if kind != models.ASR {
 		var cards []modelCardViewState
 		for _, model := range input.Catalog {
-			if model.Kind == kind && modelShown(model, input.Status[model.ID]) {
+			if model.Kind == kind && modelShown(model, input.Status[model.ID], speechBackend(input.Settings.Models)) {
 				cards = append(cards, buildSingleModelCard(translator, input, model))
 			}
 		}
@@ -195,7 +199,7 @@ func buildModelCards(translator *i18n.Translator, input modelsViewStateInput, ki
 	var families []string
 	byFamily := map[string][]models.Model{}
 	for _, model := range input.Catalog {
-		if model.Kind != kind || !modelShown(model, input.Status[model.ID]) || model.NeuralEngine() && !input.NeuralEngine {
+		if model.Kind != kind || !modelShown(model, input.Status[model.ID], speechBackend(input.Settings.Models)) || model.NeuralEngine() && !input.NeuralEngine {
 			continue
 		}
 		if byFamily[model.Family] == nil {
@@ -268,8 +272,6 @@ func buildModelRowViewState(translator *i18n.Translator, input modelsViewStateIn
 	switch {
 	case status.Downloading:
 		row.StatusText = translator.T("Downloading…")
-	case status.Installed && model.Retired && model.Kind == models.ASR: // the language models have a heading that says so
-		row.StatusText = translator.T("No longer used")
 	case status.Installed:
 		row.StatusText, row.Used = translator.T("Installed"), usedBy
 	case !status.OnDisk:
@@ -377,6 +379,21 @@ func buildModelsAdvancedViewState(translator *i18n.Translator, input modelsViewS
 	}
 }
 
+func buildModelsBackendViewState(translator *i18n.Translator, input modelsViewStateInput) *modelsAdvancedViewState {
+	if !slices.ContainsFunc(input.Catalog, func(model models.Model) bool { return model.Backend != "" }) {
+		return nil
+	}
+	state := &modelsAdvancedViewState{Locale: translator.Locale(), Options: []modelsChoiceViewState{
+		{Label: translator.T("ExecuTorch (default)")}, {Label: "MLX", Value: string(models.BackendMLX)},
+	}}
+	choice := state.Options[0]
+	if speechBackend(input.Settings.Models) == models.BackendMLX {
+		choice = state.Options[1]
+	}
+	state.Value, state.Selection = choice.Value, choice.Label
+	return state
+}
+
 func buildModelsDeleteViewState(translator *i18n.Translator, input modelsViewStateInput) modelsDeleteViewState {
 	state := modelsDeleteViewState{}
 	if input.ModelAsk != "" {
@@ -408,7 +425,7 @@ func modelsViewCacheKey(input modelsViewStateInput, locale string) string {
 	fmt.Fprintf(&key, "%s|%t|%s|%d|%#v|%s|", input.NetworkForm.proxyErr, input.NetworkOpen, input.ModelAsk, input.ModelAskFree, input.ModelShared, input.ModelDeciding)
 	for _, model := range input.Catalog {
 		status := input.Status[model.ID]
-		fmt.Fprintf(&key, "%s:%t:%t:%t:%d:%d:%s:%s:%v:%t:%s:%s:%s;", model.ID, status.Installed, status.OnDisk, status.Downloading, status.Done, status.Total, status.WaitingFor, status.Elsewhere, status.Err, status.Mine, strings.Join(status.Users, ","), status.DeletedBy, status.Revision)
+		fmt.Fprintf(&key, "%s:%t:%t:%t:%d:%d:%d:%s:%s:%v:%t:%s:%s:%s;", model.ID, status.Installed, status.OnDisk, status.Downloading, status.Done, status.Total, status.Libraries, status.WaitingFor, status.Elsewhere, status.Err, status.Mine, strings.Join(status.Users, ","), status.DeletedBy, status.Revision)
 	}
 	ids := make([]string, 0, len(input.Memory))
 	for id := range input.Memory {

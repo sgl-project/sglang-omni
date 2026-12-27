@@ -18,6 +18,9 @@ type Models struct {
 	// memory rules stay above it: another app's memory request and the
 	// memory budget still unload idle models (internal/actnow).
 	KeepLoaded string `json:"keepLoaded,omitempty"`
+	// Backend is the engine whose speech models the page offers, on Windows
+	// and Linux: "" (ExecuTorch) or "mlx" (internal/models Backend).
+	Backend string `json:"backend,omitempty"`
 	// Hidden are the speech models (their ids) the user hid on the Speech
 	// models page: the features' menus leave them out, unless one is in
 	// use (Voxt 1.x's hiddenModelVisibilityIDs).
