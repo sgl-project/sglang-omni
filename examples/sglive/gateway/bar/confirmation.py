@@ -4,14 +4,13 @@ import math
 import sys
 
 import AppKit
+from gateway.bar.fonts import bar_font
+from gateway.bar.state import HINT_GAP, LINE_HEIGHT, PADDING, TITLE_GAP, TITLE_SIZE
 
-PADDING_POINTS = 14
 GUIDANCE_HEIGHT_POINTS = 17
-GUIDANCE_GAP_POINTS = 6
-
-
-def scroller_style() -> int:
-    return AppKit.NSScroller.preferredScrollerStyle()
+# The scroller is in the padding beside the text.
+SCROLLER_ROOM_POINTS = 12
+BASELINE_OFFSET_POINTS = 2
 
 
 class ConfirmationContent:
@@ -23,12 +22,13 @@ class ConfirmationContent:
         secondary: AppKit.NSColor,
     ) -> None:
         self.view = view
+        self.font = font
         self.guidance = AppKit.NSTextField.labelWithString_("")
-        self.guidance.setFont_(AppKit.NSFont.systemFontOfSize_(12))
+        self.guidance.setFont_(bar_font(TITLE_SIZE))
         self.guidance.setTextColor_(secondary)
         self.guidance.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         self.footer = AppKit.NSTextField.labelWithString_("")
-        self.footer.setFont_(AppKit.NSFont.systemFontOfSize_(12))
+        self.footer.setFont_(bar_font(TITLE_SIZE))
         self.footer.setTextColor_(foreground)
         self.scroll_view = AppKit.NSScrollView.alloc().initWithFrame_(((0, 0), (1, 1)))
         self.scroll_view.setBorderType_(AppKit.NSNoBorder)
@@ -48,15 +48,16 @@ class ConfirmationContent:
         self.action_view.setMaxSize_((sys.float_info.max, sys.float_info.max))
         paragraph = AppKit.NSMutableParagraphStyle.alloc().init()
         paragraph.setLineBreakMode_(AppKit.NSLineBreakByWordWrapping)
-        self.action_view.setDefaultParagraphStyle_(paragraph)
+        paragraph.setMinimumLineHeight_(LINE_HEIGHT)
+        paragraph.setMaximumLineHeight_(LINE_HEIGHT)
+        self.paragraph = paragraph
         self.action_view.textContainer().setLineFragmentPadding_(0)
-        # Note (Jiaxin Deng): wrap sets the width; a scroller of the text before would change it and lose the lines.
         self.action_view.textContainer().setWidthTracksTextView_(False)
         self.scroll_view.setDocumentView_(self.action_view)
         self.view.addSubview_(self.guidance)
         self.view.addSubview_(self.footer)
         self.view.addSubview_(self.scroll_view)
-        self.content: tuple[str, float, float, str, str, float, float] | None = None
+        self.content: tuple[str, float, float, str, str, float] | None = None
         self.height_points = 0.0
 
     def first_shown_character(self) -> int:
@@ -93,18 +94,10 @@ class ConfirmationContent:
     ) -> float:
         """Shows the text from this character on. Without one the reader stays where they are, or at the end.
 
-        Without guidance the lines end before a button this wide in the upper right corner.
+        The lines end before the room of a button in the upper right corner.
         """
-        # Note (Jiaxin Deng): with a mouse macOS turns to scrollers that take room beside the text, also while the bar runs.
-        style = scroller_style()
-        self.scroll_view.setScrollerStyle_(style)
-        scroller_points = (
-            AppKit.NSScroller.scrollerWidthForControlSize_scrollerStyle_(
-                AppKit.NSControlSizeRegular, style
-            )
-            if style == AppKit.NSScrollerStyleLegacy
-            else 0
-        )
+        # Note (Jiaxin Deng): with a mouse macOS turns to wide scrollers, also while the bar runs.
+        self.scroll_view.setScrollerStyle_(AppKit.NSScrollerStyleOverlay)
         content = (
             action,
             width_points,
@@ -112,7 +105,6 @@ class ConfirmationContent:
             guidance,
             footer,
             corner_points,
-            scroller_points,
         )
         if content == self.content:
             return self.height_points
@@ -122,30 +114,43 @@ class ConfirmationContent:
             shown.origin.y + shown.size.height
             >= self.action_view.frame().size.height - 1
         )
+        # Restoring the previous request above the same reply changes its line breaks.
+        if (
+            first_character is None
+            and not was_at_end
+            and guidance != self.guidance.stringValue()
+            and action == self.action_view.string()
+        ):
+            first_character = self.first_shown_character()
+        else:
+            pass
         self.footer.setStringValue_(footer)
         self.footer.setHidden_(not footer)
         self.guidance.setStringValue_(guidance)
         self.guidance.setHidden_(not guidance)
-        right_points = (
-            PADDING_POINTS if guidance else max(PADDING_POINTS, corner_points)
-        )
-        text_width_points = max(1, width_points - PADDING_POINTS - right_points)
+        text_width_points = max(1, width_points - PADDING - max(PADDING, corner_points))
         self.action_view.setString_(action)
+        text = self.action_view.textStorage()
+        # Note (Jiaxin Deng): AppKit puts the letters at the lower end of a high line.
+        # It also gives a new text the font of the first letter before, which for Chinese is a substitute.
+        text.addAttributes_range_(
+            {
+                AppKit.NSFontAttributeName: self.font,
+                AppKit.NSParagraphStyleAttributeName: self.paragraph,
+                AppKit.NSBaselineOffsetAttributeName: BASELINE_OFFSET_POINTS,
+            },
+            (0, text.length()),
+        )
         self.action_view.setAccessibilityLabel_(action)
         text_height_points = self.wrap(text_width_points)
-        line_height_points = GUIDANCE_HEIGHT_POINTS + GUIDANCE_GAP_POINTS
-        footer_height_points = line_height_points if footer else 0
+        footer_height_points = LINE_HEIGHT + HINT_GAP if footer else 0
         inset_height_points = (
-            2 * PADDING_POINTS
-            + (line_height_points if guidance else 0)
+            2 * PADDING
+            + (LINE_HEIGHT + TITLE_GAP if guidance else 0)
             + footer_height_points
         )
-        line_width_points = text_width_points
-        if text_height_points + inset_height_points > maximum_height_points:
-            line_width_points = max(1, text_width_points - scroller_points)
-            text_height_points = self.wrap(line_width_points)
-        else:
-            pass
+        # In the middle of its line.
+        label_inset_points = PADDING + (LINE_HEIGHT - GUIDANCE_HEIGHT_POINTS) / 2
         container = self.action_view.textContainer()
         manager = self.action_view.layoutManager()
         self.height_points = min(
@@ -156,15 +161,15 @@ class ConfirmationContent:
         self.guidance.setFrame_(
             (
                 (
-                    PADDING_POINTS,
-                    self.height_points - PADDING_POINTS - GUIDANCE_HEIGHT_POINTS,
+                    PADDING,
+                    self.height_points - label_inset_points - GUIDANCE_HEIGHT_POINTS,
                 ),
                 (text_width_points, GUIDANCE_HEIGHT_POINTS),
             )
         )
         self.footer.setFrame_(
             (
-                (PADDING_POINTS, PADDING_POINTS),
+                (PADDING, label_inset_points),
                 (text_width_points, GUIDANCE_HEIGHT_POINTS),
             )
         )
@@ -208,17 +213,17 @@ class ConfirmationContent:
         self.scroll_view.setFrame_(
             (
                 (
-                    PADDING_POINTS,
-                    PADDING_POINTS
+                    PADDING,
+                    PADDING
                     + footer_height_points
                     + room_points
                     - viewport_height_points,
                 ),
-                (text_width_points, viewport_height_points),
+                (text_width_points + SCROLLER_ROOM_POINTS, viewport_height_points),
             )
         )
         self.action_view.setFrameSize_(
-            (line_width_points, max(text_height_points, viewport_height_points))
+            (text_width_points, max(text_height_points, viewport_height_points))
         )
         self.scroll_view.contentView().scrollToPoint_((0, offset))
         self.scroll_view.reflectScrolledClipView_(self.scroll_view.contentView())

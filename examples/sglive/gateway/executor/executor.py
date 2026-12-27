@@ -36,7 +36,7 @@ from gateway.executor.browser import (
     released_on_cancel,
     without_page_change,
 )
-from gateway.executor.checks import PageChecks, Unanswered
+from gateway.executor.checks import APPROVE_ALL, NeedlessMark, PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls, wait_after
 from gateway.executor.options import (
@@ -56,9 +56,11 @@ from gateway.executor.screen import (
     SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
+    WAITED_NOTE,
     ScreenSample,
     VisualChange,
     history_parts,
+    no_effect,
     screen_change,
     small_change,
 )
@@ -214,13 +216,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
     may_act: ActionPermission = field(default_factory=ActionPermission)
+    untyped_dictation: tuple[tuple[int, int], str] | None = field(
+        default=None, init=False
+    )
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
     # These buttons survive the next screenshot, until the task ends.
-    send_buttons: list[tuple[dict, JSHandle]] = field(default_factory=list, init=False)
+    send_buttons: list[tuple[dict, JSHandle, str]] = field(
+        default_factory=list, init=False
+    )
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
+    acted_at_s: float = 0.0
     focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
@@ -231,6 +239,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
     retry_candidate: dict | None = None
+    # Whether only money and permanent losses ask; the user can also say so for one task.
+    approves_all: bool = APPROVE_ALL
+    # Marked sends that the model was told to decide on again.
+    reminded: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
@@ -687,10 +699,28 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 change = page_change(self.page_lines, page_lines)
                 self.page_lines = page_lines
                 feedback = "   ".join(filter(None, (note, change)))
-                if feedback and last_screen_history_index is not None:
+                # An observed wait may suppress its user-facing note, but an
+                # unchanged screen still counts toward a repeated click/wait round.
+                empty_observed_wait = (
+                    observed_wait_index is not None
+                    and observed_wait_index == last_screen_history_index
+                    and not note
+                    and no_effect(
+                        sample,
+                        previous_shot,
+                        screen_history,
+                        pixels=self.pixel_coordinates,
+                    )
+                    == WAITED_NOTE
+                )
+                if (
+                    feedback or empty_observed_wait
+                ) and last_screen_history_index is not None:
                     screen_action = history[last_screen_history_index]
                     idle_waits = (
-                        idle_waits + 1 if note.startswith("NOTHING HAPPENED") else 0
+                        idle_waits + 1
+                        if note.startswith("NOTHING HAPPENED") or empty_observed_wait
+                        else 0
                     )
                     if note:
                         history[last_screen_history_index] += "   " + note
@@ -840,6 +870,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     recent_screen_actions = [rounds[-2]]
                 else:
                     pass
+                repeated_failure = (
+                    len(recent_screen_actions) == 3
+                    and len(set(recent_screen_actions)) == 1
+                    and last_note.startswith("FAILED:")
+                )
                 if (
                     idle_scrolls_since is not None
                     and monotonic() - idle_scrolls_since < SCROLL_WAIT_S
@@ -848,12 +883,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     pass
                 elif (
                     waited_out
+                    or repeated_failure
                     or only_small
                     or (
                         len(recent_screen_actions) == 3
                         and len(set(recent_screen_actions)) == 1
                         and (
                             STOPPED_NOTE in history_parts(recent_screen_actions[-1])[1]
+                            or browser.NOT_TYPED in recent_screen_actions[-1]
                             or (
                                 history_parts(recent_screen_actions[-1])[1].startswith(
                                     "NO EFFECT:"
@@ -879,7 +916,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else (
                                     f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
                                     if only_small
-                                    else "has no effect."
+                                    else (
+                                        "failed three times without changing the screen."
+                                        if repeated_failure
+                                        else "has no effect."
+                                    )
                                 )
                             ),
                         }
@@ -1502,8 +1543,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             shot = await self.screenshot()
                         try:
                             self.retry_candidate, retry = retry, None
-                            if not await self.allowed(action, fence, focus, entry):
+                            if not await self.allowed(
+                                action, fence, focus, entry, can_remind=True
+                            ):
                                 return None
+                        except NeedlessMark as exc:
+                            history.append(f"{line}   SKIPPED: {exc}")
+                            results.append(history[-1])
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "action": action,
+                                    "status": "skipped",
+                                    "message": "",
+                                }
+                            )
+                            break
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
                             if skipped_step == step - 1:
@@ -1585,8 +1641,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 moved = client_outcome in ("view_changed", "user_spoke")
                         if moved:
                             # The step was planned on a screenshot the page no longer matches where it would click.
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             if client_outcome == "user_spoke":
                                 # The user's words are no sign of a screen that keeps changing.
                                 skips = 0
@@ -1790,6 +1845,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 needs_settle = True
                             history.append(line)
                             results.append(f"{line}   ok")
+                        except browser.SecondClickSkipped as exc:
+                            status = "uncertain"
+                            message = str(exc)
+                            history.append(f"{line}   UNSURE: {message}")
+                            results.append(history[-1])
                         except Unanswered:
                             status = "uncertain"
                             message = "The app did not answer in time."
@@ -1799,8 +1859,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                         except PlaywrightError as exc:
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]
@@ -1949,7 +2008,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.expected_clicks = ()
                             if self.click_count and dispatched == rounds * width:
                                 answer = f"Dispatched {dispatched} clicks."
-                                await self.emit({"type": "done", "answer": answer})
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "completed",
+                                        "answer": answer,
+                                    }
+                                )
                                 return answer
                             else:
                                 pass

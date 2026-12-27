@@ -358,7 +358,10 @@ def test_a_request_shape_replaces_the_sglang_fields(
     plain = request()
     assert ("chat_template_kwargs" in plain) == (reasoning is None)
     assert plain["stream_options"]["continuous_usage_stats"]
-    assert with_call_id(plain, "call")["rid"] == "call"
+    own = "http://127.0.0.1:30000/v1"
+    assert with_call_id(plain, "call", own)["rid"] == "call"
+    # A custom service of Voxt has no shape and can be a hosted API, which rejects the field.
+    assert with_call_id(plain, "call", "https://api.example.com/v1") == plain
     shape = config.RequestShape(
         max_tokens_field="max_completion_tokens",
         extra_body={"stream_options": {"extra": 1}, "temperature": None, "top_p": 0.5},
@@ -375,7 +378,7 @@ def test_a_request_shape_replaces_the_sglang_fields(
         "stream_options": {"include_usage": True, "extra": 1},
         "top_p": 0.5,
     }
-    assert "rid" not in with_call_id(request(), "call")
+    assert "rid" not in with_call_id(request(), "call", own)
 
 
 def test_a_public_sglang_server_can_still_turn_thinking_off(

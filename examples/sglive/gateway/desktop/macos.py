@@ -665,6 +665,19 @@ class DesktopPage:
             return None
         return element, self.pressed_label(element)
 
+    async def surrounding_text(self, action: dict) -> tuple[str, str, bool] | None:
+        """The label at the point of an action, what is written around it and whether that is all; None if it cannot be read."""
+        hit = self.hit(self.foreground(), action)
+        if hit is None:
+            return None
+
+        def read() -> tuple[str | None, bool]:
+            # Note (Jiaxin Deng): a native window may draw an amount itself, which is not in its tree.
+            return ax.surrounding_text(hit[0]), any(True for _ in ax.web_pages(hit[0]))
+
+        text, is_page = await asyncio.to_thread(read)
+        return None if text is None else (hit[1], text, is_page)
+
     @staticmethod
     def pressed_label(element: AX.AXUIElementRef) -> str:
         labels = ax.pressed_labels(element)
@@ -1190,7 +1203,7 @@ class DesktopPage:
             check_input()
 
         async def page_is_ours() -> None:
-            """The last check before a click. A page of Chromium must have answered since the click before."""
+            """Check the browser after the hover, before dispatching the press."""
             if is_chromium(target.pid):
                 page = self.clicked.setdefault(target.pid, ClickedPage())
                 point = target.point(action["x"], action["y"])
@@ -1206,6 +1219,15 @@ class DesktopPage:
                     )
                 # Before the press, as the app may not confirm one that it did.
                 page.pressed_at, page.seen = time.monotonic(), False
+            elif bundle_id(target.pid) == APP_IDS["safari"]:
+                point = target.point(action["x"], action["y"])
+                error, _ = AX.AXUIElementCopyElementAtPosition(
+                    AX.AXUIElementCreateSystemWide(), *point, None
+                )
+                if error == AX.kAXErrorCannotComplete:
+                    raise PlaywrightError(
+                        "Safari did not answer, so nothing was pressed. Wait, then look again."
+                    )
             await still_ours()
 
         async with self.pointer_guard(target, action):

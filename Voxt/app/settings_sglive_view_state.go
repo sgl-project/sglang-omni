@@ -11,6 +11,8 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
+var sgliveStepChoices = settings.SGLiveSteps
+
 // settingsSGLiveViewState is Settings → SGLive. While it is off, only On counts.
 type settingsSGLiveViewState struct {
 	On      bool                        `json:"on"`
@@ -29,6 +31,17 @@ type settingsSGLiveViewState struct {
 	Key      keyButtonViewState `json:"key"`
 	KeysNote string             `json:"keys_note,omitempty"`
 	Problems []string           `json:"problems"` // of the shortcut
+	Steps    int                `json:"steps"`    // the most in one task
+	// ApproveAll is that only what costs money or cannot be undone asks.
+	ApproveAll bool `json:"approve_all,omitempty"`
+	// Polish is that a spoken request is cleaned up first.
+	Polish        bool   `json:"polish,omitempty"`
+	PolishProblem string `json:"polish_problem,omitempty"`
+	KeysDo        string `json:"keys_do"`
+	// StopKeys stop what SGLive does, and StopKey changes them.
+	StopKey      keyButtonViewState `json:"stop_key"`
+	StopKeys     string             `json:"stop_keys"`
+	StopProblems []string           `json:"stop_problems,omitempty"`
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
@@ -64,6 +77,7 @@ type settingsSGLiveStateInput struct {
 	Cloud, RecognizerReady        bool
 	ScreenAgreed, HearingAgreed   bool
 	Recording                     keyRecording
+	CanPolish                     bool // a model for the text clean-up is ready
 }
 
 func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLiveStateInput) settingsSGLiveViewState {
@@ -71,7 +85,17 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	state := settingsSGLiveViewState{
 		On: s.On, Models: in.Models, Model: translator.T("Choose a model"), Check: buildSGLiveCheckViewState(translator, in.Check),
 		Problems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLive)[0],
+		Steps:    s.Steps(), ApproveAll: s.ApproveAll, Polish: s.Polish,
+		KeysDo:   translator.T("Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off."),
+		StopKeys: uitext.HotkeyTextFor(translator, hotkey.SGLiveStopKeys(in.Features)), StopProblems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLiveStop)[0],
 	}
+	if s.Polish && !in.CanPolish {
+		state.PolishProblem = translator.T("No model for text clean-up is ready, so SGLive acts on your words as you say them.")
+	}
+	if hotkey.SGLiveSharesKeys(in.Features) {
+		state.KeysDo = translator.T("Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.")
+	}
+	state.StopKey = buildKeyButtonViewState(translator, in.Recording, hotkey.ID(hotkey.SGLiveStop, 0), uitext.FeatureTitleFor(translator, hotkey.SGLiveStop), state.StopKeys)
 	keys := translator.T("Not set")
 	if s.Shortcut.Keys != "" {
 		keys = uitext.HotkeyTextFor(translator, s.Shortcut.Keys)
@@ -91,7 +115,7 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 		if !in.Stands {
 			state.ModelProblem = translator.T("The service of this model was changed or removed. Choose a model again.")
 		} else {
-			state.Screen = buildSGLiveScreenConsent(translator, s.Model, in.ScreenAgreed)
+			state.Screen = buildSGLiveScreenConsent(translator, s, in.ScreenAgreed)
 		}
 	}
 	switch {
@@ -112,14 +136,19 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	return state
 }
 
-func buildSGLiveScreenConsent(translator *i18n.Translator, model settings.TaskModel, allowed bool) *sgliveConsentViewState {
+func buildSGLiveScreenConsent(translator *i18n.Translator, s settings.SGLive, allowed bool) *sgliveConsentViewState {
+	model := s.Model
 	text := translator.T("While SGLive works, it sends this model what you say, pictures of your whole screen, and the names of buttons, windows and apps. Close anything you do not want to share.")
 	if u, err := url.Parse(model.BaseURL); err == nil && core.IsLoopback(u.Hostname()) {
 		text += " " + translator.T("This data goes to a server on this Mac.")
 	}
+	asks := translator.T("SGLive can click and type in your apps, and sends most messages without asking. It asks before it pays, orders, transfers money or deletes for good, and sometimes when it is not sure, but it can miss one.")
+	if s.ApproveAll {
+		asks = translator.T("SGLive can click and type in your apps, and sends and submits without asking. It asks before it pays, orders, transfers money or deletes for good, but it can miss one.")
+	}
 	return &sgliveConsentViewState{
 		Name: pictureModelLabel(model), Address: model.BaseURL, Allowed: allowed,
-		Text: text + "\n" + translator.T("SGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one."),
+		Text: text + "\n" + asks,
 	}
 }
 

@@ -94,9 +94,14 @@ async def model_call(kind: str) -> AsyncIterator[str]:
             pass
 
 
-def with_call_id(body: dict, call_id: str) -> dict:
-    """SGLang names its own records of a request after its rid; hosted APIs reject the field, as with_reasoning knows."""
-    if config.request_shape is None and model_profile(body["model"]).sglang_extensions:
+def with_call_id(body: dict, call_id: str, base_url: str) -> dict:
+    """SGLang names its own records of a request after its rid; hosted APIs reject the field."""
+    # Note (Jiaxin Deng): Voxt gives a custom service no request shape, also when it is a hosted one.
+    if (
+        config.request_shape is None
+        and model_profile(body["model"]).sglang_extensions
+        and is_own_server(base_url)
+    ):
         return {**body, "rid": call_id}
     else:
         return body
@@ -258,6 +263,15 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         yield pending.decode(errors="replace")
     else:
         pass
+
+
+def action_choices(choices: list[dict[str, JsonValue]]) -> list[dict[str, JsonValue]]:
+    """Only choice zero supplies actions, even when alternatives stream out of order."""
+    return [
+        choice
+        for index, choice in enumerate(choices)
+        if choice.get("index", index) == 0
+    ]
 
 
 def sse_payload(line: str) -> str:

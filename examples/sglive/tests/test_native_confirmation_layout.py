@@ -9,6 +9,7 @@ from gateway.bar.state import Bar, Phase
 
 if sys.platform == "darwin":
     import AppKit
+    from gateway.bar import fonts
     from gateway.bar.confirmation import ConfirmationContent
     from gateway.bar.macos import confirmation_panel_frame
 
@@ -55,41 +56,53 @@ def test_complete_action_wraps_below_separate_reply_guidance(
     assert guidance.origin.y + guidance.size.height <= height
 
 
-def test_a_scroller_that_takes_room_covers_no_text(
-    content: ConfirmationContent, monkeypatch: pytest.MonkeyPatch
+def test_the_scroller_is_beside_the_text_whatever_the_mouse(
+    content: ConfirmationContent,
 ) -> None:
-    """With a mouse the scroller is beside the text, and it cut the last character of each line in half."""
-    styles = [AppKit.NSScrollerStyleOverlay]
-    monkeypatch.setattr("gateway.bar.confirmation.scroller_style", lambda: styles[0])
-    action = "很长的回复 a long reply " * 100
-    for styles[0] in (AppKit.NSScrollerStyleOverlay, AppKit.NSScrollerStyleLegacy):
-        content.layout(action, 340, 180, GUIDANCE)
-        content.scroll_view.tile()
-        room = content.scroll_view.contentSize().width
-        container = content.action_view.textContainer()
-        used = content.action_view.layoutManager().usedRectForTextContainer_(container)
-        assert content.action_view.frame().size.width == room
-        assert container.containerSize().width == room
-        assert used.origin.x + used.size.width <= room
-    assert room < 340 - 28
-    # A text that needs no scroller keeps the whole width.
-    content.layout("Click Send", 340, 180, GUIDANCE)
-    assert content.action_view.frame().size.width == 340 - 28
-
-
-def test_one_long_text_after_another_stays_whole_beside_a_scroller(
-    content: ConfirmationContent, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Every second long text was gone, also one that waits for a confirmation."""
-    styles = [AppKit.NSScrollerStyleOverlay]
-    monkeypatch.setattr("gateway.bar.confirmation.scroller_style", lambda: styles[0])
-    assert content.layout("永久删除这些文件 " * 100, 340, 180, GUIDANCE) == 180
-    styles[0] = AppKit.NSScrollerStyleLegacy
-    for title in (GUIDANCE, "", GUIDANCE):
-        for text in ("很长的回复 " * 100, "a long reply " * 100):
-            assert content.layout(text, 340, 180, title) == 180
+    """With a mouse macOS chose a wide scroller, which cut the lines or took their room."""
+    for text in ("很长的回复 a long reply " * 100, "a long reply " * 200):
+        for style in (AppKit.NSScrollerStyleLegacy, AppKit.NSScrollerStyleOverlay):
+            content.scroll_view.setScrollerStyle_(style)
+            assert content.layout(text, 340, 180, GUIDANCE) == 180
+            assert content.scroll_view.scrollerStyle() == AppKit.NSScrollerStyleOverlay
             assert content.scroll_view.hasVerticalScroller()
+            assert content.action_view.frame().size.width == 340 - 32
+            assert content.scroll_view.contentSize().width == 340 - 32 + 12
             assert content.action_view.frame().size.height > 180
+
+
+@pytest.mark.parametrize("name", ["serif", "mono", "system"])
+def test_the_letters_keep_the_chosen_font_after_a_chinese_text(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The next text was all in the font that macOS had put in for the first Chinese letter."""
+    monkeypatch.setattr(fonts, "FONT_NAME", name)
+    font = fonts.bar_font(14)
+    white = AppKit.NSColor.whiteColor()
+    content = ConfirmationContent(
+        AppKit.NSView.alloc().initWithFrame_(((0, 0), (340, 1))), font, white, white
+    )
+    text = "甲 iiiiWWWW."
+    for title in ("", "整理报告", ""):
+        content.layout(text, 340, 180, title)
+        storage = content.action_view.textStorage()
+        for index in range(text.index("i"), len(text)):
+            shown, _ = storage.attribute_atIndex_effectiveRange_(
+                AppKit.NSFontAttributeName, index, None
+            )
+            assert shown.fontName() == font.fontName(), (title, index)
+
+
+def test_every_line_has_the_same_height_in_any_script(
+    content: ConfirmationContent,
+) -> None:
+    heights = [
+        content.layout(
+            "\n".join(["很长的回复 reply", "reply", "回复"][:lines]), 508, 900, ""
+        )
+        for lines in (1, 2, 3)
+    ]
+    assert heights == [56, 80, 104]
 
 
 def test_oversized_action_scrolls_while_reply_guidance_stays_pinned(

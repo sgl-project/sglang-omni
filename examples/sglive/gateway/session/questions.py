@@ -46,6 +46,7 @@ class Questions:
             return False
         pending = self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        self.confirm_is_extra = action.get("extra") is True
         monitor = self.input_monitor()
         try:
             await self.hooks.on_confirm_request(action)
