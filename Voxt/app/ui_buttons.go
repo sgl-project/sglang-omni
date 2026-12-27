@@ -22,8 +22,7 @@ func labelIcon(t *ui.Theme) float32 { return t.FontSize * 1.15 }
 //
 //	if primaryButton(c.Key("generate"), i18n.T("Generate")).Disabled(!ok).Clicked() { … }
 func primaryButton(c *ui.Context, label string) ui.Element {
-	// Reserve the same hairline as ui.Button without adding a visible edge.
-	return ui.PrimaryButton(c, label).Border(1, ui.Transparent)
+	return ui.PrimaryButton(c, label)
 }
 
 // recordButton is a record or destructive action (Record, Stop
