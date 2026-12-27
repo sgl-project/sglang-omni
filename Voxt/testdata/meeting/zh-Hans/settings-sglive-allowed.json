@@ -172,6 +172,12 @@
       },
       "problems": null,
       "steps": 25,
+      "stop_key": {
+        "id": "sglive-stop",
+        "label": "停止",
+        "text": "Esc"
+      },
+      "stop_problems": null,
       "status": "SGLive 未打开",
       "can_open": true
     }

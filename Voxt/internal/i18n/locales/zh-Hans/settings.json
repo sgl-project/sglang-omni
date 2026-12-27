@@ -373,6 +373,7 @@
   "Open. The microphone is off.": "已打开，麦克风已关闭",
   "Open. The microphone is on.": "已打开，麦克风已打开",
   "Open shows the bar with the microphone off. Click the microphone on the bar to speak, or type there.": "点“打开”会显示悬浮条，麦克风是关闭的。点悬浮条上的麦克风说话，或直接在上面打字。",
+  "Stops the running task. It can be the same shortcut as opening SGLive.": "停止正在运行的任务；也可以和打开 SGLive 的快捷键设成同一个",
   "First choose a model.": "请先选择模型",
   "First set up a speech model.": "请先设置语音识别模型",
   "First read and allow what SGLive sends.": "请先阅读并允许 SGLive 发送的内容",

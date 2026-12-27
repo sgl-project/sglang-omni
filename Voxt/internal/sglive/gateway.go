@@ -37,12 +37,13 @@ type BarStyle struct {
 
 // Gateway is SGLive in the app, a program that Voxt starts and stops.
 type Gateway struct {
-	Program   string
-	LogDir    string // for SGLive's session logs; "": where it likes
-	MaxSteps  int    // of one task; 0: the limit of the gateway
-	Style     BarStyle
-	Polish    bool          // it asks Ears for a request to be polished
-	ReadyWait time.Duration // 0: gatewayReadyWait
+	Program      string
+	LogDir       string // for SGLive's session logs; "": where it likes
+	MaxSteps     int    // of one task; 0: the limit of the gateway
+	Style        BarStyle
+	Polish       bool          // it asks Ears for a request to be polished
+	StopShortcut string        // "": Escape
+	ReadyWait    time.Duration // 0: gatewayReadyWait
 	// ApproveAll: ordinary actions ask for no confirmation.
 	ApproveAll bool
 	// Started and Ended run before the gateway can act and after its process
@@ -146,6 +147,8 @@ func (g Gateway) Start(ctx context.Context, model Model, asr string) (*Run, erro
 	if g.Style.Accent != "" {
 		args = append(args, "--bar-color", g.Style.Accent)
 	}
+	stop := cmp.Or(strings.TrimSpace(g.StopShortcut), "Escape")
+	args = append(args, "--stop-shortcut", stop)
 	r, err := g.spawn(args, startLine{Token: rand.Text() + rand.Text(), Key: model.Key, Request: model.Request, ASRBaseURL: asr})
 	if err != nil {
 		return nil, fmt.Errorf("sglive: start SGLive: %w", err)

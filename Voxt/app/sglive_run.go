@@ -56,6 +56,14 @@ type sgliveSetup struct {
 	steps      int
 	approveAll bool
 	polish     bool
+	stop       string // the gateway-only stop shortcut
+}
+
+// sgliveSameShortcut compares two shortcuts after the grammar's normalization.
+func sgliveSameShortcut(left, right string) bool {
+	a, aErr := hotkey.Parse(left)
+	b, bErr := hotkey.Parse(right)
+	return aErr == nil && bErr == nil && a.String() == b.String()
 }
 
 // sgliveTrouble is why the bar is not there.
@@ -73,7 +81,7 @@ func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
 	s := a.prefs.Features.SGLive
 	id, _, cloud, ready := sgliveHears(a)
 	screen, hearing := a.sgliveAgreed()
-	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)]}
+	setup := sgliveSetup{model: s.Model, steps: s.Steps(), approveAll: s.ApproveAll, polish: s.Polish, key: a.keyMasks[providers.Account(local.LLM, s.Model.Provider)], stop: settings.SGLiveStopShortcut(s)}
 	if cloud {
 		setup.cloud = id + " " + a.cloudRecognizerAddress(id)
 	}
@@ -192,19 +200,26 @@ func (a *app) sgliveTyping(start int, on bool) {
 // sgliveKeyPressed is SGLive's shortcut.
 func (a *app) sgliveKeyPressed() {
 	if a.bar.view.Phase == sgliveOpen {
+		s := a.prefs.Features.SGLive
+		if a.bar.process != nil && sgliveSameShortcut(settings.SGLiveStopShortcut(s), s.Shortcut.Keys) {
+			// The gateway knows whether a task is running: stop it, or toggle the microphone.
+			a.bar.process.PressOpenShortcut()
+			return
+		}
 		a.setSGLiveMic(!a.bar.wantMic)
 	} else {
 		a.openSGLive(true)
 	}
 }
 
-// stopSGLiveTask passes on an Esc that Voxt swallows as its cancel shortcut: the
-// gateway does not see it, and Esc stops what SGLive does.
+// stopSGLiveTask passes on a cancel shortcut that Voxt swallows: the gateway
+// does not see it. Only the configured SGLive stop shortcut gets through.
 func (a *app) stopSGLiveTask() {
 	if a.bar.process == nil {
 		return
 	}
-	if chord, err := hotkey.Parse(a.prefs.Features.Cancel.Keys); err == nil && chord.Key == "Escape" {
+	stop := settings.SGLiveStopShortcut(a.prefs.Features.SGLive)
+	if sgliveSameShortcut(a.prefs.Features.Cancel.Keys, stop) {
 		a.bar.process.StopTask()
 	}
 }

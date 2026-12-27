@@ -12,6 +12,7 @@ from typing import Protocol
 import AppKit
 import Quartz as Q
 from gateway.config import settings
+from gateway.desktop import stop_shortcut
 from gateway.desktop.macos_keyboard_layout import characters_with_command
 from gateway.executor.actions import split_shortcut
 from playwright.async_api import Error as PlaywrightError
@@ -65,6 +66,19 @@ MODIFIER_KEY_CODES = {
     Q.kCGEventFlagMaskAlternate: 58,
     Q.kCGEventFlagMaskControl: 59,
 }
+STOP_MODIFIER_MASKS = {
+    "command": Q.kCGEventFlagMaskCommand,
+    "control": Q.kCGEventFlagMaskControl,
+    "option": Q.kCGEventFlagMaskAlternate,
+    "shift": Q.kCGEventFlagMaskShift,
+}
+
+
+def stop_matches(combo: str, key_code: int, flags: int) -> bool:
+    pressed = {name for name, mask in STOP_MODIFIER_MASKS.items() if flags & mask}
+    return stop_shortcut.matches(combo, key_code, pressed, KEYS)
+
+
 EVENT_MASK = sum(
     1 << kind
     for kind in (
@@ -429,11 +443,19 @@ class InputMonitor:
         elif (
             mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
         ) != MARKER:
-            is_escape = (
-                kind == Q.kCGEventKeyDown
-                and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
-                == KEYS["escape"]
+            key_code = (
+                Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
+                if kind == Q.kCGEventKeyDown
+                else None
             )
+            is_escape = kind == Q.kCGEventKeyDown and stop_matches(
+                getattr(settings, "stop_shortcut", "escape"),
+                key_code,
+                Q.CGEventGetFlags(event),
+            )
+            if kind == Q.kCGEventKeyDown and key_code == KEYS["escape"] and not is_escape:
+                # Escape is not a second stop key once another combination is configured.
+                return
             is_bar_input = False
             if self.ignored_process_id is not None and not is_escape:
                 target_pid = Q.CGEventGetIntegerValueField(

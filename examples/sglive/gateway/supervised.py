@@ -51,18 +51,19 @@ class StartLine(BaseModel):
 
 
 class Command(BaseModel):
-    """Every later line: one of the three."""
+    """Every later line: one of the four."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     mic: bool | None = None
     hold: bool | None = None
     stop: Literal[True] | None = None
+    shortcut: Literal["open"] | None = None
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
-        if [self.mic, self.hold, self.stop].count(None) != 2:
-            raise ValueError("Give one of mic, hold and stop")
+        if [self.mic, self.hold, self.stop, self.shortcut].count(None) != 3:
+            raise ValueError("Give one of mic, hold, stop and shortcut")
         else:
             return self
 
@@ -231,6 +232,18 @@ class SupervisedServer(uvicorn.Server):
         elif command.stop:
             # Past the queue: a stop does not wait for a microphone that opens or a hold that begins.
             self.loop.call_soon_threadsafe(self.gateway.on_input, True)
+        elif command.shortcut == "open":
+            running = any(
+                task is not None and not task.done()
+                for task in (self.gateway.task, self.gateway.pending)
+            )
+            if running:
+                self.loop.call_soon_threadsafe(self.gateway.on_input, True)
+            else:
+                self.loop.call_soon_threadsafe(
+                    self.commands.put_nowait,
+                    Command(mic=not self.gateway.mic_active),
+                )
         else:
             self.loop.call_soon_threadsafe(self.commands.put_nowait, command)
 

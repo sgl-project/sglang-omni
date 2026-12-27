@@ -234,11 +234,16 @@ func gateway(dir string) int {
 				return 0
 			}
 			note("said", line)
-			var command struct{ Mic, Hold, Stop *bool }
+			var command struct {
+				Mic, Hold, Stop *bool
+				Shortcut        *string
+			}
 			if err := json.Unmarshal([]byte(line), &command); err != nil {
 				panic(err)
 			}
-			if command.Mic != nil {
+			if command.Shortcut != nil {
+				set(!mic)
+			} else if command.Mic != nil {
 				set(*command.Mic)
 			} else if command.Hold != nil {
 				held = *command.Hold

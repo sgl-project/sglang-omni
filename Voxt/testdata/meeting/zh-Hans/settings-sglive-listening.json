@@ -166,6 +166,12 @@
       },
       "problems": null,
       "steps": 25,
+      "stop_key": {
+        "id": "sglive-stop",
+        "label": "停止",
+        "text": "Esc"
+      },
+      "stop_problems": null,
       "status": "已打开，麦克风已打开",
       "can_close": true
     }

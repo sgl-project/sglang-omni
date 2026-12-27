@@ -298,6 +298,9 @@ const (
 	// SGLive is Features.SGLive.Shortcut's: it opens SGLive's bar, then turns
 	// its microphone on and off.
 	SGLive = "sglive"
+	// SGLiveStop is Features.SGLive.StopShortcut's: it stops the gateway's
+	// running task, or shares SGLive's open shortcut.
+	SGLiveStop = "sglive-stop"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
