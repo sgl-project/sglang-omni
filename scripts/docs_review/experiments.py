@@ -552,7 +552,7 @@ def leakage_problems(
         if not report_path.exists():
             continue
         else:
-            raw: object = json.loads(report_path.read_text(encoding="utf-8"))
+            raw: object = json.loads(report_path.read_text(encoding="utf-8-sig"))
         if not isinstance(raw, dict):
             continue
         else:

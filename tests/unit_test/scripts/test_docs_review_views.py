@@ -797,6 +797,48 @@ def test_rescore_refuses_derived_aliases_before_writing(
     assert target.read_bytes() == b"[]"
 
 
+@pytest.mark.parametrize("recorded", [None, "changed"])
+def test_rescore_keeps_excluded_report_evidence(
+    tmp_path: Path, recorded: str | None
+) -> None:
+    """An unscored report became a missing report and lost its audit observation."""
+    case = make_case("s")
+    raw = make_report([model("DOCS_MATCH_CODE", 5, PORT_CLAIM)]).model_dump(mode="json")
+    raw["audit_execution"] = "failed"
+    raw["findings"][0]["finding_source"] = "unknown"
+    run = write_run(tmp_path / "original", [(case, raw)])
+    rows = json.loads((run / "cases.json").read_text(encoding="utf-8"))
+    rows[0]["input_sha256"] = recorded
+    (run / "cases.json").write_text(json.dumps(rows), encoding="utf-8")
+    before = score_views([case], run, THRESHOLDS, EVIDENCE_V2)
+    for name in ("first", "second"):
+        output = tmp_path / name
+        result = rescore_run([case], run, output, THRESHOLDS)
+        assert result.results == []
+        assert json.loads((output / "cases.json").read_text(encoding="utf-8")) == []
+        after = score_views([case], output, THRESHOLDS, EVIDENCE_V2)
+        assert after.figures == before.figures
+        assert after.case_coverage == before.case_coverage
+        assert after.unverified_inputs == before.unverified_inputs
+        assert after.fresh_replay_required == before.fresh_replay_required
+        assert after.audit_execution == before.audit_execution
+        assert not after.without_output
+        assert (output / "s/report.json").read_bytes() == (
+            run / "s/report.json"
+        ).read_bytes()
+        run = output
+
+
+def test_rescore_api_keeps_answered_questions(tmp_path: Path) -> None:
+    case = make_case("s")
+    run = write_run(tmp_path / "original", [(case, make_report([]))])
+    answers = run / "undecided.json"
+    answers.write_bytes(b'[{"note": "review in progress"}]')
+    with pytest.raises(ValueError, match="holds answers"):
+        rescore_run([case], run, run, THRESHOLDS)
+    assert answers.read_bytes() == b'[{"note": "review in progress"}]'
+
+
 def test_rescore_never_replaces_raw_evidence(tmp_path: Path) -> None:
     case = make_case("s")
     run = write_run(tmp_path / "run", [(case, make_report([]))])

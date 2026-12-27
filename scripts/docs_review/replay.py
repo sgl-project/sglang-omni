@@ -76,6 +76,8 @@ from scripts.docs_review.review import run_review
 if TYPE_CHECKING:
     from scripts.docs_review.adjudicate import Judgement, TextModel
 
+# The fields of a question a person fills in; a question file with any of them set holds answers.
+ANSWER_FIELDS = ("decision", "decided_by", "note")
 MaterialKind = Literal["pull_request", "comment", "evidence"]
 Split = Literal["calibration", "held_out"]
 SPLITS: tuple[Split, ...] = ("calibration", "held_out")
@@ -1016,6 +1018,7 @@ def finish_run(
     scoring_protocol_source: str = "",
     run_id: str | None = None,
     reviewer_dirty_files: list[str] | None = None,
+    unscored_reports: list[dict[str, object]] | None = None,
 ) -> ReplayRun:
     """Score the results and write every output file of a run.
 
@@ -1081,6 +1084,10 @@ def finish_run(
     baseline["matching"] = matching_description(scoring, require_rule)
     baseline["undecided_count"] = sum(len(r.undecided) for r in complete)
     baseline["match_decisions_sha256"] = match_decisions_sha256
+    if unscored_reports:
+        baseline["unscored_reports"] = unscored_reports
+    else:
+        pass
     baseline["scoring_code_sha256"] = scoring_code_sha256()
     baseline["reviewer_commit_sha"] = reviewer_commit
     if reviewer_dirty_files is not None:
@@ -1165,6 +1172,53 @@ def resolve_scoring_protocol(
     raise ValueError("the run records no readable protocol; pass --scoring")
 
 
+def holds_answers(questions_path: Path) -> bool:
+    if questions_path.exists():
+        try:
+            entries: object = json.loads(questions_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            # A file the command cannot read as questions may still hold answers someone typed.
+            entries = None
+    else:
+        entries = []
+    # A note or a name typed before the decision is a person's work as much as the decision.
+    return not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or any(entry.get(name) for name in ANSWER_FIELDS)
+        for entry in entries
+    )
+
+
+def report_entries(
+    run_directory: Path, baseline: dict[str, object]
+) -> dict[str, dict[str, object]]:
+    """Read original report metadata independently of which cases a previous rescore could score."""
+    summary: object = json.loads(
+        (run_directory / "cases.json").read_text(encoding="utf-8")
+    )
+    unscored = baseline.get("unscored_reports", [])
+    if not isinstance(summary, list) or not isinstance(unscored, list):
+        raise ValueError(f"{run_directory}: not a replay output directory")
+    else:
+        entries = {str(entry["sample_id"]): entry for entry in summary + unscored}
+    if len(entries) != len(summary) + len(unscored):
+        raise ValueError(f"{run_directory}: cases.json repeats a sample id")
+    else:
+        return entries
+
+
+def preserve_report(directory: Path, raw_report: bytes) -> None:
+    """Keep the exact bytes a source record hashes, including when rescoring in place."""
+    directory.mkdir(parents=True, exist_ok=True)
+    report_path = directory / "report.json"
+    if not report_path.exists():
+        with report_path.open("xb") as output:
+            output.write(raw_report)
+    elif report_path.read_bytes() != raw_report:
+        raise ValueError(f"{report_path} already holds a different report")
+    else:
+        pass
+
+
 def rescore_run(
     cases: list[ReplayCase],
     run_directory: Path,
@@ -1207,13 +1261,12 @@ def rescore_run(
     baseline: object = json.loads(
         (run_directory / "baseline.json").read_text(encoding="utf-8")
     )
-    summary: object = json.loads(
-        (run_directory / "cases.json").read_text(encoding="utf-8")
-    )
-    if not isinstance(baseline, dict) or not isinstance(summary, list):
+    if not isinstance(baseline, dict):
         raise ValueError(f"{run_directory}: not a replay output directory")
+    elif holds_answers(output_directory / "undecided.json"):
+        raise ValueError(f"{output_directory / 'undecided.json'} holds answers")
     else:
-        pass
+        by_id = report_entries(run_directory, baseline)
     if scoring is None:
         if (
             baseline.get("matching") is not None
@@ -1239,11 +1292,6 @@ def rescore_run(
             earlier = {str(entry["sample_id"]): entry for entry in raw}
         else:
             pass
-    else:
-        pass
-    by_id = {str(entry["sample_id"]): entry for entry in summary}
-    if len(by_id) != len(summary):
-        raise ValueError(f"{run_directory}: cases.json repeats a sample id")
     else:
         pass
     # A derived artifact must never write through a link to raw evidence or a decision file.
@@ -1275,6 +1323,7 @@ def rescore_run(
         else:
             pass
     results: list[CaseResult] = []
+    unscored_reports: list[dict[str, object]] = []
     judged = False
     without_output: list[str] = []
     fresh_replay_required: dict[str, str] = {}
@@ -1295,17 +1344,32 @@ def rescore_run(
             case.head_commit_sha,
         ):
             fresh_replay_required[case.sample_id] = "the report reviewed other commits"
-            continue
         elif recorded_input is None:
             unverified_inputs.append(case.sample_id)
         elif recorded_input != case.input_sha256:
             fresh_replay_required[case.sample_id] = (
                 "the title or the text visible to the reviewer changed"
             )
-            continue
         else:
             pass
-        if recorded_input is None and not allow_unverified_inputs:
+        if case.sample_id in fresh_replay_required or (
+            recorded_input is None and not allow_unverified_inputs
+        ):
+            preserve_report(output_directory / case.sample_id, raw_report)
+            unscored_reports.append(
+                {
+                    name: entry[name]
+                    for name in (
+                        "sample_id",
+                        "input_sha256",
+                        "judgements",
+                        "latency_seconds",
+                        "request_count",
+                        "execution",
+                    )
+                    if name in entry
+                }
+            )
             continue
         else:
             pass
@@ -1367,6 +1431,7 @@ def rescore_run(
             else None
         ),
         match_decisions_sha256=match_decisions_fingerprint(decisions),
+        unscored_reports=unscored_reports,
     )
     known = {case.sample_id for case in cases}
     coverage = {
@@ -1562,15 +1627,8 @@ def write_case_output(
         report_path.write_text(
             result.report.model_dump_json(indent=2) + "\n", encoding="utf-8"
         )
-    elif report_path.exists():
-        if report_path.read_bytes() != raw_report:
-            raise ValueError(f"{report_path} already holds a different report")
-        else:
-            pass
     else:
-        # Rescore preserves native fields and the exact bytes a source record hashes.
-        with report_path.open("xb") as output:
-            output.write(raw_report)
+        preserve_report(directory, raw_report)
     (directory / "report.md").write_text(
         render_markdown(result.report), encoding="utf-8"
     )

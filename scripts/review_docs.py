@@ -86,6 +86,7 @@ from scripts.docs_review.replay import (
     compare_runs,
     dataset_version,
     freeze_dataset,
+    holds_answers,
     label_kinds_by_case,
     label_replacements_by_case,
     load_cases,
@@ -111,8 +112,6 @@ from scripts.docs_review.visibility import find_visibility_issues
 
 # Apart from 1 (an error) and 2 (bad arguments), so automation can tell them apart.
 NEEDS_HUMAN_EXIT_CODE = 3
-# The fields of a question a person fills in; a question file with any of them set holds answers.
-ANSWER_FIELDS = ("decision", "decided_by", "note")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -975,19 +974,6 @@ def check_question_file(
     """
     output_directory = questions_path.parent
     missing = [path for path in match_decisions if not path.is_file()]
-    if questions_path.exists():
-        try:
-            entries: object = json.loads(questions_path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            # A file the command cannot read as questions may still hold answers someone typed.
-            entries = None
-    else:
-        entries = []
-    # A note or a name typed before the decision is a person's work as much as the decision.
-    is_answered = not isinstance(entries, list) or any(
-        not isinstance(entry, dict) or any(entry.get(name) for name in ANSWER_FIELDS)
-        for entry in entries
-    )
     if missing:
         raise ValueError(
             f"{missing[0]} is given with --match-decisions but is not a file; give "
@@ -1004,7 +990,7 @@ def check_question_file(
             f"{output_directory} first and give it from there, or give "
             "another --output-directory"
         )
-    elif is_answered:
+    elif holds_answers(questions_path):
         raise ValueError(
             f"{questions_path} holds answers, or cannot be read as questions, and "
             f"{command} would {overwrite}; {remedy}, or move it out of "

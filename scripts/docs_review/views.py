@@ -81,6 +81,7 @@ from scripts.docs_review.replay import (
     match_decisions_fingerprint,
     match_question,
     matching_description,
+    report_entries,
     resolve_scoring_protocol,
     score_report,
 )
@@ -1171,19 +1172,13 @@ def score_views(
     Without a scoring protocol the run's own is used (resolve_scoring_protocol).
     """
     groups = duplicate_groups or []
-    summary: object = json.loads(
-        (run_directory / "cases.json").read_text(encoding="utf-8")
-    )
     baseline: object = json.loads(
         (run_directory / "baseline.json").read_text(encoding="utf-8")
     )
-    if not isinstance(summary, list) or not isinstance(baseline, dict):
+    if not isinstance(baseline, dict):
         raise ValueError(f"{run_directory}: not a replay output directory")
     else:
-        entries = {str(entry["sample_id"]): entry for entry in summary}
-    if len(entries) != len(summary):
-        raise ValueError(f"{run_directory}: cases.json repeats a sample id")
-    else:
+        entries = report_entries(run_directory, baseline)
         protocol, protocol_source = resolve_scoring_protocol(
             scoring, baseline, origin=scoring_origin
         )
