@@ -1699,7 +1699,19 @@ class Routing:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        note = self.change_note(earlier) if earlier else self.revision_note(entries)
+        if earlier:
+            note = self.change_note(earlier)
+        elif (
+            memory.events
+            and memory.events[-1].kind == EventKind.INTERRUPTION
+            and memory.events[-1].text in ("client", "voice")
+        ):
+            note = (
+                "The user stopped the previous task. You can still use its facts and the actions already taken. "
+                "Do only what the user now asks. Do not carry out unfinished steps unless explicitly asked to resume."
+            )
+        else:
+            note = self.revision_note(entries)
         return f'{self.look_head(entries)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
 
     async def polish(self, text: str) -> str:
