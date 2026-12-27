@@ -32,6 +32,7 @@ from gateway.executor.actions import (
 )
 from gateway.executor.browser import (
     BrowserActions,
+    NativeObservationInvalidated,
     TextTooLong,
     WaitCapture,
     changed_line,
@@ -88,7 +89,9 @@ from gateway.executor.wait import WaitPace
 from gateway.model_profiles import model_profile
 from gateway.remote import ClientLook, TakenOver, client_click_target, client_result
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import JSHandle, Page, async_playwright
+from playwright.async_api import JSHandle, Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import async_playwright
 
 MAX_STEPS = settings.max_steps
 WAIT_ACTION_RADIUS_PX = 48
@@ -523,7 +526,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         deadline = monotonic() + browser.SETTLE_S
                         if MACOS:
                             permission = self.may_act.generation
-                            capture = self.page.observation(
+                            capture = self.native_observation(
                                 wait_pace.action_surface[1],
                                 permission,
                                 lambda: self.may_act.is_set()
@@ -568,13 +571,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await frame_scope.aclose()
                     elif MACOS and settle_until is not None:
                         if (
-                            settle_origin is not None
-                            and settle_surface is not None
+                            settle_surface is not None
                             and self.may_act.is_set()
                             and not self.stopped.is_set()
+                            and self.page.foreground() == settle_surface[0]
                         ):
                             target, permission, started = settle_surface
-                            capture = self.page.observation(
+                            capture = self.native_observation(
                                 target,
                                 permission,
                                 lambda: self.may_act.is_set()
@@ -595,14 +598,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     capture=capture,
                                     deadline=settle_until,
                                 )
-                            released = await self.observe_settle(
-                                capture,
-                                settle_origin,
-                                None,
-                                min(settle_until, started + browser.ANSWERED_AT_S),
-                                settle_until,
-                                preview_sample=preview,
-                            )
+                            if settle_origin is not None:
+                                released = await self.observe_settle(
+                                    capture,
+                                    settle_origin,
+                                    None,
+                                    min(settle_until, started + browser.ANSWERED_AT_S),
+                                    settle_until,
+                                    preview_sample=preview,
+                                )
+                            else:
+                                await asyncio.sleep(max(0, settle_until - monotonic()))
+                                released = None
                             if released is not None:
                                 pending_frame = capture, released
                         else:
@@ -623,65 +630,99 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.tabs.follow()
                 else:
                     pass
-                fence = self.page.foreground() if DESKTOP and not CLIENT else None
-                look: ClientLook | None = None
-                for _ in range(10):
-                    if not MACOS or fence.display_id:
-                        break
-                    # display 0: the window is still sliding onto a display
-                    await asyncio.sleep(0.1)
-                    fence = self.page.foreground()
-                if MACOS and not fence.display_id:
-                    raise PlaywrightError(
-                        "The front window is on no display; action cancelled"
+                capture_timeouts = 0
+                while True:
+                    fence = self.page.foreground() if DESKTOP and not CLIENT else None
+                    look: ClientLook | None = None
+                    for _ in range(10):
+                        if not MACOS or fence.display_id:
+                            break
+                        # display 0: the window is still sliding onto a display
+                        await asyncio.sleep(0.1)
+                        fence = self.page.foreground()
+                    if MACOS and not fence.display_id:
+                        raise PlaywrightError(
+                            "The front window is on no display; action cancelled"
+                        )
+                    if MACOS:
+                        try:
+                            await self.page.page_ready(fence)
+                        except NativeObservationInvalidated:
+                            if self.stopped.is_set():
+                                return None
+                            continue
+                    focus = self.page.focus(fence) if MACOS else None
+                    # A changed control table invalidates NO EFFECT, but review still needs the before image.
+                    review_before = (
+                        previous_shot.data
+                        if review_enabled and step == 1 and previous_shot is not None
+                        else None
                     )
-                if MACOS:
-                    await self.page.page_ready(fence)
-                focus = self.page.focus(fence) if MACOS else None
-                # A changed control table invalidates NO EFFECT, but review still needs the before image.
-                review_before = (
-                    previous_shot.data
-                    if review_enabled and step == 1 and previous_shot is not None
-                    else None
-                )
-                observed_at = None
-                pending = None
-                if MACOS:
-                    self.image_size = fence.image_size
-                    if (
-                        pending_frame is not None
-                        and self.may_act.is_set()
-                        and not self.stopped.is_set()
-                        and pending_frame[0].reusable(fence, self.may_act.generation)
-                    ):
-                        capture, accepted = pending_frame
-                        shot, controls = accepted.data, capture.controls
-                        native_sample = accepted
-                        observed_at = capture.started_at
-                        await self.emit({"type": "observation_timing", "reused": True})
-                    else:
-                        observed_at = monotonic() if wait_pace is not None else None
-                        permission = self.may_act.generation
-                        capture = self.page.observation(
-                            fence,
-                            permission,
-                            lambda permission=permission: not self.stopped.is_set()
-                            and self.may_act.generation == permission,
-                        )
-                        native_sample = await capture.capture(
-                            monotonic() + 2, required=True
-                        )
-                        if native_sample is None or capture.controls is None:
-                            raise PlaywrightError(
-                                "Native observation is no longer valid"
+                    observed_at = None
+                    pending = None
+                    if MACOS:
+                        self.image_size = fence.image_size
+                        if (
+                            pending_frame is not None
+                            and self.may_act.is_set()
+                            and not self.stopped.is_set()
+                            and pending_frame[0].reusable(
+                                fence, self.may_act.generation
                             )
-                        shot, controls = native_sample.data, capture.controls
-                    pending_frame = None
-                    if self.page.foreground() != fence:
-                        repetitions = 0
-                        continue
-                    else:
-                        pass
+                        ):
+                            capture, accepted = pending_frame
+                            shot, controls = accepted.data, capture.controls
+                            native_sample = accepted
+                            observed_at = capture.started_at
+                            await self.emit(
+                                {"type": "observation_timing", "reused": True}
+                            )
+                        else:
+                            observed_at = monotonic() if wait_pace is not None else None
+                            permission = self.may_act.generation
+                            capture = self.native_observation(
+                                fence,
+                                permission,
+                                lambda permission=permission: not self.stopped.is_set()
+                                and self.may_act.generation == permission,
+                            )
+                            try:
+                                native_sample = await capture.capture(
+                                    monotonic() + 2, required=True
+                                )
+                            except (TimeoutError, PlaywrightTimeoutError):
+                                if (
+                                    self.stopped.is_set()
+                                    or self.may_act.generation != permission
+                                    or capture.generation
+                                    != self.page.screen_stream.generation
+                                ):
+                                    native_sample = None
+                                else:
+                                    capture_timeouts += 1
+                                    if capture_timeouts >= 3:
+                                        raise
+                                    native_sample = None
+                            if native_sample is None or capture.controls is None:
+                                if self.stopped.is_set():
+                                    return None
+                                if not self.may_act.is_set():
+                                    await self.may_act.wait()
+                                else:
+                                    await asyncio.sleep(0)
+                                continue
+                            shot, controls = native_sample.data, capture.controls
+                        pending_frame = None
+                        if self.page.foreground() != fence:
+                            repetitions = 0
+                            if self.stopped.is_set():
+                                return None
+                            continue
+                        else:
+                            pass
+                    break
+                if MACOS:
+                    pass
                 elif CLIENT:
                     look = await self.look_at_client()
                     if look is None:
@@ -2187,7 +2228,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     ):
                                         if MACOS:
                                             permission = self.may_act.generation
-                                            capture = self.page.observation(
+                                            capture = self.native_observation(
                                                 fence,
                                                 permission,
                                                 lambda: self.may_act.is_set()

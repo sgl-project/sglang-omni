@@ -56,7 +56,7 @@ from gateway.executor.actions import (
     presses_focused,
     risky_control,
 )
-from gateway.executor.browser import check_hold_time
+from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
 from gateway.executor.checks import Unanswered
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
@@ -852,7 +852,7 @@ class DesktopPage:
                 timings=timings,
             )
         if self.dispatching or action_generation != self.action_generation:
-            raise PlaywrightError("Input changed during capture")
+            raise NativeObservationInvalidated("Input changed during capture")
         turn = TURN.get()
         if turn:
             await turn.emit({"type": "capture_timing", "count": 1, **timings})
@@ -1182,7 +1182,7 @@ class DesktopPage:
             raise PlaywrightError("The front window is on no display; action cancelled")
         self.leave_system_prompts()
         if self.foreground() != target:
-            raise PlaywrightError(
+            raise NativeObservationInvalidated(
                 "Foreground window or display changed; action cancelled"
             )
 
@@ -1949,6 +1949,8 @@ class NativeCapture:
                     self.page.capture_controls(self.target, deadline),
                 )
                 self.page.check(self.target)
+        except NativeObservationInvalidated:
+            return None
         except (PlaywrightError, TimeoutError):
             if required:
                 raise
@@ -1957,8 +1959,11 @@ class NativeCapture:
             not self.is_current()
             or generation != self.page.action_generation
             or self.session_generation != self.page.screen_stream.generation
-            or time.monotonic() >= deadline
         ):
+            return None
+        if time.monotonic() >= deadline:
+            if required:
+                raise TimeoutError("Native observation timed out")
             return None
         self.started_at = image.acquired_at
         self.published_at = time.monotonic()

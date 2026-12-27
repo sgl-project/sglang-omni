@@ -24,7 +24,7 @@ from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
-from patching import patched, unfocused_page
+from patching import FakeObservation, patched, unfocused_page
 from PIL import Image
 from pydantic import JsonValue
 
@@ -2177,6 +2177,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         target = FakeTarget()
         page = unfocused_page()
+        page.screen_stream = MagicMock(generation=0)
+        page.observation = lambda target, permission, current: FakeObservation(
+            page, target, permission
+        )
+        page.stop_capture = AsyncMock()
         page.foreground = MagicMock(return_value=target)
         page.page_ready = AsyncMock(return_value=False)
         page.focus = MagicMock(return_value=None)

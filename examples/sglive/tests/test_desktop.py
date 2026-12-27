@@ -5508,6 +5508,105 @@ class ListDesktop(ButtonDesktop):
 
 
 @pytest.mark.parametrize(
+    "failure", ["speech", "timeout", "persistent_timeout", "new_owner"]
+)
+def test_native_observation_recovers_without_spending_a_step(monkeypatch, failure):
+    async def run():
+        page = ButtonDesktop()
+        runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+        runner.may_act.set()
+        entered, released = asyncio.Event(), asyncio.Event()
+        captures, replies, stopped = [], [], []
+
+        class Observation(FakeObservation):
+            async def capture(self, deadline, *, required=False):
+                captures.append(page.screen_stream.generation)
+                if failure == "speech" and len(captures) == 1:
+                    entered.set()
+                    await released.wait()
+                    return None
+                if failure == "persistent_timeout" or (
+                    failure == "timeout" and len(captures) == 1
+                ):
+                    raise TimeoutError("capture timed out")
+                return await super().capture(deadline, required=required)
+
+        page.observation = lambda target, permission, current: Observation(
+            page, target, permission
+        )
+
+        async def stop(generation):
+            stopped.append(generation)
+            if generation == page.screen_stream.generation:
+                page.screen_stream.generation += 1
+
+        page.stop_capture = stop
+
+        async def deltas(*args):
+            replies.append("done")
+            if failure == "new_owner":
+                page.screen_stream.generation += 1
+            yield "done ok"
+
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        patch_all(monkeypatch, "executor", "STYLE", "line")
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", True)
+        task = asyncio.create_task(runner.run("inspect"))
+        if failure == "speech":
+            await entered.wait()
+            runner.may_act.clear()
+            page.screen_stream.generation += 1
+            released.set()
+            await asyncio.sleep(0)
+            assert not replies and len(captures) == 1
+            runner.may_act.set()
+        if failure == "persistent_timeout":
+            with pytest.raises(TimeoutError):
+                await task
+            assert len(captures) == 3 and not replies
+        else:
+            assert await task == "ok"
+            assert len(captures) == (1 if failure == "new_owner" else 2)
+            assert replies == ["done"]
+            if failure == "new_owner":
+                assert stopped == [page.screen_stream.generation - 1]
+                assert page.screen_stream.generation == 1
+            else:
+                assert stopped == [page.screen_stream.generation - 1]
+
+    asyncio.run(run())
+
+
+def test_native_multi_action_drafts_without_an_origin(monkeypatch):
+    async def run():
+        page = ButtonDesktop()
+        runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+        runner.may_act.set()
+        runner.prefill = Mock()
+        runner.prefill.claim = AsyncMock(return_value=False)
+        previews = AsyncMock(return_value=None)
+        settle = AsyncMock(side_effect=AssertionError("No action origin"))
+        monkeypatch.setattr(runner, "prefill_previews", previews)
+        monkeypatch.setattr(runner, "observe_settle", settle)
+        replies = iter(("click 100 100 blank\nclick 200 200 blank\n", "done ok"))
+
+        async def deltas(*args):
+            yield next(replies)
+
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        monkeypatch.setattr(executor, "settle_seconds", lambda action: 0)
+        patch_all(monkeypatch, "executor", "STYLE", "line")
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", True)
+        assert await runner.run("click twice") == "ok"
+        assert previews.await_count == 1
+        settle.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     "reply,pressed",
     [
         ("click 500 500 Save\nclick 500 500 Save", 1),

@@ -418,6 +418,33 @@ class ObservationCapture(Protocol):
     async def capture(self, deadline: float) -> ScreenSample | None: ...
 
 
+class NativeObservationInvalidated(PlaywrightError):
+    """The observed native target changed before capture completed."""
+
+
+class OwnedNativeObservation:
+    """Record a stream lease only after this observation succeeds."""
+
+    def __init__(self, capture, owner, generation: int):
+        self.capture_source = capture
+        self.owner = owner
+        self.generation = generation
+
+    def __getattr__(self, name):
+        return getattr(self.capture_source, name)
+
+    async def capture(
+        self, deadline: float, *, required: bool = False
+    ) -> ScreenSample | None:
+        sample = await self.capture_source.capture(deadline, required=required)
+        if (
+            sample is not None
+            and self.owner.page.screen_stream.generation == self.generation
+        ):
+            self.owner.capture_generation = self.generation
+        return sample
+
+
 class WaitCapture:
     """A single-attempt capture, with navigation tracked until handoff."""
 
@@ -485,6 +512,12 @@ class SecondClickSkipped(PlaywrightError):
 
 class BrowserActions:
     """The part of the executor that sees and acts."""
+
+    def native_observation(self, target, permission, is_current):
+        generation = self.page.screen_stream.generation
+        return OwnedNativeObservation(
+            self.page.observation(target, permission, is_current), self, generation
+        )
 
     async def observe_settle(
         self,
@@ -556,9 +589,12 @@ class BrowserActions:
     async def capture(self) -> bytes:
         if MACOS:
             target = self.page.foreground()
+            generation = self.page.screen_stream.generation
             self.page.check(target)
             shot = await self.page.screenshot(target=target)
             self.page.check(target)
+            if self.page.screen_stream.generation == generation:
+                self.capture_generation = generation
             return shot
         else:
             pass
@@ -566,6 +602,12 @@ class BrowserActions:
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
 
     async def screenshot(self) -> bytes:
+        if MACOS:
+            generation = self.page.screen_stream.generation
+            shot = await self.page.screenshot()
+            if self.page.screen_stream.generation == generation:
+                self.capture_generation = generation
+            return shot
         if DESKTOP or MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
@@ -1284,7 +1326,7 @@ class BrowserActions:
 
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
-        capture_generation = self.page.screen_stream.generation if MACOS else None
+        self.capture_generation = None
         if self.prefill is not None:
             pass
         elif (
@@ -1307,8 +1349,9 @@ class BrowserActions:
                 self.prefill.close()
             else:
                 pass
-            if MACOS:
-                await self.page.stop_capture(capture_generation)
+            if MACOS and self.capture_generation is not None:
+                await self.page.stop_capture(self.capture_generation)
+                self.capture_generation = None
 
     async def read_page_lines(self) -> list[str] | None:
         """The text the page shows, or None on the desktop and while the page cannot be read."""

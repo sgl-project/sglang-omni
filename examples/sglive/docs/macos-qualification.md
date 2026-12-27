@@ -1,5 +1,11 @@
 # SGLive macOS qualification
 
+## Voxt defaults
+
+Normal Voxt launches use persistent ScreenCaptureKit, AX batching and valid native observation reuse. Post-action Draft is enabled. Adaptive WAIT, Listen Prefill and Listen-Ahead are disabled. The qualification commands below explicitly enable experimental features in the candidate configurations.
+
+When enabled, eligible self-hosted Listen Prefill takes precedence over Ahead. Hosted Prefill is disabled by policy. Opt-in Hosted Ahead has a bounded speculative request budget. Voxt filters inherited environment variables in `Voxt/internal/sglive/gateway.go`, so exporting experimental flags in a shell does not enable them in a standard Voxt launch. Qualification results do not describe default Voxt performance.
+
 ## Preparation
 
 Use a Mac with macOS 14 or later, a logged-in graphical session, and an isolated test account. Grant Accessibility, Screen Recording and Input Monitoring to the terminal or application launching Python. Restart it after changing permissions. Close sensitive windows. Keep display layout, power mode, model endpoints and concurrency fixed across arms.
@@ -74,3 +80,5 @@ For actual Voxt startup and microphone qualification, build the two SHAs using t
 ## Correctness checks
 
 The existing pytest launcher remains available with `python examples/sglive/scripts/qualify_macos.py --output /tmp/sglive-checks.json`. It measures test execution time only. Live ScreenCaptureKit, permission revocation, secure fields, clipboard restoration and native audio require external validation.
+
+The existing stale-target race involving same_hits() and READ_STOP_S also occurs on upstream main. Track it as a separate correctness follow-up.
