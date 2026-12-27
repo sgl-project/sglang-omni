@@ -230,10 +230,20 @@ class PageChecks:
         else:
             pass
 
-    async def leaving_loses(self, key: str) -> bool:
-        """Whether key leaves or reloads a page that asks before it is left, or reloads the answer to a sent form: the browser would ask, and Playwright does not."""
+    async def leaving_loses(
+        self, key: str = "", *, destination: str | None = None
+    ) -> bool:
+        """Whether navigation abandons an editor that asks to stay or resends a submitted form."""
         try:
-            move = await page_move(self.page, key)
+            if destination is None:
+                move = await page_move(self.page, key)
+            elif (
+                "#" in destination
+                and destination.partition("#")[0] == self.page.url.partition("#")[0]
+            ):
+                return False
+            else:
+                move = "goto"
             if move is None:
                 return False
             elif move == "reload" and self.page in self.tabs.posted:
@@ -293,6 +303,11 @@ class PageChecks:
             (action.get("ask") and not await self.is_mark_needless(action))
             or risky_control(str(action.get("element", "")), content=True)
             or key_risky
+            or (
+                not DESKTOP
+                and action["action"] == "goto"
+                and await self.leaving_loses(destination=action["url"])
+            )
         )
         activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;

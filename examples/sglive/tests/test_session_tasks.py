@@ -1056,6 +1056,54 @@ def test_browser_says_when_there_is_no_page_to_go_back_or_forward_to(
 
 
 @pytest.mark.parametrize(
+    "draft,fragment,answer,leaves",
+    [
+        ("unsaved", False, False, False),
+        ("unsaved", False, True, True),
+        ("unsaved", True, None, False),
+        ("", False, None, True),
+    ],
+)
+def test_goto_asks_before_leaving_an_unsaved_draft(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    draft: str,
+    fragment: bool,
+    answer: bool | None,
+    leaves: bool,
+) -> None:
+    """Opening another URL discarded a draft despite the editor asking to stay."""
+    editor = tmp_path / "editor.html"
+    editor.write_text(
+        "<textarea id=note></textarea><script>window.onbeforeunload=event=>{"
+        "if(note.value)event.preventDefault()}</script>"
+    )
+    other = tmp_path / "other.html"
+    other.write_text("<title>other</title>")
+    destination = editor.as_uri() + "#notes" if fragment else other.as_uri()
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"goto {destination}" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        answers = [answer] if answer is not None else []
+        async with session("", answers) as (gateway, client, page):
+            await page.goto(editor.as_uri())
+            await page.fill("textarea", draft)
+            await ask(gateway, "Open the next page")
+            assert bool(client.of("confirm_request")) == (answer is not None)
+            assert page.url == (destination if fragment or leaves else editor.as_uri())
+            if leaves:
+                assert await page.title() == "other"
+            else:
+                assert await page.input_value("textarea") == draft
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     ("shortcut", "note"),
     [
         ("Alt+ArrowLeft", "key Alt+ArrowLeft   (the browser went back one page)"),
