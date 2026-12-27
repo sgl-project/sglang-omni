@@ -22,7 +22,7 @@ func (c taskCardWindow) minFace() (int, int) {
 	if !c.prefs.Features.TaskTold || c.tasks.missing || c.tasks.noKey || c.tasks.setup.busy || c.tasks.problem != nil {
 		return w, 480
 	}
-	if c.panel.current != "" {
+	if c.panel.current != "" || c.sharedSessionFace() {
 		return w, 360
 	}
 	h := panelDraftH

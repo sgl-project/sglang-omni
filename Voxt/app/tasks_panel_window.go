@@ -207,6 +207,9 @@ func (a *app) panelFace() (int, int) {
 		w, h := layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
 		if a.prefs.Features.SessionsOn && pw.resize.edges == 0 {
 			w = a.sessionWidth(pw.area)
+			if a.sharedSessionFace() {
+				h = a.sessionHeight(pw.area)
+			}
 		}
 		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:

@@ -360,7 +360,11 @@ func (a *app) boxFace() (int, int) {
 	if a.prefs.Features.SessionsOn && a.box.resize.edges == 0 {
 		w = a.sessionWidth(a.box.area)
 	}
-	return fitSessionFace(w, a.boxFitHeight(), a.box.area)
+	h := a.boxFitHeight()
+	if a.sharedSessionFace() {
+		h = a.sessionHeight(a.box.area)
+	}
+	return fitSessionFace(w, h, a.box.area)
 }
 
 // boxFitHeight is the face's height (as high as its content, no

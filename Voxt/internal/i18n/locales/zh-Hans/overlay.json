@@ -6,6 +6,7 @@
   "Images sent with the instruction": "随指令发送的图片",
   "Inputs sent with the instruction": "随指令发送的内容",
   "Resize the card": "调整卡片大小",
+  "Session %d": "会话 %d",
   "Session title": "会话标题",
   "Selected: %s": "选中的文字：%s",
   "App enhancement: %s": "应用规则：%s",

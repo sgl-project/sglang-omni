@@ -199,10 +199,14 @@ func spaceSwap[W interface {
 
 func (a *app) overlaySync() {
 	defer a.syncHotkeys()
-	defer a.syncTaskPanel() // tasks_panel.go: it gives way to a recording and a card
-	a.keepSessions()        // session_keep.go: every change of the sessions ends here
-	if a.box.open {
-		defer a.boxSync() // the Rewrite card draws the answer card's state
+	// Show the incoming window before hiding the outgoing one.
+	if a.box.open && a.taskInFront() {
+		defer a.boxSync()
+	}
+	defer a.syncTaskPanel()
+	a.keepSessions()
+	if a.box.open && !a.taskInFront() {
+		defer a.boxSync()
 	}
 	a.paceDraft()
 	a.refreshSessionOverlay(time.Now())

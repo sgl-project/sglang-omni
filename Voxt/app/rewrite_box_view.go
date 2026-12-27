@@ -93,7 +93,7 @@ func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions
 
 // rewriteBoxView draws the input box from its state, actions and local text.
 func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
-	theme := overlayTheme(state.Palette, state.DarkFace)
+	theme := sessionCardTheme(state.Palette, state.DarkFace)
 	theme.Scrollbar = ui.Transparent // a text that goes on fades at its foot (cardFade)
 	context.SetTheme(theme)
 	defer context.Root().Background(ui.Transparent)
@@ -114,7 +114,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 	}
 	local.fit.begin()
 	root.Children(func() {
-		face := voiceFace(context, ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) { local.fit.end(r.H, actions.fit) }).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), state.Radius, state.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetPlace))
+		face := overlaySurface(ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) { local.fit.end(r.H, actions.fit) }).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), sessionCardColors(context.Theme()), state.Radius, state.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetPlace))
 		paperFace(context, face, &local.face, "ask", state.FaceWidth, state.FaceHeight, false, local.resizing, state.Motion)
 		face.Children(func() {
 			// The header is the same in every turn: the mode
@@ -141,7 +141,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					actions.close()
 				}
 			})
-			sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card) // no rule under the header
+			sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card, nil) // no rule under the header
 			// Switching a chip can replace the editor during this draw.
 			if !actions.current() {
 				return

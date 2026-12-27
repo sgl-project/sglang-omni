@@ -1,4 +1,5 @@
 {
+  "Close task tab": "关闭任务标签页",
   "New task": "新建任务",
   "Voxt’s clean-up rules": "Voxt 自带的整理规则",
   "AI polish is off. These are sent, in this order, only in the apps whose rule turns it on.": "AI 整理已关闭。只有应用规则开启了整理的应用，才会按这个顺序发送这些内容",
@@ -368,7 +369,6 @@
   "View meeting": "查看会议",
   "Export…": "导出…",
   "Next session": "下一个会话",
-  "Session %d": "会话 %d",
   "Sessions": "会话",
   "New session": "新会话",
   "Insert": "插入",

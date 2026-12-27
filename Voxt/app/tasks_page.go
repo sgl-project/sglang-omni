@@ -66,7 +66,7 @@ type tasksActions interface {
 
 // tasksLocalUI is the drawing's own state, the page's and the panel's.
 type tasksLocalUI struct {
-	sessionAddOpen                      bool
+	sessionMoreOpen                     bool
 	renameTaskID, taskName, renamePress string
 	taskNameFocused                     bool
 	draft                               string

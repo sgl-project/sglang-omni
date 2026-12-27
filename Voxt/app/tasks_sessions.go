@@ -26,12 +26,11 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 	add := func(id, title, tone string, custom bool) {
 		// Negative scroll markers never enter the persisted session list.
 		chip := sessionChipViewState{ID: -len(chips), Task: true, TaskID: id, Tone: tone, Current: panel && a.panel.current == id}
-		if panel && custom {
-			// The panel already ellipsizes to the available width.
-			chip.Title = title
-		} else {
-			chip.Title = cutTitle(oneLine(plainText(title)), sessionShortMax)
+		limit := sessionShortMax
+		if custom {
+			limit = sessionTitleMax
 		}
+		chip.Title = cutTitle(oneLine(plainText(title)), limit)
 		if chip.Title != title {
 			chip.Full = title
 		}
