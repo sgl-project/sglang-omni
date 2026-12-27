@@ -2177,7 +2177,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "failed",
-                            "answer": "The model wrote no command for this request.",
+                            "answer": "The model gave no usable step. Say it again, or choose another model.",
                         }
                     )
                     return None

@@ -92,13 +92,16 @@ def test_done_answer_becomes_assistant_text(status: str | None) -> None:
         {
             "type": "done",
             "status": "failed",
-            "answer": "The model wrote no command for this request.",
+            "answer": "The model gave no usable step. Say it again, or choose another model.",
         },
-        {"type": "done", "answer": "The model wrote no command for this request."},
+        {
+            "type": "done",
+            "answer": "The model gave no usable step. Say it again, or choose another model.",
+        },
         {
             "type": "done",
             "status": "completed",
-            "answer": "The model wrote no command for this request.",
+            "answer": "The model gave no usable step. Say it again, or choose another model.",
         },
         {"type": "done", "answer": "Stuck: click had no effect."},
         {"type": "done", "status": "stuck", "answer": "No visible change"},

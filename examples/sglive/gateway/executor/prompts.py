@@ -127,11 +127,19 @@ NO_ACTION_EXAMPLE = (
     )
 )
 NO_ACTION_NOTE = (
-    "\nYour last reply had no valid command line, so nothing was done. "
-    "Do not write prose, explanations, or tool calls. "
+    "\nIt did nothing. The actions listed above were done, do not repeat them. "
+    "Write command lines only, no prose, Markdown or tool calls. "
+    "What the user should read goes after done, what you must ask them after question. "
     "Start directly with a command line, for example:\n"
     f"{NO_ACTION_EXAMPLE}"
 )
+
+
+def no_action_note(problem: str) -> str:
+    """What a retry adds to the request: what was wrong with the last reply, and the form of a right one."""
+    return f"\nYour last reply {problem}.{NO_ACTION_NOTE}"
+
+
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
     if DESKTOP

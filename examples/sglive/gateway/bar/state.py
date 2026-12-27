@@ -57,7 +57,7 @@ ROW_NAME = re.compile(r"(.{1,40}?)(?:：|: )")
 # The two parts of an answer about the progress, in Chinese and in English.
 PROGRESS_PARTS = (("已汇报：", "当前尝试："), ("Reported: ", "Current attempt: "))
 FAILURE_ANSWERS = (
-    "The model wrote no command for this request.",
+    "The model gave no usable step. Say it again, or choose another model.",
     "The model stopped without completing the task.",
     "The action limit was reached before the task was completed.",
 )
