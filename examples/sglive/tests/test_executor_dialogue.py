@@ -14,9 +14,8 @@ import httpx
 import pytest
 from gateway.executor import actions
 from gateway.executor import browser as executor_browser
-from gateway.executor import executor, model
+from gateway.executor import executor, model, wait as executor_wait
 from gateway.executor import prompts as executor_prompts
-from gateway.executor import wait as executor_wait
 from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -574,88 +573,6 @@ def test_repeated_unopenable_website_does_not_reach_step_cap(
         assert len(prompts) < 25
         events = [call.args[0] for call in agent.emit.await_args_list]
         assert events[-1]["status"] == "stuck"
-
-    asyncio.run(run())
-
-
-def alternating_replies() -> list[str]:
-    pair = "click 250 500 A\nclick 750 500 B\n"
-    return [pair] * 30
-
-
-def test_alternating_changing_screens_stop_and_name_both_steps(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A->B->A->B must not need a single unchanged screen to be no progress."""
-
-    async def run() -> None:
-        agent, prompts, closed = fake_browser_executor(
-            monkeypatch, alternating_replies()
-        )
-        shots = []
-        for color in ("red", "green"):
-            image = io.BytesIO()
-            Image.new("RGB", (16, 10), color).save(image, "PNG")
-            shots.append(image.getvalue())
-        agent.screenshot = AsyncMock(side_effect=lambda: shots[len(prompts) % 2])
-        agent.may_act.set()
-        assert await agent.run("Switch between A and B") is None
-        assert len(prompts) < 25
-        assert agent.execute.await_count == 6
-        events = [call.args[0] for call in agent.emit.await_args_list]
-        assert events[-1]["status"] == "stuck"
-        assert "click 250 500 A" in events[-1]["answer"]
-        assert "click 750 500 B" in events[-1]["answer"]
-
-    asyncio.run(run())
-
-
-def test_explicit_five_alternating_rounds_are_all_dispatched(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The counterexample to spinning: five requested A/B rounds are ten clicks."""
-
-    async def run() -> None:
-        agent, prompts, closed = fake_browser_executor(
-            monkeypatch, alternating_replies()
-        )
-        agent.click_count = (5, 2)
-        agent.may_act.set()
-        assert (
-            await agent.run("Switch between A and B five times")
-            == "Dispatched 10 clicks."
-        )
-        assert agent.execute.await_count == 10
-        assert len(agent.metrics) == 10 and not agent.expected_clicks
-
-    asyncio.run(run())
-
-
-def test_delete_everything_with_new_content_is_not_spinning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No count was given, but every round removes another item."""
-
-    async def run() -> None:
-        reply = alternating_replies()[0]
-        agent, prompts, closed = fake_browser_executor(
-            monkeypatch, [reply] * 4 + ["done Deleted everything.\n"]
-        )
-        agent.moved_on = AsyncMock(return_value=False)
-        shots = []
-        for color in ("red", "green", "blue", "yellow", "white"):
-            image = io.BytesIO()
-            Image.new("RGB", (16, 10), color).save(image, "PNG")
-            shots.append(image.getvalue())
-        agent.screenshot = AsyncMock(
-            side_effect=lambda: shots[len(prompts) % len(shots)]
-        )
-        agent.may_act.set()
-        answer = await agent.run("Delete everything; there are more than three items")
-        assert answer == "Deleted everything."
-        assert agent.execute.await_count == 8
-        events = [call.args[0] for call in agent.emit.await_args_list]
-        assert all(event.get("status") != "stuck" for event in events)
 
     asyncio.run(run())
 

@@ -59,7 +59,6 @@ from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
     history_parts,
-    looks_same,
     screen_change,
     small_change,
 )
@@ -356,7 +355,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.expected_clicks = ()
         history: list[str] = []
         screen_action_history_indices: list[int] = []
-        content_rounds: list[ScreenSample] = []
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
@@ -654,7 +652,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
-                content_rounds.append(sample)
                 if DUMP_DIR:
                     changed = (
                         f"screen changed by {screen_change(sample, previous_shot):.2f}, under 0.5 counts as unchanged"
@@ -843,33 +840,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     history_parts(history[index])[0]
                     for index in screen_action_history_indices[-6:]
                 ]
-                repeated_actions = len(rounds) == 6 and rounds == rounds[-2:] * 3
-                # Changing content is progress, even when the same controls are used.
-                # A cycle needs the two recent screens to have appeared as a pair before.
-                content_cycle = (
-                    repeated_actions
-                    and len(content_rounds) >= 4
-                    and all(
-                        looks_same(content_rounds[offset], content_rounds[offset - 2])
-                        for offset in (-2, -1)
-                    )
-                )
-                repeated_rounds = repeated_actions and content_cycle
-                alternating_rounds = (
-                    repeated_rounds
-                    and rounds[-2] != rounds[-1]
-                    # A table refresh or an unchanged screen keeps the original no-effect rules.
-                    and not looks_same(content_rounds[-1], content_rounds[-2])
-                )
                 waited_out = (
-                    repeated_rounds
+                    idle_waits >= 3
+                    and rounds == rounds[-2:] * 3
                     and self.metrics[-2].action["action"] == "click"
-                    and (
-                        # Unchanged screens are only no progress after three
-                        # idle waits; A->B->A->B can stop at three full cycles.
-                        (idle_waits >= 3 and len(self.expected_clicks) != 1)
-                        or (alternating_rounds and not self.expected_clicks)
-                    )
+                    and len(self.expected_clicks) != 1
                 )
                 if waited_out:
                     recent_screen_actions = [rounds[-2]]
@@ -919,16 +894,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if STOPPED_NOTE
                                 in history_parts(recent_screen_actions[-1])[1]
                                 else (
-                                    f"and '{rounds[-1]}' keep alternating without completing the request."
-                                    if alternating_rounds
+                                    f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
+                                    if only_small
                                     else (
-                                        f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
-                                        if only_small
-                                        else (
-                                            "failed three times without changing the screen."
-                                            if repeated_failure
-                                            else "has no effect."
-                                        )
+                                        "failed three times without changing the screen."
+                                        if repeated_failure
+                                        else "has no effect."
                                     )
                                 )
                             ),
