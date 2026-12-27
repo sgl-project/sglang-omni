@@ -265,7 +265,10 @@ class Tabs:
             # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
             self.openers.setdefault(page, front)
             self.pages.append(page)
-            front = page
+            if page.is_closed():
+                continue
+            else:
+                front = page
         while front in self.openers and front.is_closed():
             front = self.openers[front]
         self.pages = [
