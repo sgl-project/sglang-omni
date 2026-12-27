@@ -71,7 +71,7 @@ func TestHomeDemoUsage(t *testing.T) {
 	}
 	selectMeetingDemoFixture(t, host, "en/home-normal")
 	tester := newMeetingDemoTester(t, host)
-	for _, text := range []string{"Activity", "30 days", "Latency", "150", "Fixture speech model", "Get the most out of Voxt", "1 of 5 done"} {
+	for _, text := range []string{"Activity", "Me and Voxt, lately", "View activity details", "151", "Fixture speech model", "Get the most out of Voxt", "1 of 5 done"} {
 		if !tester.HasText(text) {
 			t.Errorf("no %q in %q", text, tester.Texts())
 		}
@@ -80,6 +80,12 @@ func TestHomeDemoUsage(t *testing.T) {
 		if tester.HasText(text) {
 			t.Errorf("removed Home section %q is still visible", text)
 		}
+	}
+
+	scrollToText(tester, "View activity details")
+	clickControl(t, tester, "View activity details")
+	if !tester.HasText("30 days") || !tester.HasText("Latency") || !tester.HasText("150") {
+		t.Fatal("activity details missing the selected period or latency")
 	}
 
 	selectMeetingDemoFixture(t, host, "en/home-error")

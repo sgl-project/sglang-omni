@@ -54,6 +54,8 @@
   "%s in %s, %s": "%s，在 %s，%s",
   "%d of %d done": "已完成 %d/%d",
   "Open Transcribe": "打开转录设置",
+  "View activity details": "查看明细",
+  "Show overview": "返回概览",
   "Activity": "活跃",
   "Earlier weeks": "更早",
   "History is off, so nothing is counted.": "历史已关闭，所以不做统计",

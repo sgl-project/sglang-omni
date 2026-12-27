@@ -35,25 +35,66 @@ func homeActivitySection(c *ui.Context, state *homeViewState, actions homeAction
 	if act == nil {
 		return // the log is on its way
 	}
-	ui.Row(c.Key("activity-title")).AlignItems(ui.Center).Children(func() {
-		sectionTitleText(c, i18n.T("Activity"))
-		ui.Spacer(c)
-		if shareSparkleButton(c.Key("home-share"), i18n.T("Share")) {
-			actions.openInsightsShare()
-		}
-	})
-	if !state.KeepHistory {
-		caption(c, i18n.T("History is off, so nothing is counted."))
-		return
+	// Keep the header and card together above the bottom padding even in a short window.
+	_, height := c.Size()
+	maxWidth := max(float32(360), (height-titleBarHeight-px(t, 40+sp4+44))*insightsCardW/insightsCardH)
+	section := ui.Column(c.Key("home-activity-section")).FillWidth().Shrink(0).AlignSelf(ui.Center).Gap(px(t, sp4))
+	details := ui.Local(section, "details", func() bool { return false })
+	if state.Overview != nil && !*details {
+		section.MaxWidth(maxWidth)
 	}
-	fillCard(c.Key("home-activity")).Children(func() {
-		// The numbers sit on the calendar's middle line: the legend over the
-		// squares is as tall as the months under them.
-		ui.Row(c.Key("activity-body")).Gap(px(t, sp6)).AlignItems(ui.Center).Children(func() {
-			ui.Column(c.Key("activity-calendar")).Gap(px(t, activityGap)).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				homeActivityCalendar(c, act, actions)
+	section.Children(func() {
+		header := ui.Row(c.Key("activity-title")).AlignItems(ui.Center).Gap(px(t, sp2)).Shrink(0)
+
+		header.Children(func() {
+			sectionTitleText(c, i18n.T("Activity"))
+			ui.Spacer(c)
+			if state.Overview != nil {
+				label, icon := i18n.T("View activity details"), icons.History
+				if *details {
+					label, icon = i18n.T("Show overview"), icons.AltArrowLeft
+				}
+				if quietButton(c.Key("activity-toggle"), icon, label).Clicked() {
+					*details = !*details
+				}
+			}
+			if shareSparkleButton(c.Key("home-share"), i18n.T("Share")) {
+				actions.openInsightsShare()
+			}
+		})
+		if !state.KeepHistory {
+			caption(c, i18n.T("History is off, so nothing is counted."))
+			return
+		}
+		if state.Overview != nil && !*details {
+			homeOverview(c, state.Overview)
+			return
+		}
+		fillCard(c.Key("home-activity")).Children(func() {
+			// The numbers sit on the calendar's middle line: the legend over the
+			// squares is as tall as the months under them.
+			ui.Row(c.Key("activity-body")).Gap(px(t, sp6)).AlignItems(ui.Center).Children(func() {
+				ui.Column(c.Key("activity-calendar")).Gap(px(t, activityGap)).Grow(1).Basis(0).MinWidth(0).Children(func() {
+					homeActivityCalendar(c, act, actions)
+				})
+				homeActivityNumbers(c, act.Stats, actions)
 			})
-			homeActivityNumbers(c, act.Stats, actions)
+		})
+	})
+}
+
+// Use the same settled face as the shared image, sized to the page column.
+func homeOverview(c *ui.Context, face *insightsFaceViewState) {
+	slot := ui.Box(c.Key("home-overview")).FillWidth().Shrink(0)
+	width := slot.Bounds().W
+	if width <= 0 {
+		width = insightsCardW
+	}
+	scale := width / insightsCardW
+	slot.Height(insightsCardH * scale).Children(func() {
+		ui.Box(c.Key("overview-face")).Absolute().Left(0).Top(0).Size(insightsCardW, insightsCardH).
+			TransformOrigin(0, 0).Scale(scale, scale).Children(func() {
+			insightsCardFace(c, face, insightsSettled, true)
 		})
 	})
 }

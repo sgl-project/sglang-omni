@@ -145,7 +145,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Settings → Appearance → Features in the sidebar (`notes`, `transcribe`, `translate`, `rewrite`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Hiding a link keeps shortcuts and saved data available. The separate Enable or disable features panel in the picker controls Notes, Meetings, Tasks and SGLive themselves. Pending approvals and an open SGLive bar temporarily restore their links. |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |
-| `appearance.homeStatsRange` | string | absent (last 30 days) | Character count for the last 7 days (`7d`), 30 days (empty), 90 days (`90d`) or all recorded days (`all`), including today. The calendar, other metrics and share cards keep their own ranges. | Home → Activity → click the period beside the count |
+| `appearance.homeStatsRange` | string | absent (last 30 days) | Character count for the last 7 days (`7d`), 30 days (empty), 90 days (`90d`) or all recorded days (`all`), including today. The calendar, other metrics and share cards keep their own ranges. | Home → Activity → View activity details → click the period beside the count |
 | `appearance.homeHidden` | array of strings | absent | Suggestions closed on Home, for example `"meetings"` | Home: the × of a suggestion |
 
 ### Privacy (Settings → Privacy)

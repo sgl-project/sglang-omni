@@ -164,6 +164,7 @@ func TestHomeActivityShowsCharacters(t *testing.T) {
 	a.act.gen++
 	frames(tester)
 	translator := i18n.CurrentTranslator()
+	clickControl(t, tester, "View activity details")
 	tip := homeActivityDate(translator, time.Now()) + " 1 result 12 characters"
 	square, ok := tester.Find(tip)
 	if !ok {
@@ -228,9 +229,14 @@ func TestHomeActivityShows(t *testing.T) {
 	frames(tt)
 	heading, hasActivity := tt.Find("Activity")
 	models, hasModels := tt.Find("Models")
-	if !hasActivity || !hasModels || heading.Y >= models.Y {
-		t.Fatal("expected Activity above Models")
+	if !hasActivity || !hasModels || heading.Y <= models.Y {
+		t.Fatal("expected Activity below Models")
 	}
+	title := a.insightsFaceOf(0, a.now()).Title
+	if !hasExact(tt, title) || hasExact(tt, "Less often") {
+		t.Fatal("expected only the first share card on Home")
+	}
+	clickControl(t, tt, "View activity details")
 	for _, s := range []string{"Activity", "Less often", "More often"} {
 		if !hasExact(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
@@ -265,6 +271,10 @@ func TestHomeActivityShows(t *testing.T) {
 	click(t, tt, "Later weeks")
 	if a.act.page != 0 {
 		t.Fatalf("back to today: page %d", a.act.page)
+	}
+	clickControl(t, tt, "Show overview")
+	if !hasExact(tt, title) || hasExact(tt, "Earlier weeks") {
+		t.Fatal("could not return to the overview")
 	}
 }
 

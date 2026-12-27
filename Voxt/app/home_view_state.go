@@ -50,7 +50,8 @@ type homeViewState struct {
 	Slogan      homeSloganViewState      `json:"slogan"` // how to start Transcribe
 	Missing     []homeReadinessViewState `json:"missing"`
 	Ready       []homeReadinessViewState `json:"ready"`
-	// Activity is the activity calendar once its log was read.
+	// Overview is the first share card. Activity holds the interactive detail view.
+	Overview *insightsFaceViewState `json:"overview,omitempty"`
 	Activity *homeActivityViewState `json:"activity,omitempty"`
 	Loading  bool                   `json:"loading,omitempty"` // the history is still being read
 	Models   []homeModelViewState   `json:"models"`
@@ -100,6 +101,10 @@ func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) h
 	if input.ActivityRead {
 		activity := buildHomeActivityViewState(translator, input.Activity, input.ActivityPage, input.Now, input.Usage, input.StatsRange)
 		state.Activity = &activity
+		if input.KeepHistory {
+			face := buildInsightsFace(translator, input.Activity, input.Now, insightsCardHighlights, 0)
+			state.Overview = &face
+		}
 	}
 	if input.KeepHistory && input.Error == "" && !input.Loading && len(missing) == 0 {
 		if input.Usage.count < homeNewResults {
