@@ -1833,3 +1833,34 @@ def test_a_mark_without_a_reason_does_not_ask(page_text, label, asks):
         f'<p>{page_text}</p><button style="position:fixed;inset:0">{label}</button>',
         check,
     )
+
+
+@pytest.mark.parametrize(
+    "checkout",
+    [
+        "<iframe srcdoc='<p>Amount due $36.00</p>'></iframe>",
+        "<div id=h></div><script>h.attachShadow({mode:'open'}).innerHTML='<p>Amount due $36.00</p>'</script>",
+        "<input value='$36.00' readonly>",
+        "<title>Checkout</title>",
+    ],
+)
+def test_a_mark_counts_when_the_cost_is_not_in_the_page_text(checkout: str) -> None:
+    async def check(page):
+        runner = Executor("", "local", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 500, "y": 800, "element": "Continue"}
+        assert await runner.allowed(dict(action), None)
+        assert not await runner.allowed({**action, "ask": True}, None)
+
+    run_on_page(
+        f'<p>Order</p>{checkout}<button style="position:fixed;inset:50% 0 0 0">Continue</button>',
+        check,
+    )
+
+
+def test_a_mark_counts_on_a_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    runner = Executor("", "local", Tabs([object()]), no_events, decline)
+    runner.table = [{"name": "Continue"}]
+    action = {"action": "click", "x": 1, "y": 1, "element": "Continue", "ask": True}
+    assert not asyncio.run(runner.is_mark_needless(action))

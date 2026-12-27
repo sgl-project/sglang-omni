@@ -63,6 +63,13 @@ class Unanswered(PlaywrightError):
     """The app did not answer in time, so the action may have been done."""
 
 
+# innerText leaves out shadow roots and what a field holds, and a checkout often shows its amount there.
+SHOWN_TEXT = """()=>{const texts=[document.body?.innerText??''];const read=root=>{for(const e of root.querySelectorAll('*')){
+if(e.matches('input:not([type=hidden],[type=password]),textarea'))texts.push(e.value);
+if(e.shadowRoot){for(const c of e.shadowRoot.children)if(!c.matches('style,script'))texts.push(c.innerText??'');read(e.shadowRoot)}}};
+read(document);if(texts.join('').trim())texts.push(document.title);return texts.join('\\n')}"""
+
+
 class PageChecks:
     """The part of the executor that looks before it acts."""
 
@@ -150,17 +157,19 @@ class PageChecks:
     async def is_mark_needless(self, action: dict) -> bool:
         # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
         name = " ".join(str(action.get("element") or "").split())
-        if action["action"] != "click" or not name:
+        # The controls that a desktop lists leave out plain text, such as an amount or a warning.
+        if DESKTOP or action["action"] != "click" or not name:
             return False
-        elif DESKTOP:
-            shown = "\n".join(str(control["name"]) for control in self.table)
-        else:
-            try:
-                shown = await self.page.evaluate("document.body?.innerText ?? ''")
-            except PlaywrightError:
-                shown = ""
+        try:
+            shown = await self.answered(
+                asyncio.gather(
+                    *(frame.evaluate(SHOWN_TEXT) for frame in self.page.frames)
+                )
+            )
+        except PlaywrightError:
+            return False
         # A screen that cannot be read proves nothing.
-        return bool(shown.strip()) and opens_only(name, shown)
+        return bool(shown[0].strip()) and opens_only(name, "\n".join(shown))
 
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
         key = str(action.get("key") or "")
