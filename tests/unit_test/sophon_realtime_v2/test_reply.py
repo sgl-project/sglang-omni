@@ -159,6 +159,23 @@ def test_a_conclusion_waits_for_the_thought_behind_a_filler() -> None:
     assert seen[0] == "[think-level: 1]"
 
 
+def test_a_thought_in_many_small_pieces_does_not_keep_the_speaker_silent() -> None:
+    def script(reasoning, said):
+        if not said:
+            return "So the answer is 391.", True
+        elif said == " Let me":
+            return " work it out first.", False
+        else:
+            return "", True
+
+    # A piece arrives during every write: the conclusion is not written again for each of them, which said nothing until the thought's end. The filler is said while the thought goes on.
+    pieces = ["23 times 17 "] + ["and "] * 40 + ["is 391.", "</think>"]
+    brain = FakeBrain(pieces, script, think_delay=0.03)
+    result, texts, _, _ = asyncio.run(run_reply(brain))
+    assert texts[0] == " Let me work it out first."
+    assert result.fillers == [" Let me work it out first."]
+
+
 def test_the_thought_out_of_budget_commits_to_an_answer() -> None:
     def script(reasoning, said):
         return ("Done.", True) if not said else ("", True)

@@ -381,7 +381,7 @@ class SophonV2Session(InteractionAdapter):
             # The turn was taken while a verbatim text is being said (a word too short to stop it): this reply opens once the say's response has ended, so two responses are never open at once.
             while self.say_response is not None and not self.is_closed:
                 await asyncio.sleep(CALL_QUIET_POLL_S)
-            long_hold = float(self.engine.get("long_hold", 0.0))
+            long_hold = float(self.engine.get("long_hold", self.options.long_hold))
             user_seconds = len(user) / INPUT_SAMPLE_RATE_HZ if user is not None else 0.0
             if (
                 long_hold > 0
@@ -713,6 +713,8 @@ class SophonV2Session(InteractionAdapter):
             pass
         for action in self.policy.cancel("client_cancelled"):
             await self.carry_out([action])
+        # The client stops playing what it cancelled: audio sent ahead no longer delays what is said next.
+        self.audio_end = time.monotonic()
 
     async def clear(self) -> int:
         """input_audio_buffer.clear: the audio of the turn not yet taken is discarded, with the reply begun on it; answers to turn questions asked about it are ignored. Returns the samples it held that process had not yet reported consumed: none, since process reports every sample it is given."""

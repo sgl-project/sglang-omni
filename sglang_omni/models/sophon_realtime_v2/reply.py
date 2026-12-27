@@ -824,7 +824,12 @@ class Reply:
                         break
                 else:
                     pass
-                if self.is_held(text) and written_with != thought.block():
+                # The conclusion is written again once the thought is complete, not on every piece of it: rewriting on each piece kept the speaker silent until the thought's end, 20 s and more on a hard question.
+                if (
+                    self.is_held(text)
+                    and thought.is_complete
+                    and written_with != thought.block()
+                ):
                     # The thought completed while this clause was written without it: write it again.
                     continue
                 elif not held and not thought.is_complete and self.is_held(text):

@@ -76,6 +76,7 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
             ),  # the outcome as it is; the smart mode has its own tests
             patch.object(routing, "Executor", FakeExecutor),
             patch.object(front_hooks, "HOOKS", "gateway.sophon:SophonFront"),
+            patch.object(sophon, "STOP_FOLLOW_S", 0.2),
         ]
         for p in self.patches:
             p.start()
@@ -95,12 +96,14 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.front = front
 
     def results(self) -> dict[str, dict]:
-        """Each call's answer (function_call_output items): output, and the sglang.say sent right after it."""
+        """Each call's answer (function_call_output items): output, and the sglang.say sent right after it (after the response.cancel that ends the reply, if there is one)."""
         results = {}
         for index, event in enumerate(self.sent):
             if event["type"] == "conversation.item.create":
                 item = event["item"]
-                after = self.sent[index + 1 : index + 2]
+                after = [
+                    e for e in self.sent[index + 1 :] if e["type"] != "response.cancel"
+                ][:1]
                 results[item["call_id"]] = {
                     "output": item["output"],
                     "say": (
@@ -315,9 +318,33 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.says(), ["好的，停下了。"]
         )  # a stopped task announces nothing more
-        # The reply that made the call ends there, so "stopped" is heard at once.
+        # The reply that made the call ends once no other call of its round has followed, so "stopped" is heard at once; the call is answered first, since the server sends the round's next call only after the result.
         kinds = [e["type"] for e in self.sent]
+        self.assertEqual(kinds.count("response.cancel"), 1)
+        answered = next(
+            i
+            for i, e in enumerate(self.sent)
+            if e["type"] == "conversation.item.create" and e["item"]["call_id"] == "c2"
+        )
+        self.assertLess(answered, kinds.index("response.cancel"))
         self.assertLess(kinds.index("response.cancel"), kinds.index("sglang.say"))
+
+    async def test_a_stop_and_a_new_task_in_one_round_both_count(self) -> None:
+        # "Wait, do X instead": Sophon writes stop_task and then computer_task. The server sends the second call once the first is answered, and a response.cancel in between would drop it.
+        FakeExecutor.block = True
+        running = await self.call("c1", "computer_task", {"instruction": "一直填"})
+        stop = await self.call("c2", "stop_task", {})
+        self.assertEqual(self.results()["c2"]["output"], "已经停下了。")
+        self.assertNotIn("response.cancel", [e["type"] for e in self.sent])
+        FakeExecutor.block = False
+        new = await self.call("c3", "computer_task", {"instruction": "改填 Ada"})
+        await asyncio.wait_for(
+            asyncio.gather(running, stop, new, return_exceptions=True), 2
+        )
+        # The reply was never cancelled, the stop said nothing of its own, and the new task ran and reported.
+        self.assertNotIn("response.cancel", [e["type"] for e in self.sent])
+        self.assertEqual(self.says(), ["名字已经填好了。"])
+        self.assertIn("交给执行器", self.results()["c3"]["output"])
 
     async def test_a_new_task_replaces_the_old_one(self) -> None:
         FakeExecutor.block = True
