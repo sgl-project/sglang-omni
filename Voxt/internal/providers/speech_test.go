@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -110,7 +111,9 @@ func (localSpeech) ASR(_ context.Context, id string) (asr.Provider, local.Model,
 
 // TestServicesSpeech: the ready speech services come after the local
 // speech model in every speech menu, never in the language models'; a
-// feature's choice opens the remote one, automatic keeps the local one.
+// feature's choice opens the remote one, automatic keeps the local one;
+// a named speech model that is not installed is never replaced by a remote
+// service (its audio would leave the computer).
 func TestServicesSpeech(t *testing.T) {
 	opened := ""
 	svc := NewServices(localSpeech{}, func(kind local.Kind, p settings.Provider) string { return string(kind) + ":" + p.ID },
@@ -140,6 +143,20 @@ func TestServicesSpeech(t *testing.T) {
 	svc.SetReady(local.ASR, nil)
 	if _, m, _ := svc.ASR(context.Background(), "doubao"); m.ID != localASR.ID {
 		t.Fatalf("not ready any more: %+v", m)
+	}
+
+	opened = ""
+	none := NewServices(local.NotInstalled{}, func(kind local.Kind, p settings.Provider) string { return p.ID }, nil,
+		func(_ context.Context, p settings.Provider) (asr.Provider, error) {
+			opened = p.ID
+			return NewASR(p, "k", nil)
+		})
+	none.SetReady(local.ASR, []settings.Provider{{ID: GroqASR}})
+	if _, m, err := none.ASR(context.Background(), "asr.accurate"); opened != "" || !errors.Is(err, local.ErrNotInstalled) {
+		t.Fatalf("a missing on-device model opened %q (model %+v, err %v)", opened, m, err)
+	}
+	if _, m, err := none.ASR(context.Background(), GroqASR); err != nil || m.ID != GroqASR || opened != GroqASR {
+		t.Fatalf("the named remote service: %+v %v %q", m, err, opened)
 	}
 }
 
