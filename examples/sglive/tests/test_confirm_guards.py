@@ -1950,6 +1950,7 @@ PULL_REQUEST = (
         ("Pull request 1", "location.hash='comments'", 1),
         ("Pull request 1", "document.title='(2) Reviews - Atlas'", 1),
         ("Pull request 1", "document.title='Reviews (1) - Atlas'", 1),
+        ("Pull request 1", "document.title='Reviews(1)- Atlas'", 1),
         ("Pull request 1", "document.querySelector('h3').innerText='passed'", 1),
         ("Pull request 1", "location.hash='pull/2'", 0),
     ],

@@ -471,7 +471,7 @@ class PageChecks:
             item = await self.answered(
                 button.evaluate(
                     "()=>[location.origin+location.pathname+location.hash.replace(/\\?.*|^#[^\\/]*$/,''),...[document.title,"
-                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText??''].map(t=>t.replace(/\\(\\d+\\+?\\)/g,' ').replace(/\\s+/g,' ').trim())].join('\\n')"
+                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText??''].map(t=>t.replace(/\\(\\d+\\+?\\)|\\s/g,''))].join('\\n')"
                 )
             )
             self.send_buttons.append((action, button, item))
