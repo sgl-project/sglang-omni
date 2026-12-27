@@ -25,7 +25,6 @@ from gateway.bar.image import (
     BarFonts,
     Control,
     control_at,
-    controls_status,
     draw_base,
 )
 from gateway.bar.state import (
@@ -33,6 +32,7 @@ from gateway.bar.state import (
     CARD_HEIGHT,
     CIRCLE,
     GAP,
+    Bar,
     BarProcess,
     BarView,
     Phase,
@@ -167,6 +167,7 @@ class FakeWindows:
         )
         gdi.CreateDIBSection.side_effect = self.create_bitmap
         self.root = MagicMock(winfo_id=lambda: 1)
+        self.root.winfo_pointerxy.return_value = 5, 5
         self.root.bind.side_effect = self.handlers.__setitem__
         self.root.after.side_effect = lambda delay, poll: self.polls.append(poll)
         self.field = MagicMock(is_open=False)
@@ -522,15 +523,16 @@ def test_a_windows_microphone_that_does_not_open_is_not_ready() -> None:
         # A reason that the microphone is off is worth more than the invitation.
         ({"mic_message": "麦克风已断开"}, "麦克风已断开", "麦克风已断开"),
         ({"question_id": 1}, "等待回复", "Waiting for your reply"),
-        ({"confirming": True}, "等待确认", "Waiting for your confirmation"),
+        ({"phase": Phase.CONFIRMING}, "等待确认", "Waiting for your confirmation"),
     ],
 )
 def test_the_windows_bar_follows_the_language(
     changes: dict[str, bool | int], chinese: str, english: str
 ) -> None:
-    view = replace(READY, **changes)
-    assert controls_status(view) == chinese
-    assert controls_status(replace(view, chinese=False, status="Ready")) == english
+    for bar, brief in ((Bar(chinese=True), chinese), (Bar(), english)):
+        for name, value in changes.items():
+            setattr(bar, name, value)
+        assert bar.view().brief == brief
 
 
 def test_a_windows_microphone_without_sound_never_says_that_it_is_ready() -> None:

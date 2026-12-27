@@ -20,7 +20,6 @@ from gateway.bar.state import (
     PHASE_COLORS,
     PILL_HEIGHT,
     PILL_WIDTH,
-    READY,
     STEP_HEIGHT,
     STEP_WIDTH,
     TEXT,
@@ -34,8 +33,6 @@ from gateway.bar.state import (
     Phase,
     box_content,
     button_command,
-    capsule_lines,
-    idle_status,
     wave_heights,
 )
 from PIL import Image, ImageDraw, ImageFont
@@ -54,6 +51,8 @@ PADDING = 14
 NOT_AT_LINE_START = "，。、；：？！…—）》〉」』】〕”’％,.;:?!)]}%"
 # The cross of the box, in its top right corner.
 DISMISS_SIZE = 32
+# The state above the request: its middle under the top of the capsule, and where the request starts.
+BRIEF_MIDDLE, COMMAND_TOP = 13, 22
 # Muted text is too dark once the screen shows through.
 STEP = "#d4d4d8"
 
@@ -80,8 +79,9 @@ def control_at(
     *,
     width: float = WIDTH,
     capsule_left: float = 0,
+    capsule_height: float = BAR_HEIGHT,
 ) -> Control | None:
-    """The control at a point of a picture of this size, in points from its top left corner."""
+    """The control at a point of a picture of this size, in points from its top left corner. The buttons are at the lower end of a high capsule."""
     if (
         view is not None
         and width - DISMISS_SIZE <= x < width
@@ -91,30 +91,16 @@ def control_at(
         return Control.DISMISS
     else:
         x -= capsule_left
-    if not (0 <= x < WIDTH and height - BAR_HEIGHT <= y < height):
+    if not (0 <= x < WIDTH and height - capsule_height <= y < height):
         return None
+    elif y < height - BAR_HEIGHT:
+        return Control.COMPOSE
     elif x >= CLOSE_LEFT:
         return Control.CLOSE
     elif x >= BUTTON_LEFT:
         return Control.BUTTON
     else:
         return Control.COMPOSE
-
-
-def controls_status(view: BarView) -> str:
-    """The status line, or what to do next while the agent waits for the user."""
-    if view.confirming:
-        return "等待确认" if view.chinese else "Waiting for your confirmation"
-    elif view.question_id is not None:
-        return "等待回复" if view.chinese else "Waiting for your reply"
-    elif view.phase is Phase.IDLE and view.mic_message and not view.mic_active:
-        return view.mic_message
-    elif view.phase is Phase.IDLE and view.status == (
-        "等待指令" if view.chinese else READY
-    ):
-        return idle_status(view)
-    else:
-        return view.status
 
 
 def draw_controls(
@@ -275,6 +261,35 @@ def wrapped_lines(text: str, font: ImageFont.FreeTypeFont, width: float) -> list
     return lines
 
 
+def command_line_height(scale: float, fonts: BarFonts) -> int:
+    return sum(fonts.body.getmetrics()) + math.ceil(scale)
+
+
+def command_lines(
+    view: BarView, scale: float, fonts: BarFonts, max_height: int | None = None
+) -> list[str]:
+    """The whole request, or as much of it as fits in half of the height there is."""
+    if not view.command:
+        return []
+    else:
+        width = (BUTTON_LEFT - 8 - STATUS_LEFT) * scale
+        lines = wrapped_lines(view.command, fonts.body, width)
+    if max_height is not None:
+        room = max(1, int(max_height / 2 / command_line_height(scale, fonts)))
+    else:
+        room = len(lines)
+    if len(lines) > room:
+        return [*lines[: room - 1], fit(lines[room - 1] + "…", fonts.body, width)]
+    else:
+        return lines
+
+
+def capsule_height(lines: list[str], scale: float, fonts: BarFonts) -> float:
+    """In points. The first line of the request fits in the usual height."""
+    more_lines = max(0, len(lines) - 1)
+    return BAR_HEIGHT + more_lines * command_line_height(scale, fonts) / scale
+
+
 @dataclass(kw_only=True, frozen=True)
 class BoxLayout:
     """The box in pixels. It shows as many lines as fit, and the user scrolls to the others."""
@@ -308,12 +323,15 @@ def box_layout(
         right_padding = PADDING if content.needs else DISMISS_SIZE
         width = (box_size[0] - PADDING - right_padding) * scale
         small_height = sum(fonts.small.getmetrics()) + round(6 * scale)
-    rows = content.text[: content.reply_start]
-    # The rows end with the empty line before the reply.
-    row_lines = wrapped_lines(rows[:-1], fonts.body, width) if rows else []
-    lines = row_lines + wrapped_lines(
-        content.text[content.reply_start :], fonts.body, width
+    before, latest = (
+        content.text[: content.reply_start],
+        content.text[content.reply_start :],
     )
+    # An empty line ends the text before the reply.
+    before_lines = (
+        wrapped_lines(before.removesuffix("\n"), fonts.body, width) if before else []
+    )
+    lines = before_lines + (wrapped_lines(latest, fonts.body, width) if latest else [])
     line_height = sum(fonts.body.getmetrics()) + math.ceil(3 * scale)
     needs_height = small_height if content.needs else 0
     header_height = small_height if content.title else 0
@@ -327,7 +345,7 @@ def box_layout(
     return BoxLayout(
         lines=lines,
         width=round(box_size[0] * scale),
-        reply_line=len(row_lines),
+        reply_line=len(before_lines),
         line_height=line_height,
         header_height=header_height,
         needs_height=needs_height,
@@ -408,6 +426,13 @@ def draw_base(
     capsule_left: float = 0,
 ) -> Image.Image:
     """Everything but the wave, which moves. The picture is see-through around the card and the capsule."""
+    request = command_lines(view, scale, fonts, max_height) if controls else []
+    bar_height = capsule_height(request, scale, fonts)
+    if max_height is not None:
+        # What the request adds to the capsule is taken from the box or the card.
+        max_height -= round((bar_height - BAR_HEIGHT) * scale)
+    else:
+        pass
     if box is None and controls:
         box = box_layout(view, scale, fonts, max_height)
     else:
@@ -417,7 +442,7 @@ def draw_base(
     tint = PHASE_COLORS[view.phase]
     question = (
         view.assistant_text
-        if box is None and view.assistant_kind == "question" and not view.confirming
+        if not controls and view.assistant_kind == "question" and not view.confirming
         else ""
     )
     lines: list[str] = []
@@ -465,10 +490,11 @@ def draw_base(
             )
     # Note (Jiaxin Deng): the middle of a high box is the same row again and again, so it is added after the costly scaling.
     repeated = max(0, math.floor(card_height - 3 * DISMISS_SIZE * scale))
-    full_height = round((card_height / scale + GAP + BAR_HEIGHT) * scale)
+    full_height = round((card_height / scale + GAP + bar_height) * scale)
     drawn_height = (card_height - repeated) / scale
     bar_top = drawn_height + GAP
-    pill_top = bar_top + (BAR_HEIGHT - PILL_HEIGHT) / 2
+    controls_top = bar_top + bar_height - BAR_HEIGHT
+    pill_top = controls_top + (BAR_HEIGHT - PILL_HEIGHT) / 2
     large = Image.new(
         "RGBA",
         (
@@ -511,7 +537,7 @@ def draw_base(
         capsule_left,
         bar_top,
         capsule_left + WIDTH,
-        bar_top + BAR_HEIGHT,
+        bar_top + bar_height,
         BAR_HEIGHT / 2,
         glass,
         blend(tint, 0.72),
@@ -526,7 +552,7 @@ def draw_base(
         blend(tint, 0.72),
     )
     if controls:
-        draw_controls(pen, view, capsule_left, bar_top, unit)
+        draw_controls(pen, view, capsule_left, controls_top, unit)
         status_right = BUTTON_LEFT - 8
     else:
         status_right = WIDTH - 18
@@ -542,7 +568,7 @@ def draw_base(
         pass
     # Text is drawn at its final size: scaled down, it would blur.
     pen = ImageDraw.Draw(base)
-    middle = (bar_top + BAR_HEIGHT / 2) * scale + repeated
+    middle = (controls_top + BAR_HEIGHT / 2) * scale + repeated
     if box is not None:
         draw_box(pen, view, box, first_line, scale, fonts)
     elif question:
@@ -584,26 +610,37 @@ def draw_base(
         anchor="lm",
     )
     status_width = (status_right - STATUS_LEFT) * scale
-    title, step = (
-        capsule_lines(view, controls_status(view)) if controls else (view.status, "")
-    )
-    pen.text(
-        ((capsule_left + STATUS_LEFT) * scale, middle - (9 * scale if step else 0)),
-        fit(drawable(title), fonts.body, status_width),
-        font=fonts.body,
-        fill=TEXT,
-        anchor="lm",
-    )
-    if step:
+    text_left = (capsule_left + STATUS_LEFT) * scale
+    text_top = bar_top * scale + repeated
+    if request:
         pen.text(
-            ((capsule_left + STATUS_LEFT) * scale, middle + 10 * scale),
-            fit(drawable(step), fonts.small, status_width),
+            (text_left, text_top + BRIEF_MIDDLE * scale),
+            fit(drawable(view.brief), fonts.small, status_width),
             font=fonts.small,
             fill=STEP,
             anchor="lm",
         )
+        for index, line in enumerate(request):
+            line_top = COMMAND_TOP * scale + index * command_line_height(scale, fonts)
+            pen.text(
+                (text_left, text_top + line_top),
+                drawable(line),
+                font=fonts.body,
+                fill=TEXT,
+                anchor="la",
+            )
     else:
-        pass
+        pen.text(
+            (text_left, middle),
+            fit(
+                drawable(view.brief if controls else view.status),
+                fonts.body,
+                status_width,
+            ),
+            font=fonts.body,
+            fill=TEXT,
+            anchor="lm",
+        )
     return base
 
 

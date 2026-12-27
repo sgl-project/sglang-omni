@@ -140,7 +140,7 @@ def marker_location(
 
 
 class StepLine:
-    """The current step in one line beside the agent's pointer."""
+    """The current step in one line beside the pointer."""
 
     def __init__(self, collection_behavior: int) -> None:
         self.panel = click_through_panel((STEP_WIDTH, STEP_HEIGHT), collection_behavior)
@@ -205,6 +205,12 @@ class StepLine:
                 pass
         else:
             pass
+
+
+def user_pointer() -> tuple[float, float]:
+    """Where the user has the pointer now, as Quartz counts it."""
+    point = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    return point.x, point.y
 
 
 class AgentPointerOverlay:

@@ -240,9 +240,19 @@ class PageChecks:
     async def is_mark_needless(self, action: dict) -> bool:
         # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
         name = " ".join(str(action.get("element") or "").split())
-        # The controls that a desktop lists leave out plain text, such as an amount or a warning.
-        if DESKTOP or action["action"] != "click" or not name:
+        # Windows lists only controls, which leaves out plain text such as an amount or a warning.
+        if (DESKTOP and not MACOS) or action["action"] != "click" or not name:
             return False
+        elif MACOS:
+            around = await self.page.surrounding_text(action)
+            if around is None:
+                return False
+            else:
+                # The model may name a Send button "Send to Kai", so what the button says counts too.
+                label, shown = around
+                return opens_only(name, shown) and opens_only(label, shown)
+        else:
+            pass
         try:
             shown = await self.answered(
                 asyncio.gather(

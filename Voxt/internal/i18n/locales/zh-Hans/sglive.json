@@ -1,5 +1,6 @@
 {
   "Choose a model for SGLive in its settings.": "请在 SGLive 的设置里选择模型",
+  "SGLive is starting…": "SGLive 正在启动…",
   "The service of SGLive's model changed. Choose a model again in the settings of SGLive.": "SGLive 所用模型的服务已更改，请在 SGLive 的设置里重新选择模型",
   "SGLive needs a speech model to hear you. Download one, or set up an online service, in Settings › Models.": "SGLive 需要语音识别模型才能听你说话。请到“设置 › 模型”下载一个，或设置在线服务。",
   "Before SGLive opens, read and allow what it sends in its settings.": "打开 SGLive 之前，请先在它的设置里阅读并允许它发送的内容",
