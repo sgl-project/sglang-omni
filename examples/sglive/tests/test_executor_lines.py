@@ -3340,23 +3340,10 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     actor.may_act.set()
     actor.allowed = AsyncMock(return_value=True)
     actor.moved_on = AsyncMock(return_value=False)
-    # These tests exercise five A/B rounds. Declare the count: an unannounced
-    # A->B->A->B cycle is spinning and now stops before the step cap.
-    actor.click_count = (5, 2)
-    answer = asyncio.run(actor.run("repeat the pair five times"))
-    if switch_window:
-        # A window change cancels the count's expected pattern. The new cycle
-        # detector then stops the unannounced A/B spinning instead of running
-        # to the step cap.
-        assert "BATCH COUNT: 3" not in prompts[-1]
-        assert answer is None and page.act.await_count == 6
-        events = [call.args[0] for call in actor.emit.await_args_list]
-        assert events[-1]["status"] == "stuck"
-    else:
-        assert "BATCH COUNT: 3" in prompts[3]
-        assert answer == "Dispatched 10 clicks."
-        assert page.act.await_count == 10
-        assert "BATCH COUNT: 4 rounds" in prompts[-1]
+    asyncio.run(actor.run("repeat"))
+    assert page.act.await_count == 10
+    assert ("BATCH COUNT: 3" in prompts[3]) == (not switch_window)
+    assert f"BATCH COUNT: {3 if switch_window else 5} rounds" in prompts[-1]
 
 
 def two_acts_on_a_mac(

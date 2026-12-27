@@ -597,7 +597,7 @@ def test_alternating_changing_screens_stop_and_name_both_steps(
             image = io.BytesIO()
             Image.new("RGB", (16, 10), color).save(image, "PNG")
             shots.append(image.getvalue())
-        agent.screenshot = AsyncMock(side_effect=shots * 100)
+        agent.screenshot = AsyncMock(side_effect=lambda: shots[len(prompts) % 2])
         agent.may_act.set()
         assert await agent.run("Switch between A and B") is None
         assert len(prompts) < 25
@@ -627,6 +627,35 @@ def test_explicit_five_alternating_rounds_are_all_dispatched(
         )
         assert agent.execute.await_count == 10
         assert len(agent.metrics) == 10 and not agent.expected_clicks
+
+    asyncio.run(run())
+
+
+def test_delete_everything_with_new_content_is_not_spinning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No count was given, but every round removes another item."""
+
+    async def run() -> None:
+        reply = alternating_replies()[0]
+        agent, prompts, closed = fake_browser_executor(
+            monkeypatch, [reply] * 4 + ["done Deleted everything.\n"]
+        )
+        agent.moved_on = AsyncMock(return_value=False)
+        shots = []
+        for color in ("red", "green", "blue", "yellow", "white"):
+            image = io.BytesIO()
+            Image.new("RGB", (16, 10), color).save(image, "PNG")
+            shots.append(image.getvalue())
+        agent.screenshot = AsyncMock(
+            side_effect=lambda: shots[len(prompts) % len(shots)]
+        )
+        agent.may_act.set()
+        answer = await agent.run("Delete everything; there are more than three items")
+        assert answer == "Deleted everything."
+        assert agent.execute.await_count == 8
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert all(event.get("status") != "stuck" for event in events)
 
     asyncio.run(run())
 
