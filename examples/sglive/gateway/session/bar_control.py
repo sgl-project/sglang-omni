@@ -31,6 +31,8 @@ class BarControl:
         args += ["--bar-theme", settings.bar_theme]
         if sys.platform == "darwin":
             args += ["--bar-font", settings.bar_font]
+            if settings.large_bar:
+                args.append("--large-bar")
         else:
             pass
         if settings.bar_color is not None:
