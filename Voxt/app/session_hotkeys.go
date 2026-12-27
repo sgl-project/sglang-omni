@@ -130,7 +130,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if e.Binding == hotkey.SGLive {
+	if _, ok := hotkey.SGLiveOpenKeys(e.Binding); ok {
 		if e.Phase == proto.PhaseTrigger {
 			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
 		}
@@ -373,9 +373,10 @@ func (a *app) syncHotkeys() {
 	a.syncCarbon(plan)
 	a.tellSGLiveStopKeys()
 	if !a.helperReady() {
-		a.hotkeysSent = ""
+		a.hotkeysSent, a.bar.watchedStop = "", ""
 		return
 	}
+	watchedStop := a.sgliveWatchedStop()
 	params := plan.Configure(a.sess.State.Live() || a.answer.open || a.bgID != "")
 	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
@@ -429,9 +430,9 @@ func (a *app) syncHotkeys() {
 			return
 		}
 		was := a.hotkeys.Installed
-		a.hotkeys = st
+		a.hotkeys, a.bar.watchedStop = st, watchedStop
+		a.tellSGLiveStopKeys()
 		if st.Installed != was {
-			a.tellSGLiveStopKeys()
 			a.syncCarbon(a.hotkeyPlan())
 		}
 	})

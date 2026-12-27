@@ -74,7 +74,7 @@ func TestSGLiveOneShortcut(t *testing.T) {
 	b := newBarApp(t, "", func(s *settings.Settings) { s.Features.SGLive.StopShortcut = s.Features.SGLive.Shortcut })
 	b.press()
 	b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
-	if b.binds(hotkey.SGLiveStop) || !b.binds(hotkey.SGLive) {
+	if b.binds(hotkey.SGLiveStop) || !b.binds(hotkey.SGLiveOpen("Control+Option+S")) {
 		t.Errorf("bindings %+v", b.hotkeyPlan().Bindings)
 	}
 	b.press()
@@ -83,13 +83,17 @@ func TestSGLiveOneShortcut(t *testing.T) {
 	b.press()
 	b.said(`{"stop_or_mic":false}`, 2)
 	b.hotkeyGen = 5
-	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLive, Phase: proto.PhaseTrigger, Generation: 1})
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLiveOpen("Control+Option+S"), Phase: proto.PhaseTrigger, Generation: 1})
 	b.said(`{"stop":true}`, 1)
+	b.keyRec.ID = "note/0"
+	b.press()
+	b.said(`{"stop":true}`, 2)
+	b.keyRec.ID = ""
 
 	b.bar.wantMic = false
 	b.sgliveHolds.count(1)
 	b.press()
-	b.said(`{"stop":true}`, 2)
+	b.said(`{"stop":true}`, 3)
 	b.sgliveHolds.count(-1)
 }
 

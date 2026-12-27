@@ -38,10 +38,12 @@ type sgliveBar struct {
 		process *sglive.Run // while it is open
 		// wantMic is what the user asked of the microphone last.
 		wantMic bool
-		// stopKeys is the shortcut that the process was told of; "": Esc.
-		stopKeys string
-		stop     context.CancelFunc // ends the start or the process
-		gone     chan struct{}      // closed when nothing of the last start is left
+		// stopKeys are the ones that the process was told of and its bar shows, and
+		// watchedStop those of the helper's configuration; "": Esc.
+		stopKeys    string
+		watchedStop string
+		stop        context.CancelFunc // ends the start or the process
+		gone        chan struct{}      // closed when nothing of the last start is left
 		// needsSpeech: the problem in view is that no speech model is ready.
 		needsSpeech bool
 		startNotice int // the starting notice's sequence; 0: none
@@ -209,33 +211,52 @@ func (a *app) sgliveKeyPressed() {
 	}
 }
 
-// sgliveStopPressed takes a press of the shortcut that stops SGLive. If it also
-// opens SGLive, only a press that is too late for that is one here.
+// sgliveStopPressed takes a press of the keys that the settings or the bar show as
+// the ones that stop SGLive. If they also open it, sgliveKeyPressed takes the press,
+// unless it came late or while a shortcut is recorded: then it can only stop.
 func (a *app) sgliveStopPressed(e proto.HotkeyEventParams) bool {
-	late := e.Generation > 0 && e.Generation < a.hotkeyGen
-	stops := e.Binding == hotkey.SGLiveStop || e.Binding == hotkey.SGLiveHold ||
-		e.Binding == hotkey.SGLive && late && hotkey.SGLiveSharesKeys(a.prefs.Features)
+	stops := e.Binding == hotkey.SGLiveStop || e.Binding == hotkey.SGLiveHold
+	if keys, ok := hotkey.SGLiveOpenKeys(e.Binding); ok {
+		late := e.Generation > 0 && e.Generation < a.hotkeyGen
+		inSettings := keys == hotkey.SGLiveStopKeys(a.prefs.Features)
+		both := inSettings && hotkey.SGLiveSharesKeys(a.prefs.Features) && !late && a.keyRec.ID == ""
+		stops = !both && (inSettings || a.bar.process != nil && keys == a.bar.stopKeys)
+	}
 	if stops && e.Phase != proto.PhaseUp && a.bar.process != nil {
 		a.bar.process.StopTask()
 	}
 	return stops
 }
 
-// tellSGLiveStopKeys keeps the gateway's idea of the stop shortcut the same as the
-// helper's. While the helper watches no keys, it is Esc, which the gateway sees.
+// sgliveWatchedStop are the keys that stop SGLive in the configuration for the helper; "": Esc.
+func (a *app) sgliveWatchedStop() string {
+	keys := hotkey.SGLiveStopKeys(a.prefs.Features)
+	if keys == settings.DefaultCancel || a.bar.view.Phase != sgliveOpen && !hotkey.SGLiveSharesKeys(a.prefs.Features) {
+		return ""
+	}
+	return keys
+}
+
+// tellSGLiveStopKeys tells the gateway of the keys only once the helper watches them:
+// the gateway ignores Esc then. While the helper watches none, it is Esc.
 func (a *app) tellSGLiveStopKeys() {
 	b := &a.bar
 	if b.process == nil {
 		return
 	}
+	keys := b.watchedStop
+	if hotkey.SGLiveStopKeys(a.prefs.Features) == settings.DefaultCancel || !a.helperReady() || !a.hotkeys.Installed {
+		keys = ""
+	}
+	if keys == b.stopKeys {
+		return
+	}
+	b.stopKeys = keys
 	name := ""
-	if keys := hotkey.SGLiveStopKeys(a.prefs.Features); keys != settings.DefaultCancel && a.helperReady() && a.hotkeys.Installed {
+	if keys != "" {
 		name = uitext.HotkeyText(keys)
 	}
-	if name != b.stopKeys {
-		b.stopKeys = name
-		b.process.SetStopKeys(name)
-	}
+	b.process.SetStopKeys(name)
 }
 
 // stopSGLiveTask passes on an Esc that Voxt swallows as its cancel shortcut: the
