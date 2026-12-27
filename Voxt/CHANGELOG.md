@@ -62,6 +62,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Use transcript is back on the recording bar**: while AI polish runs, the bar offers Use transcript, which uses the recognised words immediately and cancels the in-flight model request. The answer card shares the same action, and the delayed × is unchanged.
 - **The current task stays in view** when you reopen a folded card with more tabs than fit.
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. The instructions call it Personal dictionary as well, not Your instructions, and their Dictionary row says which of the two is in use instead of Off or None, and it opens the Dictionary page, with its large box and its search, instead of a small sheet.
+- **Dictionary suggestions** skip edits across clauses and unrelated spelling changes. On Mac, Voxt checks the pronunciation and word boundaries of Chinese corrections before suggesting a term (#6168).
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
@@ -162,6 +163,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **录音条恢复“用识别原文”**：AI 润色时，录音条立即提供“用识别原文”，点击后直接使用识别文字并取消正在进行的模型请求。回答卡使用同一个操作，延迟出现的 × 保持不变。
 - **重新展开任务卡片时，当前任务的标签会回到视野内**，不用再横向滚动找它。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
+- **词典建议**会跳过跨分句的改写和拼写差异过大的替换。在 Mac 上，Voxt 还会根据读音和词界提取中文纠错词条（#6168）。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
 - **卡片开关回来了**：“设置 › 转录、翻译、改写”的预览上方有「在卡片里显示结果」，预览跟着变。从 2.2.0 或更早版本升级，保留原来的选择。
 - **「应用到功能」会写出还不能用的模型叫什么、缺什么**：例如「OpenAI Transcribe，需要 API Key」，以前只显示内部编号。
