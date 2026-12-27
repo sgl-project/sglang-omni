@@ -1257,9 +1257,8 @@
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "実際の対応状況、遅延、安定性はプロバイダに依存します。モードを変更しても期待どおりの結果にならない場合があり、クライアント側で制御できる範囲には限りがあります。問題が発生した場合はプロバイダのドキュメントまたはサポートをご確認ください。";
 
 "Automatic (%@)" = "自動（%@）";
-"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "対応時はリアルタイム WebSocket で話しながら認識し、非対応時は録音後に一括送信します（HTTP SSE は自動有効化しません）。";
-"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "リアルタイムストリーミングがオフのため、自動モードでは録音後に一括送信（標準 HTTP JSON）を使用します。";
-"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "互換性のため録音後の一括応答（標準 HTTP JSON）を既定とし、HTTP SSE は自動では有効にしません。";
-"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "発話中に WebSocket で音声をリアルタイム送信し、録音停止後の遅延を最小にします。";
-"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "録音停止後に音声全体を stream=true 付きで送信し、HTTP SSE でテキストを逐次受信します。";
-"Uploads the full recording once after stopping and waits for one complete JSON response." = "録音停止後に音声全体を一括送信し、完全な JSON 応答を待ちます。";
+"Uses live recognition when available, otherwise uploads after stopping." = "対応時はリアルタイム認識し、非対応時は録音後に送信します。";
+"Uploads once after stopping by default." = "既定では録音後に一括送信します。";
+"Recognizes as you speak for the lowest delay." = "話しながら認識し、停止後の遅延を最小にします。";
+"Streams text back after you stop speaking." = "録音後に送信し、文字を順次返します。";
+"Returns the full text once after you stop speaking." = "録音後に一括送信し、全文をまとめて返します。";

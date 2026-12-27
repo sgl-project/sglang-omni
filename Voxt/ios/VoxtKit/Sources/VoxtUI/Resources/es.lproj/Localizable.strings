@@ -1257,9 +1257,8 @@
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "La compatibilidad real, la latencia y la estabilidad dependen de tu proveedor. Cambiar este modo puede no dar el resultado esperado y Voxt tiene un control limitado sobre el servidor. Consulta la documentación o el soporte de tu proveedor si surgen problemas.";
 
 "Automatic (%@)" = "Automático (%@)";
-"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "Usa WebSocket en vivo al hablar cuando está disponible; si no, sube una sola vez al detener (nunca activa HTTP SSE automáticamente).";
-"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "El streaming en vivo está desactivado, por lo que Automático envía una sola solicitud al detener (HTTP JSON estándar).";
-"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "Usa por defecto una respuesta única al detener (HTTP JSON estándar) por compatibilidad y nunca activa HTTP SSE automáticamente.";
-"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "Envía audio por WebSocket mientras hablas para lograr la menor latencia al detener.";
-"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "Sube la grabación completa al detener con stream=true y lee el texto incremental por HTTP SSE.";
-"Uploads the full recording once after stopping and waits for one complete JSON response." = "Sube la grabación completa una sola vez al detener y espera una respuesta JSON completa.";
+"Uses live recognition when available, otherwise uploads after stopping." = "Usa reconocimiento en vivo si está disponible; si no, sube al detener.";
+"Uploads once after stopping by default." = "Por defecto sube una sola vez al detener.";
+"Recognizes as you speak for the lowest delay." = "Reconoce mientras hablas con la menor demora.";
+"Streams text back after you stop speaking." = "Sube al detener y devuelve el texto por partes.";
+"Returns the full text once after you stop speaking." = "Sube una vez al detener y devuelve el texto completo.";

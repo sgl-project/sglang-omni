@@ -1257,9 +1257,8 @@
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "La prise en charge réelle, la latence et la stabilité dépendent de votre fournisseur. Changer ce mode peut ne pas produire le résultat attendu et Voxt a un contrôle limité sur le serveur. Consultez la documentation ou le support de votre fournisseur en cas de problème.";
 
 "Automatic (%@)" = "Automatique (%@)";
-"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "Utilise WebSocket en direct pendant la parole si disponible, sinon envoie une seule requête après l'arrêt (n'active jamais HTTP SSE par défaut).";
-"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "Le streaming en direct est désactivé ; Automatique envoie donc une requête unique après l'arrêt (HTTP JSON standard).";
-"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "Utilise par défaut une réponse unique après l'arrêt (HTTP JSON standard) pour la compatibilité et n'active jamais HTTP SSE automatiquement.";
-"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "Envoie l'audio en continu via WebSocket pendant la parole pour une latence minimale à l'arrêt.";
-"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "Envoie l'enregistrement complet après l'arrêt avec stream=true et lit le texte incrémental en HTTP SSE.";
-"Uploads the full recording once after stopping and waits for one complete JSON response." = "Envoie l'enregistrement complet en une fois après l'arrêt et attend une réponse JSON complète.";
+"Uses live recognition when available, otherwise uploads after stopping." = "Reconnaissance en direct si disponible, sinon envoi après l'arrêt.";
+"Uploads once after stopping by default." = "Envoie une seule fois après l'arrêt par défaut.";
+"Recognizes as you speak for the lowest delay." = "Reconnaît pendant que vous parlez avec un délai minimal.";
+"Streams text back after you stop speaking." = "Envoie après l'arrêt et renvoie le texte progressivement.";
+"Returns the full text once after you stop speaking." = "Envoie une fois après l'arrêt et renvoie le texte complet.";

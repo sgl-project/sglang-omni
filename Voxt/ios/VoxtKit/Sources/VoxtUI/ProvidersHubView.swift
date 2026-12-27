@@ -1919,18 +1919,15 @@ struct ProviderAccountDetailView: View {
         switch speechTransport {
         case .automatic:
             if supportedSpeechTransports.contains(.websocket) {
-                if resolvedAutomaticTransport == .websocket {
-                    return L("Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE).")
-                }
-                return L("Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON).")
+                return L("Uses live recognition when available, otherwise uploads after stopping.")
             }
-            return L("Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically.")
+            return L("Uploads once after stopping by default.")
         case .websocket:
-            return L("Streams audio over WebSocket while you speak for the lowest stop-to-text latency.")
+            return L("Recognizes as you speak for the lowest delay.")
         case .sse:
-            return L("Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text.")
+            return L("Streams text back after you stop speaking.")
         case .batch:
-            return L("Uploads the full recording once after stopping and waits for one complete JSON response.")
+            return L("Returns the full text once after you stop speaking.")
         }
     }
 
