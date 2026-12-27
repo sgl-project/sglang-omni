@@ -281,6 +281,13 @@ class Coordinator(SessionGraphRunner):
         self.running = False
         message = str(error)
         self.fatal_error = message
+        for pending in self.admin_ops.values():
+            if pending.future is not None and not pending.future.done():
+                pending.future.set_exception(RuntimeError(message))
+                # note (shichangs): A failed send can exit before awaiting the reply.
+                pending.future.exception()
+            else:
+                pass
         for request_id, info in list(self.requests.items()):
             info.state = RequestState.FAILED
             info.error = message
@@ -420,6 +427,7 @@ class Coordinator(SessionGraphRunner):
 
         async def send_and_wait() -> dict[str, AdminResult]:
             for stage_name in target_stages:
+                self.check_admin_running()
                 if time.monotonic() > deadline:
                     raise TimeoutError()
                 else:
@@ -502,6 +510,7 @@ class Coordinator(SessionGraphRunner):
         def run_if_unexpired() -> AdminStepResultT:
             nonlocal started
             with gate:
+                self.check_admin_running()
                 if cancelled or time.monotonic() > deadline:
                     raise TimeoutError
                 else:
@@ -574,6 +583,7 @@ class Coordinator(SessionGraphRunner):
         deadline: float,
         include_api_process_caches: bool,
     ) -> AdminResponse:
+        self.check_admin_running()
         op_id = str(uuid.uuid4())
         if action == ADMIN_FLUSH_CACHE:
             busy_reasons = self.busy_flush_reasons()
@@ -745,6 +755,12 @@ class Coordinator(SessionGraphRunner):
 
         return self.aggregate_admin_results(op_id=op_id, action=action, results=results)
 
+    def check_admin_running(self) -> None:
+        if not self.running or self.fatal_error is not None:
+            raise RuntimeError(self.fatal_error or "Coordinator is not running")
+        else:
+            pass
+
     async def admin(
         self,
         action: str,
@@ -755,10 +771,7 @@ class Coordinator(SessionGraphRunner):
         include_api_process_caches: bool = False,
     ) -> AdminResponse:
         """Run an administrative operation against one or more stages."""
-        if not self.running:
-            raise RuntimeError("Coordinator is not running")
-        else:
-            pass
+        self.check_admin_running()
 
         target_stages = self.resolve_admin_stages(stages)
         if not target_stages:
@@ -835,6 +848,7 @@ class Coordinator(SessionGraphRunner):
             self.admin_ops[op_id] = pending
             try:
                 for stage_name in target_stages:
+                    self.check_admin_running()
                     info = self.stages[stage_name]
                     await self.control_plane.send_admin(
                         stage_name,

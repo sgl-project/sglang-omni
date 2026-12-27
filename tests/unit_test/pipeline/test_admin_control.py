@@ -746,6 +746,42 @@ def test_omni_scheduler_distributed_update_failure_keeps_engine_paused() -> None
     assert scheduler.pause_state.paused is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("active_action", "queued_action"),
+    [("model_info", ADMIN_FLUSH_CACHE), (ADMIN_CACHE_STATS, "continue_generation")],
+)
+async def test_coordinator_stop_ends_pending_admin_calls(
+    active_action: str, queued_action: str
+) -> None:
+    """Shutdown left an admin caller waiting and sent queued work after close."""
+    coordinator = Coordinator(
+        "inproc://complete", "inproc://abort", entry_stage="decode"
+    )
+    control_plane = RecordingCoordinatorControlPlane()
+    coordinator.control_plane = control_plane
+    coordinator.register_stage("decode", "inproc://decode")
+    await coordinator.start()
+
+    async with asyncio.timeout(2):
+        active = asyncio.create_task(coordinator.admin(active_action))
+        while not control_plane.submitted:
+            await asyncio.sleep(0)
+        queued = asyncio.create_task(coordinator.admin(queued_action))
+        await asyncio.sleep(0)
+        await coordinator.stop()
+        results = await asyncio.gather(active, queued, return_exceptions=True)
+
+    for result in results:
+        assert isinstance(result, RuntimeError)
+        assert str(result) == "Coordinator stopped"
+    assert [msg.operation.action for _, _, msg in control_plane.submitted] == [
+        active_action
+    ]
+    assert not coordinator.admin_ops
+    assert not coordinator.admin_lock.locked()
+
+
 def test_coordinator_admin_waits_for_all_stage_results() -> None:
     async def run() -> None:
         coordinator = Coordinator(
