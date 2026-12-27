@@ -21,6 +21,10 @@ import (
 
 const sgliveSetupPath = "/settings/sglive"
 
+// A cold gateway can take longer than an ordinary notice. Ready, a failure or
+// closing the bar replaces the starting notice.
+const sgliveStartNoticeHold = 2 * time.Minute
+
 // sgliveBar is the bar's state. Main thread only, except holds and follow.
 type sgliveBar struct {
 	bar struct {
@@ -36,6 +40,7 @@ type sgliveBar struct {
 		gone    chan struct{}      // closed when nothing of the last start is left
 		// needsSpeech: the problem in view is that no speech model is ready.
 		needsSpeech bool
+		startNotice int // the starting notice's sequence; 0: none
 	}
 	sgliveHolds  sgliveHolds
 	sgliveFollow sgliveFollow
@@ -109,6 +114,7 @@ func (a *app) openSGLive(mic bool) {
 	ctx, stop := context.WithCancel(context.Background())
 	b.with, b.wantMic, b.stop, b.gone = setup, mic, stop, gone
 	a.showSGLive(sgliveView{Phase: sgliveStarting})
+	a.showSGLiveStartNotice(sessionNotice{text: i18n.T("SGLive is starting…"), info: true, hold: sgliveStartNoticeHold})
 	a.checkSGLiveSpeech(ctx)
 	go func() {
 		defer close(gone)
@@ -134,6 +140,7 @@ func (a *app) sgliveOpened(start int, process *sglive.Run) {
 	if start != b.start {
 		return
 	}
+	a.clearSGLiveStartNotice()
 	b.process = process
 	a.showSGLive(sgliveView{Phase: sgliveOpen})
 	if b.wantMic {
@@ -203,6 +210,7 @@ func (a *app) closeSGLive() {
 	if b.view == (sgliveView{}) {
 		return
 	}
+	a.clearSGLiveStartNotice()
 	if b.stop != nil {
 		b.stop()
 	}
@@ -240,6 +248,7 @@ func (a *app) speechMayBeReady() {
 
 // sgliveStopped shows why the bar is not there; nil: the user closed it.
 func (a *app) sgliveStopped(trouble *sgliveTrouble) {
+	a.clearSGLiveStartNotice()
 	a.bar.needsSpeech = trouble != nil && trouble.action == actionModels
 	if trouble == nil {
 		a.showSGLive(sgliveView{})
@@ -255,6 +264,20 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 
 func (t *sgliveTrouble) notice() sessionNotice {
 	return sessionNotice{text: cmp.Or(t.short, t.text), action: t.action, hold: 2 * noticeTime}
+}
+
+// showSGLiveStartNotice shows progress on the overlay and remembers it, so a
+// later state of the bar does not clear somebody else's notice.
+func (a *app) showSGLiveStartNotice(n sessionNotice) {
+	a.showNotice(n)
+	a.bar.startNotice = a.noticeSeq
+}
+
+func (a *app) clearSGLiveStartNotice() {
+	if a.bar.startNotice != 0 && a.notice != nil && a.notice.seq == a.bar.startNotice {
+		a.closeNotice()
+	}
+	a.bar.startNotice = 0
 }
 
 func (a *app) showSGLive(view sgliveView) {

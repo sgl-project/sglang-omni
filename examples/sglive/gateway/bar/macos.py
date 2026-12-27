@@ -66,6 +66,7 @@ ACTION_SIZE = 28
 STATUS_INSET_POINTS = ACTION_SIZE + 34
 CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
+ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG
 DRAG_THRESHOLD_POINTS = 4
 LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
@@ -618,7 +619,7 @@ def main() -> None:
     command_field.cell().setSendsActionOnEndEditing_(False)
     command_field.setHidden_(True)
     action_button = button(
-        ((width - ACTION_SIZE - 10, 8), (ACTION_SIZE, ACTION_SIZE)),
+        ((width - ACTION_SIZE - ACTION_RIGHT_INSET, 8), (ACTION_SIZE, ACTION_SIZE)),
         controls,
         "performAction:",
         "",
@@ -808,7 +809,7 @@ def main() -> None:
         bar.setFrame_(((0, bar_offset_points), (width, BAR_HEIGHT)))
         bar_outline.setFrameSize_((width, BAR_HEIGHT))
         command_field.setFrame_(((16, 10), (width - ACTION_SIZE - 38, 24)))
-        action_button.setFrameOrigin_((width - ACTION_SIZE - 10, 8))
+        action_button.setFrameOrigin_((width - ACTION_SIZE - ACTION_RIGHT_INSET, 8))
         end_button.setFrameOrigin_(
             (
                 width - CLOSE_SIZE + CLOSE_OVERHANG,
