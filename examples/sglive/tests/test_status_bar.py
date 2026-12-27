@@ -269,7 +269,14 @@ def test_current_action_starts_then_reports_an_actual_outcome() -> None:
     assert result.phase is Phase.FAILED
 
 
-def test_fast_task_completion_keeps_the_action_description() -> None:
+@pytest.mark.parametrize(
+    "status, expected",
+    [("succeeded", "✓ open TextEdit"), ("uncertain", "Result unclear: open TextEdit")],
+)
+def test_fast_task_completion_keeps_the_action_result(
+    status: str, expected: str
+) -> None:
+    """The bar checked off a slow app even when the gateway could not verify it opened."""
     bar = Bar()
     bar.apply({"type": "task", "text": "open TextEdit", "route": "open_app"})
     action = {"action": "open_app", "name": "TextEdit"}
@@ -277,14 +284,10 @@ def test_fast_task_completion_keeps_the_action_description() -> None:
         bar.apply({"type": "action_started", "action": action}).status
         == "Preparing to open TextEdit"
     )
-    assert (
-        bar.apply({"type": "action", "action": action, "status": "succeeded"}).status
-        == "✓ open TextEdit"
-    )
-    assert (
-        bar.apply({"type": "done", "status": "completed", "answer": ""}).status
-        == "✓ open TextEdit"
-    )
+    view = bar.apply({"type": "action", "action": action, "status": status})
+    assert view.status == expected
+    done = {"type": "done", "status": "completed", "answer": ""}
+    assert bar.apply(done).status == expected
 
 
 def test_panel_is_interactive_until_the_model_locks_pointer_input() -> None:

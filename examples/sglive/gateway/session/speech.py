@@ -17,7 +17,7 @@ import httpx
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
-from gateway.executor.requests import is_own_server
+from gateway.executor.requests import is_own_server, model_call, start_turn
 from gateway.model_profiles import model_profile
 from gateway.session.options import (
     ASR_MODEL,
@@ -324,16 +324,18 @@ class Speech:
             except OSError:
                 pass
         started = time.perf_counter()
-        reply = await self.http.post(
-            f"{ASR_URL}/audio/transcriptions",
-            files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
-            data={"model": ASR_MODEL}
-            | (
-                {"prompt": f"Keywords: {VOCABULARY}"}
-                if VOCABULARY.strip() and model_profile(ASR_MODEL).vocabulary_prompt
-                else {}
-            ),
-        )
+        async with model_call(sample.removesuffix("_ms")) as call_id:
+            reply = await self.http.post(
+                f"{ASR_URL}/audio/transcriptions",
+                files={"file": ("utterance.wav", buffer.getvalue(), "audio/wav")},
+                data={"model": ASR_MODEL}
+                | (
+                    {"prompt": f"Keywords: {VOCABULARY}"}
+                    if VOCABULARY.strip() and model_profile(ASR_MODEL).vocabulary_prompt
+                    else {}
+                ),
+                headers={"X-Request-Id": call_id},
+            )
         if settings.supervised and not reply.is_success:
             # The usual message has the address, and the supervisor's has a secret in its path.
             raise httpx.HTTPStatusError(
@@ -375,7 +377,9 @@ class Speech:
                 )
         self.release()
         if had_speech:
-            await self.broadcast({"type": "speech_stopped"})
+            await self.broadcast(
+                {"type": "speech_stopped", "discarded": bool(is_partial)}
+            )
 
     async def hold_microphone(self, held: bool) -> None:
         """While the supervisor records for itself, the microphone may stay open, but nothing of it is heard."""
@@ -418,6 +422,7 @@ class Speech:
         if is_speech:
             starting = not self.speech
             if starting:
+                start_turn(self.broadcast, None)
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
                 interrupted_text = self.pending_text

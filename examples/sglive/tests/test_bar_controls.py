@@ -211,16 +211,26 @@ def test_native_mic_reports_browser_state_and_end_closes_client(
     asyncio.run(run())
 
 
-def test_muting_discards_partial_voice_without_canceling_active_task(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("finished", [False, True])
+def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
+    monkeypatch: pytest.MonkeyPatch, finished: bool
 ) -> None:
     patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
-        gateway.broadcast = AsyncMock()
+        panel = bar.Bar()
+        panel.apply({"type": "session_state", "connected": True})
+        panel.apply({"type": "task", "route": "press_key", "text": "Press Enter"})
+        panel.apply({"type": "speech_started"})
+        panel.apply({"type": "user_text", "text": "how far", "partial": True})
+        gateway.broadcast = AsyncMock(side_effect=panel.apply)
         final = asyncio.Event()
-        pending = asyncio.create_task(final.wait())
+        if finished:
+            final.set()
+        else:
+            pass
+        pending = asyncio.create_task(asyncio.Event().wait())
         active = asyncio.create_task(asyncio.Event().wait())
         gateway.speech = [b"partial"]
         gateway.carried = b"previous utterance"
@@ -233,20 +243,23 @@ def test_muting_discards_partial_voice_without_canceling_active_task(
         gateway.executor = Mock(may_act=asyncio.Event())
         try:
             await gateway.receive_mic_state({"active": False, "pending": False})
-            assert pending.cancelled()
+            assert pending.cancelled() == (not finished)
+            assert gateway.pending is (pending if finished else None)
+            assert panel.view().command == "Press Enter"
+            assert panel.view().interruption == ("how far" if finished else "")
+            assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
-            assert (
-                gateway.pending is None and not gateway.speech and not gateway.preroll
-            )
+            assert not gateway.speech and not gateway.preroll
             assert gateway.carried == gateway.pending_audio == b""
             assert gateway.carried_bytes == 0
-            assert gateway.executor.may_act.is_set()
-            assert {"type": "speech_stopped"} in [
-                call.args[0] for call in gateway.broadcast.await_args_list
+            assert gateway.executor.may_act.is_set() == (not finished)
+            assert "speech_stopped" in [
+                call.args[0]["type"] for call in gateway.broadcast.await_args_list
             ]
         finally:
+            pending.cancel()
             active.cancel()
-            await asyncio.gather(active, return_exceptions=True)
+            await asyncio.gather(pending, active, return_exceptions=True)
             await gateway.http.aclose()
 
     asyncio.run(run())
