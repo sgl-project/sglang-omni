@@ -55,7 +55,7 @@ from sglang_omni.serve.speech_stream_outcomes import SpeechStreamOutcomes
 from sglang_omni.serve.speech_streaming import SpeechAudioStream
 from sglang_omni.serve.speech_to_text import complete_speech_to_text_request
 from sglang_omni.serve.transcription_adapters.whisper_asr import WhisperASRAdapter
-from sglang_omni.serve.transcription_chunking import ChunkPlan, ChunkSpan
+from sglang_omni.serve.transcription_chunking import ChunkPlan, ChunkSpan, encode_wav
 from sglang_omni.serve.transcriptions import (
     _first_transcription_chunk,
     _transcription_stream,
@@ -2918,10 +2918,6 @@ def test_transcription_request_passes_explicit_max_new_tokens() -> None:
 
 def wav_upload(duration_s: float, sample_rate: int = 16000) -> bytes:
     """Loud float32 WAV of the given duration."""
-    import numpy as np
-
-    from sglang_omni.serve.transcription_chunking import encode_wav
-
     rng = np.random.default_rng(0)
     samples = int(duration_s * sample_rate)
     return encode_wav(rng.uniform(-0.5, 0.5, samples).astype(np.float32), sample_rate)
@@ -3159,10 +3155,6 @@ def test_chunked_subtitle_format_is_rejected_before_inference() -> None:
 def test_noise_floor_chunks_are_skipped_not_transcribed() -> None:
     # A TTS-runaway-shaped upload: loud speech then a ~-70 dBFS noise floor.
     # Floor-only chunks hallucinate when decoded, so they must never be sent.
-    import numpy as np
-
-    from sglang_omni.serve.transcription_chunking import encode_wav
-
     rng = np.random.default_rng(0)
     loud = rng.uniform(-0.5, 0.5, 8000).astype(np.float32)
     floor = rng.uniform(-3e-4, 3e-4, 32000).astype(np.float32)
@@ -5203,11 +5195,18 @@ class LanguageDetectingChunkClient(ChunkRecordingTranscriptionClient):
             return CompletionResult(request_id=request_id, text="fr")
 
 
-def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
-    import numpy as np
+def test_long_audio_detects_its_language_once_on_the_first_speech(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Encoding the first speech twice could give detection and transcription different WAV timestamps."""
+    encoded_indices: list[int] = []
+    encode = ChunkPlan.encode
 
-    from sglang_omni.serve.transcription_chunking import encode_wav
+    def record_encode(plan: ChunkPlan, span: ChunkSpan) -> bytes:
+        encoded_indices.append(span.index)
+        return encode(plan, span)
 
+    monkeypatch.setattr(ChunkPlan, "encode", record_encode)
     rng = np.random.default_rng(0)
     floor = rng.uniform(-3e-4, 3e-4, 16000).astype(np.float32)
     loud = rng.uniform(-0.5, 0.5, 24000).astype(np.float32)
@@ -5230,7 +5229,9 @@ def test_long_audio_detects_its_language_once_on_the_first_speech() -> None:
     first_speech = min(
         chunks, key=lambda chunk: transcription_client.chunk_index(chunk[0])
     )
-    assert transcription_client.chunk_index(first_speech[0]) > 0
+    first_speech_index = transcription_client.chunk_index(first_speech[0])
+    assert first_speech_index is not None and first_speech_index > 0
+    assert encoded_indices.count(first_speech_index) == 1
     assert detection.prompt["audio_bytes"] == first_speech[1].prompt["audio_bytes"]
     assert {chunk.extra_params["language"] for _, chunk in chunks} == {"fr"}
 

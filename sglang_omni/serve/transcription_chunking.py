@@ -188,6 +188,9 @@ class ChunkPlan:
     duration_s: float
     spans: list[ChunkSpan]
     waveform: np.ndarray = field(repr=False)
+    detection_wav_by_span: dict[ChunkSpan, bytes] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def encode(self, span: ChunkSpan) -> bytes:
         """Encode one chunk as WAV bytes for a transcription request."""

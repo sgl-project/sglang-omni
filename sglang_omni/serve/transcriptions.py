@@ -480,6 +480,7 @@ async def resolve_transcription_language(
         replica_bindings = None
         # note (zhumengzhiren): one detection on the first chunk with speech, as openai-whisper detects once on the opening window, keeps the chunks in one language.
         speech_bytes = await asyncio.to_thread(plan.encode, speech_spans[0])
+        plan.detection_wav_by_span[speech_spans[0]] = speech_bytes
         content_type = "audio/wav"
     detection_request = speech_to_text.build_language_detection_request(
         audio_bytes=speech_bytes,
@@ -869,9 +870,12 @@ async def transcribe_audio_chunks(
         else:
             pass
         async with semaphore:
-            # Encode inside the semaphore so at most max_concurrent chunk
-            # WAVs exist at a time.
-            chunk_bytes = await asyncio.to_thread(plan.encode, span)
+            # note (shichangs): Re-encoding the detection span can change the WAV timestamp even for identical samples.
+            chunk_bytes = plan.detection_wav_by_span.pop(span, None)
+            if chunk_bytes is None:
+                chunk_bytes = await asyncio.to_thread(plan.encode, span)
+            else:
+                pass
             gen_req = build_chunk_generate_request(
                 chunk_bytes,
                 model=model,
