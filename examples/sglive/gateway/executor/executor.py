@@ -1354,9 +1354,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # the same reply. On this reset page, no action has
                             # run yet, so that claim is not evidence of success.
                             history.append(
-                                "done   NOT SENT YET: no action has run for this request. Check the current screenshot "
-                                "and do it now. If the screenshot already shows the earlier request was sent, write done "
-                                "and only report what you see"
+                                "done   这次请求还没有执行过任何动作，看当前画面：用户要你发就去发，"
+                                "已经发过或用户只是在问就照实回答"
                             )
                             communication_history_count += 1
                             questioned_sent = True
