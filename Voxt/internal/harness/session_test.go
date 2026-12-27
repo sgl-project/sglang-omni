@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -293,7 +294,7 @@ func TestRequestThatIsNotTaken(t *testing.T) {
 		} else {
 			s.startWait = 300 * time.Millisecond
 			say(t, s, "work")
-			if now := until(t, s, "at rest", rested); now.State != Failed {
+			if now := until(t, s, "at rest", rested); now.State != Failed || now.ID != was.ID {
 				t.Errorf("%+v", now)
 			}
 			s.wait(func() { s.startWait = startWait })
@@ -468,6 +469,55 @@ func TestConversationThatDoesNotOpen(t *testing.T) {
 			if now := until(t, s, "at rest", rested); now.State != Failed || now.ID != id {
 				t.Fatalf("%s: %+v", id, now)
 			}
+		}
+	}
+}
+
+// dsh stores a conversation with its first request: one that it never took
+// has nothing to resume, here or in the app's retry (a new Session).
+func TestRetryBeforeDshHasTheConversation(t *testing.T) {
+	for _, why := range []string{"died", "not prepared", "not taken"} {
+		s := fake(t)
+		s.Start()
+		s.wait(func() {})
+		p := s.p
+		if p == nil || s.Snapshot().ID != "" {
+			t.Fatalf("warm: %+v", s.Snapshot())
+		}
+		switch why {
+		case "died":
+			_ = p.cmd.Process.Kill()
+			<-p.exited
+		case "not prepared":
+			file := filepath.Join(s.cfg.Dir, "file")
+			if err := errors.Join(os.WriteFile(file, nil, 0o600), s.SayWithBackup("hello", "", file, "")); err != nil {
+				t.Fatal(err)
+			}
+		case "not taken":
+			_ = syscall.Kill(p.cmd.Process.Pid, syscall.SIGSTOP)
+			s.startWait = 300 * time.Millisecond
+			say(t, s, "hello")
+		}
+		if why != "died" {
+			now := until(t, s, "at rest", rested)
+			if now.State != Failed || now.ID != "" || slices.Contains(now.Agents, p.id) != (why == "not taken") {
+				t.Fatalf("%s: %+v", why, now)
+			}
+			s.Close()
+			cfg := s.cfg
+			cfg.ID = now.ID
+			s = New(cfg)
+			t.Cleanup(s.Close)
+		}
+		say(t, s, "hello")
+		now := until(t, s, "at rest", rested)
+		if now.State != Waiting || now.ID == "" || now.Result != "did: hello" {
+			t.Fatalf("%s: %+v", why, now)
+		}
+		s.Close() // from here on it is resumed
+		say(t, s, "again")
+		if next := until(t, s, "at rest", rested); next.State != Waiting || next.ID != now.ID {
+			t.Errorf("%s: %+v", why, next)
 		}
 	}
 }

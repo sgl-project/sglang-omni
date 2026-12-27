@@ -35,7 +35,6 @@ func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, erro
 	if _, desktop := desktopInvocation(cfg.Command); !desktop {
 		return text + suffix, nil
 	}
-	snap := s.Snapshot()
 	switch mode {
 	case "safari", "firefox":
 		id := "com.apple.Safari"
@@ -56,7 +55,7 @@ func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	reply, err := s.p.plugin(2*time.Second, "toolset", snap.ID, string(payload))
+	reply, err := s.p.plugin(2*time.Second, "toolset", s.p.id, string(payload))
 	if err != nil || !reply.OK {
 		return "", errors.New("could not configure task tools")
 	}

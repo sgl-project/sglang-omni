@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -94,16 +95,18 @@ func Run() {
 		switch m.Method {
 		case "session/prompt":
 			a.session = m.Params.SessionID
+			_ = os.WriteFile(stored(a.session), nil, 0o600)
 			a.send(map[string]any{"id": m.ID, "result": map[string]any{}})
 			a.prompts = append(a.prompts, m.Params.ContentBlocks[0].Text)
 			a.next()
 		case "session/resume":
 			a.session = m.Params.SessionID
-			switch a.session {
-			case "gone":
-				a.send(map[string]any{"id": m.ID, "error": map[string]any{"code": 1, "message": "no such session"}})
-			case "stuck":
+			if a.session == "stuck" {
 				os.Exit(1)
+			}
+			if _, err := os.Stat(stored(a.session)); err != nil {
+				a.send(map[string]any{"id": m.ID, "error": map[string]any{"code": 1, "message": fmt.Sprintf("session %q not found", a.session)}})
+				break
 			}
 			a.send(map[string]any{"id": m.ID, "result": map[string]any{}})
 		case "": // an answer to what it asked
@@ -135,6 +138,10 @@ func Run() {
 		a.mu.Unlock()
 	}
 }
+
+// stored is the file of a conversation, which dsh keeps from its first
+// request on.
+func stored(id string) string { return filepath.Join(os.Getenv("DSH_HOME"), "fake-"+id) }
 
 func (a *agent) send(m map[string]any) {
 	b, _ := json.Marshal(m)

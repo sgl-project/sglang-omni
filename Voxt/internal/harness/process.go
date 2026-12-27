@@ -46,6 +46,7 @@ const (
 // process is a running dsh.
 type process struct {
 	*conn
+	id       string // of its conversation: the Snapshot's once dsh took a request, which is when dsh stores it
 	cmd      *exec.Cmd
 	stdin    io.Closer
 	versions bool   // the plugin is waiting for a backup before each edit
@@ -115,8 +116,9 @@ func (s *Session) open() error {
 		// A failed resume must never turn "continue" into a new conversation.
 		err = p.call(ctx, "session/resume", map[string]any{"sessionId": id})
 	}
+	p.id = id
 	_, versionErr := VersionDir(s.cfg.Home, id)
-	s.update(func(now *Snapshot) { now.ID, now.HasVersions = id, versionErr == nil })
+	s.update(func(now *Snapshot) { now.HasVersions = versionErr == nil })
 	if err != nil {
 		err = fmt.Errorf("%w %s", err, p.stderr())
 		if ctx.Err() != nil {
