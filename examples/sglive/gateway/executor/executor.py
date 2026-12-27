@@ -60,7 +60,6 @@ from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
     history_parts,
-    looks_same,
     no_effect,
     screen_change,
     small_change,
@@ -359,7 +358,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         dispatched = 0
         successful_actions = 0
         last_failure = ""
-        send_needs_check = False
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1735,13 +1733,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
-                            if send_needs_check and action["action"] in (
-                                "click",
-                                "enter",
-                            ):
-                                raise PlaywrightError(
-                                    "Send was not confirmed on the page; do not retry it"
-                                )
                             clicked = action["action"] in (
                                 "click",
                                 "double_click",
@@ -1863,11 +1854,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else:
                                         self.page_step = None
                                         try:
-                                            observation = await self.execute(action)
-                                            if isinstance(observation, dict):
-                                                execution_method = observation.get(
-                                                    "execution_method"
-                                                )
+                                            await self.execute(action)
                                         except TextTooLong:
                                             # note (Songyi Li): A draft can be retried and a streamed command must stay in its original field.
                                             if (
@@ -1914,24 +1901,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
-                        if (
-                            status == "succeeded"
-                            and action["action"] == "click"
-                            and execution_method == "accessibility"
-                            and "send" in str(action.get("element", "")).casefold()
-                        ):
-                            # An accessibility press can report success without the
-                            # page receiving it. A Send that changes nothing is not sent.
-                            after = await self.screenshot()
-                            if looks_same(ScreenSample(after), ScreenSample(shot)):
-                                status = "failed"
-                                message = (
-                                    "Send did not change the page; nothing was sent"
-                                )
-                                send_needs_check = True
-                                last_failure = message
-                                history[-1] = f"{line}   FAILED: {message}"
-                                results[-1] = history[-1]
                         if status == "succeeded" and action["action"] != "wait":
                             successful_actions += 1
                             terminal_result_count = len(results)
