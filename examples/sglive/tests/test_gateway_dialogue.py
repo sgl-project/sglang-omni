@@ -219,6 +219,9 @@ def test_only_a_mic_check_skips_routing_and_it_needs_a_name_while_busy(
                 gateway.task = gateway.executor = gateway.task_progress = None
             else:
                 pass
+            monkeypatch.setattr(
+                routing, "answer_side_question", AsyncMock(return_value=None)
+            )
             route.return_value = {"action": "ignore"}
             await submit_reply(gateway, source, words)
             route.assert_awaited_once()
