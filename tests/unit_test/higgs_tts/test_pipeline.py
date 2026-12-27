@@ -48,10 +48,12 @@ from sglang_omni.pipeline.runtime_config import prepare_pipeline_runtime
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.pipeline.stage_workers import patched_spawn_env
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.speaker_cache import get_speaker_artifact_cache
 from sglang_omni.serve.openai_api import build_rollout_generate_request
 from sglang_omni.serve.protocol import CreateSpeechRequest, RolloutGenerateRequest
 from sglang_omni.serve.speech_service import SpeechRequestValidator
+from tests.unit_test.fixtures.accelerator import require_cuda
 from tests.unit_test.fixtures.pipeline_fakes import FakeMpContext
 
 
@@ -2221,6 +2223,35 @@ def test_decode_batch_bit_exact_with_single_decode() -> None:
     assert call_log == [(2, 10)]
     assert torch.equal(single_a, batch_results[0])
     assert torch.equal(single_b, batch_results[1])
+
+
+@pytest.mark.accelerator
+def test_vocoder_decode_does_not_wait_for_queued_engine_work() -> None:
+    """Audio came back only once all work queued on the default CUDA stream was done."""
+    require_cuda()
+    codec = make_fake_codec([])
+    codec.device = torch.device("cuda", torch.cuda.current_device())
+    scheduler = HiggsStreamingVocoderScheduler(codec)
+
+    def vocode(request_id: str) -> None:
+        payload = higgs_stream_payload(
+            request_id, stream=False, delayed_rows=[[1, 2, 3], [4, 5, 6], [7, 8, 9]]
+        )
+        scheduler.inbox.put(IncomingMessage(request_id, "new_request", payload))
+        assert scheduler.outbox.get(timeout=30).type == "result"
+
+    worker = threading.Thread(target=scheduler.start)
+    worker.start()
+    try:
+        vocode("loads-the-kernels")
+        torch.cuda._sleep(1_000_000_000)  # noqa: leading-underscore  # upstream name
+        engine_work = torch.cuda.Event()
+        engine_work.record()
+        vocode("request")
+        assert not engine_work.query()
+    finally:
+        scheduler.stop()
+        worker.join(timeout=30)
 
 
 def make_fake_encoder_codec(encode_calls: list):
