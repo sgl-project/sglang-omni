@@ -24,9 +24,8 @@ SYSTEM_DIALOG = re.compile(r"(macos|windows) is asking you", re.IGNORECASE)
 # Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
 LOG_PREFIX = "SGLive could not do a request: "
 SHORTEST_SECRET = 8
-# A validator can write the request itself after this word, and a server can quote a part of it.
-ECHOED_INPUT = re.compile(r"\binput(?:_value)?\b['\"]?\s*[=:]", re.IGNORECASE)
-QUOTE = re.compile(r"(?<!\w)(['\"`])(.*?)(?:\1(?!\w)|$)", re.DOTALL)
+# The type or code of an error is one word, such as "invalid_request_error".
+ERROR_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,59}")
 
 
 def error_code(error: Exception) -> str:
@@ -126,30 +125,31 @@ def paused_sentence(reason: str, chinese: bool, *, change: bool = False) -> str:
 
 
 def refusal(error: httpx.HTTPStatusError) -> str:
-    """What the server wrote about a request that it refused. Of its quotes, only names of the request's fields stay."""
+    """The type of a refusal and the fields of the request it names. Its other words can repeat what the user said."""
     try:
         body = error.response.json()
         reason = body.get("error") or body.get("message") or body.get("detail")
-        reason = reason.get("message") if isinstance(reason, dict) else reason
     except (AttributeError, ValueError, httpx.ResponseNotRead):
         return ""
-    if not isinstance(reason, str):
-        return ""
+    if isinstance(reason, dict):
+        words = [reason.get("type"), reason.get("code")]
+        reason = reason.get("message")
+    else:
+        words = [body.get("type"), body.get("code")]
+    found = [w for w in words if isinstance(w, str) and ERROR_WORD.fullmatch(w)]
     request = error.request
     # The body of an upload cannot be read again, and it has no fields to name.
-    is_json = request.headers.get("Content-Type", "").startswith("application/json")
-    sent = request.content.decode(errors="replace") if is_json else ""
-    # A reason that names no field of the request can repeat the user's words without quotes.
-    if is_json and not any(
-        re.search(rf"\b{re.escape(field)}\b", reason) for field in json.loads(sent)
+    if isinstance(reason, str) and request.headers.get("Content-Type", "").startswith(
+        "application/json"
     ):
-        return ""
-
-    def field_name(quote: re.Match[str]) -> str:
-        return quote[0] if f'"{quote[2]}":' in sent else "[…]"
-
-    # Without the secrets before it is cut, which could leave a part of one.
-    return without_secrets(QUOTE.sub(field_name, ECHOED_INPUT.split(reason)[0]))[:200]
+        found += [
+            field
+            for field in json.loads(request.content)
+            if re.search(rf"\b{re.escape(field)}\b", reason)
+        ]
+    else:
+        pass
+    return f"({', '.join(dict.fromkeys(found))})" if found else ""
 
 
 def without_secrets(text: str) -> str:
