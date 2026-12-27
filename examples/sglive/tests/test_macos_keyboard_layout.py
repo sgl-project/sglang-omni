@@ -521,6 +521,29 @@ def test_typing_yields_to_a_stop_queued_after_the_first_character(
     asyncio.run(run())
 
 
+def test_typing_waits_long_enough_for_a_delayed_stop(
+    keyboard: Keyboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sleep(0) yields one turn; Stop arrives after the socket and a focus update instead."""
+    post = macos_input.post
+
+    async def run() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+
+        def post_and_queue_stop(event) -> None:
+            post(event)
+            if len(keyboard.events) == 1:
+                asyncio.get_running_loop().call_later(0.005, task.cancel)
+
+        monkeypatch.setattr(macos_input, "post", post_and_queue_stop)
+        with pytest.raises(asyncio.CancelledError):
+            await macos_input.type_characters("a" * 128)
+        assert 0 < len(keyboard.events) < 256
+
+    asyncio.run(run())
+
+
 def test_the_layout_in_use_has_the_letters_that_appkit_reads() -> None:
     """The one test that reads the input source of this Mac. UnicodeUtilities.h recommends this AppKit method to applications."""
     key_codes = macos_input.PRINTING_KEY_CODES

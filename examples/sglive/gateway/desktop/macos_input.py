@@ -85,6 +85,8 @@ DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.
 HOLD_CHECK_S = 0.1
+# Let a queued Stop cross the socket and focus changes land between typing chunks.
+TYPE_CHUNK_SLEEP_S = 0.02
 
 
 def post(event: Q.CGEventRef) -> None:
@@ -211,7 +213,8 @@ async def type_characters(text: str, check: Callable[[], None] | None = None) ->
                 length = len(character.encode("utf-16-le")) // 2
                 Q.CGEventKeyboardSetUnicodeString(event, length, character)
                 post(event)
-        await asyncio.sleep(0)
+        if start + 16 < len(text):
+            await asyncio.sleep(TYPE_CHUNK_SLEEP_S)
         if check is not None:
             check()
 

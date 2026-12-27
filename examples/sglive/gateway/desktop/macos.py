@@ -884,6 +884,7 @@ class DesktopPage:
         def check_typing() -> None:
             check_input()
             self.check(target)
+            ax.check_input(element, for_typing=True)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError(
                     "Text focus changed while typing; action cancelled"
