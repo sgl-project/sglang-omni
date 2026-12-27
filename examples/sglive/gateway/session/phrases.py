@@ -19,8 +19,13 @@ def in_simplified(text: str) -> str:
     return text.translate(TO_SIMPLIFIED)
 
 
+# "不要停下来，继续玩" and "Don't stop now" ended the running task. 急停, 停下来 and "stop it|now" stop anywhere in
+# the text, so they do not count right after a word that negates them. A bare 不 still stops, as do 分别 and 要不要:
+# "还不停下来", "分别停下来" and "要不要停下来" ask for a stop.
 STOP_WORDS = re.compile(
-    r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
+    r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$"
+    r"|(?<!(?<![分个特])别)(?<!(?<!要)不要)(?<!(?<!用)不用)(?<!别[给給]我)(?<!不要[给給]我)(?:急停|停下来)"
+    r"|(?a:(?<!n['’]t )(?<!\bdont )(?<!\bdo not )(?<!\bnever )\bstop (?:it|now)\b)",
     re.IGNORECASE,
 )
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
