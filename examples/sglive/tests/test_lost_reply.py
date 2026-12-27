@@ -94,6 +94,58 @@ def test_action_before_the_break_is_done_once_and_remembered(
     assert "key ArrowRight" not in sent[0] and "key ArrowRight" in sent[1]
 
 
+@pytest.mark.parametrize("disconnect", [True, False])
+def test_the_connection_after_done_cannot_lose_the_reply(
+    monkeypatch: pytest.MonkeyPatch, disconnect: bool
+) -> None:
+    """A stalled or broken connection after the final SSE marker lost the action and repeated the request."""
+
+    class Completed(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield sse("key ArrowRight") + b"data:[DONE]\n\n"
+            if disconnect:
+                raise DROPPED
+            else:
+                await asyncio.Event().wait()
+
+    monkeypatch.setattr(requests, "SILENT_LIMIT_S", 1)
+    ended, sent, keys = run_task(
+        monkeypatch, [httpx.Response(200, stream=Completed()), reply("done Finished")]
+    )
+    assert (ended, len(sent), keys) == ("Finished", 2, 1)
+    assert "key ArrowRight" in sent[1]
+
+
+def test_a_complete_sse_reply_keeps_the_connection() -> None:
+    """Stopping at the final marker without reading the HTTP end closed a healthy connection."""
+    connections = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal connections
+        connections += 1
+        try:
+            while True:
+                await reader.readuntil(b"\r\n\r\n")
+                body = b"data: [DONE]\n\n"
+                headers = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n"
+                writer.write(headers.encode() + body)
+        except asyncio.IncompleteReadError:
+            writer.close()
+
+    async def run() -> None:
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        async with server, httpx.AsyncClient(trust_env=False) as client:
+            for _ in range(2):
+                async with client.stream("GET", url) as reply:
+                    assert [line async for line in requests.sse_lines(reply)] == [
+                        "data: [DONE]"
+                    ]
+
+    asyncio.run(run())
+    assert connections == 1
+
+
 def test_only_lost_replies_in_a_row_end_the_task(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
