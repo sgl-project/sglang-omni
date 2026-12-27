@@ -1960,11 +1960,17 @@ def test_a_button_drawn_anew_is_no_repeat_on_another_item(
         confirm = AsyncMock(return_value=True)
         runner = Executor("", "local", Tabs([page]), no_events, confirm)
         runner.may_act.set()
+        await page.route(
+            "http://review.test/**",
+            lambda route: route.fulfill(content_type="text/html", body=PULL_REQUEST),
+        )
         async with runner.reading():
             for shown, then in (("Pull request 1", ""), (heading, change)):
                 if is_loaded:
-                    await page.goto("about:blank")
-                    await page.set_content(PULL_REQUEST)
+                    # Another view of the same address names the same item.
+                    await page.goto(
+                        f"http://review.test/1{'?tab=comments' if then else ''}"
+                    )
                 else:
                     pass
                 await page.evaluate("draw", shown)
