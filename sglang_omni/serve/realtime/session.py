@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import math
 import uuid
 from dataclasses import dataclass
 from typing import Mapping, TypedDict, overload
@@ -224,7 +225,14 @@ class RealtimeSession:
             return
 
         modalities = set(candidate.modalities)
-        if modalities not in ({"text"}, {"text", "audio"}):
+        if not math.isfinite(candidate.temperature):
+            await self.send_error(
+                "invalid_request_error",
+                "invalid_temperature",
+                "temperature must be finite.",
+            )
+            return
+        elif modalities not in ({"text"}, {"text", "audio"}):
             await self.send_error(
                 "invalid_request_error",
                 "unsupported_modality",

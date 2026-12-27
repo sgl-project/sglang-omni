@@ -90,6 +90,38 @@ def make_session(
 
 
 @pytest.mark.asyncio
+async def test_nonfinite_temperature_rejects_the_whole_update(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An overflowing temperature reached both the session.updated JSON and the next response."""
+    session, websocket, _ = make_session(monkeypatch, [])
+    await session.dispatch(
+        {
+            "type": "session.update",
+            "session": {"temperature": 0.5, "instructions": "original"},
+        }
+    )
+    await session.dispatch(
+        json.loads(
+            '{"type":"session.update","session":{"temperature":1e999,"instructions":"changed"}}'
+        )
+    )
+
+    error = websocket.events[-1]
+    assert error["type"] == "error"
+    assert error["error"]["type"] == "invalid_request_error"
+    assert error["error"]["code"] == "invalid_temperature"
+    request = session.build_response_request("audio")
+    assert request.sampling.temperature == 0.5
+    assert request.messages is not None
+    assert request.messages[0].content == "original"
+
+    await session.dispatch({"type": "session.update", "session": {"temperature": 0}})
+    assert websocket.events[-1]["type"] == "session.updated"
+    assert websocket.events[-1]["session"]["temperature"] == 0
+
+
+@pytest.mark.asyncio
 async def test_abort_finishes_before_transcription_and_omits_cancelled_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
