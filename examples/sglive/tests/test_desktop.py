@@ -9493,6 +9493,7 @@ def test_macos_modified_space_on_focused_risky_control_asks_first(
         ("Delete", "Trash", True),
         ("Delete", "Inbox", False),
         ("删除", "此操作无法撤销", True),
+        ("删 除", "此操作无法撤销", True),
     ],
 )
 def test_ax_control_uses_nearby_static_text(monkeypatch, name, nearby, asks):

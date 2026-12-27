@@ -334,6 +334,7 @@ CONTROLS = [
     {"role": "group", "name": "Send later", "state": "", "rect": [90, 190, 600, 300]},
     {"role": "button", "name": "Don't Save", "state": "", "rect": [300, 200, 380, 230]},
     {"role": "button", "name": "Yes", "state": "", "rect": [400, 200, 480, 230]},
+    {"role": "button", "name": "发 送", "state": "", "rect": [500, 200, 580, 230]},
 ]
 
 
@@ -483,7 +484,7 @@ def scripted_model(
         server.shutdown()
 
 
-@pytest.mark.parametrize("control, noted", [("#3", True), ("#2", False)])
+@pytest.mark.parametrize("control, noted", [("#3", True), ("#7", True), ("#2", False)])
 def test_a_send_the_client_did_not_ask_about_is_noted(
     monkeypatch: pytest.MonkeyPatch, control: str, noted: bool
 ) -> None:

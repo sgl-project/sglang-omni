@@ -21,6 +21,7 @@ from gateway.executor.actions import (
     is_deletion_key,
     is_generic,
     is_risky_key,
+    one_word,
     opens_only,
     presses_enter,
     presses_focused,
@@ -604,12 +605,14 @@ class PageChecks:
         # A dictated newline bypasses the model. It is not a request to submit the focused form.
         if dictating and presses_enter(action):
             label = hit[1] if hit else str(action.get("target") or "")
-            risky = risky or bool(RISKY.search(label))
+            risky = risky or bool(RISKY.search(one_word(label)))
         names = (action.get("element"), action.get("target"), hit and hit[1])
         if (
             action.get("ask")
             and not (risky or self.approves_all)
-            and any(SENDS.fullmatch(" ".join(str(n or "").split())) for n in names)
+            and any(
+                SENDS.fullmatch(one_word(" ".join(str(n or "").split()))) for n in names
+            )
         ):
             # Note (Jiaxin Deng): the model also marks sends the user asked for. It sees the request, so it decides once more,
             # and a send that only a page asked for still cannot go out in silence.
@@ -754,7 +757,9 @@ class PageChecks:
         self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
         # An ordinary send can still have an effect even when it needs no extra prompt.
-        name = action.get("target") or (hit and hit[1]) or action.get("element") or ""
+        name = one_word(
+            action.get("target") or (hit and hit[1]) or action.get("element") or ""
+        )
         writes = RISKY.fullmatch(name) or SENDS.fullmatch(name)
         if (
             (sensitive or writes)
