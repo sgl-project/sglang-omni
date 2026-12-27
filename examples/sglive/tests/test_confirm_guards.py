@@ -1918,8 +1918,7 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
 def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, label, second):
     # A marked Send goes back to the model once.
     is_asked = first == "ask click" and label == "Send"
-    replies = [*[f"{first} 380 500 {label}
-"] * (1 + is_asked), second, "done"]
+    replies = [*[f"{first} 380 500 {label}\n"] * (1 + is_asked), second, "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
@@ -1939,8 +1938,7 @@ def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, label, secon
         await runner.run("Send it once.")
         assert await page.evaluate("window.sends") == 1
         assert not runner.send_buttons
-        asked_first = first == "ask click" and label == "Send"
-        assert asked == ([False, True] if asked_first else [True])
+        assert asked == ([False, True] if is_asked else [True])
 
     run_on_page(
         f'<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">{label}</button>'
