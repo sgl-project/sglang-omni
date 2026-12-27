@@ -222,6 +222,7 @@ type fake struct {
 	speechPerm string
 	trusted    bool
 	screen     bool // Screen Recording
+	listens    bool // Input Monitoring
 	// sysAudio is the System Audio Recording self-test's answer (system-audio=).
 	sysAudio   string
 	bindings   int
@@ -441,7 +442,7 @@ func (f *fake) serve(m proto.Message) {
 		f.result(m.ID, f.hotkeyStatus())
 	case proto.MethodHotkeyRecord:
 		f.hotkeyRecord(m)
-	case proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
+	case proto.MethodHotkeyPause, proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
 		f.result(m.ID, proto.Empty{})
 	case proto.MethodAppFrontmost:
 		f.result(m.ID, f.front())
@@ -508,7 +509,7 @@ func (f *fake) serve(m proto.Message) {
 		}
 	case proto.MethodScreenLook:
 		f.screenLook(m)
-	case proto.MethodScreenWatch, proto.MethodScreenTarget, proto.MethodScreenAct:
+	case proto.MethodScreenWatch, proto.MethodScreenFollow, proto.MethodScreenTarget, proto.MethodScreenAct:
 		f.screenPress(m)
 	case proto.MethodClipboardImage:
 		if f.has("clipboard-error") {

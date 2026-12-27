@@ -7,6 +7,7 @@ from pathlib import Path
 from gateway.config import settings
 
 ROOT = Path(__file__).parents[2]
+REPLY_SECONDS = settings.reply_seconds
 EXECUTOR_URL = settings.executor_base_url
 EXECUTOR_MODEL = settings.executor_model
 EXECUTOR_REASONING = settings.executor_reasoning or None

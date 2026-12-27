@@ -20,6 +20,10 @@ BARGE_IN_QUIET_TOLERANCE_FRAMES = 3
 USER_RUN_QUIET_TOLERANCE_FRAMES = 1
 
 
+def frame_decode_budget(header_tokens: int) -> int:
+    return header_tokens + DEFAULT_MAX_TOOL_TOKENS + 4
+
+
 @dataclass(kw_only=True)
 class DeferredOpening:
     reply_id: int | None
@@ -39,6 +43,10 @@ class AmphionLiveSessionState:
     previous_token_id: int
     idle_pause: bool
     replay_barge_in: bool
+    # note (wangzihao): Absolute token and fusion tensor offsets avoid renumbering every surviving frame at each cut.
+    frame_starts: list[tuple[int, int]] | None = None
+    dropped_positions: int = 0
+    dropped_rows: int = 0
     fusion_rows: list[torch.Tensor] = field(default_factory=list)
     opening_chunk: TimedChunk | None = None
     position_count: int = 0
@@ -52,6 +60,7 @@ class AmphionLiveSessionState:
     active_reply: ActiveReplyState | None = None
     deferred_opening: DeferredOpening | None = None
     pending_inserts: list[list[int]] = field(default_factory=list)
+    first_block: int = 0
     block_listening: list[bool] = field(default_factory=list)
     block_talking_over: list[bool] = field(default_factory=list)
     last_voice_frame: int | None = None
@@ -104,7 +113,23 @@ class AmphionLiveSessionState:
             and (self.talker_speaking or not self.active_reply.text_finished)
         )
 
+    def trim_vad_history(self, user_frame_lag: int) -> None:
+        # note (wangzihao): Paused audio advances the speech clock even without a Thinker request.
+        keep = user_frame_lag + max(
+            RECENT_USER_HISTORY_FRAMES,
+            (1 + USER_RUN_QUIET_TOLERANCE_FRAMES)
+            * self.decode_preset.min_user_speech_frames,
+        )
+        discard = self.frame_index - self.first_block - keep
+        if discard >= keep:
+            del self.block_listening[:discard]
+            del self.block_talking_over[:discard]
+            self.first_block += discard
+        else:
+            pass
+
     def is_speech_at(self, block_index: int, *, over_reply: bool = False) -> bool:
+        block_index -= self.first_block
         if not 0 <= block_index < len(self.block_listening):
             return False
         elif over_reply:
@@ -132,7 +157,7 @@ class AmphionLiveSessionState:
         speech_run = 0
         quiet_run = 0
         while (
-            0 <= block_index < len(self.block_listening)
+            0 <= block_index - self.first_block < len(self.block_listening)
             and speech_run < min_user_speech_frames
         ):
             if self.is_speech_at(block_index, over_reply=True):

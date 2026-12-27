@@ -17,41 +17,24 @@ import (
 // an icon stands as tall as one without.
 func labelIcon(t *ui.Theme) float32 { return t.FontSize * 1.15 }
 
-// primaryButton is the view's one core action (Generate, Export, Start):
-// MyGo's primary button in ink, near-black (near-white in the dark).
+// primaryButton is the view's one core action (Generate, Export, Start),
+// in the green.
 //
 //	if primaryButton(c.Key("generate"), i18n.T("Generate")).Disabled(!ok).Clicked() { … }
 func primaryButton(c *ui.Context, label string) ui.Element {
-	t := c.Theme()
-	c.SetTheme(inkTheme(t))
-	b := ui.PrimaryButton(c, label).Border(1, ui.Color{}) // as tall as ui.Button, which has a hairline
-	c.SetTheme(t)
-	return b
-}
-
-// primaryIconButton is primaryButton with an icon before its label.
-func primaryIconButton(c *ui.Context, ic icons.Icon, label string) ui.Element {
-	t := c.Theme()
-	c.SetTheme(inkTheme(t))
-	b := ui.PrimaryButton(c, "").Border(1, ui.Color{}) // as tall as ui.Button
-	b.Children(func() {
-		ui.Icon(c, ic.Linear).Size(labelIcon(t), labelIcon(t))
-		ui.Text(c, label).SingleLine()
-	})
-	c.SetTheme(t)
-	return b
+	return ui.PrimaryButton(c, label)
 }
 
 // recordButton is a record or destructive action (Record, Stop
-// recording, Erase…): MyGo's primary button in the red-orange.
+// recording, Erase…): MyGo's primary button in the red.
 func recordButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
 	rec := *t
-	rec.Accent, rec.AccentText = k.Record, ui.Hex("#ffffff")
-	rec.AccentHover, rec.AccentPressed = k.Record.Mix(ui.Hex("#000000"), 0.1), k.Record.Mix(ui.Hex("#000000"), 0.2)
+	rec.Accent, rec.AccentText = k.Danger, ui.Hex("#ffffff")
+	rec.AccentHover, rec.AccentPressed = k.Danger.Mix(ui.Hex("#000000"), 0.1), k.Danger.Mix(ui.Hex("#000000"), 0.2)
 	c.SetTheme(&rec)
-	b := ui.PrimaryButton(c, label).Border(1, ui.Color{}) // as tall as ui.Button
+	b := ui.PrimaryButton(c, label)
 	c.SetTheme(t)
 	return b
 }
@@ -60,7 +43,7 @@ func recordButton(c *ui.Context, label string) ui.Element {
 // icon before its label.
 func secondaryIconButton(c *ui.Context, ic icons.Icon, label string) ui.Element {
 	t := c.Theme()
-	b := ui.Button(c, "")
+	b := ui.Button(c, "").Gap(px(t, 5))
 	b.Children(func() {
 		ui.Icon(c, ic.Linear).Size(labelIcon(t), labelIcon(t))
 		ui.Text(c, label).SingleLine()
@@ -68,10 +51,10 @@ func secondaryIconButton(c *ui.Context, ic icons.Icon, label string) ui.Element 
 	return b
 }
 
-// ghostButton is a quiet action: no face until the pointer is on it.
+// ghostButton is a quiet action in the accent: no face until the pointer is on it.
 func ghostButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
-	b := ghostBase(c).Padding(t.Space(1.5), t.Space(2.5))
+	b := ghostBase(c).Padding(t.Space(1.5), px(t, 6)).TextColor(tok(t).AccentInk)
 	b.Children(func() { ui.Text(c, label).SingleLine() })
 	return b
 }
@@ -85,9 +68,9 @@ func ghostIconButton(c *ui.Context, ic icons.Icon, label string) ui.Element {
 // for glyphs that fill their box (Play, Stop).
 func ghostIconButtonSized(c *ui.Context, ic icons.Icon, label string, size float32) ui.Element {
 	t := c.Theme()
-	b := ghostBase(c).Padding(t.Space(1.5), t.Space(2.5)).Gap(t.Space(1.5))
+	b := ghostBase(c).Padding(t.Space(1.5), px(t, 6)).Gap(px(t, 5)).TextColor(tok(t).AccentInk)
 	b.Children(func() {
-		ui.Icon(c, ic.Linear).Size(size, size).TextColor(tok(t).Text2)
+		ui.Icon(c, ic.Linear).Size(size, size).TextColor(tok(t).AccentInk)
 		ui.Text(c, label).SingleLine()
 	})
 	return b
@@ -98,9 +81,9 @@ func ghostIconButtonSized(c *ui.Context, ic icons.Icon, label string, size float
 func dropButton(c *ui.Context, ic icons.Icon, label string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	b := ghostBase(c).Padding(t.Space(1.5), t.Space(2)).Gap(t.Space(1.5)).Label(label).MinWidth(0).Shrink(1)
+	b := ghostBase(c).Padding(t.Space(1.5), px(t, sp2)).Gap(px(t, 5)).Label(label).MinWidth(0).Shrink(1)
 	b.Children(func() {
-		ui.Icon(c, ic.Linear).Size(labelIcon(t), labelIcon(t)).TextColor(k.Text2)
+		ui.Icon(c, ic.Linear).Size(labelIcon(t), labelIcon(t)).TextColor(k.Text70)
 		ui.Text(c, label).SingleLine().Ellipsis("…").MinWidth(0)
 		ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
 	})
@@ -114,8 +97,8 @@ func quietButton(c *ui.Context, ic icons.Icon, label string) ui.Element {
 	k := tok(t)
 	b := ghostBase(c).Padding(px(t, 4), px(t, 10), px(t, 4), px(t, 8)).Gap(px(t, sp1)).AlignItems(ui.Center).Label(label).Shrink(0)
 	b.Children(func() {
-		ui.Icon(c, ic.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
-		ui.Text(c, label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine()
+		ui.Icon(c, ic.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text70)
+		ui.Text(c, label).FontSize(px(t, fsCaption)).TextColor(k.Text70).SingleLine()
 	})
 	return b
 }
@@ -136,7 +119,7 @@ func ghostBase(c *ui.Context) ui.Element {
 	return b
 }
 
-// iconButton is a square ghost button showing only an icon; tip names it
+// iconButton is a 28×24 ghost button showing only an icon; tip names it
 // (for the tooltip, assistive technology and tests).
 //
 //	if iconButton(c.Key("close"), icons.Close, i18n.T("Close")).Clicked() { … }
@@ -148,26 +131,17 @@ func iconButton(c *ui.Context, ic icons.Icon, tip string) ui.Element {
 // DIPs: a smaller one sits in a row.
 func iconButtonSized(c *ui.Context, ic icons.Icon, tip string, size, glyph float32) ui.Element {
 	t := c.Theme()
-	b := ghostBase(c).Size(px(t, size), px(t, size)).Center().Label(tip).Tooltip(tip)
+	b := ghostBase(c).Size(px(t, size), px(t, min(size, 24))).Center().Label(tip).Tooltip(tip)
+	if b.Hovered() && !b.Pressed() {
+		b.Background(tok(t).Fill)
+	}
 	b.Children(func() {
-		col := tok(t).Text2
+		col := tok(t).Text70
 		if b.Hovered() {
-			col = tok(t).Text
+			col = tok(t).Ink(1)
 		}
 		ui.Icon(c, ic.Linear).Size(px(t, glyph), px(t, glyph)).TextColor(col)
 	})
-	return b
-}
-
-// panelToggle is the header button that shows or hides a side panel
-// (an inspector, a page's list): its icon (panel-left or
-// panel-right, the side of the panel) on the pressed face while the
-// panel shows.
-func panelToggle(c *ui.Context, ic icons.Icon, shown bool, tip string) ui.Element {
-	b := iconButton(c, ic, tip).Checked(shown)
-	if shown {
-		b.Background(tok(c.Theme()).Pressed)
-	}
 	return b
 }
 
@@ -181,5 +155,5 @@ func moreMenu(c *ui.Context, tip string, build func(m *ui.Menu)) ui.Element {
 	if tip == "" {
 		tip = i18n.T("More actions")
 	}
-	return iconButton(c, icons.MenuDots, tip).Menu(build)
+	return iconButton(c, icons.LineMore, tip).Menu(build)
 }

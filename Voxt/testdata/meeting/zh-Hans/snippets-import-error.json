@@ -29,6 +29,6 @@
   "snippets_ui": {
     "import_open": true,
     "import_example": true,
-    "import_error": "无法导入 terms.json：它不是片段的 JSON 列表。"
+    "import_error": "无法导入 terms.json：它不是片段的 JSON 列表"
   }
 }

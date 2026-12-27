@@ -16,6 +16,7 @@
 ```sh
 scripts/build-helper.sh              # Swift 辅助进程，输出到 resources/darwin-arm64/helper/
 scripts/build-omni.sh                # Omni 运行时（语音识别模型），输出到 resources/darwin-arm64/omni/
+scripts/build-sglive.sh              # 可选：SGLive 网关和它自己的 Python，输出到 resources/darwin-arm64/sglive/
 go tool mygo dev                     # 热重载运行
 go tool mygo build                   # 生成 build/darwin-arm64/Voxt.app 和 dmg
 ```

@@ -19,21 +19,235 @@ from gateway.executor import requests as executor_requests
 from gateway.executor import screen
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from gateway.model_profiles import model_profile
 from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
-from patching import patched
+from patching import patched, unfocused_page
 from PIL import Image
 from pydantic import JsonValue
 
 
 def event(delta: dict[str, JsonValue], finish: str | None = None) -> str:
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
-    return "data: " + json.dumps({"choices": [choice]}) + "\n\n"
+    return "data: " + json.dumps({"choices": [choice]}, ensure_ascii=False) + "\n\n"
 
 
 class ToolCallTest(unittest.IsolatedAsyncioTestCase):
+    async def test_system_volume_tool_routes_explicit_operations(self) -> None:
+        previous = ['User: "音量开成百分之七十五。"', "  you: set_system_volume 75"]
+        for text, log, operation, percent, rest, expected in (
+            (
+                "音量开成百分之七十五。",
+                [],
+                "set",
+                "75",
+                "",
+                {"action": "set_system_volume", "percent": 75},
+            ),
+            (
+                "再小一点。",
+                previous,
+                "decrease",
+                "",
+                "",
+                {"action": "adjust_system_volume", "percent": -5},
+            ),
+            (
+                "稍微小点。",
+                ['User: "Turn it up by four points."', "  you: adjust_system_volume 4"],
+                "decrease",
+                "4",
+                "",
+                {"action": "adjust_system_volume", "percent": -5},
+            ),
+            (
+                "声音再提高十二个点。",
+                [],
+                "increase",
+                "12",
+                "",
+                {"action": "adjust_system_volume", "percent": 12},
+            ),
+            (
+                "音量还是太大，给我设成五十二。",
+                previous,
+                "set",
+                "52",
+                "",
+                {"action": "set_system_volume", "percent": 52},
+            ),
+            (
+                "Mute the system.",
+                [],
+                "mute",
+                "",
+                "",
+                {"action": "set_system_mute", "state": "muted"},
+            ),
+            (
+                "关掉静音。",
+                [],
+                "unmute",
+                "",
+                "",
+                {"action": "set_system_mute", "state": "unmuted"},
+            ),
+            ("Open sound settings.", [], "look", "", "", {"action": "look"}),
+            ("Turn this video down.", [], "look", "", "", {"action": "look"}),
+            (
+                "Mute, then open Steam.",
+                [],
+                "mute",
+                "",
+                "open Steam",
+                {"action": "look"},
+            ),
+            ("Set the volume.", [], "set", "", "", None),
+            ("Set the volume to 101%.", [], "set", "101", "", None),
+            ("Turn it up by 5.5 points.", previous, "increase", "5.5", "", None),
+            ("Toggle mute.", [], "toggle", "", "", None),
+        ):
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                names = [
+                    entry["function"]["name"]
+                    for entry in json.loads(request.content)["tools"]
+                ]
+                self.assertEqual(names.count("system_volume"), 1)
+                self.assertFalse(
+                    {
+                        "set_system_volume",
+                        "adjust_system_volume",
+                        "set_system_mute",
+                    }.intersection(names)
+                )
+                function = (
+                    {"name": "look", "arguments": {}}
+                    if operation == "look"
+                    else {
+                        "name": "system_volume",
+                        "arguments": {
+                            "operation": operation,
+                            "percent": percent,
+                            "amount_text": {"4": "four points", "12": "十二个点"}.get(
+                                percent, ""
+                            ),
+                            "rest": rest,
+                        },
+                    }
+                )
+                message = {"tool_calls": [{"function": function}]}
+                return httpx.Response(200, json={"choices": [{"message": message}]})
+
+            with (
+                self.subTest(text=text),
+                patch.multiple(router, DESKTOP=True, MACOS=False, CLIENT=False),
+                patch.object(router.sys, "platform", "win32"),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(respond)
+                ) as client:
+                    request = route_request(
+                        client, "https://example.org/v1", "test", text, log, "", ""
+                    )
+                    if expected is None:
+                        with self.assertRaisesRegex(ValueError, "(?i)system volume"):
+                            await request
+                    else:
+                        self.assertEqual(await request, expected)
+
+    async def test_system_volume_tool_scope_is_independent_of_words(self) -> None:
+        for desktop, macos, remote, platform, dictation, expected in (
+            (True, False, False, "win32", False, True),
+            (False, False, False, "win32", False, False),
+            (True, True, False, "darwin", False, False),
+            (True, False, True, "win32", False, False),
+            (True, False, False, "win32", True, False),
+        ):
+
+            def respond(request: httpx.Request) -> httpx.Response:
+                names = [
+                    entry["function"]["name"]
+                    for entry in json.loads(request.content)["tools"]
+                ]
+                self.assertEqual("system_volume" in names, expected)
+                function = {
+                    "name": "type_words" if dictation else "look",
+                    "arguments": {},
+                }
+                message = {"tool_calls": [{"function": function}]}
+                return httpx.Response(200, json={"choices": [{"message": message}]})
+
+            with (
+                self.subTest(
+                    desktop=desktop, macos=macos, remote=remote, dictation=dictation
+                ),
+                patch.multiple(router, DESKTOP=desktop, MACOS=macos, CLIENT=remote),
+                patch.object(router.sys, "platform", platform),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(respond)
+                ) as client:
+                    await route_request(
+                        client,
+                        "https://example.org/v1",
+                        "test",
+                        "Do the next thing.",
+                        [],
+                        "",
+                        "",
+                        is_dictation_mode=dictation,
+                    )
+
+    async def test_system_volume_route_never_adopts_a_speculative_screen_action(
+        self,
+    ) -> None:
+        gateway = Gateway()
+        page = MagicMock()
+        page.foreground.return_value = 42
+        page.title = AsyncMock(return_value="Desktop")
+        page.set_system_volume.return_value = 75
+        gateway.tabs = Tabs([page])
+        gateway.broadcast = AsyncMock()
+        planning = asyncio.Event()
+        screen_actions: list[str] = []
+
+        async def plan(agent: Executor, task: str) -> None:
+            planning.set()
+            await agent.may_act.wait()
+            screen_actions.append(task)
+
+        async def route(http, url, model, text, *context) -> dict:
+            await planning.wait()
+            if text == "Open sound settings.":
+                return {"action": "look"}
+            else:
+                return {"action": "set_system_volume", "percent": 75}
+
+        try:
+            with (
+                patch.multiple(
+                    routing, DESKTOP=True, MACOS=False, CLIENT=False, SPECULATE=True
+                ),
+                patch.object(routing, "route_request", route),
+                patch.object(Executor, "run", plan),
+                patch.object(Executor, "allowed", AsyncMock(return_value=True)),
+            ):
+                gateway.start_text("Open sound settings.", 0)
+                await asyncio.wait_for(gateway.pending, 3)
+                self.assertEqual(len(screen_actions), 1)
+                planning.clear()
+                gateway.start_text("音量开成百分之七十五。", 0)
+                await asyncio.wait_for(gateway.pending, 3)
+                self.assertTrue(planning.is_set())
+                self.assertEqual(len(screen_actions), 1)
+                page.set_system_volume.assert_called_once_with(75, relative=False)
+                self.assertFalse(page.mouse.mock_calls or page.keyboard.mock_calls)
+        finally:
+            await gateway.http.aclose()
+
     async def test_wait_still_reuses_decoded_frames(self) -> None:
         """Compare every capture, decoding each distinct consecutive frame once."""
         for levels, expected_decodes in (((0, 2, 4, 5), 4), ((42, 42), 1)):
@@ -46,7 +260,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 agent = Executor(
                     "https://example.org",
                     "test",
-                    Tabs([AsyncMock()]),
+                    Tabs([unfocused_page()]),
                     AsyncMock(),
                     AsyncMock(),
                 )
@@ -64,7 +278,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "test",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -80,7 +294,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             ]
 
     async def route(
-        self, message: dict[str, JsonValue], finish: str = "tool_calls"
+        self,
+        message: dict[str, JsonValue],
+        finish: str = "tool_calls",
     ) -> dict[str, str | int]:
         reply = {"choices": [{"message": message, "finish_reason": finish}]}
         transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
@@ -134,7 +350,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
     async def test_click_count_belongs_to_one_adopted_request(self) -> None:
         for speculate in (False, True):
             gateway = Gateway()
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([unfocused_page()])
             gateway.broadcast = AsyncMock()
             counts = []
 
@@ -177,9 +393,39 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         transport = httpx.MockTransport(respond)
         async with httpx.AsyncClient(transport=transport) as client:
             await route_request(
-                client, "https://example.org/v1", "test", "hi", [], "", ""
+                client, "http://127.0.0.1:30000/v1", "test", "hi", [], "", ""
             )
         self.assertGreater(bodies[0].get("priority", 0), 0)
+
+    async def test_a_custom_hosted_service_gets_no_sglang_options(self) -> None:
+        """Voxt supplies no request shape for a custom service, even on a public address."""
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            if body.get("stream"):
+                return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+            else:
+                message = {"content": "ignore"}
+                return httpx.Response(200, json={"choices": [{"message": message}]})
+
+        url = "https://example.org/v1"
+        agent = Executor(
+            url, "test", Tabs([unfocused_page()]), AsyncMock(), AsyncMock()
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await route_request(client, url, "test", "compare these", [], "", "")
+            await router.judge_for_task(
+                client, url, "test", "hi", ["compare"], [], "", ""
+            )
+            _ = [part async for part in agent.deltas(client, "image", "test")]
+        self.assertEqual(len(bodies), 3)
+        for body in bodies:
+            self.assertNotIn("priority", body)
+            self.assertNotIn("chat_template_kwargs", body)
+            self.assertIn("max_tokens", body)
+        self.assertEqual(bodies[-1]["stream_options"], {"include_usage": True})
 
     async def test_chat_credentials_stay_on_chat_requests(self) -> None:
         """The router shares its HTTP client with ASR. Only the chat requests use the executor key."""
@@ -203,7 +449,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "test",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -237,7 +483,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         gateway = Gateway()
         await gateway.http.aclose()
-        gateway.tabs = Tabs([AsyncMock()])
+        gateway.tabs = Tabs([unfocused_page()])
         with (
             patch.dict(
                 os.environ, EXECUTOR_API_KEY="executor-key", VISION_API_KEY="vision-key"
@@ -283,7 +529,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "test",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -297,7 +543,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actions, ["click"])
 
     async def test_reasoning_effort(self) -> None:
-        """A reasoning effort replaces the thinking switch and widens max_tokens, with none for long typed text."""
+        """A hosted service gets the requested effort and space for reasoning or long typed text."""
         bodies = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -315,7 +561,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent = Executor(
                 "https://example.org/v1",
                 "test",
-                Tabs([AsyncMock()]),
+                Tabs([unfocused_page()]),
                 AsyncMock(),
                 AsyncMock(),
                 reasoning=reasoning,
@@ -332,22 +578,16 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         plain = bodies[:2]
         efforts = ("low", "low", "none", "none")
         for before, after, effort in zip(plain * 2, bodies[2:], efforts):
-            self.assertIn("chat_template_kwargs", before)
+            self.assertNotIn("chat_template_kwargs", before)
             self.assertNotIn("reasoning_effort", before)
-            expected = {
-                key: value
-                for key, value in before.items()
-                if key != "chat_template_kwargs"
-            }
-            expected.update(
-                reasoning_effort=effort,
-                max_tokens=before["max_tokens"] + executor_requests.REASONING_TOKENS,
+            limit = before["max_tokens"] + executor_requests.REASONING_TOKENS
+            self.assertEqual(
+                after, before | {"reasoning_effort": effort, "max_tokens": limit}
             )
-            self.assertEqual(after, expected)
 
     async def test_openai_hosted_model_drops_sglang_extensions(self) -> None:
-        """A gpt-* vision model gets no chat_template_kwargs or continuous_usage_stats: OpenAI's hosted
-        Chat Completions API rejects both as unrecognized fields. A self-served gpt-oss model, matching
+        """A gpt-* vision model gets no chat_template_kwargs, continuous_usage_stats or rid: OpenAI's hosted
+        Chat Completions API rejects them as unrecognized fields. A self-served gpt-oss model, matching
         the gpt- prefix but not actually OpenAI's hosted API, keeps them, like any other model.
         """
         bodies = []
@@ -357,11 +597,16 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             bodies.append(body)
             return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
 
-        for model in ("gpt-4o", "openai/gpt-oss-120b", "test"):
+        own = "http://127.0.0.1:30000/v1"
+        for url, model in (
+            ("https://api.openai.com/v1", "gpt-4o"),
+            (own, "openai/gpt-oss-120b"),
+            (own, "test"),
+        ):
             agent = Executor(
-                "https://api.openai.com/v1",
+                url,
                 model,
-                Tabs([AsyncMock()]),
+                Tabs([unfocused_page()]),
                 AsyncMock(),
                 AsyncMock(),
             )
@@ -374,9 +619,43 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "continuous_usage_stats", openai_body.get("stream_options", {})
         )
         self.assertIn("include_usage", openai_body.get("stream_options", {}))
+        self.assertNotIn("rid", openai_body)
         for kept in (gpt_oss_body, other_body):
             self.assertIn("chat_template_kwargs", kept)
+            self.assertIn("rid", kept)
             self.assertIn("continuous_usage_stats", kept.get("stream_options", {}))
+
+    async def test_openai_hosted_model_renames_max_tokens(self) -> None:
+        """gpt-5 and gpt-6 reject max_tokens, requiring max_completion_tokens instead; gpt-6 further
+        rejects any non-default temperature. gpt-4o and a self-served model are unaffected.
+        """
+        bodies = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            bodies.append(body)
+            return httpx.Response(200, text=event({"content": "done ok"}, "stop"))
+
+        for model in ("gpt-5.4-mini", "gpt-6.2-sol", "gpt-4o", "test"):
+            agent = Executor(
+                "https://api.openai.com/v1",
+                model,
+                Tabs([unfocused_page()]),
+                AsyncMock(),
+                AsyncMock(),
+            )
+            transport = httpx.MockTransport(respond)
+            async with httpx.AsyncClient(transport=transport) as client:
+                _ = [part async for part in agent.deltas(client, "image", "test")]
+        gpt5_body, gpt6_body, gpt4o_body, other_body = bodies
+        for renamed in (gpt5_body, gpt6_body, gpt4o_body):
+            self.assertNotIn("max_tokens", renamed)
+            self.assertIn("max_completion_tokens", renamed)
+        self.assertIn("max_tokens", other_body)
+        self.assertNotIn("max_completion_tokens", other_body)
+        self.assertEqual(gpt5_body.get("temperature"), 0)
+        self.assertEqual(gpt4o_body.get("temperature"), 0)
+        self.assertNotIn("temperature", gpt6_body)
 
     async def test_router_drops_sglang_only_priority_for_openai(self) -> None:
         """The router's priority field is SGLang-specific too; OpenAI's hosted API rejects it the same way."""
@@ -391,7 +670,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             gateway = Gateway()
             await gateway.http.aclose()
             gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([unfocused_page()])
             final = asyncio.Event()
             final.set()
             with (
@@ -410,7 +689,10 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         bodies = []
 
         def respond(request: httpx.Request) -> httpx.Response:
-            bodies.append(json.loads(request.content))
+            body = json.loads(request.content)
+            # Each request has an id of its own.
+            del body["rid"]
+            bodies.append(body)
             message = {"content": None, "tool_calls": []}
             return httpx.Response(200, json={"choices": [{"message": message}]})
 
@@ -418,7 +700,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             gateway = Gateway()
             await gateway.http.aclose()
             gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-            gateway.tabs = Tabs([AsyncMock()])
+            gateway.tabs = Tabs([AsyncMock(**{"title.return_value": "Shop"})])
             final = asyncio.Event()
             final.set()
             with (
@@ -460,7 +742,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             agent = Executor(
                 "https://example.org/v1",
                 "test",
-                Tabs([AsyncMock()]),
+                Tabs([unfocused_page()]),
                 AsyncMock(),
                 AsyncMock(),
                 reasoning=reasoning,
@@ -482,7 +764,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_claude_router_omits_temperature_and_priority(self) -> None:
-        """Claude's Chat Completions endpoint rejects temperature, and priority is only for our own server."""
+        """Claude's Chat Completions endpoint and Kimi K3 reject temperature, and priority is only for our own server."""
         call = {
             "type": "function",
             "id": "a",
@@ -496,7 +778,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=reply)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B"):
+            for model in ("claude-haiku-5-5", "Qwen/Qwen3.8-27B", "kimi-k3.1"):
                 route = await route_request(
                     client, "https://example.org/v1", model, "填表", [], "", ""
                 )
@@ -504,6 +786,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("temperature", bodies[0])
         self.assertNotIn("priority", bodies[0])
         self.assertEqual(bodies[1]["temperature"], 0)
+        self.assertNotIn("temperature", bodies[2])
 
     async def test_ignore_without_text(self) -> None:
         """An ignore call with null content used to route to the screenshot executor."""
@@ -514,6 +797,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         }
         route = await self.route({"content": None, "tool_calls": [call]})
         self.assertEqual(route, {"action": "ignore"})
+
+    async def test_extra_arguments_do_not_fail_a_tool_that_takes_none(self) -> None:
+        for name in ("look", "ignore"):
+            function = {"name": name, "arguments": '{"request": "Click Ocean", "n": 1}'}
+            xml = f"<function={name}><parameter=request>Click Ocean</parameter></function>"
+            for message, finish in (
+                ({"tool_calls": [{"function": function}]}, "tool_calls"),
+                ({"content": xml}, "stop"),
+            ):
+                with self.subTest(name=name, finish=finish):
+                    self.assertEqual(
+                        await self.route(message, finish), {"action": name}
+                    )
+        function = {"name": "press_key", "arguments": '{"key": "Tab", "n": 1}'}
+        with self.assertRaises(ValueError):
+            await self.route({"tool_calls": [{"function": function}]})
 
     async def test_dictation_uses_original_transcript(self) -> None:
         """Structured dictation still removes only the requested prefix."""
@@ -768,11 +1067,38 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
 
     def test_key_enter_in_any_case_is_the_enter_action(self) -> None:
-        for key in ("Enter", "enter", "ENTER"):
+        for key in ("Enter", "enter", "ENTER", " Return ", "NumpadEnter"):
             with self.subTest(key=key):
                 self.assertEqual(tool_action("key", {"key": key}), {"action": "enter"})
+        for key in ("Escape", "Shift+Return"):
+            self.assertEqual(
+                tool_action("key", {"key": key}), {"action": "key", "key": key}
+            )
+
+    async def test_unicode_separator_in_streamed_tool_arguments(self) -> None:
+        """A paragraph separator in the text to type used to cut the JSON event short."""
+        text = "one\u2029two"
+        arguments = json.dumps({"text": text}, ensure_ascii=False)
+        function = {"name": "type", "arguments": arguments}
+        call = {"index": 0, "id": "a", "function": function}
+        stream = event({"tool_calls": [call]}, "tool_calls").rstrip("\n")
+        actions = await self.stream_actions(stream)
+        self.assertEqual(actions, [{"action": "type", "text": text}])
+
+    async def test_the_first_choice_can_arrive_after_an_alternative(self) -> None:
+        """The executor lost a valid tool call when its choice came second in a chunk."""
+        choices = [
+            {
+                "index": index,
+                "delta": {
+                    "content": f"<function=key><parameter=key>{name}</parameter></function>"
+                },
+            }
+            for index, name in ((1, "Enter"), (0, "ArrowLeft"))
+        ]
+        stream = f"data: {json.dumps({'choices': choices})}\n\n"
         self.assertEqual(
-            tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
+            await self.stream_actions(stream), [{"action": "key", "key": "ArrowLeft"}]
         )
 
     async def test_mixed_stream_dispatches_once(self) -> None:
@@ -795,9 +1121,43 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 actions = await self.stream_actions(stream + event({}, "tool_calls"))
                 self.assertEqual(actions, [{"action": "enter"}])
 
+    async def test_return_ends_the_tool_batch_before_a_second_key(self) -> None:
+        """The next key could reach a different page after Return submitted a form."""
+        page = AsyncMock()
+        page.evaluate.return_value = ["", False, False]
+        page.frames = []
+        agent = Executor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        )
+        agent.may_act.set()
+        calls = "".join(
+            f"<function=key><parameter=key>{name}</parameter></function>"
+            for name in ("Return", "ArrowLeft")
+        )
+        streams = iter(
+            [
+                event({"content": calls}, "stop"),
+                event({"content": "<function=ignore></function>"}, "stop"),
+            ]
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=next(streams))
+        )
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patched("executor", "SETTLE_S", 0),
+            patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
+            patched("executor", "looks_same", return_value=False),
+        ):
+            async with httpx.AsyncClient(transport=transport) as client:
+                agent.http = client
+                await agent.run("Submit the form")
+        page.keyboard.press.assert_awaited_once_with("Enter")
+
     async def test_native_action_reports_final_usage(self) -> None:
         """A server can report token counts only after the last tool call."""
-        page, emit = AsyncMock(), AsyncMock()
+        page, emit = unfocused_page(), AsyncMock()
         agent = Executor(
             "https://example.org/v1", "test", Tabs([page]), emit, AsyncMock()
         )
@@ -874,7 +1234,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 agent = Executor(
                     "https://example.org/v1",
                     "test",
-                    Tabs([AsyncMock()]),
+                    Tabs([unfocused_page()]),
                     AsyncMock(),
                     AsyncMock(),
                 )
@@ -928,7 +1288,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_interleaved_calls_and_history(self) -> None:
         """Split arguments used to be dropped, and each result needs the matching call ID."""
-        page = AsyncMock()
+        page = unfocused_page()
         agent = Executor(
             "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
         )
@@ -998,6 +1358,96 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.keyboard.insert_text.assert_awaited_once_with("a\nb")
         page.keyboard.press.assert_awaited_with("ArrowLeft")
 
+    async def test_retry_keeps_completed_tool_turns(self) -> None:
+        """A rate-limited request displaced an earlier action and left a stale observation in the retry."""
+        page = unfocused_page()
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([page]),
+            AsyncMock(),
+            AsyncMock(),
+            reasoning="low",
+        )
+        agent.may_act.set()
+        key = {"name": "key", "arguments": '{"key":"ArrowLeft"}'}
+        answer = {"name": "answer", "arguments": '{"content":"finished"}'}
+        first = event(
+            {
+                "reasoning_content": "Left first.",
+                "tool_calls": [{"index": 0, "id": "a", "function": key}],
+            },
+            "tool_calls",
+        )
+        last = event(
+            {"tool_calls": [{"index": 0, "id": "b", "function": answer}]}, "stop"
+        )
+
+        class Interrupted(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                xml = "<function=key><parameter=key>ArrowRight</parameter></function>"
+                yield event({"content": xml}).encode()
+                raise httpx.RemoteProtocolError("stream lost after the key")
+
+        replies = iter(
+            (
+                httpx.Response(200, text=first),
+                httpx.Response(200, stream=Interrupted()),
+                httpx.Response(429),
+                httpx.Response(200, text=last),
+            )
+        )
+        sent: list[bytes] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            sent.append(request.content)
+            return next(replies)
+
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patched("executor", "LOST_REPLY_WAITS_S", (0, 0, 0)),
+            patched("executor", "KEPT_TURNS", 3),
+            patched("executor", "looks_same", return_value=False),
+            patch.object(
+                agent, "screenshot", side_effect=[b"one", b"two", b"old", b"new"]
+            ),
+            patch.object(
+                agent.tabs,
+                "describe_for_executor",
+                side_effect=["one", "two", "stale tab", "fresh tab"],
+            ),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                agent.http = client
+                self.assertEqual(await agent.run("Move left then right"), "finished")
+        self.assertEqual(
+            [item.args[0] for item in page.keyboard.press.await_args_list],
+            ["ArrowLeft", "ArrowRight"],
+        )
+        messages = json.loads(sent[-1])["messages"]
+        self.assertEqual(messages[:-1], json.loads(sent[-2])["messages"][:-1])
+        results = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(len(results), 2)
+        first_call = next(m for m in messages if m.get("tool_calls"))
+        self.assertEqual(first_call["tool_calls"][0]["id"], results[0]["tool_call_id"])
+        self.assertEqual(first_call["reasoning_content"], "Left first.")
+        self.assertEqual(results[0]["tool_call_id"], "a")
+        self.assertIn("ArrowLeft", results[0]["content"])
+        self.assertIn("ArrowRight", results[1]["content"])
+        self.assertNotIn(b"stale tab", sent[-1])
+        self.assertIn(b"fresh tab", sent[-1])
+        images = [
+            chunk["image_url"]["url"]
+            for message in messages
+            if isinstance(message["content"], list)
+            for chunk in message["content"]
+            if chunk["type"] == "image_url"
+        ]
+        self.assertEqual(images, [executor_requests.data_url(b"new")])
+
     async def test_fast_tab_switch_rejects_out_of_range_indices(self) -> None:
         gateway = Gateway()
         pages = [AsyncMock(), AsyncMock()]
@@ -1036,7 +1486,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(action=action["action"]):
                 gateway = Gateway()
-                page = AsyncMock()
+                page = unfocused_page()
                 page.act.side_effect = checks.Unanswered("still busy")
                 gateway.tabs = Tabs([page])
                 gateway.task_target = (None, object())
@@ -1226,7 +1676,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(http_requests, [])
 
     async def test_drag_dispatches_browser_pointer_sequence_and_ends_step(self) -> None:
-        page = AsyncMock()
+        page = unfocused_page()
         shot = io.BytesIO()
         Image.new("RGB", (128, 80)).save(shot, "JPEG")
         page.evaluate.return_value = ["", False, False]
@@ -1351,7 +1801,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         await test_gateway.http.aclose()
         test_gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         self.addAsyncCleanup(test_gateway.http.aclose)
-        page = AsyncMock()
+        page = unfocused_page()
         page.screenshot.return_value = b"frame"
         test_gateway.tabs = Tabs([page])
         test_gateway.broadcast = AsyncMock()
@@ -1383,8 +1833,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         browser_gateway.broadcast = AsyncMock()
         playwright_driver = AsyncMock()
         browser = AsyncMock()
-        context = AsyncMock()
-        browser_page = AsyncMock()
+        context = AsyncMock(on=MagicMock())
+        browser_page = AsyncMock(on=MagicMock())
         context.new_page = AsyncMock(return_value=browser_page)
         browser.new_context = AsyncMock(return_value=context)
         playwright_driver.chromium.launch = AsyncMock(return_value=browser)
@@ -1475,7 +1925,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "deepseek-flash",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )
@@ -1629,7 +2079,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 )
 
         target = FakeTarget()
-        page = AsyncMock()
+        page = unfocused_page()
         page.foreground = MagicMock(return_value=target)
         page.page_ready = AsyncMock(return_value=False)
         page.focus = MagicMock(return_value=None)
@@ -1652,6 +2102,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             stopped,
             expected_hits=None,
             expected_text_focus=None,
+            accept_rebuilt_field=False,
             listed_controls=None,
         ):
             desktop_point = fence.point(action["x"], action["y"])
@@ -1700,7 +2151,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """DeepSeek XML tool calls in tools style must pass the schema through tool_line."""
-        page = AsyncMock()
+        page = unfocused_page()
         page.url = "https://example.org"
         page.title = AsyncMock(return_value="Example")
         page.evaluate = AsyncMock(return_value=["", False, False])
@@ -1766,10 +2217,12 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             "claude-sonnet-5-5",
             "deepseek-flash",
             "deepseek-ai/DeepSeek-V4",
+            "kimi-k3.1-pro",
+            "moonshotai/Kimi-K3",
         ):
-            self.assertTrue(prompts.uses_pixel_coordinates(model))
+            self.assertTrue(model_profile(model).pixel_coordinates)
         for model in ("Qwen/Qwen3.8-27B", "Hcompany/Holo4-27B", "test"):
-            self.assertFalse(prompts.uses_pixel_coordinates(model))
+            self.assertFalse(model_profile(model).pixel_coordinates)
 
         first = Image.new("RGB", (1280, 720), (255, 255, 255))
         second = first.copy()
@@ -1800,7 +2253,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         agent = Executor(
             "https://example.org/v1",
             "deepseek-flash",
-            Tabs([AsyncMock()]),
+            Tabs([unfocused_page()]),
             AsyncMock(),
             AsyncMock(),
         )

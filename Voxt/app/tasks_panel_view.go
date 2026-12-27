@@ -19,6 +19,8 @@ import (
 type taskPanelActions interface {
 	sessionRowActions
 	tasksActions // the page's: both show the same cards
+	panelFold()
+	reopenTaskPanel()
 	toggleTaskPanelAfterFrame()
 	closeTaskTab(id string)
 	dismissTaskCapsule()
@@ -78,6 +80,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 		}
 		var face ui.Element
 		if !state.Open {
+			// The tab strip is gone. Reveal the current tab once when it returns.
+			local.sessions.sessionShown = 0
 			face = panelCapsule(c, &state.Capsule, k, look, func() {
 				if state.Ticking || state.Draft.Sending {
 					return
@@ -86,7 +90,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 				if closeButton.Hovered() {
 					closeButton.Background(ovInk(c, 0.10))
 				}
-				closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(ovText2(c)) })
+				closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(tok(c.Theme()).Text2) })
 				if handle(closeButton) {
 					actions.dismissTaskCapsule()
 				}
@@ -99,7 +103,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 				Padding(0, 18, 14, 18).Gap(10)
 			face.Children(func() {
 				panelCard(c, state, actions, local, k, handle)
-				cardResizeEdges(c, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
+				cardResizeEdges(c, cardEdgesAll, actions.resizeTaskCard, actions.endTaskResize, &local.resizing)
 			})
 		}
 		if state.Open {
@@ -129,7 +133,10 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
 	editing := local.renameTaskID != ""
 	ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Icon(c, icons.VoxtTranscribe.Linear).Size(24, 24).TextColor(ovInk(c, 0.94)).Label(i18n.T("Task")).Shrink(0)
+		ui.Icon(c, tasksIcon.Linear).Size(24, 24).TextColor(ovInk(c, 0.88)).Label(i18n.T("Task")).Shrink(0)
+		if len(state.Sessions) != 0 {
+			cardTitle(c, "Voxt").SingleLine().Shrink(0)
+		}
 		panelTabs(c, state, actions, local, k, recording, handle)
 		if cardIconButton(c.Key("open-main"), i18n.T("Open in Voxt"), i18n.T("Open in Voxt"), icons.SquareArrowRightUp, !recording) {
 			actions.panelOpenMain()
@@ -155,8 +162,8 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	if task == nil {
 		draft := state.Draft
 		ui.Row(c.Key("new-task-context")).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(ovText2(c)).Shrink(0)
-			truncText(c, draft.Folder).FontSize(12).TextColor(ovText2(c)).Selectable()
+			ui.Icon(c, icons.FolderOpen.Linear).Size(14, 14).TextColor(tok(c.Theme()).Text2).Shrink(0)
+			truncText(c, draft.Folder).FontSize(12).TextColor(tok(c.Theme()).Text2).Selectable()
 			infoTip(c.Key("info"), i18n.T("macOS may show Voxt’s name when it blocks a task from reading another app’s data.")).Shrink(0)
 		})
 		draft.Folder = ""
@@ -170,8 +177,11 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 	var tools func()
 	if inline && task.Give != "" {
 		tools = func() {
-			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.Pen, true) {
+			if task.CanInsert && cardIconButton(c.Key("insert"), i18n.T("Insert"), i18n.T("Insert"), icons.LineInsert, true) {
 				actions.insertTaskAnswer(task.ID)
+			}
+			if task.Result != nil && task.Result.Mail != nil {
+				return // The draft already has a copy button for each field.
 			}
 			label, icon := i18n.T("Copy"), icons.Copy
 			if local.copied == task.ID {
@@ -321,7 +331,8 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 
 func taskStopButton(c *ui.Context) bool {
 	button := ui.ButtonBase(c).Size(layout.CardBtn, layout.CardBtn).Radius(layout.CardBtn / 2).Center().Shrink(0).
-		Label(i18n.T("Stop")).Tooltip(i18n.T("Stop task") + " (⌘.)")
+		Label(i18n.T("Stop"))
+	tooltip(c, button, withKeys(i18n.T("Stop task"), commandKey(".")))
 	fill := c.Theme().Accent
 	if button.Hovered() {
 		fill = c.Theme().AccentHover
@@ -333,7 +344,7 @@ func taskStopButton(c *ui.Context) bool {
 
 func taskSendButton(c *ui.Context, draft *taskDraftViewState, ready bool) bool {
 	if draft.Voice != nil {
-		return cardPrimary(c.Key("send"), i18n.T("Send"), i18n.T("Send (Enter)"), ready)
+		return cardPrimary(c.Key("send"), i18n.T("Send"), ready)
 	}
 	return primaryButton(c.Key("send"), i18n.T("Send")).Disabled(!ready).Clicked()
 }
@@ -347,9 +358,9 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 			label := i18n.T("Stop recording")
 			tip := label
 			if draft.ReturnFinishes {
-				tip += " ↵"
+				tip = withKeys(tip, "↵")
 			}
-			stop := ui.ButtonBase(c.Key("stop-recording")).Size(layout.CardBtn, layout.CardBtn).Center().Shrink(0).Label(label).Tooltip(tip)
+			stop := tooltip(c, ui.ButtonBase(c.Key("stop-recording")).Size(layout.CardBtn, layout.CardBtn).Center().Shrink(0).Label(label), tip)
 			if stop.Children(func() {
 				ui.Icon(c, icons.Stop.Bold).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(c.Theme().Accent)
 			}).Clicked() {
@@ -387,7 +398,7 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 }
 
 func panelRequest(c *ui.Context, text string, k *tokens) ui.Element {
-	return ui.Box(c).AlignSelf(ui.End).MaxWidthPercent(94).Padding(7, 12).Radius(12).Background(k.Accent.Alpha(0.13)).Children(func() {
+	return ui.Box(c).AlignSelf(ui.End).MaxWidthPercent(94).Padding(7, 12).Radius(12).Background(k.AccentSoft).Children(func() {
 		ui.Text(c, text).FontSize(15).TextColor(k.Text).Selectable()
 	})
 }
@@ -447,9 +458,9 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 						if tone == toneNeed || tone == toneFail {
 							toneMark(c, k, tone, 12)
 						}
-						name := ui.Text(c, title).FontSize(13).SingleLine().Ellipsis("…").MaxWidth(130).TextColor(ovText2(c))
+						name := ui.Text(c, title).FontSize(13).SingleLine().Ellipsis("…").MaxWidth(130).TextColor(tok(c.Theme()).Text2)
 						if current {
-							name.FontWeight(600).TextColor(ovInk(c, 0.94))
+							name.FontWeight(600).TextColor(ovInk(c, 0.88))
 						}
 					})
 					if current {
@@ -459,7 +470,7 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 				if closable {
 					closeButton := ui.ButtonBase(c.Key("close-tab-"+taskID)).Margin(0, 0, 0, -8).Size(20, 20).Radius(10).Center().Label(i18n.T("Close task tab")).Tooltip(i18n.T("Close task tab"))
 					if button.Hovered() || closeButton.Hovered() || closeButton.Pressed() {
-						closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(ovText2(c)) })
+						closeButton.Children(func() { ui.Icon(c, icons.Close.Linear).Size(13, 13).TextColor(tok(c.Theme()).Text2) })
 					}
 					if closeButton.Clicked() {
 						actions.closeTaskTab(taskID)
@@ -526,6 +537,9 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 		actions.newSession()
 	}
 	ui.Spacer(c)
+	if state.Card != nil && state.Card.Result != nil && state.Card.Result.edit != nil && state.Card.Result.edit.editing {
+		return
+	}
 	if local.renameTaskID != "" || len(state.Sessions) > 0 || !state.Focused || locked || state.Drafting {
 		return
 	}

@@ -60,6 +60,7 @@ func (a *app) probeOmniRuntime() {
 		a.post(func() {
 			a.runtimeKnown, a.runtimeOK = true, err == nil
 			a.modelViewKey = "" // rebuild the models page with the answer
+			a.speechMayBeReady()
 		})
 	})
 }
@@ -255,7 +256,7 @@ func (a *app) omniDraft(id string) string {
 		return ""
 	}
 	dir := a.models.Dir(m.Draft)
-	if a.settings != nil && !a.settings.Get().Models.FasterOn(id, dir != "", m.DraftOptIn) {
+	if a.settings != nil && !a.settings.Get().Models.FasterOn(id, dir != "") {
 		return ""
 	}
 	return dir

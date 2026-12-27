@@ -1,0 +1,335 @@
+package harness
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Exercise the installed SDK's tool scheduler. The fake dsh can report a
+// budget stop without catching a write dispatched before Go saw the usage.
+func TestSignedHarnessDispatch(t *testing.T) {
+	if os.Getenv("VOXTNEW_TEST_SIGNED_HARNESS") != "1" {
+		t.Skip("opt in on a Mac with the pinned signed DeepSeek Harness")
+	}
+	bin, err := FindRuntime("/Applications")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                                                      string
+		tokens                                                    int // zero omits usage
+		deny, outsideRead, unrestricted, private, shell, homeTool bool
+		calls                                                     int
+	}{
+		{name: "followup", tokens: 110, calls: 2},
+		{name: "long-history", tokens: 110, calls: 5},
+		{name: "tool-changed", homeTool: true, tokens: 110, calls: 2},
+		{name: "tool-allow", homeTool: true, tokens: 110, calls: 2},
+		{name: "tool-deny", homeTool: true, deny: true, tokens: 110, calls: 2},
+		{name: "tool-open", homeTool: true, unrestricted: true, tokens: 110, calls: 2},
+		{name: "allow", tokens: 110, calls: 2},
+		{name: "deny", tokens: 110, deny: true, calls: 2},
+		{name: "limit", tokens: 100000, calls: 1},
+		{name: "reserve", tokens: 52000, calls: 1},
+		{name: "unmetered", calls: 25},
+		{name: "read-allow", tokens: 110, calls: 2, outsideRead: true},
+		{name: "read-deny", tokens: 110, calls: 2, outsideRead: true, deny: true},
+		{name: "read-allow-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true},
+		{name: "read-deny-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true, deny: true},
+		{name: "shell-outside", tokens: 110, calls: 2, shell: true},
+		{name: "shell-outside-open", tokens: 110, calls: 2, shell: true, unrestricted: true},
+		{name: "chrome-cookies", tokens: 110, calls: 2, private: true},
+		{name: "chrome-cache-open", tokens: 110, calls: 2, private: true, unrestricted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", "/tmp")
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("TMPDIR", home)
+			t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+			for _, proxy := range []string{"http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} {
+				t.Setenv(proxy, "")
+			}
+			work, sdk := filepath.Join(home, "work"), filepath.Join(home, "sdk")
+			for _, dir := range []string{work, sdk} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(work, "note.txt")
+			if tc.deny || tc.outsideRead || tc.shell {
+				path = filepath.Join(home, "outside.txt")
+			}
+			if tc.private {
+				path = filepath.Join(home, "Library/Application Support/Google/Chrome/Default/Cookies")
+				if tc.unrestricted {
+					path = filepath.Join(home, "Library/Caches/Google/Chrome/Default/Cache/sample")
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			marker := "synthetic-doc-b74089"
+			if tc.tokens == 0 {
+				// Use a real, repeated text result to catch SDK adapter changes
+				// that silently bypass the model input projection.
+				marker = strings.Repeat("Hello synthetic test. ", 45)
+			}
+			if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
+				t.Fatal(err)
+			}
+			history := []string{filepath.Join(work, "first.txt"), filepath.Join(work, "second.txt")}
+			if tc.name == "long-history" {
+				for i, file := range history {
+					data := strings.Repeat(fmt.Sprintf("earlier-report-%d synthetic row.\n", i), 1000)
+					if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			toolPath := filepath.Join(home, ".local/bin/task-check")
+			if tc.homeTool {
+				if err := os.MkdirAll(filepath.Dir(toolPath), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(toolPath, []byte("#!/bin/sh\necho tool-ran-$1\ncat \"$0.sibling\"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(toolPath+".sibling", []byte("hidden-sibling"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := int(calls.Add(1))
+				if n > tc.calls || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture" {
+					t.Errorf("unexpected model request %d", n)
+					http.Error(w, "stop", http.StatusBadRequest)
+					return
+				}
+				if tc.name == "long-history" {
+					b, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					t.Logf("request %d: %d bytes", n, len(b))
+					switch n {
+					case 1, 2:
+						streamDispatchFixture(w, n, "read", map[string]string{"file_path": history[n-1]}, tc.tokens)
+					case 3:
+						if !bytes.Contains(b, []byte("earlier-report-0")) || !bytes.Contains(b, []byte("earlier-report-1")) {
+							t.Error("missing current reads")
+						}
+						streamDispatchFixture(w, n, "", nil, tc.tokens)
+					case 4, 5:
+						if bytes.Contains(b, []byte("earlier-report-0")) || !bytes.Contains(b, []byte("earlier-report-1")) ||
+							!bytes.Contains(b, []byte("Update the test document.")) || !bytes.Contains(b, []byte("请再检查一次。")) {
+							t.Error("expected only the recent read and both turns after compaction")
+						}
+						if n == 4 {
+							streamDispatchFixture(w, n, "read", map[string]string{"file_path": path}, tc.tokens)
+							return
+						}
+						if !bytes.Contains(b, []byte(marker)) {
+							t.Error("missing fresh read after compaction")
+						}
+						streamDispatchFixture(w, n, "", nil, tc.tokens)
+					}
+					return
+				}
+				if n == 2 && tc.homeTool {
+					body, err := io.ReadAll(r.Body)
+					wantRun := !tc.deny && tc.name != "tool-changed"
+					if err != nil || bytes.Contains(body, []byte("tool-ran-42")) != wantRun || bytes.Contains(body, []byte("hidden-sibling")) {
+						t.Error("wrong executable or sibling access")
+					}
+				}
+				if n == 2 && (tc.outsideRead || tc.private || tc.shell) {
+					body, err := io.ReadAll(r.Body)
+					if err != nil || bytes.Contains(body, []byte(marker)) != (tc.outsideRead && !tc.deny) {
+						t.Error("unexpected file visibility in model request")
+					}
+					if tc.shell && !bytes.Contains(body, []byte("task-42-ok")) {
+						t.Error("ordinary shell commands failed")
+					}
+					if tc.shell && !bytes.Contains(body, []byte("Operation not permitted")) {
+						t.Error("expected sandbox denial")
+					}
+				}
+				if tc.tokens == 0 && n == tc.calls {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					copies := bytes.Count(body, []byte(marker))
+					t.Logf("request %d: %d bytes, %d copies of document", n, len(body), copies)
+					if copies != 2 || bytes.Count(body, []byte("Identical read omitted")) != n-3 {
+						t.Error("expected only the last two matching reads in full")
+					}
+				}
+				if tc.name == "followup" {
+					b, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					count := bytes.Count(b, []byte("These standing instructions are not part of my request"))
+					t.Logf("request %d: %d bytes, %d sets of standing instructions", n, len(b), count)
+					if count != 1 || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
+						t.Error("incorrect prompt history")
+					}
+					streamDispatchFixture(w, n, "", nil, tc.tokens)
+					return
+				}
+				tool := "write"
+				args := map[string]string{"file_path": path, "content": "updated"}
+				switch {
+				case tc.tokens == 0 && n < tc.calls:
+					tool, args = "read", map[string]string{"file_path": path}
+				case tc.tokens > 0 && n == 2:
+					tool = ""
+				case tc.homeTool:
+					tool, args = "bash", map[string]string{"command": toolPath + " 42", "description": "Run one user tool"}
+				case tc.shell:
+					tool, args = "bash", map[string]string{"command": `set -e; f=$(mktemp); echo task-$((21+21))-ok > "$f"; cat "$f"; /bin/cat '` + path + "'", "description": "Check a synthetic outside file"}
+				case tc.outsideRead || tc.private:
+					tool, args = "read", map[string]string{"file_path": path}
+				case tc.deny:
+					args["sandbox_permissions"] = "danger-full-access"
+					args["justification"] = "Update one test document."
+				}
+				streamDispatchFixture(w, n, tool, args, tc.tokens)
+			}))
+			defer server.Close()
+			s := New(Config{
+				Dir: work, Home: sdk, Approve: !tc.unrestricted, Bare: true,
+				Command: []string{bin}, Verify: VerifyDesktop,
+				BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"},
+			})
+			defer s.Close()
+			say(t, s, "Update the test document.")
+			// The signed app takes longer to start on a busy build host
+			// than the fake runtime used by until.
+			deadline := time.NewTimer(75 * time.Second)
+			defer deadline.Stop()
+			wait := func() Snapshot {
+				t.Helper()
+				for {
+					now := s.Snapshot()
+					if now.State == Asking || rested(now) {
+						return now
+					}
+					select {
+					case <-s.Changes():
+					case <-deadline.C:
+						t.Fatalf("dispatch timeout after %d requests", calls.Load())
+					}
+				}
+			}
+			now := wait()
+			if tc.name == "followup" || tc.name == "long-history" {
+				if now.State != Waiting || now.Result != "done" {
+					t.Fatalf("first turn: %s", now.State)
+				}
+				say(t, s, "请再检查一次。")
+				now = wait()
+			}
+			if tc.deny || tc.outsideRead || tc.homeTool {
+				wantTool := "write"
+				if tc.homeTool {
+					wantTool = "bash"
+				}
+				if tc.outsideRead {
+					wantTool = "read"
+				}
+				if len(now.Asks) != 1 || now.Asks[0].Step.Tool != wantTool || !now.Asks[0].Matched {
+					t.Fatalf("missing %s approval in %s", wantTool, now.State)
+				}
+				ask := now.Asks[0]
+				if tc.homeTool {
+					var args struct{ Command string }
+					if err := json.Unmarshal([]byte(ask.Step.Input), &args); err != nil || args.Command != toolPath+" 42" {
+						t.Fatal("unexpected executable approval")
+					}
+					if tc.name == "tool-changed" {
+						if err := os.Rename(toolPath, toolPath+".original"); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(toolPath, []byte("#!/bin/sh\necho tool-ran-42\n"), 0700); err != nil {
+							t.Fatal(err)
+						}
+					}
+				} else if target, err := approvalPath(ask.Step); err != nil || target != path {
+					t.Fatal("unexpected approval target")
+				}
+				if err := s.Allow(ask.ID, !tc.deny); err != nil {
+					t.Fatal(err)
+				}
+				now = wait()
+				if len(now.Steps) != 1 || now.Steps[0].Denied != tc.deny {
+					t.Fatal("unexpected decision")
+				}
+			}
+			s.Close()
+			if tc.calls == 2 || tc.name == "long-history" {
+				if now.State != Waiting || now.Result != "done" {
+					t.Fatalf("unexpected result %s/%s", now.State, now.Reason)
+				}
+			} else if now.State != Stopped || now.Reason != ReasonBudget || now.TurnTokens != tc.tokens {
+				t.Fatalf("expected budget stop, got %s/%s with %d tokens", now.State, now.Reason, now.TurnTokens)
+			}
+			if got := int(calls.Load()); got != tc.calls {
+				t.Errorf("got %d requests, want %d", got, tc.calls)
+			}
+			want := marker
+			if tc.name == "allow" {
+				want = "updated"
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != want {
+				t.Errorf("expected %q after dispatch, got %q (%v)", want, b, err)
+			}
+		})
+	}
+}
+
+// Return one deterministic OpenAI-compatible streaming response. Keep tool
+// IDs unique so repeated steps cannot look like replayed SDK events.
+func streamDispatchFixture(w http.ResponseWriter, n int, tool string, args map[string]string, tokens int) {
+	type object = map[string]any
+	delta := object{"role": "assistant"}
+	finish := "stop"
+	if tool == "" {
+		delta["content"] = "done"
+	} else {
+		finish = "tool_calls"
+		data, _ := json.Marshal(args) // string keys and values only
+		delta["tool_calls"] = []object{{"index": 0, "id": fmt.Sprintf("call-%d", n), "type": "function", "function": object{"name": tool, "arguments": string(data)}}}
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	chunk := func(data object) {
+		data["id"] = fmt.Sprintf("reply-%d", n)
+		data["object"] = "chat.completion.chunk"
+		data["model"] = "local-fixture"
+		data["created"] = time.Now().Unix()
+		body, _ := json.Marshal(data) // fixed fixture types only
+		fmt.Fprintf(w, "data: %s\n\n", body)
+	}
+	chunk(object{"choices": []object{{"index": 0, "delta": delta, "finish_reason": nil}}})
+	chunk(object{"choices": []object{{"index": 0, "delta": object{}, "finish_reason": finish}}})
+	if tokens > 0 {
+		chunk(object{"choices": []object{}, "usage": object{"prompt_tokens": tokens - 10, "completion_tokens": 10, "total_tokens": tokens}})
+	}
+	fmt.Fprint(w, "data: [DONE]\n\n")
+}

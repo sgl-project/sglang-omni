@@ -40,6 +40,7 @@ final class ScreenLook: Sendable {
         _ = await onQueue { [front] in front.comes { p.refuses($0 ?? 0) == nil } }
         for _ in 0..<Self.tries {
             let app = await front.current()
+            if await onQueue({ ScreenWindow.systemAsks(front: app) }) { throw SystemPrompts.refusal }
             if let refusal = p.refuses(app.pid) { throw refusal }
             guard let target = await onQueue({ Self.target(pid: app.pid) }) else {
                 try await Task.sleep(nanoseconds: Self.slideMs * 1_000_000)
@@ -53,6 +54,8 @@ final class ScreenLook: Sendable {
             let jpeg = try await picture
             let done = monotonicMs()
             let after = await front.current()
+            // One that came meanwhile can be in the picture.
+            if await onQueue({ ScreenWindow.systemAsks(front: after) }) { throw SystemPrompts.refusal }
             guard after.pid == app.pid, await onQueue({ Self.target(pid: app.pid) }) == target else { continue }
             guard jpeg.count <= ScreenRules.maxJPEG else { throw RPCError(Code.internal, "The picture of the screen is too large") }
             front.out.logLine("debug", "screen.look: \(view.listed.count) controls in \(ms(listed - t0)), with the picture \(ms(done - t0))\(view.cut ? ", cut" : "")")

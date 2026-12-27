@@ -100,7 +100,7 @@ func llmDebugPresetViewStateFor(translator *i18n.Translator, preset llmDebugPres
 	state := llmDebugPresetViewState{Title: preset.title, Feature: preset.feature, Group: preset.group,
 		SavedPrompt: saved, PromptLabel: translator.T("System prompt"), InputLabel: translator.T("Recognised text")}
 	if preset.group != "" {
-		state.PromptLabel = translator.T("Group prompt")
+		state.PromptLabel = translator.T("App rule")
 	}
 	if preset.feature == hotkey.Rewrite {
 		state.Instruction = true

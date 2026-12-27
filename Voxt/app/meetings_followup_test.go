@@ -33,7 +33,7 @@ func TestMeetingFollowUpStreams(t *testing.T) {
 	}
 	a.navigate("/meetings")
 	a.openMeetingDetail(rec.ID)
-	frames(tt)
+	click(t, tt, "Summary")
 	var chat meetingChatFunc
 	a.meetMgr = meeting.NewManager(meeting.Config{
 		Store:    repo,

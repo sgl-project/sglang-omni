@@ -41,6 +41,18 @@ type ScreenWatchParams struct {
 	Ignore int  `json:"ignore,omitempty"` // Voxt's process: input on its windows does not count
 }
 
+// ScreenFollowParams follows the events that process PID posts, one process at
+// a time. It needs Accessibility. A killed process releases nothing itself.
+type ScreenFollowParams struct {
+	PID int  `json:"pid"`
+	On  bool `json:"on"` // off releases what the process still holds and the user does not
+}
+
+// ScreenFollowResult counts the keys and mouse buttons that were released.
+type ScreenFollowResult struct {
+	Released int `json:"released"`
+}
+
 // ScreenTargetParams asks what an action would press. Nothing is pressed.
 type ScreenTargetParams struct {
 	View    string `json:"view"`    // the newest screen.look's
@@ -99,9 +111,12 @@ const (
 )
 
 // Why an act was refused. ScreenAnotherApp is in the data of the error of
-// screen.look: the user spoke in another app than the one in front.
+// screen.look: the user spoke in another app than the one in front. So is
+// ScreenSystemPrompt: macOS asks the user for a permission, a password or the
+// keychain in a dialog that only the user may answer.
 const (
-	ScreenAnotherApp = "another_app"
+	ScreenAnotherApp   = "another_app"
+	ScreenSystemPrompt = "system_prompt"
 
 	ScreenCancelled = "cancelled"  // job.cancel came first
 	ScreenUserInput = "user_input" // the user clicked, typed or scrolled since screen.watch
