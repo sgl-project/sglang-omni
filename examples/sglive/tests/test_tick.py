@@ -1078,12 +1078,44 @@ def test_back_cannot_leave_another_history_entry(change: str) -> None:
     )
 
 
+@pytest.mark.parametrize("case", ["empty", "recover", "anchor", "answer"])
+def test_tick_back_without_history_is_not_a_success(case: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        if case == "anchor":
+            await page.evaluate("location.hash='notes'")
+        back = '<ANSWER>{"action":"BACK"}</ANSWER><MEMO>left</MEMO>'
+        replies = [back, back]
+        if case == "recover":
+            replies.append(CLICK)
+        elif case == "answer":
+            replies.append('<ANSWER>{"action":"ANSWER","value":"Here"}</ANSWER>')
+        else:
+            pass
+        executor = await run_on_phone(page, "Go back", replies, AsyncMock())
+        events = [call.args[0] for call in executor.emit.await_args_list]
+        actions = [e for e in events if e["type"] == "action"]
+        assert actions[0]["status"] == ("succeeded" if case == "anchor" else "failed")
+        assert actions[1]["status"] == "failed"
+        assert await page.evaluate("hits") == int(case == "recover")
+        [done] = [e for e in events if e["type"] == "done"]
+        assert done["status"] == ("stuck" if case == "empty" else "completed")
+        if case == "answer":
+            assert done["answer"] == "Here"
+
+    on_a_phone(
+        "<script>window.hits=0</script>"
+        '<button style="position:fixed;inset:0" onclick="hits++">Next</button>',
+        check,
+    )
+
+
 def test_back_stays_on_the_first_page() -> None:
     """BACK on the first page of a task used to leave the phone on a blank page for good."""
 
     async def check(phone: Phone, page: Page) -> None:
         first = page.url
-        await phone.run({"action": "BACK"})
+        with pytest.raises(PlaywrightError, match="no page"):
+            await phone.run({"action": "BACK"})
         assert page.url == first
         await page.goto(f"{first}next")
         await phone.run({"action": "BACK"})

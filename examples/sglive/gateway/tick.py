@@ -465,7 +465,7 @@ class Phone:
             await self.check_time()
             await self.page.go_back(wait_until="commit")
         else:
-            pass
+            raise PlaywrightError("There is no page to go back to.")
 
     async def enter(self) -> None:
         await self.page.keyboard.press("Enter")
@@ -848,10 +848,14 @@ class TickEpisode:
                 if now >= self.limit_s:
                     raise TaskExpired
                 if started is None:
+                    started = time.monotonic()
+                    # BACK can find no previous page. Only log it once navigation was possible.
+                    if step["action"] == "BACK":
+                        await self.phone.run(step)
                     rec["t_sent_action"] = now
                     self.log.append(f"t={now:.1f}s 动作：{rec['action']}")
-                    started = time.monotonic()
-                await self.phone.run(step)
+                if step["action"] != "BACK":
+                    await self.phone.run(step)
         except TaskExpired:
             if started is None:
                 rec["kind"] = "dropped"
@@ -873,8 +877,19 @@ class TickEpisode:
             await self.on_action(action, rec)
 
     def record(self) -> dict:
+        error = None
+        if (
+            self.completed
+            and not self.answers
+            and not any("t_sent_action" in r for r in self.requests)
+        ):
+            error = next(
+                (r["error"] for r in self.requests if "error" in r and "action" in r),
+                None,
+            )
         return {
-            "completed": self.completed,
+            "completed": self.completed and not error,
+            "error": error,
             "held": self.held,
             "answer": self.answers[-1] if self.answers else None,
             "ticks": self.ticks,
@@ -959,6 +974,9 @@ async def main() -> None:
     policy = TickPolicy(args.base_url, args.model)
 
     async def on_action(action: dict, rec: dict) -> None:
+        if "error" in rec:
+            print(rec["error"], flush=True)
+            return
         print(
             f"t={rec['t_sent_action']:5.1f}s  {rec['action']}  (decision {rec['answer_s'] * 1000:.0f} ms)",
             flush=True,

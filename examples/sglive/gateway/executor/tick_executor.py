@@ -154,8 +154,10 @@ class TickExecutor(Executor):
         else:
             record = episode.record()
         finished = record["completed"] or record["answer"]
-        answer = record["answer"] or (
-            "Done." if finished else f"Not finished after {TICK_LIMIT_S:g} s."
+        answer = (
+            record["error"]
+            or record["answer"]
+            or ("Done." if finished else f"Not finished after {TICK_LIMIT_S:g} s.")
         )
         await self.emit(
             {
