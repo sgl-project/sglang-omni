@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,21 +24,21 @@ var (
 	procCreateWindowStation = user32.NewProc("CreateWindowStationW")
 	procGetWindowStation    = user32.NewProc("GetProcessWindowStation")
 	procGetUserObjectInfo   = user32.NewProc("GetUserObjectInformationW")
+	procOleGetClipboard     = ole32.NewProc("OleGetClipboard")
 	procReleaseStgMedium    = ole32.NewProc("ReleaseStgMedium")
 	procSetWindowStation    = user32.NewProc("SetProcessWindowStation")
 )
 
 // TestRestoredClipboardAnswersOtherPrograms: after a paste put the user's clipboard back, a program
-// that asks OLE for it, as Firefox does, gets it, although the helper's thread waits for its next job.
+// that asks OLE for it, as Firefox does, gets it, although the helper's thread waits for its next job, and the
+// HTML and the picture beside the text are still there.
 func TestRestoredClipboardAnswersOtherPrograms(t *testing.T) {
 	switch os.Getenv(clipboardRoleEnv) {
 	case "helper":
 		restoreAndRead(t)
 	case "copier":
 		ownDesktop(t)
-		if err := setClipboardText(copiedText); err != nil {
-			t.Fatal(err)
-		}
+		copyAsUser(t)
 	case "reader":
 		readClipboard(t)
 	default:
@@ -126,6 +127,29 @@ func ownDesktop(t *testing.T) string {
 	return name + `\voxt-test`
 }
 
+// copied is what a user copied from a page: text, its HTML and a picture of one pixel.
+func copied() map[uintptr][]byte {
+	html, _, _ := procRegisterClipboardFormat.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("HTML Format"))))
+	picture := make([]byte, 44)
+	picture[0], picture[4], picture[8], picture[12], picture[14], picture[40] = 40, 1, 1, 1, 24, 0xff
+	return map[uintptr][]byte{html: []byte("<b>copied</b>\x00"), clipboardDIB: picture}
+}
+
+func copyAsUser(t *testing.T) {
+	if err := setClipboardText(copiedText); err != nil {
+		t.Fatal(err)
+	}
+	if err := openClipboard(); err != nil {
+		t.Fatal(err)
+	}
+	defer procCloseClipboard.Call()
+	for number, data := range copied() {
+		if err := addToClipboard(clipboardFormat{number, data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func restoreAndRead(t *testing.T) {
 	desktop := ownDesktop(t)
 	runClipboardRole(t, "copier", desktop, 5*time.Second)
@@ -171,9 +195,9 @@ func readClipboard(t *testing.T) {
 		t.Fatal(hresultError("OleInitialize", result))
 	}
 	defer procOleUninitialize.Call()
-	object, err := clipboardObject()
-	if err != nil {
-		t.Fatal(err)
+	var object *comObject
+	if result, _, _ := procOleGetClipboard.Call(uintptr(unsafe.Pointer(&object))); int32(result) < 0 {
+		t.Fatal(hresultError("OleGetClipboard", result))
 	}
 	defer object.release()
 	want := formatEtc{format: clipboardUnicodeText, aspect: contentAspect, index: -1, medium: globalMemory}
@@ -189,5 +213,14 @@ func readClipboard(t *testing.T) {
 	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&text[0])), address, size)
 	if got := windows.UTF16ToString(text); got != copiedText {
 		t.Errorf("the clipboard has %q, want %q", got, copiedText)
+	}
+	if err := openClipboard(); err != nil {
+		t.Fatal(err)
+	}
+	defer procCloseClipboard.Call()
+	for format, want := range copied() {
+		if got, err := clipboardBytes(format); err != nil || !bytes.HasPrefix(got, want) {
+			t.Errorf("format %d has %q, want %q: %v", format, got, want, err)
+		}
 	}
 }

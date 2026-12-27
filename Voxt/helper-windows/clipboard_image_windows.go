@@ -89,6 +89,9 @@ func clipboardBytes(format uintptr) ([]byte, error) {
 	}
 	defer procGlobalUnlock.Call(memory)
 	byteCount, _, _ := procGlobalSize.Call(memory)
+	if byteCount == 0 {
+		return nil, nil
+	}
 	data := make([]byte, byteCount)
 	procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&data[0])), address, byteCount)
 	return data, nil
