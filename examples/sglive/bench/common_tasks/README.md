@@ -84,8 +84,8 @@ With Qwen3.8-27B on one H200, one order of the 72 tasks as two sessions of 36 to
 | `requests` | the same for every utterance, with the time it was said |
 | `gaps_ms`, `action_count`, `actions` | time between the actions of one request, their number, and each as a line in order, with waits and the failed and skipped ones |
 | `total_ms` | from the first words to the end of the last request |
-| `calls` | every model request: `router`, `step` or `prefill`, when, first token, total, tokens, reply. With `EXECUTOR_DRAFT=1` a draft counts as a `step`, also one that is thrown away |
-| `router_ms`, `model_calls`, `prompt_tokens`, `completion_tokens` | sums and lists over `calls`; the tokens are those of the steps |
+| `calls` | every model request: `router`, `step` or `prefill`, when, first token, total, tokens, reply. A full draft counts as a `step` even if discarded. Each step records the SGLang request ID (`rid`) when the gateway sends one |
+| `router_ms`, `model_calls`, `prompt_tokens`, `completion_tokens` | sums and lists over `calls`. The token counts sum the usage received for steps. They can be low when a stream closes early |
 | `confirmations` | what the gateway asked about, whether the task expected it, and the answer |
 | `confirmations_unexpected`, `confirmation_missing` | questions about anything else; none of the expected questions came |
 | `tags`, `language`, `min_actions` | what kind of task it was |
@@ -97,6 +97,16 @@ The simulated user answers a confirmation at once, so no waiting for a person is
 `commerce.mugs_to_checkout` counts one unexpected confirmation in every run that gets that far: the gateway asks before its Checkout button, which only opens the address page. A declined task also passes when the agent never tries the last step; `confirmation_missing` tells the two apart, and the report counts them.
 
 `report.py` counts success over all runs, by family and by tag. Its times are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
+
+### Step tokens from SGLang
+
+A cancelled draft can cost tokens before the first reply. A stream can also close after reporting only part of its output. To count both, start a local SGLang server with `--enable-request-time-stats-logging`, save its log, then run the report after the server has logged the last step.
+
+```bash
+python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl --sglang-log server.log
+```
+
+Repeat `--sglang-log` for more logs. The table sums the input and output lengths in the unified scheduler's `ReqTimeStats` records over all measured attempts, including failures. Input includes cached tokens. Router calls and one-token prefills are excluded. A dash means a run was unmeasured or a step lacked a unique match by `rid` across the selected runs and logs. The report leaves the original JSON lines unchanged.
 
 ### Completion verification
 

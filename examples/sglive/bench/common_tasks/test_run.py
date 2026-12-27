@@ -29,7 +29,11 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
-from common_tasks.report import completion_verdict, show_completion  # noqa: E402
+from common_tasks.report import (  # noqa: E402
+    completion_verdict,
+    show_completion,
+    show_step_tokens,
+)
 from common_tasks.run import (  # noqa: E402
     MeteredStream,
     action_lines,
@@ -200,6 +204,9 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
         assert row["gateway"]["hash"] and row["gateway"]["commit"]
         assert row["router_ms"][0] >= ROUTE_S * 1000
         step = next(call for call in row["calls"] if call["kind"] == "step")
+        assert step["rid"] in {
+            event["id"] for event in row["events"] if event["type"] == "model_call"
+        }
         assert step["total_ms"] >= step["first_token_ms"] >= STEP_S * 1000
         assert server.stepped[step["prompt_tokens"]] == row["requests"][0]["text"]
         assert row["prompt_tokens"] == sum(
@@ -815,6 +822,7 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
         ).stdout
 
     shown = report(rows)
+    assert "Step tokens" not in shown
     assert "identical resubmits" not in shown
     assert "identical chat sends" not in shown
     assert "| mail | 2/2 (100%) | 2/2 (100%) |" in shown
@@ -869,6 +877,41 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "not equally many runs, which shifts the success: shop.order" in shown
     assert "the runs had different time limits" in shown
     assert "the same gateway code with the same settings" in shown
+
+
+def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stream could close before the client saw all or any of the tokens."""
+    first = tmp_path / "first.log"
+    first.write_text(
+        "[scheduler] ReqTimeStats(rid=draft, input_len=80, cached_input_len=64, output_len=0, attempts=0, type=unified): queue_duration=1ms\n"
+        "ReqTimeStats(rid=other, input_len=90, cached_input_len=0, output_len=7, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    second = tmp_path / "second.log"
+    second.write_text(
+        "ReqTimeStats(rid=step, input_len=100, cached_input_len=0, output_len=6, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    calls = [
+        {"kind": "router", "rid": "other"},
+        {"kind": "step", "rid": "step", "prompt_tokens": 100, "completion_tokens": 4},
+        {"kind": "step", "rid": "draft", "error": "CancelledError"},
+        {"kind": "prefill"},
+    ]
+    failed = {"total_ms": 200, "calls": calls, "ok": False}
+    older = {"total_ms": 100, "calls": [{"kind": "step"}]}
+    runs = {"new": {"t": [failed]}, "old": {"t": [older]}}
+    show_step_tokens(runs, [first, second])
+    shown = capsys.readouterr().out
+    assert "| new | 1/1 | 2/2 | 180 | 6 | 186 |" in shown
+    assert "| old | 1/1 | 0/1 | - | - | - |" in shown
+
+    show_step_tokens(runs, [first, second, first])
+    assert "| new | 1/1 | 1/2 | - | - | - |" in capsys.readouterr().out
+    show_step_tokens({"both": {"t": [failed, failed]}}, [first, second])
+    assert "| both | 2/2 | 0/4 | - | - | - |" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
