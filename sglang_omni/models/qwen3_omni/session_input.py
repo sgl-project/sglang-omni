@@ -53,7 +53,7 @@ class QwenInputState:
     segmenter: UtteranceSegmenter = field(default_factory=UtteranceSegmenter)
     utterance: bytearray | None = None
     utterance_start_ms: float | None = None
-    frames: deque[tuple[float, bytes]] = field(default_factory=deque)
+    frames: deque[tuple[float, bytes]]
     waiting: deque[PendingUtterance] = field(default_factory=deque)
     turn_count: int = 0
     # note (luojiaxuan): The unit being answered, holding every utterance it asks, so an interruption that asks it again keeps them all.
@@ -84,7 +84,9 @@ class QwenInputHooks(SessionHooks):
         self.states: dict[SessionIdentity, QwenInputState] = {}
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.states[session_identity] = QwenInputState()
+        self.states[session_identity] = QwenInputState(
+            frames=deque(maxlen=self.max_utterance_frames)
+        )
 
     def attach_output_stream(
         self, session_identity: SessionIdentity, emit: ChunkEmitter
@@ -309,19 +311,17 @@ class QwenInputHooks(SessionHooks):
                 else:
                     pass
                 state.turn_count += 1
-                frames = [
+                frames = tuple(
                     frame
                     for time_ms, frame in state.frames
                     if state.utterance_start_ms is not None
                     and time_ms >= state.utterance_start_ms
-                ]
+                )
                 state.waiting.append(
                     PendingUtterance(
                         turn=state.turn_count,
                         pcm=bytes(state.utterance),
-                        frames=tuple(
-                            frames[max(len(frames) - self.max_utterance_frames, 0) :]
-                        ),
+                        frames=frames,
                     )
                 )
                 state.utterance = None

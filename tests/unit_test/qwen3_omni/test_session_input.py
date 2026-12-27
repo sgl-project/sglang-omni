@@ -236,7 +236,10 @@ def test_an_utterance_interrupted_before_its_reply_is_asked_again_with_the_next(
     assert len(unit.payload["pcm"]) == 2 * 640
 
 
-def test_an_utterance_takes_only_its_newest_frames(dialog) -> None:
+def test_an_utterance_takes_only_its_newest_frames(
+    dialog: tuple[QwenInputHooks, list[TimedChunk], SessionContext],
+) -> None:
+    """An open utterance charged the session for camera frames it would never send."""
     hooks, outputs, context = dialog
     append(hooks, context, control_chunk(SPEECH_STARTED, t_ms=0))
     for t_ms in range(0, 1000, 20):
@@ -248,6 +251,7 @@ def test_an_utterance_takes_only_its_newest_frames(dialog) -> None:
             )
         else:
             pass
+    open_utterance_bytes = hooks.usage(IDENTITY).bytes
     append(hooks, context, control_chunk(SPEECH_STOPPED, t_ms=1000))
     unit = outputs[-1]
     assert unit.format == UNIT_FORMAT
@@ -257,6 +261,9 @@ def test_an_utterance_takes_only_its_newest_frames(dialog) -> None:
         b"frame 600",
         b"frame 800",
     ]
+    assert open_utterance_bytes == len(unit.payload["pcm"]) + sum(
+        len(frame) for frame in unit.payload["images"]
+    )
 
 
 def test_resumed_qwen_utterance_slices_held_pcm_at_the_speech_start_sample(dialog):
