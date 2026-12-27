@@ -27,6 +27,7 @@ from gateway.session.phrases import (
     DICTATION_THANKS,
     OWN_NAME,
     in_simplified,
+    split_last_sentence,
 )
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
@@ -780,20 +781,19 @@ async def judge_for_task(
     resume_question: bool = False,
 ) -> str:
     """Classify words against the task and any open question about resuming it."""
-    content, choices = await ask_about_task(
+    context = (task_words, actions, screen, vocabulary, reasoning)
+    earlier, last = split_last_sentence(text)
+    whole = ask_about_task(
         http,
         base_url,
         model,
         TASK_PROMPT,
         f'Heard now: "{text}"',
-        task_words,
-        actions,
-        screen,
-        vocabulary,
-        reasoning,
+        *context,
         resume_question=resume_question,
     )
     if resume_question:
+        content, choices = await whole
         # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
         answer = PAUSED_TASK_VERDICT.fullmatch(content)
         if (
@@ -806,8 +806,22 @@ async def judge_for_task(
         else:
             verdict = answer[1] or answer[2]
             return verdict if verdict in (*TASK_WORDS, "resume") else "ignore"
+    elif not earlier:
+        return task_verdict(*await whole)
     else:
-        pass
+        # Note (Jiaxin Deng): the models took side talk with a stop as its last sentence for side talk as a whole.
+        heard = (
+            f'Said just before, maybe to someone else: "{earlier}"\nHeard now: "{last}"'
+        )
+        answers = await asyncio.gather(
+            whole,
+            ask_about_task(http, base_url, model, TASK_PROMPT, heard, *context),
+        )
+        verdict, last_verdict = (task_verdict(*answer) for answer in answers)
+        return "stop" if (verdict, last_verdict) == ("ignore", "stop") else verdict
+
+
+def task_verdict(content: str, choices: list[dict]) -> str:
     words = re.findall(r"[a-z]+", content)
     found = {word for word in words if word in TASK_WORDS}
     # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.

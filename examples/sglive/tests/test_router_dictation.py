@@ -200,6 +200,51 @@ def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -
 
 
 @pytest.mark.parametrize(
+    ("words", "last", "whole", "alone", "verdict"),
+    [
+        (
+            "不用等我。先停一下，别点了。",
+            "先停一下，别点了。",
+            "ignore",
+            "stop",
+            "stop",
+        ),
+        ("他说：“下周吧。先停一下。”", "先停一下。”", "ignore", "stop", "stop"),
+        ("Dinner is ready. Only the first five", "Only", "change", "stop", "change"),
+        ("Dinner is ready. Come here.", "Come here.", "ignore", "change", "ignore"),
+        ("Dinner is ready. How far?", "How far?", "progress", "ignore", "progress"),
+        ("等一下，先停。", None, "ignore", "stop", "ignore"),
+        ("Pick version 3.5 please", None, "ignore", "stop", "ignore"),
+    ],
+)
+def test_a_stop_after_side_talk_is_also_judged_by_itself(
+    words: str, last: str | None, whole: str, alone: str, verdict: str
+) -> None:
+    """Side talk that ended with a stop was taken for side talk as a whole, and the task went on."""
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content)["messages"][1]["content"])
+        is_alone = "Said just before" in asked[-1]
+        content = alone if is_alone else whole
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", words, ["Check all"], [], "", ""
+            assert await router.judge_for_task(*request) == verdict
+
+    asyncio.run(run())
+    second = [text for text in asked if "Said just before" in text]
+    if last is None:
+        assert not second and len(asked) == 1
+    else:
+        assert len(asked) == 2 and f'Heard now: "{last}' in second[0]
+
+
+@pytest.mark.parametrize(
     ("words", "content", "finish_reason", "verdict"),
     [
         ("continue", "resume", "stop", "resume"),

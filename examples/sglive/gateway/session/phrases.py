@@ -140,6 +140,15 @@ def only_vocabulary(text: str) -> bool:
     return len(parts) >= 2 and all(part in terms for part in parts)
 
 
+def split_last_sentence(text: str) -> tuple[str, str]:
+    """What was said before the last sentence, empty for a single one, and the last sentence."""
+    starts = [
+        match.end() for match in re.finditer(r"[.!?。！？](?!\d)\s*(?=.*\w)", text)
+    ]
+    cut = starts[-1] if starts else 0
+    return text[:cut].strip(), text[cut:].strip()
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)
