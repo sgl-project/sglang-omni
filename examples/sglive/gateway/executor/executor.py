@@ -356,6 +356,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
+        run_metrics_start = len(self.metrics)
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1341,6 +1342,27 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             for metric in self.metrics
                             if metric.action["action"] != "wait"
                         ][-1:]
+                        if (
+                            action["action"] == "done"
+                            and not questioned_sent
+                            and len(self.metrics) == run_metrics_start
+                            and SAYS_SENT.search(
+                                SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
+                            )
+                        ):
+                            # A previous request in this session may have sent
+                            # the same reply. On this reset page, no action has
+                            # run yet, so that claim is not evidence of success.
+                            history.append(
+                                "done   NOT SENT YET: no action has run for this request. Check the current screenshot "
+                                "and do it now. If the screenshot already shows the earlier request was sent, write done "
+                                "and only report what you see"
+                            )
+                            communication_history_count += 1
+                            questioned_sent = True
+                            guessed = ""
+                            last_screen_history_index = len(history) - 1
+                            break
                         if (
                             action["action"] == "done"
                             and not questioned_sent

@@ -172,6 +172,54 @@ def test_progress_is_not_a_screen_action_or_an_unverified_done(
     asyncio.run(run())
 
 
+def test_repeated_request_after_reset_cannot_reuse_a_previous_sent_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real repro: run 1 sent; run 2's first done had no action at all."""
+
+    async def run() -> None:
+        task = "回复这封信，说明天见，然后发出去"
+        answer = "已回复“明天见”并发送。"
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            [
+                "type 明天见\nclick 500 600 Send\n",
+                f"done {answer}\n",
+                # Same session, reset page, same request: this used to be
+                # accepted without any action in the second run.
+                f"done {answer}\n",
+                "click 500 600 Send\n",
+                f"done {answer}\n",
+                f"done {answer}\n",
+            ],
+        )
+        agent.may_act.set()
+        assert await agent.run(task) == answer
+        assert agent.execute.await_count == 2
+
+        agent.page.url = "http://fake.test/reset?run=second"
+        image = io.BytesIO()
+        Image.new("RGB", (16, 10), "white").save(image, "PNG")
+        agent.screenshot = AsyncMock(return_value=image.getvalue())
+        assert await agent.run(task) == answer
+        assert agent.execute.await_count == 3
+        assert any("NOT SENT YET" in prompt for prompt in prompts)
+
+    asyncio.run(run())
+
+
+def test_no_action_done_remains_valid_for_an_ordinary_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = line_executor(monkeypatch, ["done 2 + 2 = 4\n"])
+        agent.may_act.set()
+        assert await agent.run("What is 2+2?") == "2 + 2 = 4"
+        agent.execute.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_question_closes_stream_then_waits_for_adoption_and_refreshes_after_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
