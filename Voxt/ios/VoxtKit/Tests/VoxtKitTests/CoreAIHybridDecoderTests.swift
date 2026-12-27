@@ -9,7 +9,7 @@ import Testing
     static let folder = CoreAIDecoderTests.folder.deletingLastPathComponent().appendingPathComponent("tiny-hybrid")
 
     #if canImport(CoreAI)
-    @Test func theTokensAreHuggingFacesAfterRejectedDraftsAndStepsBack() throws {
+    @Test(.enabled(if: CoreAIDecoderTests.hasNeuralEngine, "Neural Engine is unavailable on this runner")) func theTokensAreHuggingFacesAfterRejectedDraftsAndStepsBack() throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { return }
         CoreAIDecoderTests.loading.lock()
         defer { CoreAIDecoderTests.loading.unlock() }
