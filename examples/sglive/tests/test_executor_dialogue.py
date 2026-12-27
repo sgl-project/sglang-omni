@@ -14,8 +14,9 @@ import httpx
 import pytest
 from gateway.executor import actions
 from gateway.executor import browser as executor_browser
-from gateway.executor import executor, model, wait as executor_wait
+from gateway.executor import executor, model
 from gateway.executor import prompts as executor_prompts
+from gateway.executor import wait as executor_wait
 from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -554,6 +555,41 @@ def test_observed_wait_repeated_calendar_round_does_not_reach_step_cap(
         assert len(agent.metrics) < 50
         events = [call.args[0] for call in agent.emit.await_args_list]
         assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("screen_changes", [True, False])
+def test_observed_wait_counts_only_an_unchanged_screen(
+    monkeypatch: pytest.MonkeyPatch, screen_changes: bool
+) -> None:
+    """Jiaxin's review: six changing pages finish; a screen that stays put stops."""
+
+    async def run() -> None:
+        reply = "click 500 500 Next\nwait\n"
+        agent, prompts, closed = fake_browser_executor(
+            monkeypatch, [reply] * 6 + ["done Finished\n"]
+        )
+        agent.moved_on = AsyncMock(return_value=False)
+        shots = []
+        for color in ("red", "green", "blue", "yellow", "white", "black", "purple"):
+            image = io.BytesIO()
+            Image.new("RGB", (16, 10), color).save(image, "PNG")
+            shots.append(image.getvalue())
+        agent.screenshot = AsyncMock(
+            side_effect=lambda: (
+                shots[min(len(prompts), 6)] if screen_changes else shots[0]
+            )
+        )
+        agent.may_act.set()
+        answer = await agent.run("Visit all six pages")
+        if screen_changes:
+            assert answer == "Finished"
+            assert len(agent.metrics) == 12
+        else:
+            assert answer is None
+            events = [call.args[0] for call in agent.emit.await_args_list]
+            assert events[-1]["status"] == "stuck"
 
     asyncio.run(run())
 

@@ -56,9 +56,11 @@ from gateway.executor.screen import (
     SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
+    WAITED_NOTE,
     ScreenSample,
     VisualChange,
     history_parts,
+    no_effect,
     screen_change,
     small_change,
 )
@@ -692,6 +694,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     observed_wait_index is not None
                     and observed_wait_index == last_screen_history_index
                     and not note
+                    and no_effect(
+                        sample,
+                        previous_shot,
+                        screen_history,
+                        pixels=self.pixel_coordinates,
+                    )
+                    == WAITED_NOTE
                 )
                 if (
                     feedback or empty_observed_wait
