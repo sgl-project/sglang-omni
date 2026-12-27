@@ -50,8 +50,10 @@ type homeViewState struct {
 	Slogan      homeSloganViewState      `json:"slogan"` // how to start Transcribe
 	Missing     []homeReadinessViewState `json:"missing"`
 	Ready       []homeReadinessViewState `json:"ready"`
-	// Activity is the activity calendar once its log was read.
+	// Activity is the activity calendar once its log was read. Insights is
+	// the shared share-card face, shown on Home without opening Share.
 	Activity *homeActivityViewState `json:"activity,omitempty"`
+	Insights *insightsFaceViewState `json:"insights,omitempty"`
 	Loading  bool                   `json:"loading,omitempty"` // the history is still being read
 	Models   []homeModelViewState   `json:"models"`
 	// Steps are a new user's first things to try, StepsDone how many are done; nil once they know Voxt.
@@ -72,7 +74,7 @@ type homeViewStateInput struct {
 	ActivityRead bool
 	Usage        homeUsage
 	Loading      bool
-	Language     homeModelViewState // the AI service, as its status reads
+	Language     homeModelViewState // the LLM service, as its status reads
 	OpenAtLogin  bool
 	Hidden       []string // the suggestions the user hid
 }
@@ -100,6 +102,8 @@ func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) h
 	if input.ActivityRead {
 		activity := buildHomeActivityViewState(translator, input.Activity, input.ActivityPage, input.Now, input.Usage, input.StatsRange)
 		state.Activity = &activity
+		insights := buildInsightsFace(translator, input.Activity, input.Now, insightsCardHighlights, 0)
+		state.Insights = &insights
 	}
 	if input.KeepHistory && input.Error == "" && !input.Loading && len(missing) == 0 {
 		if input.Usage.count < homeNewResults {
@@ -176,7 +180,7 @@ func buildHomeModels(translator *i18n.Translator, input homeViewStateInput) []ho
 				language.State, language.Status = translator.T("Ready"), "success"
 			}
 		case item.Key == "home-llm":
-			language.Name, language.State, language.Status = translator.T("No AI service yet"), translator.T("Translate and Rewrite need one"), "warning"
+			language.Name, language.State, language.Status = translator.T("No LLM service yet"), translator.T("Translate and Rewrite need one"), "warning"
 			language.Action, language.Fix = translator.T("Set up…"), item.Fix
 		}
 	}

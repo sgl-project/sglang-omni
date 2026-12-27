@@ -206,7 +206,7 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		notes = append(notes, translator.T("Needs a speech model"))
 	}
 	if needsLLM && model.LLM == "" && feature != hotkey.Transcribe {
-		notes = append(notes, translator.T("Needs an AI service"))
+		notes = append(notes, translator.T("Needs an LLM service"))
 	}
 	if len(notes) == 0 {
 		uses := model.LLM
@@ -245,7 +245,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 		if feature == hotkey.Transcribe {
 			add(now.EndWord != "", feature, "endword", "/settings/transcribe", translator.T("Say a word to stop"), now.EndWord)
 		}
-		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("AI service"), models[feature].LLM)
+		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("LLM service"), models[feature].LLM)
 		if feature == hotkey.Transcribe {
 			add(!now.Transcribe.Cleanup, feature, "cleanup", "/settings/transcribe", translator.T("Voxt’s clean-up rules"), onOff(false))
 			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/settings/transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
@@ -259,7 +259,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 	add(meeting.ASR != "", settings.HideMeetings, "asr", "/settings/meetings", translator.T("Speech model"), models[settings.HideMeetings].ASR)
 	add(meeting.LiveSpeakers, settings.HideMeetings, "livespeakers", "/settings/meetings", translator.T("Live speaker labels"), onOff(true))
 	add(meeting.Speakers, settings.HideMeetings, "speakers", "/settings/meetings", translator.T("Speaker labels"), onOff(true))
-	add(meeting.LLM != "", settings.HideMeetings, "llm", "/settings/meetings", translator.T("AI service"), models[settings.HideMeetings].LLM)
+	add(meeting.LLM != "", settings.HideMeetings, "llm", "/settings/meetings", translator.T("LLM service"), models[settings.HideMeetings].LLM)
 	add(strings.TrimSpace(meeting.CorrectionStyle) != "", settings.HideMeetings, "style", "/settings/meetings", translator.T("Your own instructions"), "")
 	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/settings/meetings", translator.T("Your own summary template"), "")
 	add(meeting.PowerSaving, settings.HideMeetings, "powersaving", "/settings/meetings", translator.T("Use less power"), onOff(true))

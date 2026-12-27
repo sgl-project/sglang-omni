@@ -92,7 +92,7 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 	ui.Box(c.Key("numbers-line")).Width(1).AlignSelf(ui.Stretch).Background(k.Line).Shrink(0)
 	ui.Column(c.Key("activity-numbers")).Gap(px(t, sp4)).Justify(ui.Center).Padding(0, px(t, sp2)).Shrink(0).Children(func() {
 		for index, stat := range stats {
-			ui.Row(c.Key(index)).Gap(px(t, 8)).AlignItems(ui.End).Label(stat.Value + " " + stat.Label).Children(func() {
+			ui.Column(c.Key(index)).Gap(px(t, 2)).AlignItems(ui.Start).Label(stat.Value + " " + stat.Label).Children(func() {
 				// Keep the same line height when CJK glyphs use a fallback font.
 				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4)
 				if index == 1 {
@@ -100,7 +100,7 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine()
 						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
 					}).Menu(func(menu *ui.Menu) {
-						for _, p := range []struct{ id, label string }{{"7d", i18n.T("7 days")}, {"", i18n.T("30 days")}, {"90d", i18n.T("90 days")}, {"all", i18n.T("All time")}} {
+						for _, p := range []struct{ id, label string }{{"1d", i18n.T("1 day")}, {"1w", i18n.T("Last week")}, {"", i18n.T("30 days")}, {"1y", i18n.T("Last year")}, {"all", i18n.T("All time")}} {
 							if menu.Item(p.label).Checked(p.id == stat.Period).Chosen() {
 								actions.setHomeStatsRange(p.id)
 							}

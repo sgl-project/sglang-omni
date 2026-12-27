@@ -103,7 +103,7 @@ func TestModelsPage(t *testing.T) {
 		t.Errorf("translate uses a retired model: %+v", m)
 	}
 	a.navigate("/settings/translate")
-	if !has(tt, "Translate needs an AI service") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
+	if !has(tt, "Translate needs an LLM service") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
 		t.Errorf("translate: %q", tt.Texts())
 	}
 

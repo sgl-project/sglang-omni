@@ -365,6 +365,7 @@ async def client_socket(socket: WebSocket) -> None:
                     await gateway.stop("button", received)
                 elif (
                     event["type"] == "confirm"
+                    and type(event.get("id")) is int
                     and event.get("id") == gateway.confirmation_id
                     and gateway.pending_confirm
                     and not gateway.pending_confirm.done()

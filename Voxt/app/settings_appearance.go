@@ -16,8 +16,6 @@ type settingsAppearanceLocalUI struct {
 	scale        int
 	font         int
 	reduceMotion bool
-	sidebar      []sidebarSetting
-	sidebarOpen  bool
 
 	colorPalette    ui.Color // the picker's colour
 	colorPaletteOf  string   // the saved palette colorPalette was last set from
@@ -57,32 +55,30 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 	})
 }
 
-func sidebarSettings(c *ui.Context, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
-	settingGroup(c, "", func() {
-		settingRow(c, "sidebar-features", i18n.T("Features in the sidebar"), "", func() {
-			label := i18n.T("Show all features")
-			for _, item := range local.sidebar {
-				if !item.Visible {
-					label = i18n.T("Show selected features")
-					break
-				}
-			}
-			button := dropButton(c.Key("sidebar-picker"), icons.SidebarMinimalistic, label)
-			if button.Clicked() {
-				local.sidebarOpen = !local.sidebarOpen
-			}
-			ui.Popover(c, button, &local.sidebarOpen, func() {
-				t := c.Theme()
-				ui.Column(c).MinWidth(px(t, 140)).Gap(px(t, sp2)).Padding(px(t, sp1)).Children(func() {
-					for i := range local.sidebar {
-						item := &local.sidebar[i]
-						if checkbox(c.Key("feature-"+item.Path[1:]), &item.Visible, item.Title).Label(i18n.T("Show %s in sidebar", item.Title)).Changed() {
-							actions.setSidebarVisible(item.Path, item.Visible)
-						}
+// sidebarSettings turns off the features that are pages of the sidebar.
+// One data-driven list covers every feature, without a second explanation row.
+func sidebarSettings(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
+	settingGroup(c, i18n.T("Features in the sidebar"), func() {
+		for _, feature := range state.Features {
+			on := feature.On
+			key := "feature-" + feature.ID
+			settingRow(c, key, feature.Title, "", func() {
+				if toggle(c.Key(key+"-switch"), &on).Label(i18n.T("Features in the sidebar") + ": " + feature.Title).Changed() {
+					switch feature.ID {
+					case "notes":
+						actions.setNotesOn(on)
+					case "meetings":
+						actions.setMeetingsOn(on)
+					case "tasks":
+						actions.setTasksFeatureOn(on)
+					case "sglive":
+						actions.setSGLiveOn(on)
+					default:
+						actions.setFeatureOn(feature.ID, on)
 					}
-				})
+				}
 			})
-		})
+		}
 	})
 }
 

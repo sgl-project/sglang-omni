@@ -130,8 +130,15 @@ func homeActivityStats(translator *i18n.Translator, log activity.Log, now time.T
 	total, label := s.MonthChars, translator.T("30 days")
 	first := ""
 	switch period {
-	case "7d":
-		first, label = activity.DayKey(now.AddDate(0, 0, -6)), translator.T("7 days")
+	case "1d":
+		first, label = activity.DayKey(now), translator.T("1 day")
+	case "1w", "7d":
+		period = "1w" // the old persisted id selects the same menu item
+		first, label = activity.DayKey(now.AddDate(0, 0, -6)), translator.T("Last week")
+	case "30d":
+		first, label = activity.DayKey(now.AddDate(0, 0, -29)), translator.T("30 days")
+	case "1y":
+		first, label = activity.DayKey(now.AddDate(0, 0, -364)), translator.T("Last year")
 	case "90d":
 		first, label = activity.DayKey(now.AddDate(0, 0, -89)), translator.T("90 days")
 	case "all":

@@ -155,8 +155,8 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepHistory` | bool | `true` | History and storage → Keep a history |
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
-| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | A screenshot of the window |
-| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | A picture you copied, with Rewrite |
+| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | In this file only (legacy; no Settings switch) |
+| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | In this file only (legacy; no Settings switch) |
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
@@ -423,7 +423,7 @@ to Pat. The saved name stays in the meeting.
 | `appEnhancement.enabled` | bool | `true` | Use App enhancement |
 | `appEnhancement.browsers` | array of `{"bundleID": string, "name": string}` | `[]` | Browsers added to the built-in ones, whose tab address Voxt reads |
 
-### Speech models and AI services (Settings → Models)
+### Speech models and LLM services (Settings → Models)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
@@ -434,7 +434,7 @@ to Pat. The saved name stays in the meeting.
 | `models.llmSwitch` | bool | `false` | Models → If one fails: on while more than one is in the list |
 | `models.llmSkip` | array of strings | absent | language model ids never switched to | Models → If one fails: the ones not in the list |
 | `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | Models → If one fails |
-| `providers.llm` | array of providers | `[]` | one entry per language model service | Models → AI services |
+| `providers.llm` | array of providers | `[]` | one entry per language model service | Models → LLM services |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Models → Online speech services |
 
 For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
@@ -531,7 +531,7 @@ These are only in the settings file: every setting taken out of the window is he
 | `privacy.sendClipboardImageWithSelection` | Send selected text and a copied picture together | `false` |
 | `privacy.historySelection` | Programs that read the history also get the text you selected | `false` |
 | `history.keepCount` | Most entries kept for each feature | `0` (no limit); `50`, `100`, `300`, `500`, `1000` |
-| `models.llmWait` | Longest wait for the AI service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
+| `models.llmWait` | Longest wait for the LLM service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
 | `models.hidden` | Speech models left out of the menus | `[]`; speech model ids |
 | `models.faster` | Speed-up models switched by hand | `{}`; speech model id → `true` or `false` |
 | `audio.vad` | Skip silence | object: `off` (`false`) and the numbers above |

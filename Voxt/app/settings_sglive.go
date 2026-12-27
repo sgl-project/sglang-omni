@@ -86,12 +86,12 @@ func sgliveSteps(c *ui.Context, state settingsSGLiveViewState, actions settingsS
 func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
 	title, note := i18n.T("Model"), i18n.T("The model must see pictures. When you choose one, and each time SGLive opens, Voxt sends its service one small test picture.")
 	if len(state.Models) == 0 {
-		note = i18n.T("No AI service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.")
+		note = i18n.T("No LLM service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.")
 	}
 	if state.Address != "" {
 		note = state.Address + "\n" + note
 	}
-	settingRowWith(c, "sglive-model-row", title, i18n.T("The list has the models of the AI services that SGLive can use. Your choice does not change the model for text clean-up."), note, func() {
+	settingRowWith(c, "sglive-model-row", title, i18n.T("The list has the models of the LLM services that SGLive can use. Your choice does not change the model for text clean-up."), note, func() {
 		if state.ModelProblem != "" {
 			warnLine(c, state.ModelProblem)
 		}

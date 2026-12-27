@@ -45,8 +45,6 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "sglive bar open", fixture: "en/settings-sglive-normal", scroll: "Open SGLive", steps: historySteps("Open SGLive"), want: []string{"openSGLiveBar"}},
 		{name: "sglive bar start again", fixture: "en/settings-sglive-failed", scroll: "Open SGLive", steps: historySteps("Open SGLive"), want: []string{"openSGLiveBar"}},
 		{name: "sglive bar close", fixture: "en/settings-sglive-open", scroll: "Close SGLive", steps: historySteps("Close SGLive"), want: []string{"closeSGLive"}},
-		{name: "send window", fixture: "en/settings-privacy-normal", steps: historySteps("A screenshot of the window"), want: []string{"setSendWindow false"}},
-		{name: "send clipboard", fixture: "en/settings-privacy-normal", steps: historySteps("A picture you copied, with Rewrite"), want: []string{"setSendClipboardImage false"}},
 		{name: "keep history", fixture: "en/settings-storage-normal", scroll: "Keep a history", steps: historySteps("Keep a history"), want: []string{"setKeepHistory false"}},
 		{name: "keep audio", fixture: "en/settings-storage-normal", scroll: "Keep recordings", steps: historySteps("Keep recordings"), want: []string{"setKeepAudio false"}},
 		{name: "privacy history settings", fixture: "en/settings-storage-normal", scroll: "Keep for", steps: settingsDemoSelect("Keep for", ui.KeyEnd), want: []string{"setHistoryKeep 7"}},

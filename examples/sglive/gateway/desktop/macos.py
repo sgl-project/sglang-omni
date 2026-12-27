@@ -888,20 +888,27 @@ class DesktopPage:
         previous_count = None
         previous_value = None
 
-        async def check_typing() -> None:
-            nonlocal previous_count, previous_value
-            check_input()
-            self.check(target)
+        def check_typing_target() -> None:
             ax.check_input(element, for_typing=True)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError(
                     "Text focus changed while typing; action cancelled"
                 )
+            else:
+                pass
+
+        async def check_typing() -> None:
+            nonlocal previous_count, previous_value
+            check_input()
+            self.check(target)
+            check_typing_target()
             if previous_count is None:
                 previous_count = ax.attribute(element, "AXNumberOfCharacters")
                 previous_value = ax.attribute(element, "AXValue")
+                check_typing_target()
                 return
-            deadline = time.monotonic() + 1.0
+            else:
+                deadline = time.monotonic() + 1.0
             while True:
                 if ax.focus(target.pid) != element:
                     raise PlaywrightError(

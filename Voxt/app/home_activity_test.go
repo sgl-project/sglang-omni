@@ -146,12 +146,20 @@ func TestHomeStatsPeriods(t *testing.T) {
 	for _, ago := range []int{-1, 0, 6, 7, 29, 30, 89, 90} {
 		log.Add(now.AddDate(0, 0, -ago), activity.Result{Chars: 120, Spoken: 120, Audio: time.Minute})
 	}
-	for _, tc := range []struct{ period, count, label string }{
-		{"7d", "240", "7 days"}, {"", "480", "30 days"}, {"90d", "720", "90 days"}, {"all", "840", "All time"}, {"unknown", "480", "30 days"},
+	for _, tc := range []struct{ period, count, label, menuPeriod string }{
+		{"1d", "120", "1 day", "1d"},
+		{"1w", "240", "Last week", "1w"},
+		{"7d", "240", "Last week", "1w"}, // a value saved by the previous picker
+		{"", "480", "30 days", ""},
+		{"30d", "480", "30 days", "30d"},
+		{"1y", "840", "Last year", "1y"},
+		{"all", "840", "All time", "all"},
+		{"90d", "720", "90 days", "90d"}, // a value saved by the previous picker
+		{"unknown", "480", "30 days", ""},
 	} {
 		state := buildHomeViewState(i18n.NewTranslator("en"), homeViewStateInput{Activity: log, ActivityRead: true, Now: now, StatsRange: tc.period})
 		stats := state.Activity.Stats
-		if stats[1].Value != tc.count || stats[1].Label != tc.label || stats[0].Value != "120" || stats[2].Value != "120" {
+		if stats[1].Value != tc.count || stats[1].Label != tc.label || stats[1].Period != tc.menuPeriod || stats[0].Value != "120" || stats[2].Value != "120" {
 			t.Errorf("%q: %+v", tc.period, stats)
 		}
 	}
@@ -237,9 +245,11 @@ func TestHomeActivityShows(t *testing.T) {
 		}
 	}
 	for _, period := range []struct{ before, after, setting string }{
-		{"30 days", "7 days", "7d"},
-		{"7 days", "90 days", "90d"},
-		{"90 days", "All time", "all"},
+		{"30 days", "1 day", "1d"},
+		{"1 day", "Last week", "1w"},
+		{"Last week", "30 days", ""},
+		{"30 days", "Last year", "1y"},
+		{"Last year", "All time", "all"},
 		{"All time", "30 days", ""},
 	} {
 		clickControl(t, tt, period.before)
@@ -265,6 +275,18 @@ func TestHomeActivityShows(t *testing.T) {
 	click(t, tt, "Later weeks")
 	if a.act.page != 0 {
 		t.Fatalf("back to today: page %d", a.act.page)
+	}
+}
+
+func TestHomeShowsSharedInsightsWithoutShareClick(t *testing.T) {
+	a, tt := homeTester(t)
+	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
+	frames(tt)
+	if a.share.insights.open {
+		t.Fatal("the share deck was opened to render Home")
+	}
+	if !hasExact(tt, "Me and Voxt, lately") {
+		t.Fatalf("Home does not show the shared insights card: %q", tt.Texts())
 	}
 }
 

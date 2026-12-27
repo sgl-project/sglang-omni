@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -59,7 +59,7 @@
       {
         "id": "language-models",
         "title": "LLM",
-        "english": "Language models AI services providers API"
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
@@ -173,51 +173,28 @@
         "mono"
       ],
       "reduce_motion": false,
-      "sidebar": [
+      "notes": true,
+      "meetings": true,
+      "features": [
         {
-          "path": "/notes",
+          "id": "notes",
           "title": "Notes",
-          "visible": true
+          "on": true
         },
         {
-          "path": "/transcribe",
-          "title": "Transcribe",
-          "visible": true
-        },
-        {
-          "path": "/translate",
-          "title": "Translate",
-          "visible": true
-        },
-        {
-          "path": "/rewrite",
-          "title": "Rewrite",
-          "visible": true
-        },
-        {
-          "path": "/meetings",
+          "id": "meetings",
           "title": "Meetings",
-          "visible": true
+          "on": true
         },
         {
-          "path": "/tasks",
+          "id": "tasks",
           "title": "Tasks",
-          "visible": true
+          "on": true
         },
         {
-          "path": "/sglive",
+          "id": "sglive",
           "title": "SGLive",
-          "visible": true
-        },
-        {
-          "path": "/dictionary",
-          "title": "Dictionary",
-          "visible": true
-        },
-        {
-          "path": "/snippets",
-          "title": "Snippets",
-          "visible": true
+          "on": false
         }
       ],
       "palette": "#b25280",

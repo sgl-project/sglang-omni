@@ -137,7 +137,7 @@ func dictionaryHeader(c *ui.Context, state *dictionaryViewState, actions diction
 				if menu.Item(i18n.T("Find words in your history…")).Chosen() {
 					actions.openDictionaryScan()
 				}
-			} else if menu.Item(i18n.T("Find words in your history (needs an AI service)…")).Chosen() {
+			} else if menu.Item(i18n.T("Find words in your history (needs an LLM service)…")).Chosen() {
 				actions.openDictionaryModels()
 			}
 			menu.Separator()
