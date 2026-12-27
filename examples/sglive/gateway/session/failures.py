@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import traceback
@@ -138,6 +139,11 @@ def refusal(error: httpx.HTTPStatusError) -> str:
     # The body of an upload cannot be read again, and it has no fields to name.
     is_json = request.headers.get("Content-Type", "").startswith("application/json")
     sent = request.content.decode(errors="replace") if is_json else ""
+    # A reason that names no field of the request can repeat the user's words without quotes.
+    if is_json and not any(
+        re.search(rf"\b{re.escape(field)}\b", reason) for field in json.loads(sent)
+    ):
+        return ""
 
     def field_name(quote: re.Match[str]) -> str:
         return quote[0] if f'"{quote[2]}":' in sent else "[…]"

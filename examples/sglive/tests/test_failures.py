@@ -110,11 +110,12 @@ def test_the_log_line_does_not_quote_the_user(error_type: type[Exception]) -> No
     [
         ({"error": {"message": "Unknown field: rid"}}, "Unknown field: rid "),
         ({"message": "1 error: rid, input_value='call Anna'"}, "1 error: rid, "),
-        ({"detail": "Can't read 'call Anna' at 3"}, "Can't read […] at 3 "),
-        ({"detail": "Bad text 'call Anna and"}, "Bad text […] "),
+        ({"detail": "Invalid message: call Anna"}, ""),
+        ({"detail": "Can't read rid 'call Anna' at 3"}, "Can't read rid […] at 3 "),
+        ({"detail": "Bad rid 'call Anna and"}, "Bad rid […] "),
         ({"message": "Unknown field 'rid'"}, "Unknown field 'rid' "),
-        ({"error": {"message": f"Bad key {KEY}"}}, "Bad key [hidden] "),
-        ({"message": "x" * 190 + KEY}, "x" * 190 + "[hidden] "),
+        ({"error": {"message": f"Bad rid {KEY}"}}, "Bad rid [hidden] "),
+        ({"message": "rid " + "x" * 186 + KEY}, "rid " + "x" * 186 + "[hidden] "),
         (["no reason"], ""),
     ],
 )
