@@ -280,7 +280,7 @@ class CommittingAdapter(PlainAdapter):
 
 
 class HeldSpanAdapter(CommittingAdapter):
-    """Holds each processed span until the test releases it."""
+    """Holds each processed span and each update until the test releases it."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -289,6 +289,14 @@ class HeldSpanAdapter(CommittingAdapter):
     async def process(self, unit: Unit) -> int:
         await self.release.wait()
         return await super().process(unit)
+
+    def changed_settings(
+        self, current: SessionConfiguration, updated: SessionConfiguration
+    ) -> dict[str, object]:
+        return {"instructions": updated["instructions"]}
+
+    async def configure(self, changes: dict[str, object]) -> None:
+        await self.release.wait()
 
 
 def unit_receipts(runtime: SessionRuntime) -> list[tuple[str, int, int]]:
@@ -415,15 +423,15 @@ async def test_server_vad_ends_the_turn_at_the_client_packet_that_completes_the_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("is_span_in_flight", "receipts_at_clear"),
-    [(False, [("unit_0", 0, 1280)]), (True, [])],
-    ids=["idle", "span-in-flight"],
+    ("in_flight", "receipts_at_clear"),
+    [("nothing", [("unit_0", 0, 1280)]), ("span", []), ("update", [])],
 )
 async def test_a_clear_ends_the_unit_whose_audio_already_reached_the_session(
-    is_span_in_flight: bool, receipts_at_clear: list[tuple[str, int, int]]
+    in_flight: Literal["nothing", "span", "update"],
+    receipts_at_clear: list[tuple[str, int, int]],
 ):
     adapter = HeldSpanAdapter()
-    if not is_span_in_flight:
+    if in_flight != "span":
         adapter.release.set()
     else:
         pass
@@ -432,6 +440,12 @@ async def test_a_clear_ends_the_unit_whose_audio_already_reached_the_session(
     await runtime.append(b"\1\0" * 1280, 0, 0.0, "e1")
     for _ in range(10):
         await asyncio.sleep(0)
+    if in_flight == "update":
+        adapter.release.clear()
+        await runtime.update({"instructions": "Be kind."}, "update")
+        await asyncio.sleep(0)
+    else:
+        pass
     await runtime.clear("e2")
     receipts = unit_receipts(runtime)
     assert receipts == receipts_at_clear

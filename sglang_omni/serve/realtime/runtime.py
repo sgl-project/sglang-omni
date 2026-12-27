@@ -80,6 +80,7 @@ MAX_FRAME_LOOKAHEAD_UNITS = 2
 MAX_FAILURE_MESSAGE_CHARS = 512
 MAX_INJECTED_TEXT_CHARS = 3000
 MAX_PENDING_TEXT_INJECTIONS = 64
+MAX_PENDING_COMMANDS = 64
 MEDIA_TIME_TOLERANCE_MS = 1e-7
 
 
@@ -122,6 +123,23 @@ class PendingTextInjection:
             self.completion.set_result(None)
 
 
+@dataclass(kw_only=True)
+class PendingCommand:
+    """A commit, or an update of a turn-based session with the settings that it changes."""
+
+    before_unit_index: int
+    changes: dict[str, object] | None = None
+
+    def is_cancelled(self) -> bool:
+        return False
+
+    def finish(self, error: ProtocolError | None = None) -> None:
+        """Nobody waits for a command."""
+
+
+PendingInput = PendingCallOutput | PendingTextInjection | PendingCommand
+
+
 class SessionRuntime:
     def __init__(
         self,
@@ -151,10 +169,7 @@ class SessionRuntime:
         self.bytes_per_sample = PCM16_BYTES_PER_SAMPLE
         self.unit_bytes = capabilities.native_unit_bytes
         self.pending_pcm = bytearray()
-        self.pending_commits = 0
-        self.pending_ordered_inputs: deque[PendingCallOutput | PendingTextInjection] = (
-            deque()
-        )
+        self.pending_ordered_inputs: deque[PendingInput] = deque()
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
@@ -376,7 +391,15 @@ class SessionRuntime:
                 granted["tentative_barge_in"] = effective_tentative_barge_in
             else:
                 assert self.adapter is not None
-                await self.adapter.update_at_input(candidate, self.accepted_samples)
+                if self.forwards_partial_units:
+                    # note (Yanchuan): Answered before it applies, because a cancel behind it must not wait for the audio before it.
+                    changes = self.adapter.changed_settings(self.config, candidate)
+                    if changes:
+                        self.queue_command(changes)
+                    else:
+                        pass
+                else:
+                    await self.adapter.update_at_input(candidate, self.accepted_samples)
                 granted["tentative_barge_in"] = self.granted.get(
                     "tentative_barge_in", False
                 )
@@ -525,6 +548,29 @@ class SessionRuntime:
             self.mark_activity()
             self.input_ready.set()
 
+    def unit_index_at(self, t_ms: float) -> int:
+        """The unit that t_ms falls into. Units have one length, but a waiting commit ends its unit."""
+        t_ms += MEDIA_TIME_TOLERANCE_MS
+        unit_index = self.next_unit_index
+        start_sample = (
+            self.accepted_samples - self.pending_samples - self.open_unit_samples
+        )
+        unit_samples = self.unit_bytes // self.bytes_per_sample
+        for pending_input in self.pending_ordered_inputs:
+            end_sample = pending_input.before_unit_index
+            if (
+                self.is_unit_end(pending_input)
+                and self.capabilities.input_duration_ms(end_sample) <= t_ms
+            ):
+                unit_index += math.ceil((end_sample - start_sample) / unit_samples)
+                start_sample = end_sample
+            else:
+                pass
+        start_ms = self.capabilities.input_duration_ms(start_sample)
+        return unit_index + math.floor(
+            (t_ms - start_ms) / self.capabilities.native_unit_ms
+        )
+
     async def append_image(self, image: bytes, t_ms: float, event_id: str) -> None:
         async with self.command_lock:
             self.require_open()
@@ -534,7 +580,7 @@ class SessionRuntime:
             pending_unit_offset = math.floor(
                 (t_ms - pending_start_ms) / self.capabilities.native_unit_ms
             )
-            unit_index = self.next_unit_index + pending_unit_offset
+            unit_index = self.unit_index_at(t_ms)
             pending_units = math.ceil(self.uncut_unit_bytes / self.unit_bytes)
             if "image" not in self.capabilities.input_modalities:
                 raise ProtocolError("not_supported", "image input is not granted")
@@ -602,7 +648,7 @@ class SessionRuntime:
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
-            kept_inputs: deque[PendingCallOutput | PendingTextInjection] = deque()
+            kept_inputs: deque[PendingInput] = deque()
             for pending_input in self.pending_ordered_inputs:
                 if isinstance(pending_input, PendingTextInjection):
                     pending_input.finish()
@@ -705,6 +751,23 @@ class SessionRuntime:
             await self.adapter.say(text)
             self.mark_activity()
 
+    def queue_command(self, changes: dict[str, object] | None = None) -> None:
+        """Put a commit, or the changes of an update, behind the audio accepted so far."""
+        if self.is_input_ended:
+            raise ProtocolError("invalid_state", "audio input has ended")
+        elif len(self.pending_ordered_inputs) >= MAX_PENDING_COMMANDS:
+            raise ProtocolError(
+                "buffer_overflow", "too many commits and updates wait for earlier audio"
+            )
+        else:
+            self.pending_ordered_inputs.append(
+                PendingCommand(
+                    before_unit_index=self.audio_boundary(include_queued=True),
+                    changes=changes,
+                )
+            )
+            self.input_ready.set()
+
     async def commit(self) -> None:
         """End the user's turn where the client says it ends, after the audio appended before it."""
         async with self.command_lock:
@@ -713,12 +776,9 @@ class SessionRuntime:
                 raise ProtocolError(
                     "not_applicable", "manual turn commands are not granted"
                 )
-            elif self.is_input_ended:
-                raise ProtocolError("invalid_state", "audio input already ended")
             else:
-                self.pending_commits += 1
+                self.queue_command()
                 self.mark_activity()
-            self.input_ready.set()
 
     async def end(self, event_id: str) -> None:
         async with self.command_lock:
@@ -767,6 +827,23 @@ class SessionRuntime:
             self.mark_activity()
             self.input_ready.set()
 
+    def is_unit_end(self, pending_input: PendingInput) -> bool:
+        """A commit of a turn-based session ends the unit it falls into."""
+        return (
+            self.forwards_partial_units
+            and isinstance(pending_input, PendingCommand)
+            and pending_input.changes is None
+        )
+
+    def is_at_commit(self) -> bool:
+        """Whether a commit that ends its unit comes next, before any more audio."""
+        return (
+            bool(self.pending_ordered_inputs)
+            and self.is_unit_end(self.pending_ordered_inputs[0])
+            and self.pending_ordered_inputs[0].before_unit_index
+            == self.audio_boundary(include_queued=False)
+        )
+
     def cut_next_unit(self) -> tuple[Unit, Unit | None]:
         """The next audio for the adapter, and the receipt of its unit when that audio ends the unit.
 
@@ -778,6 +855,13 @@ class SessionRuntime:
             len(self.pending_pcm),
         )
         start_sample = self.accepted_samples - self.pending_samples
+        if self.forwards_partial_units and self.pending_ordered_inputs:
+            command_sample = self.pending_ordered_inputs[0].before_unit_index
+            unit_pcm_bytes = min(
+                unit_pcm_bytes, (command_sample - start_sample) * self.bytes_per_sample
+            )
+        else:
+            pass
         pcm = bytes(self.pending_pcm[:unit_pcm_bytes])
         del self.pending_pcm[:unit_pcm_bytes]
         real_samples = len(pcm) // self.bytes_per_sample
@@ -796,7 +880,7 @@ class SessionRuntime:
             not self.forwards_partial_units
             or unit_samples * self.bytes_per_sample == unit_bytes
             or is_eos
-            or bool(self.pending_commits and not self.pending_pcm)
+            or self.is_at_commit()
         )
         if (
             real_samples
@@ -806,6 +890,17 @@ class SessionRuntime:
             padding_bytes = unit_bytes - unit_pcm_bytes
             self.padding_samples += padding_bytes // self.bytes_per_sample
             pcm += b"\0" * padding_bytes
+        else:
+            pass
+        frames = self.pending_frames.pop(self.next_unit_index, [])
+        if self.pending_ordered_inputs and not ends_unit:
+            # note (Yanchuan): An update divides this unit. It can begin an utterance, so an image from after it goes with the audio after it.
+            end_ms = self.capabilities.input_duration_ms(start_sample + real_samples)
+            end_ms -= MEDIA_TIME_TOLERANCE_MS
+            self.pending_frames[self.next_unit_index] = [
+                frame for frame in frames if frame[0] >= end_ms
+            ]
+            frames = [frame for frame in frames if frame[0] < end_ms]
         else:
             pass
         if self.ready_observations is None:
@@ -824,11 +919,7 @@ class SessionRuntime:
             is_eos,
             tuple(self.granted["output_modalities"]),
             images=tuple(
-                image
-                for _, image in sorted(
-                    self.pending_frames.pop(self.next_unit_index, []),
-                    key=lambda frame: frame[0],
-                )
+                image for _, image in sorted(frames, key=lambda frame: frame[0])
             ),
             ready_observation=ready_observation,
         )
@@ -904,6 +995,17 @@ class SessionRuntime:
             receipt = None
         return unit, receipt
 
+    def publish_receipt(self, receipt: Unit | None) -> None:
+        """Tell the client that a unit is done: the one just taken, or one that a clear ended meanwhile."""
+        receipt = receipt or self.cleared_unit_receipt
+        if self.close_task is None and receipt is not None:
+            self.output_buffer.enqueue(
+                Envelope(event=UnitCompleted(receipt.unit_id), unit=receipt)
+            )
+        else:
+            pass
+        self.cleared_unit_receipt = None
+
     async def pump(self) -> None:
         assert self.adapter is not None
         frame_samples = self.capabilities.native_input_frame_samples
@@ -917,9 +1019,7 @@ class SessionRuntime:
                 await self.input_ready.wait()
                 async with self.command_lock:
                     self.input_ready.clear()
-                    pending_input: PendingCallOutput | PendingTextInjection | None = (
-                        None
-                    )
+                    pending_input: PendingInput | None = None
                     while (
                         self.pending_ordered_inputs
                         and self.pending_ordered_inputs[0].is_cancelled()
@@ -927,37 +1027,33 @@ class SessionRuntime:
                         self.pending_ordered_inputs.popleft()
                     if self.state != "OPEN":
                         return
-                    elif self.pending_ordered_inputs and self.pending_ordered_inputs[
-                        0
-                    ].before_unit_index <= self.audio_boundary(include_queued=False):
+                    elif (
+                        self.pending_ordered_inputs
+                        and self.pending_ordered_inputs[0].before_unit_index
+                        <= self.audio_boundary(include_queued=False)
+                        and not (self.open_unit_samples and self.is_at_commit())
+                    ):
                         pending_input = self.pending_ordered_inputs.popleft()
                         unit = None
-                    elif (
-                        not self.is_input_ended
-                        and not self.pending_commits
-                        and (
-                            not self.pending_pcm
-                            if self.forwards_partial_units
-                            else len(self.pending_pcm) < ready_bytes
-                        )
+                    elif not self.is_input_ended and (
+                        not self.pending_pcm and not self.pending_ordered_inputs
+                        if self.forwards_partial_units
+                        else len(self.pending_pcm) < ready_bytes
                     ):
                         continue
-                    elif (
-                        not self.pending_pcm
-                        and self.pending_commits
-                        and not self.open_unit_samples
-                    ):
-                        self.pending_commits -= 1
-                        unit = None
                     elif frame_samples is not None:
                         unit, receipt = self.cut_native_input_frame(frame_samples)
                     else:
                         unit, receipt = self.cut_next_unit()
                     self.is_unit_in_flight = True
                 if unit is None:
+                    assert pending_input is not None
                     try:
-                        if pending_input is None:
-                            await self.adapter.commit()
+                        if isinstance(pending_input, PendingCommand):
+                            if pending_input.changes is None:
+                                await self.adapter.commit()
+                            else:
+                                await self.adapter.configure(pending_input.changes)
                         else:
                             self.processing_unit.set(None)
                             try:
@@ -991,6 +1087,7 @@ class SessionRuntime:
                                 pending_input.finish()
                     finally:
                         self.is_unit_in_flight = False
+                    self.publish_receipt(None)
                     self.mark_activity()
                     self.input_ready.set()
                     continue
@@ -1038,14 +1135,7 @@ class SessionRuntime:
                     pass
                 self.consumed_samples += consumed_samples
                 self.discarded_samples += discarded_samples
-                receipt = receipt or self.cleared_unit_receipt
-                if self.close_task is None and receipt is not None:
-                    self.output_buffer.enqueue(
-                        Envelope(event=UnitCompleted(receipt.unit_id), unit=receipt)
-                    )
-                else:
-                    pass
-                self.cleared_unit_receipt = None
+                self.publish_receipt(receipt)
                 if not is_input_terminal:
                     self.input_ready.set()
                 elif self.close_task is not None:

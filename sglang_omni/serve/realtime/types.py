@@ -388,6 +388,15 @@ class InteractionAdapter:
     async def update(self, config: SessionConfiguration) -> None:
         """A hot update of an OPEN session; admission fields never change here."""
 
+    def changed_settings(
+        self, current: SessionConfiguration, updated: SessionConfiguration
+    ) -> dict[str, object]:
+        """What a hot update changes in a turn-based session, checked when the update arrives. The runtime passes it to configure after the audio sent before it."""
+        return {}
+
+    async def configure(self, changes: dict[str, object]) -> None:
+        raise ProtocolError("not_supported", "this session has no settings to change")
+
     async def update_at_input(
         self, config: SessionConfiguration, accepted_samples: int
     ) -> None:
