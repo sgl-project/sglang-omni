@@ -115,17 +115,26 @@ func customServiceName(kind local.Kind, p settings.Provider) string {
 	if kind != local.LLM || !llm.IsCustom(p.ID) {
 		return ""
 	}
-	if model := setupModel(kind, p); model != "" {
-		return model
+	name := setupModel(kind, p)
+	if name == "" {
+		endpoint := strings.TrimSpace(p.Endpoint)
+		if endpoint == "" {
+			endpoint = lookupService(kind, p.ID).endpoint
+		}
+		if u, err := url.Parse(endpoint); err == nil {
+			name = u.Hostname()
+		}
 	}
-	endpoint := strings.TrimSpace(p.Endpoint)
-	if endpoint == "" {
-		endpoint = lookupService(kind, p.ID).endpoint
+	if name == "" {
+		return ""
 	}
-	if u, err := url.Parse(endpoint); err == nil && u.Hostname() != "" {
-		return u.Hostname()
+	// The index keeps two custom services with the same model ID or host
+	// distinguishable in pickers.
+	index := "1"
+	if n, ok := strings.CutPrefix(p.ID, llm.Custom+"-"); ok {
+		index = n
 	}
-	return ""
+	return name + " (" + index + ")"
 }
 
 // setupName is how a ready setup is named where a model is chosen: what

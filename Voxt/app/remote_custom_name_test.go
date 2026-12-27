@@ -18,10 +18,10 @@ func TestCustomServiceNamesUseModelIDOrHost(t *testing.T) {
 	for _, tc := range []struct {
 		id, model, endpoint, want string
 	}{
-		{llm.Custom, "model-a", "https://a.example/v1", "model-a"},
-		{"custom-2", "model-b", "https://b.example/v1", "model-b"},
-		{"custom-3", "", "https://c.example/v1", "c.example"},
-		{"custom-3", "", "http://127.0.0.1:11434/v1", "127.0.0.1"},
+		{llm.Custom, "model-a", "https://a.example/v1", "model-a (1)"},
+		{"custom-2", "model-b", "https://b.example/v1", "model-b (2)"},
+		{"custom-3", "", "https://c.example/v1", "c.example (3)"},
+		{"custom-3", "", "http://127.0.0.1:11434/v1", "127.0.0.1 (3)"},
 	} {
 		p := settings.Provider{ID: tc.id, Model: tc.model, Endpoint: tc.endpoint}
 		if got := setupName(local.LLM, p); got != tc.want {
