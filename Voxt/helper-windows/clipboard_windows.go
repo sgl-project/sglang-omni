@@ -28,6 +28,7 @@ var (
 	procGlobalSize                 = kernel32.NewProc("GlobalSize")
 	procGlobalUnlock               = kernel32.NewProc("GlobalUnlock")
 	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	procOleFlushClipboard          = ole32.NewProc("OleFlushClipboard")
 	procOleGetClipboard            = ole32.NewProc("OleGetClipboard")
 	procOleSetClipboard            = ole32.NewProc("OleSetClipboard")
 	procOpenClipboard              = user32.NewProc("OpenClipboard")
@@ -152,10 +153,10 @@ func clipboardText() (string, error) {
 	return windows.UTF16ToString(encoded), nil
 }
 
-func setClipboardObject(dataObject *comObject) uintptr {
+func oleClipboard(call *windows.LazyProc, arguments ...uintptr) uintptr {
 	deadline := time.Now().Add(time.Second)
 	for {
-		result, _, _ := procOleSetClipboard.Call(uintptr(unsafe.Pointer(dataObject)))
+		result, _, _ := call.Call(arguments...)
 		if int32(result) >= 0 || uint32(result) != clipboardCantOpen && uint32(result) != clipboardCantClose || time.Now().After(deadline) {
 			return result
 		}
@@ -171,10 +172,18 @@ func (snapshot *clipboardSnapshot) discard() {
 }
 
 func (snapshot *clipboardSnapshot) writeBack() error {
+	flushFailed := false
 	if snapshot.dataObject != nil {
-		result := setClipboardObject(snapshot.dataObject)
+		result := oleClipboard(procOleSetClipboard, uintptr(unsafe.Pointer(snapshot.dataObject)))
 		if int32(result) < 0 {
 			return hresultError("OleSetClipboard", result)
+		}
+		// Note (Jiaxin Deng): this thread handles no messages between jobs, so a program that asked it for data later
+		// would wait for ever.
+		result = oleClipboard(procOleFlushClipboard)
+		flushFailed = int32(result) < 0
+		if flushFailed && !snapshot.hasText {
+			return hresultError("OleFlushClipboard", result)
 		}
 	} else {
 		if err := openClipboard(); err != nil {
@@ -187,7 +196,7 @@ func (snapshot *clipboardSnapshot) writeBack() error {
 		}
 	}
 	if snapshot.hasText {
-		return writeClipboardText(snapshot.originalText, false)
+		return writeClipboardText(snapshot.originalText, flushFailed)
 	}
 	return nil
 }
