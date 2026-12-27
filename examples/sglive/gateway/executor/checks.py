@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from typing import Awaitable
 
 from gateway.executor.actions import (
@@ -33,6 +34,7 @@ from gateway.executor.page_scripts import (
     IN_PLACE_JS,
     INNERMOST_JS,
     LAYOUT_JS,
+    MARK_CLICKABLE_LABELS_JS,
     PRESSED_JS,
     PRESSES_BUTTON_JS,
     SNAP_JS,
@@ -108,59 +110,104 @@ class PageChecks:
             y=round((top + bottom) / 2 / height * 1000),
         )
 
+    @asynccontextmanager
+    async def clickable_labels(self, enabled: bool) -> AsyncIterator[None]:
+        if not enabled or not isinstance(self.page, Page):
+            yield
+            return
+        else:
+            session = await self.page.context.new_cdp_session(self.page)
+        context_ids: list[int] = []
+        try:
+            session.on(
+                "Runtime.executionContextCreated",
+                lambda event: (
+                    context_ids.append(event["context"]["id"])
+                    if event["context"].get("auxData", {}).get("isDefault")
+                    else None
+                ),
+            )
+            await session.send("Runtime.enable")
+            for context_id in context_ids:
+                await session.send(
+                    "Runtime.evaluate",
+                    {
+                        "contextId": context_id,
+                        "expression": MARK_CLICKABLE_LABELS_JS,
+                        "includeCommandLineAPI": True,
+                    },
+                )
+            yield
+        finally:
+            for context_id in context_ids:
+                with suppress(PlaywrightError):
+                    await session.send(
+                        "Runtime.evaluate",
+                        {
+                            "contextId": context_id,
+                            "expression": "delete window.sgliveClickableLabels",
+                        },
+                    )
+            await session.detach()
+
     async def snap(self, action: dict) -> None:
         """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
         words = name_words(action.get("element", ""))
         if not words:
             return
+        else:
+            pass
         kind = name_kind(action["element"])
         x, y = self.pixel(action)
         try:
             target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
-            named = hits_named(words, target)
-            if named and (target is None or target["kind"]):
+            if target is None:
                 return
-            centre = await self.page.evaluate(
-                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
-            )
-            # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
-            # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
-            if (
-                centre is None
-                and kind
-                and not named
-                and not (target and target["control"])
-            ):
-                centre = await self.page.evaluate(
-                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
-                )
-            name = action["element"].lower()
-            described = CHINESE_ROLE.fullmatch(name)
-            # Note (if212): a label can end in a role word too, such as 复制链接 (Copy link), so the whole name went first. RISKY does not know 删 除 (Delete), so a click with that name stays.
-            if (
-                centre is None
-                and described
-                and (RISKY.search(name) or not RISKY.search("".join(name.split())))
-            ):
-                # 按钮 can be said of a link too, but a click on another control is not moved onto a link: a wrong move would open it.
-                role = CHINESE_ROLES[described[2]]
-                kind = (
-                    BUTTONS
-                    if role == "button" and not target["control"]
-                    else KINDS[role]
-                )
-                # Spaces do not count, as 下载 PDF (Download PDF) is also written 下载PDF, and 登录 (Log in) is also drawn 登 录.
-                label = r"\s*".join(
-                    re.escape(part)
-                    for part in re.findall(r"[a-z0-9]+|\S", described[1])
-                )
-                # The whole label only, or 关注 (Follow) would match 取消关注 (Unfollow), and 200 would match 1,200 and -200.
-                whole = rf"(?<![a-z0-9\u4e00-\u9fff]|(?:\d[.,]|[+-])(?=\d)){label}(?![a-z0-9\u4e00-\u9fff]|[.,]\d|(?<=[a-z])[+#-])"
-                centre = await self.page.evaluate(
-                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind, label, whole]
-                )
+            else:
+                named = hits_named(words, target)
+            if named and target["kind"]:
+                return
             else:
                 pass
+            async with self.clickable_labels(bool(target.get("unlinked_label"))):
+                centre = await self.page.evaluate(
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
+                )
+                # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
+                # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
+                if centre is None and kind and not named and not target["control"]:
+                    centre = await self.page.evaluate(
+                        SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                    )
+                else:
+                    pass
+                name = action["element"].lower()
+                described = CHINESE_ROLE.fullmatch(name)
+                # Note (if212): a label can end in a role word too, such as 复制链接 (Copy link), so the whole name went first. RISKY does not know 删 除 (Delete), so a click with that name stays.
+                if (
+                    centre is None
+                    and described
+                    and (RISKY.search(name) or not RISKY.search("".join(name.split())))
+                ):
+                    # 按钮 can be said of a link too, but a click on another control is not moved onto a link: a wrong move would open it.
+                    role = CHINESE_ROLES[described[2]]
+                    kind = (
+                        BUTTONS
+                        if role == "button" and not target["control"]
+                        else KINDS[role]
+                    )
+                    # Spaces do not count, as 下载 PDF (Download PDF) is also written 下载PDF, and 登录 (Log in) is also drawn 登 录.
+                    label = r"\s*".join(
+                        re.escape(part)
+                        for part in re.findall(r"[a-z0-9]+|\S", described[1])
+                    )
+                    # The whole label only, or 关注 (Follow) would match 取消关注 (Unfollow), and 200 would match 1,200 and -200.
+                    whole = rf"(?<![a-z0-9\u4e00-\u9fff]|(?:\d[.,]|[+-])(?=\d)){label}(?![a-z0-9\u4e00-\u9fff]|[.,]\d|(?<=[a-z])[+#-])"
+                    centre = await self.page.evaluate(
+                        SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind, label, whole]
+                    )
+                else:
+                    pass
         except PlaywrightError:
             return
         if centre:
@@ -168,6 +215,8 @@ class PageChecks:
                 x=round(centre[0] / self.image_size[0] * 1000),
                 y=round(centre[1] / self.image_size[1] * 1000),
             )
+        else:
+            pass
 
     async def leaving_loses(self, key: str) -> bool:
         """Whether key leaves or reloads a page that asks before it is left, or reloads the answer to a sent form: the browser would ask, and Playwright does not."""
