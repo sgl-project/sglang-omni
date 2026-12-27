@@ -217,6 +217,7 @@ def test_an_error_during_the_hold_releases_the_key(
 )
 def test_a_risky_hold_asks_first(keys: str, focus: str | None, asks: bool) -> None:
     async def check(page, gateway) -> None:
+        await page.evaluate("send.textContent = 'Pay now'")
         if focus:
             await page.focus(focus)
         action = parse_action(f"hold {keys} 500")
@@ -234,6 +235,7 @@ def test_spaces_around_a_held_key_do_not_skip_the_question(keys: str) -> None:
     )
 
     async def check(page, gateway) -> None:
+        await page.evaluate("send.textContent = 'Pay now'")
         await page.focus("#send")
         action = call.action(actions.EXECUTOR_PARAMETERS)
         assert await gateway.executor.allowed(action, None) is False

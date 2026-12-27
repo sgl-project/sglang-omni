@@ -128,7 +128,7 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "setup guide", fixture: "en/settings-normal", scroll: "Setup guide", steps: historySteps("Setup guide"), want: []string{"openOnboarding"}},
 		{name: "theme", fixture: "en/settings-appearance-normal", steps: historySteps("Dark"), want: []string{"setTheme dark"}},
 		{name: "interface scale", fixture: "en/settings-appearance-normal", scroll: "125%", steps: historySteps("125%"), want: []string{"setInterfaceScale 1.25"}},
-		{name: "font", fixture: "en/settings-appearance-normal", scroll: "Serif", steps: historySteps("Serif"), want: []string{"setFont serif"}},
+		{name: "font", fixture: "en/settings-appearance-normal", scroll: "Serif", steps: []historyDemoStep{{label: "Sans"}, {label: "Serif"}}, want: []string{"setFont ", "setFont serif"}},
 		{name: "notes off", fixture: "en/settings-appearance-normal", scroll: "Features in the sidebar", steps: historySteps("Notes"), want: []string{"setNotesOn false"}},
 		{name: "reduce motion", fixture: "en/settings-appearance-normal", steps: historySteps("Reduce motion"), want: []string{"setReduceMotion true"}},
 		{name: "required permissions", fixture: "en/settings-permissions-state-not-determined", steps: historySteps("Ask for the required permissions"), want: []string{"askRequired"}},

@@ -98,8 +98,22 @@ def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> s
     return sentences[0] if chinese else sentences[1]
 
 
-def paused_sentence(reason: str, chinese: bool) -> str:
+def paused_task_instruction(chinese: bool) -> str:
+    if chinese:
+        return "原任务已暂停。要继续原任务吗？请说“是”或“继续原任务”来继续，说“不”来停止，或重说指令。"
+    else:
+        return "The original task is paused. Would you like to resume it? Say yes or 'resume previous task' to continue, no to stop, or repeat your instruction."
+
+
+def paused_sentence(reason: str, chinese: bool, *, change: bool = False) -> str:
     """What the user reads when their words during a task were lost."""
+    if change:
+        if chinese:
+            return f"指令未能确认。{paused_task_instruction(True)}（{reason}）"
+        else:
+            return f"The instruction could not be confirmed. {paused_task_instruction(False)} ({reason})"
+    else:
+        pass
     if chinese:
         return f"没听清，任务先停在这里。请再说一遍，或说“停”。（{reason}）"
     else:

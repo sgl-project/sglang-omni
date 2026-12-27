@@ -961,6 +961,12 @@ begin();
 emit({type: "done", status: "completed", answer: "报告已整理完成。"});
 assert.equal(getElement("subtitleText").textContent, "报告已整理完成。");
 assert.equal(getElement("subtitleLabel").textContent, "任务结果");
+show("任务结束后迟到的进度");
+assert.equal(getElement("subtitleText").textContent, "报告已整理完成。");
+emit({type: "assistant_message", kind: "progress", requested: true, side_answer: true, text: "120 分钟"});
+assert.equal(getElement("subtitleText").textContent, "120 分钟");
+assert.equal(getElement("taskResult").textContent, "报告已整理完成。");
+assert.equal(getElement("taskState").dataset.state, "completed");
 activeWs.close();
 assert.equal(getElement("subtitle").hidden, true);
 show("断连之后的消息", "question", 7);
@@ -1470,7 +1476,7 @@ console.log(JSON.stringify({ passed: true }));
 
     def test_stopping_tts_keeps_front_audio_on_the_same_playback_clock(self) -> None:
         """An interruption stopped the front or missed TTS depending on which arrived last."""
-        for reason in ("speech_started", "other conversation"):
+        for reason in ("speech_started", "other conversation", "superseded"):
             with self.subTest(reason=reason):
                 self.assertEqual(
                     self.run_client_harness(

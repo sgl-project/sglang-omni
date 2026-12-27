@@ -369,6 +369,10 @@ func TestAppearanceFont(t *testing.T) {
 		t.Fatalf("Font segmented options missing: %q", tt.Texts())
 	}
 
+	// Start away from the fresh-install serif default so choosing Serif is a change.
+	click(t, tt, "Sans")
+	frames(tt)
+
 	// Seed overlay & pill measurement caches plus open reading pages to verify invalidation & propagation.
 	a.ov.textW = map[ovSized]ovMeasured{liveTextKey("stale", ""): {w: 100, h: 20}}
 	a.ov.live.id, a.ov.live.w = "s1", 240
@@ -446,8 +450,8 @@ func TestAppearanceFont(t *testing.T) {
 	frames(tt)
 	a.resetLook()
 	frames(tt)
-	if got := a.settings.Get().Appearance.Font; got != settings.FontDefault {
-		t.Fatalf("font after resetLook = %q, want empty", got)
+	if got := a.settings.Get().Appearance.Font; got != settings.FontSerif {
+		t.Fatalf("font after resetLook = %q, want %q", got, settings.FontSerif)
 	}
 }
 

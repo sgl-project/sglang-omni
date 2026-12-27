@@ -22,7 +22,13 @@ from gateway.executor.page_scripts import (
     PAGE_LINES_JS,
     STROKES_JS,
 )
-from gateway.executor.prefill import DRAFT_STEPS, FramePrefill, HostedDraft
+from gateway.executor.prefill import (
+    ADMISSION_RECHECK_MARGIN_S,
+    DRAFT_STEPS,
+    PREFILL_AT_S,
+    FramePrefill,
+    HostedDraft,
+)
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server, request_key
 from gateway.executor.screen import (
@@ -512,7 +518,7 @@ class BrowserActions:
                     await self.tabs.reopen()
                 else:
                     await asyncio.sleep(0.2)
-        if await self.stop_loading():
+        if self.accept_request is None and await self.stop_loading():
             self.load_stopped = True
         else:
             pass
@@ -1069,6 +1075,7 @@ class BrowserActions:
         last_batch: Sequence[tuple[int, int]],
         repetitions: int,
         started: float,
+        trailing_history: Sequence[str] = (),
     ) -> bytes | None:
         """Send native previews on the settle schedule and return the last image."""
         shot = None
@@ -1107,11 +1114,21 @@ class BrowserActions:
                 seen[changed_line(seen)] += f"   {change}"
             else:
                 pass
+            # Feedback belongs to the screen action, but the next step also sees later progress and skips.
+            seen.extend(trailing_history)
             body = await self.step_request(task, seen, shot)
             if self.prefill.drafts:
                 key = request_key(body)
                 if previous_key is None or key == previous_key:
-                    self.prefill.warm(body)
+                    if type(self.prefill) is FramePrefill and at_s == PREFILL_AT_S[0]:
+                        self.prefill.warm(
+                            body,
+                            retry_until=started
+                            + PREFILL_AT_S[1]
+                            - ADMISSION_RECHECK_MARGIN_S,
+                        )
+                    else:
+                        self.prefill.warm(body)
                 else:
                     self.prefill.close()
                 previous_key = key
@@ -1132,11 +1149,19 @@ class BrowserActions:
         clicked_at: tuple[int, int] | None,
         last_batch: Sequence[tuple[int, int]] = (),
         repetitions: int = 0,
+        trailing_history: Sequence[str] = (),
     ) -> bytes | None:
         """Waits SETTLE_S after an action, or less if the page has already answered."""
         started = time.monotonic()
         shot = await self.prefill_previews(
-            task, history, previous_shot, clicked_at, last_batch, repetitions, started
+            task,
+            history,
+            previous_shot,
+            clicked_at,
+            last_batch,
+            repetitions,
+            started,
+            trailing_history,
         )
         if (
             self.prefill

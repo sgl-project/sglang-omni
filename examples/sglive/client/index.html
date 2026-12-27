@@ -875,7 +875,7 @@ ws.onmessage = (message) => {
     stoppedSpeechId = Math.max(stoppedSpeechId, e.speech_id || activeSpeechId);
     if (stoppedSpeechId < activeSpeechId) return;
     // Note (Zihao Wang): At the same sample rate, closing the shared context would also cut off the front.
-    if (["speech_started", "other conversation"].includes(e.reason) && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
+    if (["speech_started", "other conversation", "superseded"].includes(e.reason) && playCtx && frontAudioEndSeconds > playCtx.currentTime) {
       for (const source of ttsSources) source.stop();
       ttsSources.clear();
       playAt = frontAudioEndSeconds;
@@ -894,6 +894,12 @@ ws.onmessage = (message) => {
       showText($("voiceState"), () => texts.waitingForCommand);
     }
     if (e.offer) { setResult(() => e.text); return; }
+    // An independent answer can arrive after the last action. Keep the task result in its own row.
+    if (e.side_answer && !taskActive && $("taskState").dataset.state === "completed") {
+      showSubtitle(e.text, "final");
+      caption(() => texts.modelSaid(e.text), "front");
+      return;
+    }
     if (e.kind === "progress" || e.kind === "question") {
       showSubtitle(e.text, e.kind, e.id);
       if (taskActive && !subtitlesBlocked && typeof e.text === "string") caption(() => texts.modelSaid(e.text), "front");
