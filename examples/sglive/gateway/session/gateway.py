@@ -214,6 +214,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
         self.tts_barge_in_speech_seconds = 0.0
         self.is_tts_interrupted_by_voice = False
+        # The first reply after the microphone is turned on, and whether its last chunk was loud and waits for a second.
+        self.is_first_reply_awaited = False
+        self.first_reply_speech_id: int | None = None
+        self.is_loud_chunk_held = False
+        # The sound around such single chunks, until it is known whether it holds a stop word.
+        self.held_audio: list[bytes] = []
+        self.held_silence_seconds = 0.0
+        self.is_held_audio_unheard = False
+        self.held_transcription: asyncio.Task[None] | None = None
         # The local models that have answered, and those that warm-up asked and that have not answered yet.
         self.ready_models: tuple[str, ...] = ()
         self.loading_models: tuple[str, ...] = ()
@@ -572,6 +581,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.utterance_final = None
             self.carried = self.pending_audio = b""
             self.close_screen()
+            self.drop_held_audio()
             self.drop_speech()
             self.preroll.clear()
             self.silence_s = 0.0

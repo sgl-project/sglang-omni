@@ -23,6 +23,8 @@ PCM_BIT_DEPTH = 16
 PCM_BYTES_PER_SAMPLE = 2
 STREAM_CHUNK_BYTES = 4096
 TTS_API_KEY_ENV_VAR = "TTS_API_KEY"
+# The speaker holds about 0.2 s, so a reply is heard a little longer than the gateway estimates.
+PLAYBACK_TAIL_SECONDS = 0.3
 ESTIMATED_CJK_CHARS_PER_SECOND = 4.5  # conversational Mandarin speaking rate
 ESTIMATED_LATIN_CHARS_PER_SECOND = 14.0  # conversational English speaking rate
 CJK_CHARACTER = re.compile(r"[\u4e00-\u9fff]")
@@ -234,6 +236,18 @@ class SpeechSynthesizer:
         self.active_task: asyncio.Task[None] | None = None
         self.cancel_generation: int = 0
         self.speech_lock: asyncio.Lock = asyncio.Lock()
+
+    def audible_speech_id(self) -> int | None:
+        """The reply whose sound the microphone may be picking up now."""
+        state = self.active_state
+        if state is None or state.playback_origin_seconds is None:
+            return None
+        else:
+            elapsed_seconds = self.clock() - state.playback_origin_seconds
+            is_audible = (
+                elapsed_seconds < state.streamed_seconds + PLAYBACK_TAIL_SECONDS
+            )
+            return state.speech_id if is_audible else None
 
     async def speak(self, text: str, kind: SpeechKind) -> int | None:
         text = text.strip()
