@@ -1353,6 +1353,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # A previous request in this session may have sent
                             # the same reply. On this reset page, no action has
                             # run yet, so that claim is not evidence of success.
+                            if questioned_sent:
+                                answer = action.get("answer") or guessed
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "failed",
+                                        "answer": f"{answer} 本次没有执行任何操作",
+                                    }
+                                )
+                                return None
                             failure_reason = (
                                 f"最后一次失败原因：{last_failure}。"
                                 if last_failure

@@ -253,15 +253,14 @@ def test_repeating_a_no_action_sent_claim_is_not_accepted(
         answer = "已回复“明天见”并发送。"
         agent, prompts, closed = line_executor(
             monkeypatch,
-            [
-                f"done {answer}\n",
-                f"done {answer}\n",
-                "done 这次请求还没有执行过任何动作，所以没有发送。\n",
-            ],
+            [f"done {answer}\n", f"done {answer}\n"],
         )
         agent.may_act.set()
-        assert await agent.run(task) == "这次请求还没有执行过任何动作，所以没有发送。"
+        assert await agent.run(task) is None
         agent.execute.assert_not_awaited()
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "failed"
+        assert events[-1]["answer"] == answer + " 本次没有执行任何操作"
 
     asyncio.run(run())
 
