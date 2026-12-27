@@ -954,7 +954,10 @@ class Routing:
                     )
                 answer = in_simplified(text).strip().rstrip("。.!！")
                 # Only an answer that says nothing else, or "我都确认，但是先别发" would approve.
-                is_for_all = bool(APPROVES_ALL.fullmatch(answer))
+                # Note (Jiaxin Deng): ASR can drop the question mark of "我都确认？", so it never answers for money or a loss.
+                is_for_all = self.confirm_is_extra and bool(
+                    APPROVES_ALL.fullmatch(answer)
+                )
                 if is_for_all and self.executor is not None:
                     self.executor.approves_all = True
                 else:

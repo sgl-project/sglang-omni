@@ -654,6 +654,18 @@ class PageChecks:
                 pass
             if again:
                 prompt = {**prompt, "again": True}
+            if not (checkout or again or switch or risky_hit):
+                approves_all, self.approves_all = self.approves_all, True
+                try:
+                    if not await self.is_risky(action, focus):
+                        # --approve-all would drop this question.
+                        prompt = {**prompt, "extra": True}
+                    else:
+                        pass
+                finally:
+                    self.approves_all = approves_all
+            else:
+                pass
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
             await self.may_act.wait()
             if self.stopped.is_set():
