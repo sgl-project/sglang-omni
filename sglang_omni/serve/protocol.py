@@ -215,6 +215,9 @@ class ImageGenerationParams(BaseModel):
         return self
 
 
+MessagePackInt = Annotated[int, Field(ge=-(2**63), lt=2**64)]
+
+
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request."""
 
@@ -361,14 +364,14 @@ class RolloutSamplingParams(BaseModel):
 
     temperature: float | None = Field(default=None, ge=0.0)
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
-    top_k: int | None = None
+    top_k: MessagePackInt | None = None
     min_p: float | None = Field(default=None, ge=0.0, le=1.0)
     repetition_penalty: float | None = Field(default=None, gt=0.0)
     stop: str | list[str] | None = None
-    stop_token_ids: list[int] | None = None
+    stop_token_ids: list[MessagePackInt] | None = None
     seed: int | None = None
-    max_new_tokens: int | None = Field(default=None, ge=1)
-    max_tokens: int | None = Field(default=None, ge=1)
+    max_new_tokens: MessagePackInt | None = Field(default=None, ge=1)
+    max_tokens: MessagePackInt | None = Field(default=None, ge=1)
 
 
 class RolloutMessage(BaseModel):

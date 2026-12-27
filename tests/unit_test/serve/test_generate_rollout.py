@@ -370,6 +370,48 @@ def test_generate_rejects_invalid_prompt_lists(field: str, value: list[int]) -> 
     assert client.requests == []
 
 
+@pytest.mark.parametrize(
+    "sampling, location",
+    [
+        ({"top_k": -(2**63) - 1}, ["top_k"]),
+        ({"max_new_tokens": 2**64}, ["max_new_tokens"]),
+        ({"max_tokens": 2**64}, ["max_tokens"]),
+        ({"stop_token_ids": [1, 2**64]}, ["stop_token_ids", 1]),
+    ],
+)
+def test_generate_rejects_unserializable_sampling_integers(
+    sampling: dict[str, int | list[int]], location: list[str | int]
+) -> None:
+    """An out-of-range sampling integer used to fail during pipeline submission."""
+    client = RolloutClient(text_result())
+    response = TestClient(create_app(client, model_name="qwen3-omni")).post(
+        "/generate", json={"prompt": "hi", "sampling_params": sampling}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "sampling_params", *location]
+    assert client.requests == []
+
+
+def test_generate_forwards_messagepack_integer_limits() -> None:
+    client = RolloutClient(text_result())
+    response = TestClient(create_app(client, model_name="qwen3-omni")).post(
+        "/generate",
+        json={
+            "prompt": "hi",
+            "sampling_params": {"top_k": -(2**63), "max_tokens": 2**64 - 1},
+            "stage_sampling": {"thinker": {"stop_token_ids": [2**64 - 1]}},
+        },
+    )
+
+    assert response.status_code == 200
+    request = client.requests[0]
+    assert request.sampling.top_k == -(2**63)
+    assert request.sampling.max_new_tokens == 2**64 - 1
+    assert request.stage_sampling is not None
+    assert request.stage_sampling["thinker"].stop_token_ids == [2**64 - 1]
+
+
 def test_converter_maps_input_ids_to_prompt_token_ids() -> None:
     req = RolloutRequest(
         input_ids=[0, 2, (1 << 63) - 1],

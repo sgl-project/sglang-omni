@@ -148,6 +148,28 @@ def test_generate_sse_preserves_segment_order_and_explicit_final_snapshot():
     assert events[-1] == "data: [DONE]"
 
 
+def test_generate_rejects_stage_sampling_overflow_before_streaming() -> None:
+    """An overflowing stage override used to start the stream before reporting an error."""
+    coordinator = Coordinator()
+    response = umm_app(coordinator).post(
+        "/generate",
+        json={
+            "prompt": "hi",
+            "stream": True,
+            "stage_sampling": {"thinker": {"top_k": 2**64}},
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == [
+        "body",
+        "stage_sampling",
+        "thinker",
+        "top_k",
+    ]
+    assert coordinator.submitted == []
+
+
 @pytest.mark.parametrize("interleaved", [True, False])
 def test_only_interleaved_pipelines_stream_generate(interleaved):
     coordinator = Coordinator()
