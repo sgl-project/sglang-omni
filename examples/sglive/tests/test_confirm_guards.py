@@ -1975,7 +1975,7 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         # A native window may draw the amount itself.
         (("Continue", "Welcome", False), False),
         (("Next", "Welcome", False), False),
-        (("", "Welcome", False), False),
+        (("", "Welcome", False), True),
         (None, False),
     ],
 )
