@@ -1,0 +1,8 @@
+{
+  "name": "Voxt SGLive Approver",
+  "url": "https://github.com/sgl-project/sglang-omni",
+  "public": false,
+  "hook_attributes": { "active": false },
+  "default_permissions": { "pull_requests": "write" },
+  "default_events": []
+}
