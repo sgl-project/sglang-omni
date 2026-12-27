@@ -338,6 +338,7 @@ def build_language_detection_request(
 
 
 async def detect_speech_language(
+    request: Request,
     client: Client,
     *,
     audio_bytes: bytes,
@@ -347,18 +348,27 @@ async def detect_speech_language(
     request_id: str,
 ) -> str | None:
     """Identify the spoken language with one greedy decoder step."""
-    gen_req = build_language_detection_request(
+    detection_request = build_language_detection_request(
         audio_bytes=audio_bytes,
         filename=filename,
         content_type=content_type,
         model=model,
     )
     try:
-        result = await client.completion(gen_req, request_id=f"{request_id}-lang")
-    except Exception:
+        result = await complete_speech_to_text_request(
+            request,
+            client,
+            detection_request,
+            request_id=f"{request_id}-lang",
+            error_log_message="Error detecting the language for request %s",
+        )
+    except HTTPException:
+        if await request.is_disconnected():
+            raise
+        else:
+            pass
         logger.warning(
-            "Language detection failed for %s; using the default language",
-            request_id,
+            f"Language detection failed for {request_id}, using the default language"
         )
         return None
     code = (result.text or "").strip()

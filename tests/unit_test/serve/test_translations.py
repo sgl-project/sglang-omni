@@ -7,12 +7,15 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from sglang_omni.admission import QueueFullError
 from sglang_omni.client import GenerateChunk
-from sglang_omni.client.types import CompletionResult, GenerateRequest
+from sglang_omni.client.client import Client
+from sglang_omni.client.types import ClientError, CompletionResult, GenerateRequest
+from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.serve import create_app
+from tests.unit_test.fixtures.pipeline_fakes import RecordingCoordinatorControlPlane
 
 WHISPER_MODEL = "openai/whisper-large-v3"
 # Per-model capability truth lives in test_translation_capability.py; the
@@ -218,6 +221,71 @@ def test_omitted_language_detects_the_source() -> None:
     assert response.json()["text"] == "hello world"
     assert response.json()["language"] == "chinese"
     assert backend.requests[-1].extra_params["language"] == "zh"
+
+
+@pytest.mark.asyncio
+async def test_translation_disconnect_during_language_detection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disconnected translation kept language detection running and could start a second request."""
+    coordinator = Coordinator(
+        "inproc://complete",
+        "inproc://abort",
+        entry_stage="decode",
+        terminal_stages=["decode"],
+    )
+    coordinator.register_stage("decode", "inproc://decode")
+    control_plane = RecordingCoordinatorControlPlane()
+    coordinator.control_plane = control_plane
+    app = create_app(
+        Client(coordinator),
+        model_name=WHISPER_MODEL,
+        architectures=["WhisperForConditionalGeneration"],
+        supports_audio_translation=True,
+    )
+
+    async def disconnected(request: Request) -> bool:
+        return bool(control_plane.submitted)
+
+    monkeypatch.setattr(Request, "is_disconnected", disconnected)
+    async with (
+        asyncio.timeout(5),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client,
+    ):
+        response = await client.post(
+            "/v1/audio/translations",
+            files={"file": ("sample.wav", b"RIFF", "audio/wav")},
+        )
+    assert "Client disconnected" in response.json()["error"]["message"]
+    assert len(control_plane.submitted) == 1
+    request_id = control_plane.submitted[0][2].request_id
+    assert request_id.endswith("-lang")
+    assert [message.request_id for message in control_plane.aborts] == [request_id]
+    assert not coordinator.requests
+
+
+def test_translation_keeps_default_language_when_detection_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connected client still gets a translation if the detector fails."""
+    app, backend = translation_client()
+    complete = backend.completion
+
+    async def fail_detection(
+        request: GenerateRequest, *, request_id: str
+    ) -> CompletionResult:
+        if request.extra_params.get("detect_language"):
+            raise ClientError("Detection failed")
+        else:
+            return await complete(request, request_id=request_id)
+
+    monkeypatch.setattr(backend, "completion", fail_detection)
+    response = post_translation(app, language=None)
+    assert response.status_code == 200
+    assert response.json()["text"] == "hello world"
+    assert "language" not in backend.requests[-1].extra_params
 
 
 @pytest.mark.parametrize("architecture", ["IndexTranslateOmni", "IndexEchoS2TT"])

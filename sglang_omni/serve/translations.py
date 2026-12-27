@@ -135,14 +135,18 @@ def register_translations(app: FastAPI) -> None:
 
         language = form.language
         if language is None and adapter.supports_language_detection:
-            language = await speech_to_text.detect_speech_language(
-                client,
-                audio_bytes=audio_bytes,
-                filename=form.file.filename,
-                content_type=form.file.content_type,
-                model=model,
-                request_id=request_id,
-            )
+            try:
+                language = await speech_to_text.detect_speech_language(
+                    request,
+                    client,
+                    audio_bytes=audio_bytes,
+                    filename=form.file.filename,
+                    content_type=form.file.content_type,
+                    model=model,
+                    request_id=request_id,
+                )
+            except HTTPException as exc:
+                return http_exception_response(exc, param=None)
         else:
             pass
 
