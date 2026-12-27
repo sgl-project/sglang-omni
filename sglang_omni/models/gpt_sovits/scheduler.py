@@ -42,7 +42,7 @@ WAV_REFILL_ROWS = 6
 # note (XXXXRT666): Six steps amortize scheduling for a busy decoder, while three keep the short and single-row tails responsive.
 LARGE_BURST_MIN_ROWS = 12
 SMALL_BATCH_BURST_STEPS = 3
-# note (XXXXRT666): the engine rests while this many full vocoder batches wait. A faster decoder otherwise takes GPU time from the vocoder to finish sentences that would only queue.
+# note (XXXXRT666): without streaming rows the engine rests while this many full vocoder batches wait. A faster decoder otherwise takes GPU time from the vocoder to finish sentences that would only queue.
 BACKLOG_BATCHES = 3
 
 
@@ -55,6 +55,16 @@ def vocoder_stream_targets(request_id: str, output: StagePayload) -> list[str]:
     assert isinstance(output.data, GPTSoVITSState)
     stream = output.data.stream
     return ["vocoder"] if stream is not None and stream.notified_sentences else []
+
+
+def is_streaming(row: Req) -> bool:
+    # note (XXXXRT666): a lookahead step can still hold rows that the previous step detached.
+    if row.omni_data is None:
+        return False
+    else:
+        payload = row.omni_data.stage_payload
+        assert payload is not None
+        return bool(payload.request.params.get("stream"))
 
 
 class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
@@ -86,6 +96,8 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             < self.max_running_requests
             # note (XXXXRT666): the rows of a prefill join the running batch in the next round only.
             and (self.last_batch is None or self.last_batch.forward_mode.is_decode())
+            and not any(map(is_streaming, self.running_batch.reqs))
+            and not any(map(is_streaming, self.waiting_queue))
         ):
             return None
         else:
@@ -151,9 +163,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             and not self.sentence_rows
         ):
             for request in islice(waiting, WAV_REFILL_ROWS):
-                payload = request.omni_data.stage_payload
-                assert payload is not None and isinstance(payload.data, GPTSoVITSState)
-                if payload.request.params.get("stream"):
+                if is_streaming(request):
                     break
                 else:
                     pass

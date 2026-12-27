@@ -352,7 +352,9 @@ def test_the_engine_rests_behind_a_full_vocoder_backlog_until_a_batch_leaves(
     backlog = scheduler.vocoder_backlog
     assert backlog is not None
     scheduler.max_running_requests = 2
-    scheduler.running_batch = SimpleNamespace(reqs=[Mock()])
+    running = build_request(100, 4096)
+    running.req.omni_data = running
+    scheduler.running_batch = SimpleNamespace(reqs=[running.req])
     scheduler.last_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
     for index in range(backlog.capacity):
         assert scheduler.get_next_batch_to_run() is next_batch
@@ -369,6 +371,37 @@ def test_the_engine_rests_behind_a_full_vocoder_backlog_until_a_batch_leaves(
     scheduler.abort("0")
     assert scheduler.inbox.get_nowait().type == "wakeup"
     assert scheduler.get_next_batch_to_run() is next_batch
+
+
+@pytest.mark.parametrize("place", ["running", "waiting"])
+def test_a_full_vocoder_backlog_does_not_hold_a_streaming_request(
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    next_batch = Mock(spec=ScheduleBatch)
+    monkeypatch.setattr(OmniScheduler, "get_next_batch_to_run", lambda self: next_batch)
+    scheduler.share_process_with_vocoder(1)
+    backlog = scheduler.vocoder_backlog
+    assert backlog is not None
+    for index in range(backlog.capacity):
+        backlog.add(str(index))
+    scheduler.max_running_requests = 4
+    scheduler.last_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    wav, stream = build_request(100, 4096), build_request(100, 4096)
+    for request in (wav, stream):
+        request.req.omni_data = request
+    scheduler.running_batch = SimpleNamespace(reqs=[wav.req])
+    if place == "running":
+        scheduler.running_batch.reqs.append(stream.req)
+    else:
+        move([stream.req], scheduler.waiting_queue)
+    assert scheduler.get_next_batch_to_run() is None
+    payload = stream.stage_payload
+    assert payload is not None
+    payload.request.params["stream"] = True
+    assert scheduler.get_next_batch_to_run() is next_batch
+    # note (XXXXRT666): a finished row leaves its data behind while a lookahead step still holds it.
+    stream.req.omni_data = None
+    assert scheduler.get_next_batch_to_run() is None
 
 
 def test_document_refills_do_not_hold_other_requests_or_the_last_rows(
