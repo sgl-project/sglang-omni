@@ -194,7 +194,8 @@ def test_the_next_task_does_not_take_away_the_last_reply() -> None:
     assert left.text == "三份都整理好了。"
     bar.apply(TASK | {"text": "查天气"})
     for kind in ("action_started", "action"):
-        assert box_content(bar.apply({"type": kind, "step": 0, "action": SEND})) == left
+        shown = box_content(bar.apply({"type": kind, "step": 0, "action": SEND}))
+        assert shown == replace(left, title=TASK["text"])
     assert box_content(bar.apply(progress("北京：晴"))).text == "北京：晴"
 
 
@@ -277,7 +278,20 @@ def test_each_thing_has_one_line_that_changes_in_place() -> None:
         progress("看完两份"),
     )
     assert view.rows == ("报告甲：已提交", "报告乙：检查中", "看完两份")
-    assert box_content(view).title == "整理三份报告"
+    assert view.command == "整理三份报告" and not box_content(view).title
+
+
+def test_reply_title_returns_when_only_the_end_of_the_command_changes() -> None:
+    prefix = "核对报告" * LINE_CHARACTERS
+    reply = {"type": "done", "answer": "核对每一行的编号。" * 20}
+    bar, view = follow(TASK | {"text": prefix + "甲"}, reply)
+    assert not box_content(view).title
+    previous = box_layout(view, 1.0, FONTS)
+    assert not previous.header_height
+    other = bar.apply(TASK | {"text": prefix + "乙"})
+    assert box_content(other).title == cut_short(prefix + "甲", LINE_CHARACTERS)
+    current = box_layout(other, 1.0, FONTS)
+    assert current.header_height and current.lines == previous.lines
 
 
 @pytest.mark.parametrize(
@@ -337,11 +351,13 @@ def test_the_reply_stays_until_the_next_one() -> None:
     ):
         view = bar.apply(event)
         # The old reply still says which task it belongs to.
-        assert box_content(view) == box_content(first), event
+        expected = "" if view.command == TASK["text"] else TASK["text"]
+        assert box_content(view) == replace(box_content(first), title=expected), event
         assert view.assistant_revision == first.assistant_revision
     bar.apply({"type": "task", "text": "查天气", "route": "look"})
     view = bar.apply({"type": "done", "answer": "今天晴。"})
-    assert box_content(view).title == "查天气" and box_content(view).text == "今天晴。"
+    assert view.command == "查天气" and not box_content(view).title
+    assert box_content(view).text == "今天晴。"
     assert view.assistant_revision > first.assistant_revision
     ended = bar.apply({"type": "session_state", "connected": False})
     assert box_content(ended) is None
