@@ -416,7 +416,7 @@ def test_a_send_that_only_adds_a_line_still_counts(
     # Live run: Tab, Enter sent the mail, the screenshot looked the same, and the model clicked Send a second time.
     asked: list[dict] = []
     # The first marked send goes back to the model, and the second one asks.
-    replies = [*["ask key Enter\n"] * 2, *["ask click 500 500 Send\n"] * 2, "done"]
+    replies = [*["ask key Enter\n"] * 2, "ask click 500 500 Send\n", "done"]
 
     async def deltas(self, client, image: str, text: str):
         yield replies.pop(0)
