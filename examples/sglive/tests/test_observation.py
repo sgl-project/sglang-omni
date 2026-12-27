@@ -1623,7 +1623,11 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
         pytest.param("mixed-no-effect", 0.0, 0.0, [0.12], id="no-effect"),
         pytest.param("pure", 0.0, 0.0, [0.12], id="pure-with-effect"),
         pytest.param(
-            "mixed", 2.0, 0.0, [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.92, 1.0], id="credit-limited"
+            "mixed",
+            2.0,
+            0.0,
+            [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.92, 1.0],
+            id="credit-limited",
         ),
         pytest.param(
             "mixed", 0.0, 0.45, [0.12, 0.57], id="fresh-probe-after-slow-capture"
