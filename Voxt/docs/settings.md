@@ -132,11 +132,11 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
-| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `transparent` (else `system`) | Theme |
+| `appearance.theme` | string | `system` | `system`, `light`, `dark`, `black`, `transparent` (else `system`); `black` is the neutral dark main-window palette | Theme |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
-| `appearance.font` | string | `""` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts) | Reading font |
+| `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -334,6 +334,8 @@ And their own fields:
 | `features.transcribe.cleanAfterStop` | bool | `false` | | Settings → Transcribe → When it polishes → After you stop: `true` sends nothing to the language model until Stop. With it `false`, a dictation costs more requests and input tokens (a block goes again each time it gains a sentence); a language model on this Mac, or a clean-up that sends a picture, waits for Stop all the same |
 | `features.transcribe.cleanByTurn` | bool | `false` | | Settings → Transcribe → When it polishes → Balanced: clean up finished sentences: with `cleanAfterStop` off, `true` sends no head start request for the whole text at pauses, only the sentences one by one; `false` sends both (the default, Fastest: clean up at each pause). `cleanAfterStop` wins over it |
 | `features.transcribe.recleanSentences` | integer | `2` | `0` or more: how many sentences of the text cleaned while you speak go back to the language model with the text left at Stop | none (settings file only) |
+| `features.transcribe.omitTrailingPeriod` | bool | `false` | | Formatting → Omit trailing period (strips one isolated trailing declarative period; preserves ellipses, questions, exclamations, abbreviations, and protected spans) |
+| `features.transcribe.chineseSpacing` | string | `""` (`"latin"`) | `"off"`, `"latin"`, `"latin_and_digits"` | Formatting → Auto-space English & numbers (empty resolves to `"latin"`; skips Japanese Kana and non-Han scripts) |
 | `features.endWord` | string | `""` | a word that ends the recording; `""` = off (streaming speech models only) | Settings → Transcribe → Say a word to stop |
 | `features.translate.target` | string | `""` | a language code; `""` = the first of `general.otherLanguages`, else English, or Chinese when the main language is English | Translate into |
 | `features.translate.cleanup` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -373,6 +375,22 @@ And their own fields:
 | `features.meeting.noAutoSummary` | bool | `false` | `true` skips the summary when a meeting ends | In this file only: Settings → How it works lists it once changed |
 
 Voiceprint matching (CAM++) has no control in the app and is always off.
+
+For Chinese meetings, choose **Independent segments…** in the permission dialog to transcribe each segment without the preceding transcript. This can change the wording. Voxt aims for two-minute segments. If there is no quiet pause in the preceding ten seconds, it allows up to fifteen more seconds for the speaker to finish. If speech continues, it keeps a one-second overlap. A final segment of up to two minutes and fifteen seconds stays together unless the model runs out of output space. Voxt uses overlapping speech and local voice matching to connect speaker numbers across segments. If matching fails, later speakers without a confirmed connection to the first segment are left blank. Other languages use standard mode. Select **Choose local model…** to keep the preceding transcript as context. Both options require permission and a local model.
+
+For a finished meeting with a saved recording, open **More → Fill missing speaker labels…**.
+This action needs voiceprint matching, at least two suitable remote lines with
+the same number, a blank remote line of 0.8–12 seconds and no saved names.
+For lines shorter than two seconds, Voxt requires another numbered voice
+for comparison and skips known overlaps. Review short suggestions in pages of up to eight. The default skips the page.
+Choose **Include page** or **Review individually** to select lines for final
+review. The matching time limit does not include review time.
+These suggestions never become examples for other lines.
+Confirm permission for this recording, then review the times and proposed
+numbers. Only the final **Apply labels** writes changes. Cancel on any page
+to discard all suggestions. Voxt leaves uncertain matches blank and keeps
+the existing transcript, timestamps, translations, labels and summary.
+**Reprocess transcript** still runs speech recognition again.
 
 When retranscription combines a named turn with an unlabeled one, Voxt may
 leave the new line anonymous. For example, if Pat spoke for four seconds

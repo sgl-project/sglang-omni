@@ -136,6 +136,7 @@ def test_a_hold_on_a_risky_button_asks_first(monkeypatch: pytest.MonkeyPatch) ->
     script(monkeypatch, "hold 78 938 900 this")
 
     async def check(page, gateway) -> None:
+        await page.evaluate("send.textContent = 'Pay now'")
         await gateway.executor.run("request")
         gateway.executor.confirm.assert_awaited_once()
         assert await page.evaluate("[strokes.length, clicks]") == [0, 0]
@@ -359,6 +360,7 @@ def test_a_confirmed_hold_presses_the_risky_button(
     script(monkeypatch, "hold 78 938 600 this", "done")
 
     async def check(page, gateway) -> None:
+        await page.evaluate("send.textContent = 'Pay now'")
         await gateway.executor.run("request")
         gateway.executor.confirm.assert_awaited_once()
         assert await page.evaluate("[presses.length, clicks]") == [1, 1]

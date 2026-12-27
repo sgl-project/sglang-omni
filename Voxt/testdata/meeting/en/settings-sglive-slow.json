@@ -133,6 +133,10 @@
           "label": "OpenAI · gpt-4.1-mini"
         },
         {
+          "code": "openai gpt-4.1-nano",
+          "label": "OpenAI · gpt-4.1-nano"
+        },
+        {
           "code": "openai gpt-4.1",
           "label": "OpenAI · gpt-4.1"
         },

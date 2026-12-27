@@ -28,6 +28,7 @@ from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.observability.req_time_stats import SchedulerReqTimeStats
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.penalties import apply_scaling_penalties
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
@@ -1116,6 +1117,7 @@ def test_process_input_requests_builds_at_the_one_chunk_start() -> None:
         return SGLangARRequestData(
             req=SimpleNamespace(
                 rid=payload.request_id,
+                time_stats=SchedulerReqTimeStats(),
                 omni_data=None,
                 origin_input_ids=origin_input_ids,
                 origin_input_ids_unpadded=origin_input_ids,
@@ -1879,6 +1881,7 @@ def test_process_input_requests_partial_build_state_machine() -> None:
         req_data = SGLangARRequestData(
             req=SimpleNamespace(
                 rid=payload.request_id,
+                time_stats=SchedulerReqTimeStats(),
                 omni_data=None,
                 origin_input_ids=origin_input_ids,
                 origin_input_ids_unpadded=origin_input_ids,
