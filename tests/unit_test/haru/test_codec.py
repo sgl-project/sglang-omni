@@ -14,7 +14,7 @@ def test_frames_continue_the_clip_and_a_reset_starts_it_over() -> None:
     torch.manual_seed(0)
     codec = VibeVoiceCodec(
         CodecConfig(base_channels=2, encoder_depths=(1,) * 7, decoder_depths=(1,) * 7)
-    )
+    ).double()
     for parameter in codec.parameters():
         torch.nn.init.normal_(parameter, std=0.2)
     frame_samples = codec.config.frame_samples
