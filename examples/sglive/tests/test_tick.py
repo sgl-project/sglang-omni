@@ -693,7 +693,7 @@ def test_scaled_press_and_drag(pinch: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "change", ["scroll", "reload", "hash", "replace", "swap", "notice"]
+    "change", ["scroll", "reload", "hash", "replace", "swap", "notice", "pause"]
 )
 def test_a_press_waiting_for_the_model_or_for_confirmation(change: str) -> None:
     """A page change during inference or confirmation must not send a click to a different button."""
@@ -702,13 +702,20 @@ def test_a_press_waiting_for_the_model_or_for_confirmation(change: str) -> None:
         hits = []
         page.on("console", lambda message: hits.append(message.text))
 
+        def pause() -> None:
+            executor.may_act.clear()
+            executor.may_act.set()
+
         async def confirm(action: dict) -> bool:
             assert action["target"] == "Send"
             if change == "replace":
                 await page.evaluate("target.replaceWith(target.cloneNode(true))")
             elif change == "swap":
                 await page.evaluate("scrollTo(0,400)")
+            elif change == "pause":
+                asyncio.get_running_loop().call_soon(pause)
             else:
+                pause()
                 await page.evaluate("note.textContent='Ready'")
             return True
 
@@ -755,7 +762,7 @@ def test_a_press_waiting_for_the_model_or_for_confirmation(change: str) -> None:
             else:
                 pass
             assert not hits and not executor.irreversible
-            if change in ("replace", "swap"):
+            if change in ("replace", "swap", "pause"):
                 questions.assert_awaited_once()
                 assert len(executor.metrics) == 1
             else:

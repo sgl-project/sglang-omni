@@ -647,12 +647,28 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if pressed is not None and not await self.answered(
-            pressed.evaluate("same=>same()")
+        # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
+        permission = self.may_act.generation if STYLE == "tick" else None
+        try:
+            if pressed is not None and not await self.answered(
+                pressed.evaluate("same=>same()")
+            ):
+                raise PlaywrightError("The confirmation target changed")
+            if addresses and addresses != await self.addresses(action):
+                raise PlaywrightError("The confirmation target changed")
+        finally:
+            if permission is not None:
+                await self.release()
+            else:
+                pass
+        if permission is not None and (
+            self.stopped.is_set()
+            or not self.may_act.is_set()
+            or permission != self.may_act.generation
         ):
-            raise PlaywrightError("The confirmation target changed")
-        if addresses and addresses != await self.addresses(action):
-            raise PlaywrightError("The confirmation target changed")
+            raise PlaywrightError("Press interrupted while checking the target")
+        else:
+            pass
         if (
             MACOS
             and sensitive

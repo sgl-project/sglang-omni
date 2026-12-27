@@ -85,10 +85,7 @@ class TickExecutor(Executor):
         async def gate(action: dict) -> bool:
             nonlocal judged
             judged = gated(action)
-            try:
-                return await self.allowed(judged, None)
-            finally:
-                await self.release()
+            return await self.allowed(judged, None)
 
         async def on_action(action: dict, rec: dict) -> None:
             point = action.get("point") or action.get("point1")
