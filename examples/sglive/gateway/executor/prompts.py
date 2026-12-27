@@ -174,7 +174,7 @@ SYSTEM_PROMPT = (
     (
         CLIENT_LINES
         if CLIENT
-        else DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES
+        else DESKTOP_LINES + HOLD_RULE if DESKTOP else BROWSER_LINES
     )
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
@@ -198,7 +198,7 @@ DRAW_PROMPT = (
     "A full circle is M left y A r r 0 1 0 right y A r r 0 1 0 left y; other lines are C curves. "
     "A new wave has one C curve for each half period, from the middle line back to the middle line."
 )
-if MACOS or not DESKTOP:
+if not CLIENT:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
 if not CLIENT:
     # With a client screen the client asks the user, and it does not get the mark.
@@ -334,7 +334,7 @@ if DESKTOP:
             entry
             for entry in TOOLS
             if entry["function"]["name"] in ("type", "key", "answer", "ignore")
-            or (MACOS and entry["function"]["name"] == "hold")
+            or (not CLIENT and entry["function"]["name"] == "hold")
         ],
     ]
     if MACOS or CLIENT:

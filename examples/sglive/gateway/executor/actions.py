@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
-from gateway.executor.options import DESKTOP, MACOS, NOTES
+from gateway.executor.options import CLIENT, DESKTOP, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import tool_parameters, validate_tool_call
@@ -205,7 +205,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
         arguments = rest.strip()
         if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
             return True
-        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(arguments))
+        return not CLIENT and bool(HOLD_LINE.match(arguments))
     else:
         return kind in LINE_COMMANDS
 
