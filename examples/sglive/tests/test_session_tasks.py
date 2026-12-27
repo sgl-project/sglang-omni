@@ -140,6 +140,8 @@ def script_models(
     async def route_request(http, url, model, text, *context, **options) -> dict:
         return {"action": (routes or {}).get(text, "look")}
 
+    # Drafts make a separate model request outside Executor.deltas.
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(routing, "route_request", route_request)
     monkeypatch.setattr(routing, "judge_for_task", judge_by(route_request))
@@ -226,7 +228,6 @@ def test_double_click_on_review_does_not_pay(
     monkeypatch: pytest.MonkeyPatch, replace: bool
 ) -> None:
     """The second click on Review order used to press Pay without asking."""
-    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     redraw = "this.replaceWith(this.cloneNode(true))" if replace else ""
     content = f"""<button style="position:fixed;inset:0" onclick="
         if (this.textContent === 'Pay $20') orders++;
@@ -269,7 +270,6 @@ def test_double_click_on_a_redrawn_target(
     monkeypatch: pytest.MonkeyPatch, role, before, after, clicks, questions
 ) -> None:
     """Selection can redraw a file row. A new button needs its own action."""
-    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     content = f"""<div role="{role}" style="position:fixed;inset:0">{before}</div>
 <script>const clicks = []; document.onclick = e => {{
     clicks.push(e.detail);
@@ -318,8 +318,6 @@ def test_a_spoken_question_does_not_hold_the_next_click(
     answer: str | None,
     late: bool,
 ) -> None:
-    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
-
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
 
@@ -397,7 +395,6 @@ def test_progress_between_two_clicks(
     """A question about the running task is answered and the task goes on, with or without --task-progress."""
     options = config.from_command_line(["--task-progress"] if enabled else [])
     patch_all(monkeypatch, "session", "settings", options)
-    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     question = "还要多久？"
 
     def route(name: str) -> httpx.Response:
