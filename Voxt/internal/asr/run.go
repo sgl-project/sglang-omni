@@ -87,7 +87,15 @@ func StreamAll(ctx context.Context, s Streamer, req StreamRequest, pcm []byte, f
 				}
 				return Result{}, NetError(ctx, "", err)
 			}
-			finished = time.After(FinalTimeout)
+			// Scale wait ceiling with audio duration for burst-sent saved recordings
+			// (some real-time WS servers decode at ~1.2x real time).
+			wait := FinalTimeout
+			if audioDur := Duration(pcm, req.SampleRate); audioDur > 0 && f.Pace == 0 {
+				if scaled := audioDur + FinalTimeout; scaled > wait {
+					wait = scaled
+				}
+			}
+			finished = time.After(wait)
 		case <-finished:
 			return Result{}, &Error{Kind: KindNetwork, Detail: "no final result in time", Retryable: true}
 		case <-ctx.Done():

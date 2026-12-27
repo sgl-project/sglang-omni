@@ -135,19 +135,43 @@ def test_nested_helpers_and_symlinks_to_them_are_excluded(
 
 
 @pytest.mark.parametrize(
-    "flag, value",
+    "flags",
     [
-        ("LSUIElement", True),
-        ("LSUIElement", "1"),
-        ("LSUIElement", "YES"),
-        ("LSBackgroundOnly", True),
+        {"LSBackgroundOnly": True},
+        {"LSBackgroundOnly": "1"},
+        {"LSBackgroundOnly": "YES", "LSUIElement": True},
     ],
 )
 def test_background_apps_are_excluded(
-    apps: Applications, flag: str, value: bool | str
+    apps: Applications, flags: dict[str, bool | str]
 ) -> None:
-    apps.add("Agent.app", "Agent", {flag: value})
+    apps.add("Agent.app", "Agent", flags)
     assert lookup.find_app_by_display_name("Agent") is None
+
+
+@pytest.mark.parametrize("value", [True, "1", "YES"])
+def test_an_app_without_a_dock_icon_is_found_when_no_other_has_the_name(
+    apps: Applications, value: bool | str
+) -> None:
+    """时间机器 was not found, because Time Machine.app sets LSUIElement."""
+    path = apps.add("Time Machine.app", "时间机器", {"LSUIElement": value})
+    assert lookup.find_app_by_display_name("时间机器") == os.path.realpath(path)
+
+
+def test_an_app_with_a_dock_icon_comes_before_one_without(
+    apps: Applications,
+) -> None:
+    apps.add("Zoom Agent.app", "Zoom", {"LSUIElement": True})
+    path = apps.add("zoom.us.app", "Zoom")
+    assert lookup.find_app_by_display_name("Zoom") == os.path.realpath(path)
+    apps.add("Second.app", "Zoom")
+    assert lookup.find_app_by_display_name("Zoom") is None
+
+
+def test_two_apps_without_a_dock_icon_are_not_guessed(apps: Applications) -> None:
+    apps.add("Siri.app", "Siri", {"LSUIElement": True})
+    apps.add("Siri AI.app", "Siri", {"LSUIElement": True})
+    assert lookup.find_app_by_display_name("Siri") is None
 
 
 @pytest.mark.parametrize("value", ["0", "NO"])
@@ -202,7 +226,9 @@ class URL:
 
 class Workspace:
     def __init__(self) -> None:
-        self.app = SimpleNamespace(processIdentifier=lambda: 42)
+        self.app = SimpleNamespace(
+            processIdentifier=lambda: 42, isTerminated=lambda: False
+        )
         self.bundle_url: URL | None = None
         self.paths: dict[str, str] = {}
         self.candidates: list[str] = []
@@ -311,6 +337,32 @@ def test_an_app_that_opens_slowly_is_unsure_and_not_an_unknown_error(
         await asyncio.sleep(0)
 
     asyncio.run(run())
+
+
+def test_an_app_that_loads_long_before_it_comes_to_the_front_is_unsure(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """macOS answers at once for such an app, so the wait for the front is the one that ends."""
+    other = SimpleNamespace(processIdentifier=lambda: 7)
+    monkeypatch.setattr(macos, "front_app", lambda: other)
+    monkeypatch.setattr(macos, "APP_FRONT_TIMEOUT_S", 0.02)
+    workspace.paths["Big Game"] = "/Applications/Big Game.app"
+    with pytest.raises(Unanswered, match="Big Game is open but has not come"):
+        asyncio.run(macos.open_app("Big Game", nobody_took_over))
+    assert workspace.opened == ["/Applications/Big Game.app"]
+
+
+def test_an_app_that_quits_at_once_failed_to_open(
+    monkeypatch: pytest.MonkeyPatch, workspace: Workspace
+) -> None:
+    """An app that crashed at its start was called open."""
+    other = SimpleNamespace(processIdentifier=lambda: 7)
+    monkeypatch.setattr(macos, "front_app", lambda: other)
+    workspace.app.isTerminated = lambda: True
+    workspace.paths["Big Game"] = "/Applications/Big Game.app"
+    with pytest.raises(PlaywrightError, match="quit right after") as failure:
+        asyncio.run(macos.open_app("Big Game", nobody_took_over))
+    assert not isinstance(failure.value, Unanswered)
 
 
 def test_takeover_during_display_lookup_prevents_launch(

@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -9,6 +10,7 @@ import (
 // ExportSegment is one line in a meeting export (store segment or live segment).
 type ExportSegment struct {
 	Start       time.Duration
+	Source      Source
 	Speaker     string
 	Text        string
 	Translation string
@@ -17,8 +19,9 @@ type ExportSegment struct {
 // ExportTxt returns a plain-text export (Voxt 1.x joinedText with timestamps).
 func ExportTxt(segs []ExportSegment, names map[string]string) string {
 	var b strings.Builder
+	named := exportNames(segs)
 	for _, seg := range segs {
-		line := exportLine(seg, names)
+		line := exportLine(seg, named, names)
 		if line == "" {
 			continue
 		}
@@ -37,13 +40,16 @@ func ExportMarkdown(title string, segs []ExportSegment, names map[string]string)
 	if title != "" {
 		fmt.Fprintf(&b, "# %s\n\n", title)
 	}
+	named := exportNames(segs)
 	for _, seg := range segs {
 		text := strings.TrimSpace(seg.Text)
 		if text == "" {
 			continue
 		}
-		label := SpeakerLabel(seg.Speaker, names)
-		fmt.Fprintf(&b, "**%s** %s %s\n\n", formatExportTime(seg.Start), label, text)
+		if named {
+			text = SpeakerLabel(seg.Speaker, names) + " " + text
+		}
+		fmt.Fprintf(&b, "**%s** %s\n\n", formatExportTime(seg.Start), text)
 		if tr := strings.TrimSpace(seg.Translation); tr != "" {
 			fmt.Fprintf(&b, "> %s\n\n", tr)
 		}
@@ -76,12 +82,19 @@ func SummaryMarkdown(s Summary, todos string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func exportLine(seg ExportSegment, names map[string]string) string {
+func exportNames(segs []ExportSegment) bool {
+	return slices.ContainsFunc(segs, func(s ExportSegment) bool { return Others(s.Source, s.Speaker, s.Text) })
+}
+
+func exportLine(seg ExportSegment, named bool, names map[string]string) string {
 	text := strings.TrimSpace(seg.Text)
 	if text == "" {
 		return ""
 	}
-	lines := []string{fmt.Sprintf("%s %s %s", formatExportTime(seg.Start), SpeakerLabel(seg.Speaker, names), text)}
+	if named {
+		text = SpeakerLabel(seg.Speaker, names) + " " + text
+	}
+	lines := []string{formatExportTime(seg.Start) + " " + text}
 	if tr := strings.TrimSpace(seg.Translation); tr != "" {
 		lines = append(lines, "   -> "+tr)
 	}
@@ -108,6 +121,7 @@ func SegmentsForExport(segs []Segment) []ExportSegment {
 	for _, s := range segs {
 		out = append(out, ExportSegment{
 			Start:       s.Start,
+			Source:      s.Source,
 			Speaker:     s.confirmedSpeaker(),
 			Text:        s.Text,
 			Translation: s.Translation,

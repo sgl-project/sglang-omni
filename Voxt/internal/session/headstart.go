@@ -109,7 +109,7 @@ type headCall struct {
 // start when Head Start could become eligible later.
 func (r *run) prepareHeadInputs(endWord bool) bool {
 	r.head.r = r
-	possible := r.req.Kind == store.KindTranscribe && r.settings.Features.Transcribe.CleanWhen() == settings.CleanAhead && r.shot == nil && len(r.req.Images) == 0
+	possible := r.kindNow() == store.KindTranscribe && r.settings.Features.Transcribe.CleanWhen() == settings.CleanAhead && r.shot == nil && len(r.req.Images) == 0
 	if possible {
 		if r.init.split && !r.init.cleanupDecisionReady {
 			possible = r.settings.Features.Transcribe.Enhance || r.sc.cleanupPending
@@ -137,7 +137,7 @@ func (r *run) startHead() {
 		r.head.r = r
 	}
 	service := r.svc.LLMInfo.ID
-	if r.req.Kind != store.KindTranscribe || r.settings.Features.Transcribe.CleanWhen() != settings.CleanAhead || r.shot != nil || len(r.req.Images) > 0 ||
+	if r.kindNow() != store.KindTranscribe || r.settings.Features.Transcribe.CleanWhen() != settings.CleanAhead || r.shot != nil || len(r.req.Images) > 0 ||
 		!r.svc.LLMInfo.Remote || r.svc.LLM == nil || !r.transcribeCleanup() || r.m.resting(service) {
 		return
 	}

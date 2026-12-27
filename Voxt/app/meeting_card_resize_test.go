@@ -1,58 +1,71 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// TestMeetingCardResizesFromItsEdges: the meeting card resizes from its
-// edges as every card does (card.go), past the height its transcript
-// would grow to, and keeps the size it was let go at.
-func TestMeetingCardResizesFromItsEdges(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.meetSnap = meeting.Snapshot{State: meeting.StateRecording}
-	before := a.meetingOverlayModel().Layout
-	a.resizeMeetingCard(cardEdgeRight|cardEdgeBottom, 60, 30)
-	a.resizeMeetingCard(cardEdgeRight|cardEdgeBottom, 20, 400)
-	resized := a.meetingOverlayModel().Layout
-	if resized.Width != before.Width+80 || resized.Height != before.Height+430 || resized.Height <= meetingOvMaxFaceH+2*layout.Pad {
-		t.Fatalf("dragged by 80x430: %+v, from %+v", resized, before)
+// TestMeetingCardResizes: a drag of the open card's edges resizes it, as the
+// other cards; a higher one has more of the meeting's lines. The size and
+// the place are kept, and a drag of the width leaves the height to the lines.
+func TestMeetingCardResizes(t *testing.T) {
+	a := recordingCard(t, meeting.ModeMeeting)
+	a.meetSnap.Segments = nil
+	for i := range 30 {
+		a.meetSnap.Segments = append(a.meetSnap.Segments, meetingCardLine(fmt.Sprint(i), "s1", fmt.Sprintf("Line %d.", i)))
 	}
-	a.endMeetingCardResize()
-	if got := a.prefs.Features.CardFrames[meetingCardSize]; got.W != resized.Width-2*layout.Pad || got.H != resized.Height-2*layout.Pad {
-		t.Errorf("saved %+v for a %+v card", got, resized)
+	tt, m := meetingCardTester(t, a, false)
+	from, _ := meetingCardFrame(m, mygo.Point{X: 1000, Y: 700}, ovTestArea)
+	a.meetOvFrame = from
+	y := float32(m.Height) / 2
+	right := float32(m.Width - layout.Pad)
+	tt.Press(right-1, y)
+	tt.Move(right+59, y)
+	tt.Frame()
+	if a.meetOvModel.FaceW <= m.FaceW || a.meetOvModel.FaceH != m.FaceH {
+		t.Fatalf("a drag of the right edge: %+v, from %+v", a.meetOvModel, m)
 	}
-	if l := a.meetingOverlayModel().Layout; l != resized {
-		t.Errorf("let go: %+v, dragged to %+v", l, resized)
+	tt.Release(right+59, y)
+	frames(tt)
+	if got := a.prefs.Features.CardFrames[meetingSizeKey]; a.meetOvResize.edges != 0 || got.W <= m.FaceW || got.H != 0 {
+		t.Fatalf("let go: saved %+v, held %b", got, a.meetOvResize.edges)
 	}
-	a.requestMeetingFinish()
-	a.resizeMeetingCard(cardEdgeRight|cardEdgeBottom, 20, 30)
-	a.endMeetingCardResize()
-	asked := a.meetingOverlayModel()
-	if !asked.EndAsk || !asked.ShowExpanded {
-		t.Fatalf("resizing hid the End question: %+v", asked)
+
+	a.resizeMeetingCard(cardEdgeTop, 0, -200)
+	a.endMeetingResize()
+	saved := a.prefs.Features.CardFrames[meetingSizeKey]
+	if saved.H != m.FaceH+200 {
+		t.Fatalf("saved %+v after 200 more on %d", saved, m.FaceH)
 	}
-	a.keepMeetingRecording()
-	if l := a.meetingOverlayModel().Layout; l.Width != resized.Width+20 || l.Height != resized.Height+30 {
-		t.Errorf("End's bubble changed the saved face size: %+v, from %+v", l, resized)
+	tt, tall := meetingCardTester(t, a, false)
+	if tall.FaceW != saved.W || tall.FaceH != saved.H || !tt.HasText("Line 22.") || !tt.HasText("Line 29.") {
+		t.Errorf("the next card is %+v with %q, want %+v and more lines", tall, tt.Texts(), saved)
 	}
-	a.resizeMeetingCard(cardEdgeLeft|cardEdgeTop, 5000, 5000)
-	if l := a.meetingOverlayModel().Layout; l.Width != meetingOvWidths[0]+2*layout.Pad || l.Height != meetingOvChrome+cardResizeBodyMin+2*layout.Pad {
-		t.Errorf("dragged past the smallest: %+v", l)
+	at := a.prefs.Features.Meeting.CardAt
+	if at == nil || at.X != from.X+from.Width-layout.Pad || at.Y != from.Y+from.Height-layout.Pad {
+		t.Errorf("placed at %+v, want the corner of %+v", at, from)
+	}
+	a.prefs.Features.Meeting.Collapsed = true
+	if _, pill := meetingCardTester(t, a, false); pill.FaceW >= meetingCardW || pill.FaceH != meetingCardRowH {
+		t.Errorf("the pill took the card's size: %+v", pill)
 	}
 }
 
-// TestMeetingCardSavedSizeFitsTheScreen: a size saved on a larger display
-// is no larger than this one's work area, so no edge is off the screen.
-func TestMeetingCardSavedSizeFitsTheScreen(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.meetSnap = meeting.Snapshot{State: meeting.StateRecording}
-	a.setCardFrame(meetingCardSize, settings.CardFrame{W: 1800, H: 1100})
-	l := a.meetingOverlayModel().Layout
-	if l.Width-2*layout.Pad > layout.CardFillW(ovTestArea, a.prefs.Overlay.Margin) || l.Height > ovTestArea.Height {
-		t.Errorf("a 1800x1100 size on a %dx%d work area: %+v", ovTestArea.Width, ovTestArea.Height, l)
+// TestMeetingCardSizeKeepsItsBounds: a size saved on a larger display fits
+// this one, and the least one has room for the row and a line.
+func TestMeetingCardSizeKeepsItsBounds(t *testing.T) {
+	a := recordingCard(t, meeting.ModeMeeting)
+	a.setCardFrame(meetingSizeKey, settings.CardFrame{W: 5000, H: 5000})
+	if got := a.meetingCardSize(ovTestArea); got.W > ovTestArea.Width || got.H > ovTestArea.Height {
+		t.Errorf("%+v on %+v", got, ovTestArea)
+	}
+	a.setCardFrame(meetingSizeKey, settings.CardFrame{W: 10, H: 10})
+	if got := a.meetingCardSize(ovTestArea); got.W != meetingCardW || got.H != meetingCardMinH {
+		t.Errorf("the least size is %+v", got)
 	}
 }

@@ -27,6 +27,25 @@ func TestExportTxtAndMarkdown(t *testing.T) {
 	}
 }
 
+// TestExportNamesNobodyAlone: with only the microphone heard no line says
+// who spoke, in the files and in what the summary reads.
+func TestExportNamesNobodyAlone(t *testing.T) {
+	mine := []meeting.Segment{{Source: meeting.SourceMic, Speaker: "me", Start: 65 * time.Second, Text: "Hello"}}
+	if txt := meeting.ExportTxt(meeting.SegmentsForExport(mine), nil); txt != "01:05 Hello" {
+		t.Fatalf("txt %q", txt)
+	}
+	if md := meeting.ExportMarkdown("", meeting.SegmentsForExport(mine), nil); md != "**01:05** Hello" {
+		t.Fatalf("md %q", md)
+	}
+	if record := meeting.TranscriptRecord(mine, nil); record != "Hello" {
+		t.Fatalf("record %q", record)
+	}
+	both := append(mine, meeting.Segment{Source: meeting.SourceSystem, Speaker: "s1", Text: "Hi"})
+	if record := meeting.TranscriptRecord(both, nil); record != "Me：Hello\nSpeaker 1：Hi" {
+		t.Fatalf("record %q", record)
+	}
+}
+
 // TestSummaryMarkdown: the title as a heading, the body, and the to-dos as
 // a checklist; blank to-dos and an empty list leave no heading.
 func TestSummaryMarkdown(t *testing.T) {

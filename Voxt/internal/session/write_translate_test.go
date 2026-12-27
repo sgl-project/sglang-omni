@@ -70,6 +70,27 @@ func TestTranslateTarget(t *testing.T) {
 	}
 }
 
+// TestTranslateTargetOthers: Automatic is the first of the user's other
+// languages, and a target the user picked turns the others off.
+func TestTranslateTargetOthers(t *testing.T) {
+	s := settings.Defaults()
+	for _, tc := range []struct {
+		main, others, target, want string
+		back                       int
+	}{
+		{"zh", "ja en", "", "ja", 2},
+		{"zh", "en ja", "", "en", 2},
+		{"en", "ja zh", "", "ja", 2},
+		{"en", "en zh", "", "zh-Hans", 2},
+		{"zh", "ja en", "ko", "ko", 0},
+	} {
+		s.General.MainLanguage, s.General.OtherLanguages, s.Features.Translate.Target = tc.main, strings.Fields(tc.others), tc.target
+		if got, back := TranslateTarget(s, "en", ""), TranslateOthers(s); got != tc.want || len(back) != tc.back {
+			t.Errorf("%+v: %q, back %q", tc, got, back)
+		}
+	}
+}
+
 // TestTranslateDirection: Translate goes between the user's main
 // language and the target by the source (#3897): a selection or speech
 // already in the target goes into the main language; the rest, and a

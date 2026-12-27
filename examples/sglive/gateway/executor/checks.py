@@ -4,18 +4,28 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from typing import Awaitable
 
 from gateway.executor.actions import (
+    DELETE,
     LEAVES,
+    PLAN,
     RISKY,
+    SENDS,
+    contextual_risk,
+    is_backspace,
     is_checkout,
     is_line_delete_key,
     is_risky_key,
+    opens_only,
     presses_enter,
     presses_focused,
+    risky_control,
 )
+from gateway.executor.browser import LEAVE_ASKS, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -24,13 +34,22 @@ from gateway.executor.page_scripts import (
     IN_PLACE_JS,
     INNERMOST_JS,
     LAYOUT_JS,
+    MARK_CLICKABLE_LABELS_JS,
     PRESSED_JS,
     PRESSES_BUTTON_JS,
     SNAP_JS,
     SUBMITS,
     TEXT_INPUTS,
 )
+from gateway.executor.screen import (
+    ScreenSample,
+    VisualChange,
+    classify_wait_change,
+    spatial_visual_change,
+)
 from gateway.executor.targets import (
+    CHINESE_ROLES,
+    KINDS,
     changed_under,
     control_key,
     hits_named,
@@ -40,13 +59,24 @@ from gateway.executor.targets import (
 )
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import JSHandle
+from playwright.async_api import JSHandle, Page
 
 SNAP_RADIUS_PX = 80
+# Note (if212): Chinese has no space before a role word, so 下一步按钮 (Next button) is one word that no label has. Words for a text field stay out, or a click on 搜索输入框 (search field) would move to the button 搜索 beside it.
+CHINESE_ROLE = re.compile(
+    rf"\W*(\w.*?)(?![+#])\W*({'|'.join(word for word, role in CHINESE_ROLES.items() if role in KINDS)})\W*"
+)
 
 
 class Unanswered(PlaywrightError):
     """The app did not answer in time, so the action may have been done."""
+
+
+# innerText leaves out shadow roots and what a field holds, and a checkout often shows its amount there.
+SHOWN_TEXT = """()=>{const texts=[document.body?.innerText??''];const read=root=>{for(const e of root.querySelectorAll('*')){
+if(e.matches('input:not([type=hidden],[type=password]),textarea'))texts.push(e.value);
+if(e.shadowRoot){for(const c of e.shadowRoot.children)if(!c.matches('style,script'))texts.push(c.innerText??'');read(e.shadowRoot)}}};
+read(document);if(texts.join('').trim())texts.push(document.title);return texts.join('\\n')}"""
 
 
 class PageChecks:
@@ -80,32 +110,104 @@ class PageChecks:
             y=round((top + bottom) / 2 / height * 1000),
         )
 
+    @asynccontextmanager
+    async def clickable_labels(self, enabled: bool) -> AsyncIterator[None]:
+        if not enabled or not isinstance(self.page, Page):
+            yield
+            return
+        else:
+            session = await self.page.context.new_cdp_session(self.page)
+        context_ids: list[int] = []
+        try:
+            session.on(
+                "Runtime.executionContextCreated",
+                lambda event: (
+                    context_ids.append(event["context"]["id"])
+                    if event["context"].get("auxData", {}).get("isDefault")
+                    else None
+                ),
+            )
+            await session.send("Runtime.enable")
+            for context_id in context_ids:
+                await session.send(
+                    "Runtime.evaluate",
+                    {
+                        "contextId": context_id,
+                        "expression": MARK_CLICKABLE_LABELS_JS,
+                        "includeCommandLineAPI": True,
+                    },
+                )
+            yield
+        finally:
+            for context_id in context_ids:
+                with suppress(PlaywrightError):
+                    await session.send(
+                        "Runtime.evaluate",
+                        {
+                            "contextId": context_id,
+                            "expression": "delete window.sgliveClickableLabels",
+                        },
+                    )
+            await session.detach()
+
     async def snap(self, action: dict) -> None:
         """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
         words = name_words(action.get("element", ""))
         if not words:
             return
+        else:
+            pass
         kind = name_kind(action["element"])
         x, y = self.pixel(action)
         try:
             target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
-            named = hits_named(words, target)
-            if named and (target is None or target["kind"]):
+            if target is None:
                 return
-            centre = await self.page.evaluate(
-                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
-            )
-            # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
-            # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
-            if (
-                centre is None
-                and kind
-                and not named
-                and not (target and target["control"])
-            ):
+            else:
+                named = hits_named(words, target)
+            if named and target["kind"]:
+                return
+            else:
+                pass
+            async with self.clickable_labels(bool(target.get("unlinked_label"))):
                 centre = await self.page.evaluate(
-                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
                 )
+                # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
+                # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
+                if centre is None and kind and not named and not target["control"]:
+                    centre = await self.page.evaluate(
+                        SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                    )
+                else:
+                    pass
+                name = action["element"].lower()
+                described = CHINESE_ROLE.fullmatch(name)
+                # Note (if212): a label can end in a role word too, such as 复制链接 (Copy link), so the whole name went first. RISKY does not know 删 除 (Delete), so a click with that name stays.
+                if (
+                    centre is None
+                    and described
+                    and (RISKY.search(name) or not RISKY.search("".join(name.split())))
+                ):
+                    # 按钮 can be said of a link too, but a click on another control is not moved onto a link: a wrong move would open it.
+                    role = CHINESE_ROLES[described[2]]
+                    kind = (
+                        BUTTONS
+                        if role == "button" and not target["control"]
+                        else KINDS[role]
+                    )
+                    # Spaces do not count, as 下载 PDF (Download PDF) is also written 下载PDF, and 登录 (Log in) is also drawn 登 录.
+                    label = r"\s*".join(
+                        re.escape(part)
+                        for part in re.findall(r"[a-z0-9]+|\S", described[1])
+                    )
+                    # The whole label only, or 关注 (Follow) would match 取消关注 (Unfollow), and 200 would match 1,200 and -200.
+                    whole = rf"(?<![a-z0-9\u4e00-\u9fff]|(?:\d[.,]|[+-])(?=\d)){label}(?![a-z0-9\u4e00-\u9fff]|[.,]\d|(?<=[a-z])[+#-])"
+                    centre = await self.page.evaluate(
+                        SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind, label, whole]
+                    )
+                else:
+                    pass
         except PlaywrightError:
             return
         if centre:
@@ -113,6 +215,44 @@ class PageChecks:
                 x=round(centre[0] / self.image_size[0] * 1000),
                 y=round(centre[1] / self.image_size[1] * 1000),
             )
+        else:
+            pass
+
+    async def leaving_loses(self, key: str) -> bool:
+        """Whether key leaves or reloads a page that asks before it is left, or reloads the answer to a sent form: the browser would ask, and Playwright does not."""
+        try:
+            move = await page_move(self.page, key)
+            if move is None:
+                return False
+            elif move == "reload" and self.page in self.tabs.posted:
+                return True
+            else:
+                async with asyncio.timeout(1):
+                    return any(
+                        await asyncio.gather(
+                            *(frame.evaluate(LEAVE_ASKS) for frame in self.page.frames)
+                        )
+                    )
+        except (PlaywrightError, TimeoutError):
+            # A page in the middle of a navigation cannot be read; asking is the safe answer.
+            return True
+
+    async def is_mark_needless(self, action: dict) -> bool:
+        # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
+        name = " ".join(str(action.get("element") or "").split())
+        # The controls that a desktop lists leave out plain text, such as an amount or a warning.
+        if DESKTOP or action["action"] != "click" or not name:
+            return False
+        try:
+            shown = await self.answered(
+                asyncio.gather(
+                    *(frame.evaluate(SHOWN_TEXT) for frame in self.page.frames)
+                )
+            )
+        except PlaywrightError:
+            return False
+        # A screen that cannot be read proves nothing.
+        return bool(shown[0].strip()) and opens_only(name, "\n".join(shown))
 
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
         key = str(action.get("key") or "")
@@ -124,10 +264,14 @@ class PageChecks:
             and self.page.is_text_field(focus)
         ):
             key_risky = False
+        elif is_backspace(key):
+            key_risky = await self.deletes_an_item(focus)
+        elif key and not key_risky:
+            key_risky = await self.leaving_loses(key)
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
-            action.get("ask")
-            or RISKY.search(str(action.get("element", "")))
+            (action.get("ask") and not await self.is_mark_needless(action))
+            or risky_control(str(action.get("element", "")), content=True)
             or key_risky
         )
         activates = presses_focused(action)
@@ -141,16 +285,39 @@ class PageChecks:
         ):
             return named
         try:
-            label, posts, disabled = await self.read_target(action, activates)
-            risky = named or posts or bool(RISKY.search(label))
+            label, posts, disabled, *details = await self.read_target(action, activates)
+            if details:
+                content, names = details
+                marked = any(risky_control(name) for name in names)
+                risky = (
+                    named or posts or marked or risky_control(label, content=content)
+                )
+            else:
+                risky = named or risky_control(label) or (posts and not label.strip())
+            # The model can call the button "Send to Kai", which hides from is_mark_needless that it sends.
+            risky = risky or bool(action.get("ask") and SENDS.fullmatch(label))
+            if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
+                context = await self.read_pressed(
+                    "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
+                    "e?.parentElement?.innerText,document.querySelector('[aria-current=page]')?.innerText].filter(Boolean)",
+                    *(() if activates else self.pixel(action)),
+                )
+                risky = risky or contextual_risk(
+                    label, "\n".join(str(text) for text in context)
+                )
             checkout = not (
-                DESKTOP or risky or LEAVES.search(label)
+                DESKTOP or LEAVES.search(label)
             ) and await self.presses_checkout(action, activates)
         except PlaywrightError:
             # A page in the middle of a navigation cannot be read; asking is the safe answer.
             return True
         if label.strip():
-            action["target"] = " ".join(label.split())[:60]
+            title = " ".join(label.split())
+            if len(title) > 60:
+                title = (
+                    title[:60].rsplit(" ", 1)[0] if " " in title[:60] else title[:59]
+                ) + "…"
+            action["target"] = title
         if disabled:
             # Note (Jiaxin Deng): pressing a disabled Send does nothing, so it must not count as sent; a pixel check
             # cannot tell, as a real send that only adds one line of text looked unchanged and was sent again.
@@ -158,6 +325,21 @@ class PageChecks:
         if checkout:
             action["checkout"] = True
         return risky or checkout
+
+    async def deletes_an_item(self, focus: object | None) -> bool:
+        """Whether Backspace deletes a message or a file here, and not a letter of a text."""
+        if MACOS:
+            return not self.page.is_text_field(focus)
+        elif DESKTOP:
+            # On Windows only Delete does that; Backspace goes back a folder.
+            return False
+        try:
+            element = await self.innermost()
+            return element is None or not await element.evaluate(
+                f"e=>e.isContentEditable||e.matches('textarea,{TEXT_INPUTS}')&&!e.matches('[type=submit],[type=image]')"
+            )
+        except PlaywrightError:
+            return True
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
         """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
@@ -187,12 +369,17 @@ class PageChecks:
                 frame = self.page
                 while True:
                     handle = await frame.evaluate_handle(INNERMOST_JS, list(point))
-                    element = handle.as_element()
-                    inner = element and await element.content_frame()
+                    self.handles.append(handle)
+                    if not isinstance(handle, ElementHandle):
+                        return None
+                    elif len(self.page.frames) == 1:
+                        return handle
+                    else:
+                        inner = await handle.content_frame()
                     if not inner:
-                        return element
+                        return handle
                     if point:
-                        left, top = await element.evaluate(
+                        left, top = await handle.evaluate(
                             "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
                         )
                         point = (point[0] - left, point[1] - top)
@@ -215,7 +402,7 @@ class PageChecks:
 
     async def read_target(
         self, action: dict, activates: bool
-    ) -> tuple[str, bool, bool]:
+    ) -> tuple[str, bool, bool] | tuple[str, bool, bool, bool, list[str]]:
         """The label of the control the action presses, whether it submits a POST form, and whether it is disabled."""
         if DESKTOP:
             return await self.page.focused_label(), False, False
@@ -232,13 +419,17 @@ class PageChecks:
                 pass
             targets = [
                 await self.read_pressed(
-                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS}')||made(e);return [t(b),false,!!b&&b.matches(':disabled')]}}",
+                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS},li,tr,[role=row],[role=listitem]')||made(e);"
+                    "if(!b)return ['',false,false];"
+                    "const content=b.matches('a,li,tr,[role=row],[role=listitem]')&&!b.matches('[role=button],[onclick]');"
+                    "const names=said(b).filter(v=>v&&v.trim()!==shown(b));"
+                    "return [t(b),false,b.matches(':disabled'),content,names]}",
                     *point,
                 )
                 for point in points
             ]
             return next(
-                (entry for entry in targets if RISKY.search(entry[0])),
+                (entry for entry in targets if risky_control(entry[0])),
                 next((entry for entry in targets if entry[0].strip()), targets[0]),
             )
         else:
@@ -250,6 +441,45 @@ class PageChecks:
                 f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
                 "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
             )
+
+    async def repeated_send(self, action: dict) -> bool:
+        """Two drafts can have identical Send buttons. Compare the buttons, even if they moved."""
+        matching = [done for done in self.irreversible if same_target(done, action)]
+        prior = [
+            button
+            for sent, button in self.send_buttons
+            if any(done is sent for done in matching)
+        ]
+        try:
+            element = await self.innermost(
+                *(self.pixel(action) if "x" in action else ())
+            )
+            if element is None:
+                return bool(matching)
+            # A chat can use one Send button for a whole conversation. Keep the draft in
+            # the page and only compare it when there is one unambiguous message field.
+            button = await self.answered(
+                element.evaluate_handle(
+                    f"a=>{{{PRESSED_JS}const b=up(a,'{BUTTONS}')||made(a)||a.form?.querySelector('{SUBMITS}');"
+                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
+                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
+                    "const field=fields?.length===1?fields[0]:null;"
+                    "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
+                )
+            )
+            self.send_buttons.append((action, button))
+            if not prior or len(prior) != len(matching):
+                return bool(matching)
+            # A button drawn anew can still send the same draft.
+            return await self.answered(
+                button.evaluate(
+                    "(now,old)=>!now||old.some(s=>!s?.b.isConnected||s.b===now.b&&"
+                    "(!now.text||s.field!==now.field||s.text===now.text))",
+                    prior,
+                )
+            )
+        except PlaywrightError:
+            return bool(matching)
 
     async def addresses(self, action: dict) -> list[str]:
         """The email addresses typed next to the button that a browser action presses, if it presses one."""
@@ -270,8 +500,10 @@ class PageChecks:
         target,
         focus: object | None = None,
         entry: dict | None = None,
+        dictating: bool = False,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
+        previous, self.retry_candidate = self.retry_candidate, None
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
@@ -280,11 +512,20 @@ class PageChecks:
             return True
         hits = await self.page.action_hits(target, action) if MACOS else ()
         risky_hit = next(
-            (entry for entry in hits if entry and RISKY.search(entry[1])), None
+            (entry for entry in hits if entry and risky_control(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
         risky = await self.is_risky(action, focus) or risky_hit is not None
-        if MACOS and not risky and action["action"] != "drag":
+        # A dictated newline bypasses the model. It is not a request to submit the focused form.
+        if dictating and presses_enter(action):
+            label = hit[1] if hit else str(action.get("target") or "")
+            risky = risky or bool(RISKY.search(label))
+        switch = None
+        if MACOS and not risky:
+            switch = self.page.security_switch(target, action, hits, self.table, entry)
+            if switch is not None:
+                risky, hit = True, (None, switch)
+        if MACOS and switch is None and action["action"] != "drag":
             # Note (Jiaxin Deng): the hit test can answer with the group around a listed button, which is then still pressed.
             if entry is None:
                 listed = self.page.buttons_within(target, action, hits, self.table)
@@ -301,10 +542,23 @@ class PageChecks:
                     break
         # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
         checkout = action.get("checkout", False)
+        if (
+            not DESKTOP
+            and not action.get("disabled")
+            and SENDS.fullmatch(action.get("target") or "")
+        ):
+            # Note (XXXXRT666): 35B asked before the first Send but dropped the mark on its retry.
+            again = await self.repeated_send(action)
+            risky = risky or again
+        else:
+            again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
-        exempted_line_delete = (
-            MACOS and not sensitive and is_line_delete_key(str(action.get("key") or ""))
+        key = str(action.get("key") or "")
+        # A key that is safe only in a text field, so the field is checked again right before the press.
+        deletes_text = (
+            MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
         )
+        addresses = []
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if addresses := await self.addresses(action):
@@ -315,14 +569,33 @@ class PageChecks:
                 prompt = {**prompt, "target": f"{name} ({shown}{more})".strip()}
             else:
                 pass
-            if any(same_target(done, action) for done in self.irreversible):
+            if again:
                 prompt = {**prompt, "again": True}
-            if not await self.confirm(prompt):
+            # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
+            await self.may_act.wait()
+            if self.stopped.is_set():
+                return False
+            # Only the model's extra question can be reused. An unchanged frame cannot prove a payment failed.
+            repeated = (
+                not DESKTOP
+                and not checkout
+                and not addresses
+                and action.get("ask")
+                and action.get("target")
+                and action["action"] == "click"
+                and not RISKY.fullmatch(action["target"])
+                and not SENDS.fullmatch(action["target"])
+                and action == previous
+                and not await self.is_risky({**action, "ask": False}, focus)
+            )
+            if not repeated and not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
+        if addresses and addresses != await self.addresses(action):
+            raise PlaywrightError("The confirmation target changed")
         if (
             MACOS
             and sensitive
@@ -332,7 +605,16 @@ class PageChecks:
         ):
             raise PlaywrightError("The confirmation target changed")
         if DESKTOP and self.page.foreground() != target:
+            if hasattr(self.page, "leave_system_prompts"):
+                # A routed action has no later look that would say why.
+                self.page.leave_system_prompts()
             raise PlaywrightError("Foreground window changed; action cancelled")
+        # A person takes seconds to confirm, and the field can belong to another conversation by then.
+        accept_rebuilt_field = not sensitive and action["action"] in (
+            "type",
+            "type_text",
+            "enter",
+        )
         if (
             MACOS
             and (
@@ -341,17 +623,31 @@ class PageChecks:
                 in ("type", "type_text", "key", "press_key", "enter", "hold")
             )
             and (
-                self.page.focus(target) != focus
-                or (exempted_line_delete and not self.page.is_text_field(focus))
+                (
+                    (current_focus := self.page.focus(target)) != focus
+                    and not (
+                        accept_rebuilt_field
+                        and self.page.is_rebuilt_focus(focus, current_focus)
+                    )
+                )
+                or (deletes_text and not self.page.is_text_field(focus))
             )
         ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         self.approved_desktop_hits = hits if MACOS else None
         is_typing = MACOS and action["action"] in ("type", "type_text")
-        self.approved_desktop_text_focus = (
-            focus if is_typing or exempted_line_delete else None
-        )
-        if sensitive and not checkout and not action.get("disabled"):
+        self.approved_desktop_text_focus = focus if is_typing or deletes_text else None
+        self.approved_rebuilt_field = accept_rebuilt_field
+        # A switch can be turned back, and pressing it again does the opposite.
+        # An ordinary send can still have an effect even when it needs no extra prompt.
+        name = action.get("target") or (hit and hit[1]) or action.get("element") or ""
+        writes = RISKY.fullmatch(name) or SENDS.fullmatch(name)
+        if (
+            (sensitive or writes)
+            and not checkout
+            and not switch
+            and not action.get("disabled")
+        ):
             self.irreversible.append(action)
         return True
 
@@ -361,6 +657,31 @@ class PageChecks:
             return await asyncio.wait_for(reading, timeout=1)
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
+
+    async def in_text_field(self) -> bool:
+        """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        try:
+            found = await self.answered(
+                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
+            )
+        except PlaywrightError:
+            return False
+        else:
+            return found[0]
+
+    async def holds(self, text: str) -> bool:
+        """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""
+        if "\n" not in text or await self.in_text_field():
+            return True
+        else:
+            # note (Haoling Pu): Chromium can leave the caret one character early for each line break it inserted between paragraphs.
+            found = await self.answered(
+                self.read_pressed(
+                    "e=>{e?.ownerDocument.getSelection().modify('move','forward','paragraphboundary');"
+                    "return [e?.innerText??'']}"
+                )
+            )
+            return "".join(text.split()) in "".join(found[0].split())
 
     async def held(self, script: str) -> JSHandle | None:
         """What a script reads from the page, kept in the page until release; None while the page cannot be read."""
@@ -386,11 +707,19 @@ class PageChecks:
         try:
             yield
         finally:
+            self.handles.extend(button for _, button in self.send_buttons)
+            self.send_buttons.clear()
             await self.release()
 
-    async def focused(self) -> JSHandle | None:
-        """The page's focused element, or None while the page cannot be read."""
-        return await self.held("document.activeElement")
+    async def focused(self) -> tuple[Page, ElementHandle] | None:
+        """The page and its focused element, including inside frames and open shadow roots."""
+        page = self.page
+        try:
+            element = await self.answered(self.innermost())
+        except PlaywrightError:
+            return None
+        else:
+            return (page, element) if element is not None else None
 
     def read_focus(self) -> asyncio.Task | None:
         """Starts reading the focused element. Only typing waits for it: a page that a click is leaving answers late."""
@@ -406,15 +735,16 @@ class PageChecks:
         focused = await focus_read if focus_read is not None else None
         if focused is None:
             return False
+        else:
+            page, element = focused
         try:
-            return not await self.answered(
-                self.page.evaluate(
-                    "e=>e===document.activeElement||!(e.isContentEditable||e.matches('input,textarea'))",
-                    focused,
+            return page is not self.page or await self.answered(
+                element.evaluate(
+                    "e=>(e.isContentEditable||e.matches('input,textarea'))&&!e.matches(':focus')"
                 )
             )
         except PlaywrightError:
-            # The element went away with its page.
+            # The element went away with its page or frame.
             return True
 
     async def laid_out(self) -> JSHandle | None:
@@ -422,20 +752,30 @@ class PageChecks:
         return await self.held(LAYOUT_JS)
 
     async def place(
-        self, layout: JSHandle | None, points: list, again: bool, acted: bool
-    ) -> bool | None:
+        self,
+        layout: JSHandle | None,
+        points: list,
+        again: bool,
+        acted: bool,
+        *,
+        check_context: bool = False,
+    ) -> tuple[bool | None, bool]:
         """Whether the controls the model aimed at are in place: False if one is elsewhere or another one by now, as a row
         of a list looks the same when the rows move up; None if there is nothing to tell by, and the pixels decide.
         """
         if layout is None:
-            return None
+            return None, False
         try:
-            return await self.answered(
-                self.page.evaluate(IN_PLACE_JS, [layout, points, again or acted, again])
+            result = await self.answered(
+                self.page.evaluate(
+                    IN_PLACE_JS, [layout, points, again or acted, again, check_context]
+                )
             )
+            return result if check_context else (result, False)
         except PlaywrightError:
-            # The layout went away with its page.
-            return None
+            # Navigation invalidates the saved layout. A different page can have
+            # an identical button at the same pixels, so take another look.
+            return False, False
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
@@ -457,10 +797,24 @@ class PageChecks:
         return bool(self.page.in_place(target, control, action))
 
     async def moved_on(
-        self, shot: bytes, action: dict, target, focused, layout, aim, again, acted
+        self,
+        shot: bytes,
+        action: dict,
+        target,
+        focused,
+        layout,
+        aim,
+        again,
+        acted,
+        *,
+        check_controls: bool = False,
+        check_context: bool = False,
+        dispatch_screenshots: list[bytes] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
+        check_controls compares reachable controls even if only the background was moving when the page woke.
+        check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
         """
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
@@ -468,23 +822,48 @@ class PageChecks:
         # 96 points of the display: its screenshot is 1280 px wide whatever its size, so text on a large one is tiny.
         box_px = 96 * self.image_size[0] / target.size[0] if MACOS else 96
         while True:
+            fresh = None
             if not points:
                 moved = await self.left_field(focused)
+                if not moved and "inserted" in action and "typed" not in action:
+                    # note (Songyi Li): The first field may have gained focus after a click and may lose it on the first input.
+                    moved = await self.read_focus() is None
+                else:
+                    pass
             else:
                 fresh = await (
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
                 changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                strong = spatial = context_changed = False
+                if check_context:
+                    before, after = ScreenSample(shot), ScreenSample(fresh)
+                    strong = (
+                        classify_wait_change(before, after, strong_only=True)
+                        is VisualChange.STRONG
+                    )
+                    spatial = strong and spatial_visual_change(before, after)
                 if MACOS:
                     place = self.listed_place(action, target)
                 else:
-                    place = await self.place(
-                        layout, list(zip([aim, *points[1:]], points)), again, acted
+                    place, context_changed = await self.place(
+                        layout,
+                        list(zip([aim, *points[1:]], points)),
+                        again,
+                        acted,
+                        check_context=(check_controls or strong)
+                        and not spatial
+                        and (not changed or again),
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
-                moved = place is False or (changed and not (again and place))
+                target_moved = place is False or (changed and not (again and place))
+                moved = target_moved or spatial or context_changed
             if self.may_act.is_set():
+                if dispatch_screenshots is not None and fresh is not None and not moved:
+                    dispatch_screenshots.append(fresh)
+                else:
+                    pass
                 return moved
             # The user began to speak during the check: hold the action, then look at the page as it is by now.
             await self.may_act.wait()

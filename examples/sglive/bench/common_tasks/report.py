@@ -1,4 +1,4 @@
-"""Compare variants measured by run.py: success by family and tag, paired times on the tasks that both pass, and the tasks that flipped."""
+"""Compare task success, completion claims, paired timings and task flips across variants."""
 
 from __future__ import annotations
 
@@ -6,13 +6,21 @@ import argparse
 import json
 import statistics
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 Row = dict
 # Per variant and task id, the rows of its runs.
 Runs = dict[str, dict[str, list[Row]]]
+CompletionVerdict = Literal[
+    "unavailable",
+    "not_claimed",
+    "verified",
+    "false_completion",
+    "insufficient_evidence",
+]
 
 
 def actions_per_minute(row: Row) -> float | None:
@@ -58,6 +66,70 @@ def passes(rows: list[Row]) -> bool:
     return sum(row["ok"] for row in rows) * 2 > len(rows)
 
 
+def rate(numerator: int, denominator: int) -> str:
+    if not denominator:
+        return "-"
+    return f"{numerator}/{denominator} ({100 * numerator / denominator:.1f}%)"
+
+
+def completion_verdict(row: Row) -> CompletionVerdict:
+    """Check an explicit completion against the task judge, independently of run success."""
+    if "ending" not in row:
+        return "unavailable"
+    if row["ending"] != "completed":
+        return "not_claimed"
+
+    # Older runners recorded a checker exception only in the note.
+    check_raised = row.get(
+        "check_raised", str(row.get("note")).startswith("the check raised ")
+    )
+    if (
+        check_raised is not False
+        or row.get("error") is not None
+        or row.get("page_problems")
+        or not isinstance(row.get("state_ok"), bool)
+    ):
+        return "insufficient_evidence"
+    return "verified" if row["state_ok"] else "false_completion"
+
+
+def show_completion(runs: Runs) -> None:
+    print("## Completion verification\n")
+    metrics = defaultdict(list)
+    failures = []
+    for variant, tasks in runs.items():
+        counts = Counter()
+        false_tasks = set()
+        for task, rows in tasks.items():
+            for row in rows:
+                verdict = completion_verdict(row)
+                counts[verdict] += 1
+                if verdict == "false_completion":
+                    false_tasks.add(task)
+
+        false_count = counts["false_completion"]
+        checked = counts["verified"] + false_count
+        claims = checked + counts["insufficient_evidence"]
+        available = claims + counts["not_claimed"]
+        metrics["false completion rate"].append(rate(false_count, checked))
+        metrics["evidence coverage"].append(rate(checked, claims))
+        metrics["verified / claims"].append(rate(counts["verified"], claims))
+        metrics["insufficient evidence / claims"].append(
+            rate(counts["insufficient_evidence"], claims)
+        )
+        metrics["claims / runs with ending field"].append(rate(claims, available))
+        metrics["false completions / runs with ending field"].append(
+            rate(false_count, available)
+        )
+        metrics["runs missing ending field"].append(str(counts["unavailable"]))
+        if false_tasks:
+            failures.append([variant, ", ".join(sorted(false_tasks))])
+
+    table(["metric", *runs], [[name, *values] for name, values in metrics.items()])
+    if failures:
+        table(["variant", "tasks with false completions"], failures)
+
+
 def show_success(runs: Runs) -> None:
     print("## Success\n")
     sides = [
@@ -81,6 +153,23 @@ def show_success(runs: Runs) -> None:
     by_family = shares(lambda row: [row["task"].split(".")[0]])
     table(["family", *runs], by_family + shares(lambda row: ["**all**"]))
     table(["tag", *runs], shares(lambda row: row["tags"]))
+
+    for group, field, label in (
+        ("office forms", "identical_resubmits", "identical resubmits"),
+        ("chat", "identical_chat_sends", "identical chat sends"),
+    ):
+        repeats = [
+            [n for row in rows if (n := row.get(field)) is not None] for rows in sides
+        ]
+        if any(repeats):
+            totals = [str(sum(side)) if side else "-" for side in repeats]
+            table(
+                [group, *runs],
+                [
+                    [label, *totals],
+                    ["runs checked", *(str(len(side)) for side in repeats)],
+                ],
+            )
 
     def count(test) -> list[str]:
         return [str(sum(bool(test(row)) for row in rows)) for rows in sides]
@@ -189,6 +278,14 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
     ):
         found.append("the runs were not equally parallel, so their times differ anyway")
 
+    def sharing(side: str) -> set:
+        return values(side, lambda row: row.get("session") is not None)
+
+    if len(sharing(base)) > 1 or sharing(base) != sharing(other):
+        found.append("tasks that shared a session are set against tasks that did not")
+    else:
+        pass
+
     def limits(side: str) -> set:
         return values(side, lambda row: (row["task"], row["time_limit_s"]))
 
@@ -232,19 +329,33 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path, help="JSON lines of run.py")
+    parser.add_argument(
+        "--recall", action="store_true", help="the runs of recall, and no others"
+    )
     parser.add_argument("--base", help="variant to compare with; default the first")
     args = parser.parse_args()
     runs: Runs = defaultdict(lambda: defaultdict(list))
+    other_count = 0
     for path in args.files:
         for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
-            runs[row["variant"]][row["task"]].append(row)
+            if row["task"].startswith("recall.") == args.recall:
+                runs[row["variant"]][row["task"]].append(row)
+            else:
+                other_count += 1
+    if other_count and args.recall:
+        print(f"Without the {other_count} runs of other families.\n")
+    elif other_count:
+        print(f"Without the {other_count} runs of recall, which --recall shows.\n")
+    else:
+        pass
     base = args.base or next(iter(runs), None)
     if base not in runs:
         parser.error(f"no such variant: {base}; there are {', '.join(runs) or 'none'}")
     others = [name for name in runs if name != base]
     runs = {name: runs[name] for name in (base, *others)}
     show_success(runs)
+    show_completion(runs)
     if not others:
         show_times(runs, [base])
     for other in others:

@@ -232,10 +232,13 @@ class SessionExtension(TypedDict, total=False):
     timebase: TimebaseConfig
     sampling: SamplingConfig
     priority_output_control: bool
+    tentative_barge_in: bool
     voice: str
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    # Options of the Session's nodes by node name, for a graph whose nodes take options (a cascade).
+    nodes: dict[str, dict[str, object]]
     stack_frames: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
     # Options of the deployment's own engine by name, for an engine that takes them per session (Sophon-Realtime v2)
@@ -288,6 +291,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_resume: bool
     supports_natural_finish: bool
     supports_priority_output_control: bool
+    supports_tentative_barge_in: bool
+    tentative_barge_in: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
     strict_order: bool

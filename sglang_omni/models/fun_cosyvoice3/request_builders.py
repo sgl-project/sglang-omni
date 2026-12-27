@@ -32,8 +32,9 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
 )
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.utils.audio import decode_audio
 from sglang_omni.utils.audio import decode_audio_data_uri as _decode_audio_data_uri
-from sglang_omni.utils.audio import load_audio as _shared_load_audio
+from sglang_omni.utils.audio import resample_audio
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
 from .sglang_model import (
@@ -311,7 +312,7 @@ class CosyVoice3ReferenceEncodeHook(
         speech_tokenizer: SpeechTokenizerV3,
         speaker_encoder: SpeakerEncoder,
     ) -> None:
-        """Attach the process-local ONNX encoders after hook construction."""
+        """Attach the process-local reference encoders after hook construction."""
         self.speech_tokenizer = speech_tokenizer
         self.speaker_encoder = speaker_encoder
 
@@ -335,15 +336,17 @@ class CosyVoice3ReferenceEncodeHook(
         else:
             pass
 
-        prompt_audio_16k = load_prompt_audio(item.ref_audio)
-        prompt_audio_24k = load_prompt_audio_24k(item.ref_audio)
-        speaker_embedding = self.speaker_encoder.extract_embedding(
+        prompt_audio_16k, prompt_audio_24k = load_prompt_audio(item.ref_audio)
+        speaker = self.speaker_encoder.enqueue_embedding(
             prompt_audio_16k, _PROMPT_AUDIO_SR
         )
-        prompt_speech_token = self.speech_tokenizer.extract_speech_token(
+        speech = self.speech_tokenizer.enqueue_speech_token(
             prompt_audio_16k, _PROMPT_AUDIO_SR
         )
+        # Both encoders can run while the CPU prepares the Flow prompt.
         prompt_speech_feat = extract_prompt_speech_feat(prompt_audio_24k, _SAMPLE_RATE)
+        prompt_speech_token = speech.wait()
+        speaker_embedding = speaker.wait()
         flow_prompt_speech_token, flow_prompt_speech_feat = align_flow_prompt(
             prompt_speech_token, prompt_speech_feat
         )
@@ -493,20 +496,13 @@ def pop_prepared_cosyvoice3_request(
     return prepared
 
 
-def load_prompt_audio(source: object) -> NDArray[np.float32]:
-    return _shared_load_audio(
-        source,
-        source_name="Fun-CosyVoice3",
-        target_sample_rate=_PROMPT_AUDIO_SR,
-    )
-
-
-def load_prompt_audio_24k(source: object) -> NDArray[np.float32]:
-    """Load the same reference audio at the Flow mel sample rate."""
-    return _shared_load_audio(
-        source,
-        source_name="Fun-CosyVoice3",
-        target_sample_rate=_SAMPLE_RATE,
+def load_prompt_audio(
+    source: object,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    audio, rate = decode_audio(source, source_name="Fun-CosyVoice3")
+    return (
+        resample_audio(audio, rate, _PROMPT_AUDIO_SR),
+        resample_audio(audio, rate, _SAMPLE_RATE),
     )
 
 

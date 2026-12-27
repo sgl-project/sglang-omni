@@ -28,7 +28,7 @@ final class ScreenAct: @unchecked Sendable {
         let presses: [ScreenPressed]
     }
 
-    let gate = PressGate()
+    let gate: PressGate
     let watch: InputWatch
     private let front: FrontApps
     private let queue = DispatchQueue(label: "voxtnew.screen.act", qos: .userInitiated, attributes: .concurrent)
@@ -49,6 +49,7 @@ final class ScreenAct: @unchecked Sendable {
 
     init(front: FrontApps) {
         self.front = front
+        gate = PressGate(prompt: { ScreenWindow.systemAsks(front: front.cached) })
         watch = InputWatch(out: front.out, gate: gate)
     }
 
@@ -190,10 +191,9 @@ final class ScreenAct: @unchecked Sendable {
     /// Whether and how the control can be pressed now. goOn is asked before
     /// each read, so that a stopped act ends soon.
     private func check(_ seen: SeenView, _ index: Int, goOn: @escaping () -> Bool) -> Result<PressFound, ScreenMiss> {
-        guard front.comes({ $0 == seen.target.pid }, goOn: goOn),
-              ScreenLook.target(pid: seen.target.pid) == seen.target else {
-            return .failure(.anotherView)
-        }
+        let there = front.comes({ $0 == seen.target.pid }, goOn: goOn)
+        if ScreenWindow.systemAsks(front: front.cached) { return .failure(.systemPrompt) }
+        guard there, ScreenLook.target(pid: seen.target.pid) == seen.target else { return .failure(.anotherView) }
         let reader = PressReader(goOn: goOn)
         let tree = AXTree(read: { reader.attribute($0, $1) })
         let settles = chromium(pid_t(seen.target.pid))

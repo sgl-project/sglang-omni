@@ -153,6 +153,11 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             Phase.STOPPED,
             "■ Stopped (voice)",
         ),
+        (
+            [LOOK, CLICK, {"type": "stopped", "reason": "bar"}],
+            Phase.STOPPED,
+            "■ Stopped",
+        ),
         # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
         (
             [
@@ -264,7 +269,14 @@ def test_current_action_starts_then_reports_an_actual_outcome() -> None:
     assert result.phase is Phase.FAILED
 
 
-def test_fast_task_completion_keeps_the_action_description() -> None:
+@pytest.mark.parametrize(
+    "status, expected",
+    [("succeeded", "✓ open TextEdit"), ("uncertain", "Result unclear: open TextEdit")],
+)
+def test_fast_task_completion_keeps_the_action_result(
+    status: str, expected: str
+) -> None:
+    """The bar checked off a slow app even when the gateway could not verify it opened."""
     bar = Bar()
     bar.apply({"type": "task", "text": "open TextEdit", "route": "open_app"})
     action = {"action": "open_app", "name": "TextEdit"}
@@ -272,14 +284,10 @@ def test_fast_task_completion_keeps_the_action_description() -> None:
         bar.apply({"type": "action_started", "action": action}).status
         == "Preparing to open TextEdit"
     )
-    assert (
-        bar.apply({"type": "action", "action": action, "status": "succeeded"}).status
-        == "✓ open TextEdit"
-    )
-    assert (
-        bar.apply({"type": "done", "status": "completed", "answer": ""}).status
-        == "✓ open TextEdit"
-    )
+    view = bar.apply({"type": "action", "action": action, "status": status})
+    assert view.status == expected
+    done = {"type": "done", "status": "completed", "answer": ""}
+    assert bar.apply(done).status == expected
 
 
 def test_panel_is_interactive_until_the_model_locks_pointer_input() -> None:
@@ -649,7 +657,8 @@ def test_windows_dynamic_bitmap_resize_releases_each_selected_gdi_object(
     assert sizes[-1] == (WIDTH, CARD_HEIGHT + GAP + BAR_HEIGHT)
     assert deleted == [101, 102, 103] and selected == [99]
     gdi.DeleteDC.assert_called_once()
-    user.ReleaseDC.assert_called_once()
+    # The window needs no device context of the screen, so none can leak.
+    user.GetDC.assert_not_called()
     user.SetForegroundWindow.assert_not_called()
     assert (
         user.SetWindowDisplayAffinity.call_args.args[1]
@@ -807,7 +816,7 @@ def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
     patch_all(monkeypatch, "session", "DESKTOP", True)
     pipe = Pipe()
     gateway = Gateway()
-    gateway.bar = BarProcess(Mock(stdin=pipe))
+    gateway.bar = BarProcess(Mock(stdin=pipe, poll=Mock(return_value=None)))
 
     async def run() -> None:
         await gateway.broadcast({"type": "frame", "jpeg": "AAAA"})
@@ -1042,6 +1051,31 @@ def test_cursor_moves_on_supported_successful_action_result() -> None:
     assert malformed.cursor_point == (800, 400)
 
 
+def test_a_change_of_the_language_reaches_the_status_that_is_already_shown() -> None:
+    events = [
+        {"type": "task", "text": "Send it", "route": "look"},
+        {"type": "language", "language": "zh"},
+        {"type": "action_started", "action": CLICK["action"]},
+        {"type": "language", "language": "en"},
+        {"type": "language", "language": "zh"},
+        {"type": "done", "answer": ""},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    assert [view and (view.status, view.chinese) for view in output] == [
+        ("Ready", False),
+        ("Looking at the screen…", False),
+        ("正在观察屏幕…", True),
+        ("准备 点击 Send", True),
+        ("Preparing to click Send", False),
+        ("准备 点击 Send", True),
+        ("✓ 已完成", True),
+        None,
+    ]
+
+
 def test_reading_keeps_each_press_event_and_does_not_replay_it_on_status_change() -> (
     None
 ):
@@ -1212,7 +1246,7 @@ def test_pending_question_survives_phase_and_ignored_until_terminal_ignored(
     assert ended.assistant_kind is None and not bar.is_looking
 
 
-def test_terminal_ignored_clears_progress_subtitle() -> None:
+def test_terminal_ignored_ends_the_task() -> None:
     bar = Bar(chinese=True)
     bar.apply(LOOK)
     bar.apply({"type": "assistant_message", "kind": "progress", "text": "正在观察"})

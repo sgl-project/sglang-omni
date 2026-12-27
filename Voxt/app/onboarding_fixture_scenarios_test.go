@@ -88,7 +88,7 @@ func onboardingFixtureScenarios() []meetingFixtureScenario {
 			problem := &session.Problem{Code: code, Err: errors.New("fixture problem"), Degraded: code == session.ProblemASR || code == session.ProblemLLM}
 			input.Session = onboardingFixtureSession(session.Failed)
 			input.Session.Problem = problem
-			if code == session.ProblemNoSpeech || code == session.ProblemTruncated || problem.Degraded {
+			if problem.HeardNothing() || code == session.ProblemTruncated || problem.Degraded {
 				input.Session.State = session.Done
 			}
 			if code == session.ProblemTooShort {

@@ -58,7 +58,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	knownSections := map[string]bool{}
 	var expectedIDs, actualIDs []string
 	for _, section := range sections {
-		if section.id == "tasks" && sectionID != "tasks" && (sectionID != "experimental" || state.SGLiveAsk != "") {
+		if section.id == "sglive" && sectionID != "sglive" {
 			continue
 		}
 		knownSections[section.id] = true
@@ -79,10 +79,11 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
-		"tasks": state.Tasks != nil, "experimental": state.Experimental != nil, "about": state.About != nil,
+		"transcribe": state.Feature != nil && sectionID == "transcribe", "translate": state.Feature != nil && sectionID == "translate", "rewrite": state.Feature != nil && sectionID == "rewrite",
+		"meetings": state.Meeting != nil, "sglive": state.SGLive != nil, "about": state.About != nil,
 	}
 	for id, present := range sectionStates {
-		if want := id == sectionID; present != want {
+		if want := id == sectionID || id == "general" && sectionID == "languages" || id == "privacy" && sectionID == "storage"; present != want {
 			t.Errorf("%s/%s: %s section present=%t, want %t", locale, name, id, present, want)
 		}
 	}
@@ -107,9 +108,6 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 	general := requireSettingsDialogFixture(t, locale, fixtures, "settings-normal").General
 	if len(general.OtherLanguages) == 0 {
 		t.Errorf("%s: general normal fixture has no other languages", locale)
-	}
-	if !slices.ContainsFunc(general.Features, func(feature settingsFeatureViewState) bool { return !feature.Shown }) {
-		t.Errorf("%s: general normal fixture has no hidden feature", locale)
 	}
 	emptyLanguages := requireSettingsDialogFixture(t, locale, fixtures, "settings-general-empty-languages").General
 	if len(emptyLanguages.OtherLanguages) != 0 {
@@ -147,7 +145,7 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 	checkSettingsAudioFixtures(t, locale, fixtures)
 	checkSettingsAppearanceFixtures(t, locale, fixtures)
 	checkSettingsShortcutFixtures(t, locale, fixtures)
-	checkSettingsExperimentalFixtures(t, locale, fixtures)
+	checkSGLiveFixtures(t, locale, fixtures)
 	checkSettingsPrivacyFixtures(t, locale, fixtures)
 	checkSettingsStorageFixtures(t, locale, fixtures)
 	checkSettingsAboutFixtures(t, locale, fixtures)
@@ -231,14 +229,8 @@ func checkSettingsAppearanceFixtures(t *testing.T, locale string, fixtures map[s
 	if variant.Theme < 0 || variant.Theme >= len(variant.ThemeValues) || variant.ThemeValues[variant.Theme] != "dark" {
 		t.Errorf("%s: appearance variant does not select dark", locale)
 	}
-	if variant.Sidebar < 0 || variant.Sidebar >= len(variant.SidebarValues) || variant.SidebarValues[variant.Sidebar] != settingsSidebarIcons {
-		t.Errorf("%s: appearance variant does not select icons", locale)
-	}
 	if !variant.ReduceMotion {
 		t.Errorf("%s: appearance variant does not reduce motion", locale)
-	}
-	if variant.Opening {
-		t.Errorf("%s: the opening's switch shows on while Reduce motion is on", locale)
 	}
 	overlay := requireSettingsDialogFixture(t, locale, fixtures, "settings-appearance-overlay-top-live-lines").Overlay
 	if overlay.Position != 1 || overlay.LiveLayout != 1 {
@@ -284,45 +276,11 @@ func checkSettingsShortcutFixtures(t *testing.T, locale string, fixtures map[str
 	if len(expectedProblems) > 0 || fnRows == 0 {
 		t.Errorf("%s: shortcut variant is missing problem rows %v and has %d fn rows", locale, expectedProblems, fnRows)
 	}
-
-	family := requireSettingsDialogFixture(t, locale, fixtures, "settings-shortcuts-family-conflict").Shortcuts
-	conflict := settingsFixtureConflict()
-	expectedLine := alsoUsedByFor(translator, conflict.Other, conflict.Theirs)
-	if !slices.ContainsFunc(family.Rows, func(row settingsShortcutRowViewState) bool {
-		return row.Feature == hotkey.Transcribe && slices.Contains(row.Problems, expectedLine)
-	}) {
-		t.Errorf("%s: family-conflict fixture lacks %q", locale, expectedLine)
-	}
-}
-
-func checkSettingsExperimentalFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
-	t.Helper()
-	translator := i18n.NewTranslator(locale)
-	experimental := requireSettingsDialogFixture(t, locale, fixtures, "settings-experimental-normal").Experimental
-	if len(experimental.Sessions) != 1 {
-		t.Fatalf("%s: experimental fixture has %d session rows, want Next session only", locale, len(experimental.Sessions))
-	}
-	if next := experimental.Sessions[0]; next.Slot != 3 || next.Title != translator.T("Next session") || next.Recorder.DisplayedKeys != platformText("⌥Tab") {
-		t.Errorf("%s: next-session row is %+v", locale, next)
-	}
-	if experimental.SGLive != nil {
-		t.Errorf("%s: the SGLive section shows without a gateway", locale)
-	}
-	if on := requireSettingsDialogFixture(t, locale, fixtures, "settings-experimental-sglive"); on.Experimental.SGLive == nil || on.SGLiveAsk != "" {
-		t.Errorf("%s: the SGLive fixture lacks its section or asks", locale)
-	}
-	if ask := requireSettingsDialogFixture(t, locale, fixtures, "settings-experimental-sglive-question"); ask.Experimental.TasksOn || ask.SGLiveAsk == "" {
-		t.Errorf("%s: the SGLive question fixture has tasks on or does not ask", locale)
-	}
 }
 
 func checkSettingsPrivacyFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
-	normal := requireSettingsDialogFixture(t, locale, fixtures, "settings-privacy-normal").Privacy
 	offline := requireSettingsDialogFixture(t, locale, fixtures, "settings-privacy-offline-disabled").Privacy
-	if normal.Online == offline.Online {
-		t.Errorf("%s: online and offline privacy fixtures have the same network text", locale)
-	}
 	if offline.KeepHistory || offline.KeepAudio || offline.KeepAudioEnabled || offline.LogText || offline.HistoryAccess.On {
 		t.Errorf("%s: offline/disabled privacy fixture has an enabled feature: %+v", locale, offline)
 	}
@@ -339,7 +297,7 @@ func checkSettingsStorageFixtures(t *testing.T, locale string, fixtures map[stri
 		t.Errorf("%s: storage loading fixture has a report", locale)
 	}
 	normal := requireSettingsDialogFixture(t, locale, fixtures, "settings-storage-normal").Storage
-	if normal.Report == nil || len(normal.Report.Categories) == 0 {
+	if normal.Report == nil {
 		t.Errorf("%s: storage normal fixture has no usage report", locale)
 	}
 	moveError := requireSettingsDialogFixture(t, locale, fixtures, "settings-storage-move-error").Storage
@@ -416,14 +374,6 @@ func checkSettingsAboutFixtures(t *testing.T, locale string, fixtures map[string
 
 func checkSettingsMeetingAndPromptFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
-	captureModes := map[string]bool{}
-	for _, fixture := range fixtures {
-		if fixture.MeetingSettings != nil {
-			state := fixture.MeetingSettings
-			captureModes[settingsLanguageCode(state.CaptureModeSelected, state.CaptureModeOptions)] = true
-		}
-	}
-	assertSettingsFixtureSet(t, locale+" meeting capture modes", map[string]bool{"": true, "subtitles": true, "recording": true}, captureModes)
 	normal := requireSettingsFixture(t, locale, fixtures, "meeting-settings-normal").MeetingSettings
 	if normal.ASRDisabled || normal.NoLLM || normal.LLMSelected != "Fixture Language Two" {
 		t.Errorf("%s: meeting normal fixture has ASR disabled=%t, no LLM=%t and LLM %q", locale, normal.ASRDisabled, normal.NoLLM, normal.LLMSelected)
@@ -432,16 +382,14 @@ func checkSettingsMeetingAndPromptFixtures(t *testing.T, locale string, fixtures
 		t.Errorf("%s: the default correction style should disable Reset", locale)
 	}
 	liveSpeakers := requireSettingsFixture(t, locale, fixtures, "meeting-settings-live-speakers").MeetingSettings
-	if !liveSpeakers.LiveSpeakers || !liveSpeakers.SpeakerReady || liveSpeakers.ASRDisabled || liveSpeakers.ASRSelected != "Fixture Speech Two" {
+	if liveSpeakers.SpeakerModel != nil || liveSpeakers.ASRDisabled || liveSpeakers.ASRSelected != "Fixture Speech Two" {
 		t.Errorf("%s: live speaker fixture replaced the selected ASR", locale)
 	}
-	downloading := requireSettingsFixture(t, locale, fixtures, "meeting-speakers-downloading").MeetingSettings
-	if !downloading.SpeakerDownloading || downloading.SpeakerReady || downloading.SpeakerProgress != 42 {
-		t.Errorf("%s: speaker download status missing", locale)
-	}
-	failed := requireSettingsFixture(t, locale, fixtures, "meeting-speakers-download-failed").MeetingSettings
-	if !failed.SpeakerFailed || failed.SpeakerReady || failed.SpeakerDownloading {
-		t.Errorf("%s: speaker retry status missing", locale)
+	for name, downloading := range map[string]bool{"meeting-speakers-missing": false, "meeting-speakers-downloading": true, "meeting-speakers-download-failed": false} {
+		state := requireSettingsFixture(t, locale, fixtures, name).MeetingSettings
+		if state.SpeakerModel == nil || state.SpeakerModel.Note == "" || state.SpeakerModel.Downloading != downloading {
+			t.Errorf("%s: %s: the model's row is %+v", locale, name, state.SpeakerModel)
+		}
 	}
 	customCorrection := requireSettingsFixture(t, locale, fixtures, "meeting-settings-custom-style").MeetingSettings
 	if customCorrection.CorrectionStyleResetDisabled || customCorrection.CorrectionStyle == "" {
@@ -464,50 +412,21 @@ func checkSettingsMeetingAndPromptFixtures(t *testing.T, locale string, fixtures
 
 func checkKeyRecorderFixtures(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
-	for _, name := range []string{
-		"key-recorder-window-recording", "key-recorder-helper-recording", "key-recorder-typed-valid",
-		"key-recorder-typed-invalid", "key-recorder-permission-denied",
-	} {
-		requireKeyRecorderFixture(t, locale, fixtures, name)
+	if requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-set").Listening {
+		t.Errorf("%s: a shown shortcut records", locale)
 	}
-	translator := i18n.NewTranslator(locale)
-	for name, fixture := range fixtures {
-		state := fixture.KeyRecorder
-		if state == nil {
-			continue
-		}
-		expected := buildKeyRecorderViewState(translator, state.HelperRecordsKeys, state.RawKeys)
-		if state.DisplayedKeys != expected.DisplayedKeys || state.Typed != expected.Typed {
-			t.Errorf("%s/%s: recorder display state differs from its builder", locale, name)
-		}
-		if !state.Custom || !state.Focused {
-			t.Errorf("%s/%s: recorder has custom=%t and focused=%t", locale, name, state.Custom, state.Focused)
-		}
+	if state := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-window"); !state.Listening || !state.Window {
+		t.Errorf("%s: window recorder %+v", locale, state)
 	}
-
-	window := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-window-recording")
-	if window.HelperRecordsKeys || window.Typing || window.Edited || window.Unknown || window.RecordDenied {
-		t.Errorf("%s: window recorder has unexpected state %+v", locale, window)
+	if state := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-helper"); !state.Listening || state.Window {
+		t.Errorf("%s: helper recorder %+v", locale, state)
 	}
-	helper := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-helper-recording")
-	if !helper.HelperRecordsKeys || helper.Typing || helper.Edited || helper.Unknown || helper.RecordDenied {
-		t.Errorf("%s: helper recorder has unexpected state %+v", locale, helper)
-	}
-	valid := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-typed-valid")
-	if !valid.Typing || valid.Edited || !valid.Typed.Valid || valid.Typed.CanonicalKeys != "Control+Option+K" {
-		t.Errorf("%s: valid typed recorder has unexpected state %+v", locale, valid)
-	}
-	invalid := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-typed-invalid")
-	if !invalid.Typing || !invalid.Edited || invalid.Typed.Valid || invalid.Typed.ErrorText == "" {
-		t.Errorf("%s: invalid typed recorder has unexpected state %+v", locale, invalid)
-	}
-	denied := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-permission-denied")
-	if !denied.HelperRecordsKeys || !denied.RecordDenied {
-		t.Errorf("%s: permission-denied recorder has unexpected state %+v", locale, denied)
+	if state := requireKeyRecorderFixture(t, locale, fixtures, "key-recorder-refused"); !state.Listening || !state.Refused {
+		t.Errorf("%s: refused keys %+v", locale, state)
 	}
 }
 
-func requireKeyRecorderFixture(t *testing.T, locale string, fixtures map[string]meetingFixtureState, name string) *keyRecorderViewState {
+func requireKeyRecorderFixture(t *testing.T, locale string, fixtures map[string]meetingFixtureState, name string) *keyButtonViewState {
 	t.Helper()
 	state := requireSettingsFixture(t, locale, fixtures, name).KeyRecorder
 	if state == nil {

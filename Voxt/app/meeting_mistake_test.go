@@ -7,7 +7,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
@@ -18,33 +17,21 @@ import (
 	"time"
 )
 
-// The overlay's question says why it asks: a meeting that ended with
-// hardly a word is "Started by mistake?", with a line under it.
+// A meeting that ended with hardly a word asks whether to keep it; one that
+// ended with history off, too.
 func TestMeetingMistakeOverlay(t *testing.T) {
-	asking := meeting.Snapshot{ID: "m1", State: meeting.StateAsking}
-	plain := buildMeetingOverlayViewState(i18n.NewTranslator("en"), asking, false, 1)
-	if plain.AskingText != "Save this meeting?" || plain.KeepLabel != "Save" || plain.DiscardLabel != "Discard" || plain.AskingHint != "" {
-		t.Fatalf("history off: %+v", plain)
+	ask := func(locale string, few bool) meetingQuestionViewState {
+		snapshot := meeting.Snapshot{ID: "m1", State: meeting.StateAsking, Mistake: few}
+		return *buildMeetingOverlayViewState(i18n.NewTranslator(locale), snapshot, meetingCardInput{}).Question
 	}
-	asking.Mistake = true
-	mistake := buildMeetingOverlayViewState(i18n.NewTranslator("en"), asking, false, 1)
-	if mistake.AskingText != "Started by mistake?" || mistake.AskingHint != "Only a few words were captured." || mistake.KeepLabel != "Keep" || mistake.DiscardLabel != "Discard" {
-		t.Fatalf("few words: %+v", mistake)
+	if q := ask("en", true); q.Title != "Keep this meeting?" || q.Detail != "Only a few words were recorded" || q.No != "Discard" || q.Yes != "Keep" {
+		t.Fatalf("few words: %+v", q)
 	}
-	zh := buildMeetingOverlayViewState(i18n.NewTranslator("zh-Hans"), asking, false, 1)
-	if zh.AskingText != "是误开的吗？" || zh.AskingHint != "只录到几个字。" || zh.KeepLabel != "保留" || zh.DiscardLabel != "丢弃" {
-		t.Fatalf("few words, Chinese: %+v", zh)
+	if q := ask("zh-Hans", true); q.Title != "保留这场会议吗？" || q.Detail != "只录到几个字" || q.No != "丢弃" || q.Yes != "保留" {
+		t.Fatalf("few words, Chinese: %+v", q)
 	}
-	short, tall := meetingOverlayLayoutModel(plain, meetingMenuNone).Layout, meetingOverlayLayoutModel(mistake, meetingMenuNone).Layout
-	if tall.Height != meetingOvAskCardH || tall.Height <= short.Height || tall.Width != meetingOvAskCardW || tall.Width <= short.Width {
-		t.Fatalf("the question as a card: %+v, as a row %+v", tall, short)
-	}
-	card, row := meetingOverlayLayoutModel(mistake, meetingMenuNone), meetingOverlayLayoutModel(plain, meetingMenuNone)
-	if _, height := meetingOverlayFace(card); height != 2*meetingOvAskRadius {
-		t.Fatalf("the card's corners come from a height of %d", height)
-	}
-	if _, height := meetingOverlayFace(row); height != row.Layout.Height-2*layout.Pad {
-		t.Fatalf("the row keeps the pill's ends: %d", height)
+	if q := ask("en", false); q.Title != "Keep this meeting?" || q.Detail != "Voxt is set not to keep a history" {
+		t.Fatalf("history off: %+v", q)
 	}
 }
 
@@ -121,7 +108,7 @@ func TestMeetingMistakeEndToEnd(t *testing.T) {
 		if s.meetSnap.State != meeting.StateAsking || !s.meetSnap.Mistake || s.meetSnap.Stage != "" {
 			t.Fatalf("one word: %s (stage %q), mistake %v", s.meetSnap.State, s.meetSnap.Stage, s.meetSnap.Mistake)
 		}
-		if view := s.meetOvView; !view.ShowAsking || view.AskingText != "Started by mistake?" {
+		if view := s.meetOvView; view.Question == nil || view.Question.ID != meetingAskKeep {
 			t.Fatalf("the overlay: %+v", view)
 		}
 		s.meetingDiscard()
@@ -185,14 +172,14 @@ func TestMeetingMistakeEndToEnd(t *testing.T) {
 
 // The question's buttons call the overlay's actions.
 func TestMeetingMistakeDemoControls(t *testing.T) {
-	for label, want := range map[string]string{"Keep": "meetingSave", "Discard": "meetingDiscard"} {
+	for label, want := range map[string]string{"Keep": "answerMeetingCard keep true", "Discard": "answerMeetingCard keep false"} {
 		host, err := loadMeetingDemoHost("testdata/meeting")
 		if err != nil {
 			t.Fatal(err)
 		}
-		selectMeetingDemoFixture(t, host, "en/state-asking-mistake")
+		selectMeetingDemoFixture(t, host, "en/meeting-card-keep")
 		tester := newMeetingDemoTester(t, host)
-		if !tester.HasText("Started by mistake?") || !tester.HasText("Only a few words were captured.") {
+		if !tester.HasText("Keep this meeting?") || !tester.HasText("Only a few words were recorded") {
 			t.Fatalf("the question: %q", tester.Texts())
 		}
 		if err := tester.ClickControl(label); err != nil {
@@ -209,7 +196,7 @@ func TestMeetingMistakeDemoControls(t *testing.T) {
 // Mac: Whisper Turbo wrote "Продолжение следует...", "you", "Gracias" on
 // both tracks, 7 lines in a 58 s empty meeting, so it was filed without the
 // question). Silero hears nobody there, so those lines are dropped and a
-// short quiet meeting still asks "Started by mistake?".
+// short quiet meeting still asks "Keep this meeting?".
 func TestMeetingMistakeOverMadeUpWords(t *testing.T) {
 	quiet := filepath.Join(t.TempDir(), "quiet.pcm")
 	if err := os.WriteFile(quiet, make([]byte, 2), 0o644); err != nil {
@@ -243,9 +230,8 @@ func (s streamAndFile) Transcribe(ctx context.Context, req asr.FileRequest) (asr
 	return s.file.Transcribe(ctx, req)
 }
 
-// Keep on "Started by mistake?" with the final pass on files the meeting
-// through the pass: one "Meeting saved", once it is filed, not at the
-// click while the overlay still says the transcript is being finalised.
+// Keep on "Keep this meeting?" with the final pass on files the meeting
+// through the pass, and the card then says it is saved.
 func TestMeetingMistakeKeepWithFinalPass(t *testing.T) {
 	s := newSessionApp(t, "", func(st *settings.Settings) {
 		st.Features.Meeting.NoAutoSummary = true // the final pass runs
@@ -258,24 +244,13 @@ func TestMeetingMistakeKeepWithFinalPass(t *testing.T) {
 	}
 	s.meetingSave()
 	var early bool
-	saved := 0
-	last := 0
 	s.pump("the final pass and its filing", func() bool {
-		if s.notice != nil && s.notice.seq != last {
-			last = s.notice.seq
-			if s.notice.text == "Meeting saved" {
-				saved++
-				early = early || s.meetSnap.State == meeting.StateFinishing
-			}
-		}
+		early = early || s.meetOvView.Saved && s.meetSnap.State == meeting.StateFinishing && s.meetingWritesSummary()
 		return !s.meetingActive()
 	})
-	s.drain(200 * time.Millisecond)
-	if s.notice != nil && s.notice.seq != last && s.notice.text == "Meeting saved" {
-		saved++
-	}
-	if saved != 1 || early {
-		t.Fatalf("\"Meeting saved\" %d time(s), one while still finishing: %v", saved, early)
+	s.pump("the card to say it is saved", func() bool { return s.meetOvView.Saved })
+	if early {
+		t.Fatal("saved while still finishing")
 	}
 	if rows := meetingRows(t, s); len(rows) != 1 || rows[0].Status != store.MeetingDone {
 		t.Fatalf("kept: %+v", rows)
