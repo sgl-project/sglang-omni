@@ -139,6 +139,11 @@ def prepare_weight_share_process_compat() -> None:
     else:
         pass
 
+    install_uuid_safe_torch_reductions()
+
+
+def install_uuid_safe_torch_reductions() -> None:
+    """Install SGLang's CUDA reductions while preserving CPU tensor reductions."""
     from sglang.srt.utils.patch_torch import monkey_patch_torch_reductions
     from torch.multiprocessing import reductions
 
@@ -240,17 +245,15 @@ class SglangIpcSerializer:
     @staticmethod
     def serialize(obj: dict[str, torch.Tensor]) -> bytes:
         from sglang.srt.utils import MultiprocessingSerializer
-        from sglang.srt.utils.patch_torch import monkey_patch_torch_reductions
 
-        monkey_patch_torch_reductions()
+        install_uuid_safe_torch_reductions()
         return MultiprocessingSerializer.serialize(obj)
 
     @staticmethod
     def deserialize(data: bytes | bytearray) -> dict[str, torch.Tensor]:
         from sglang.srt.utils import MultiprocessingSerializer
-        from sglang.srt.utils.patch_torch import monkey_patch_torch_reductions
 
-        monkey_patch_torch_reductions()
+        install_uuid_safe_torch_reductions()
         return MultiprocessingSerializer.deserialize(data)
 
 

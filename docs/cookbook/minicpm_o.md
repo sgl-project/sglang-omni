@@ -45,6 +45,8 @@ python -m sglang_omni.cli serve \
 
 The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
 
+For single-rank, non-speculative full-duplex Talker decode on Ascend, add `--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS 0` to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires `paged_mtp_attention_decode` from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.
+
 For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured `speech.n_timesteps`. The example uses the default of five steps to match the performance measurements.
 
 ```bash

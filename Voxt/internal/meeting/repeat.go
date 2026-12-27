@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
 // loopRepeats copies of a unit back to back are a speech model's loop, not
@@ -76,4 +78,20 @@ func endsAtPunct(unit []rune) bool {
 	t := strings.TrimRightFunc(string(unit), unicode.IsSpace)
 	r, _ := utf8.DecodeLastRuneInString(t)
 	return t != "" && unicode.IsPunct(r)
+}
+
+// lineRepeats or more lines that are all of an answer and all the same are a
+// speech model's loop over sound that is not speech.
+const lineRepeats = 5
+
+func sameLine(segs []asr.SpeakerSegment) bool {
+	if len(segs) < lineRepeats || strings.TrimSpace(segs[0].Text) == "" {
+		return false
+	}
+	for _, s := range segs[1:] {
+		if strings.TrimSpace(s.Text) != strings.TrimSpace(segs[0].Text) {
+			return false
+		}
+	}
+	return true
 }

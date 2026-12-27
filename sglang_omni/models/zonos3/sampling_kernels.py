@@ -42,6 +42,50 @@ def soft_capped(logits, softcap, inverse_softcap):
 
 
 @triton.jit
+def rank_chat_head(scores, ids, BLOCK_HEAD: tl.constexpr, CANDIDATES: tl.constexpr):
+    """Select by short keys when they retain every winner, then sort by full keys."""
+    # note (zhaochenyang20): the low bits hold the inverted id, so ties favor earlier codes.
+    id_mask: tl.constexpr = BLOCK_HEAD - 1
+    coarse = (scores & -BLOCK_HEAD) | (id_mask - ids)
+    shortlist = tl.topk(coarse, CANDIDATES)
+    selected_ids = id_mask - (shortlist & id_mask)
+    selected = tl.gather(scores, selected_ids, axis=0)
+    cutoff = tl.min(shortlist, axis=0)
+    best_omitted = tl.max(tl.where(coarse < cutoff, scores, -2147483648), axis=0)
+    # Equal boundary scores are safe because the lower id wins in both orders.
+    lowest_selected = tl.min(selected, axis=0)
+    if best_omitted > lowest_selected:
+        keys = (scores.to(tl.int64) << 32) | (2 * BLOCK_HEAD - 1 - ids).to(tl.int64)
+        ranked = tl.topk(keys, CANDIDATES)
+    else:
+        keys_kept = (selected.to(tl.int64) << 32) | (
+            2 * BLOCK_HEAD - 1 - selected_ids
+        ).to(tl.int64)
+        # note (zhaochenyang20): Equal scores already have smaller ids first in the shortlist. A 24-bit score difference leaves eight bits for that order.
+        spread = tl.max(selected, axis=0).to(tl.int64) - lowest_selected.to(tl.int64)
+        if (CANDIDATES == 256) & (spread < (1 << 24)):
+            position = tl.arange(0, CANDIDATES)
+            centered = selected - lowest_selected - (1 << 23)
+            compact = centered * 256 + (255 - position)
+            ordered = tl.sort(compact, descending=True)
+            ranked = tl.gather(keys_kept, 255 - (ordered & 255), axis=0)
+        else:
+            ranked = tl.sort(keys_kept, descending=True)
+    return ranked, lowest_selected
+
+
+@triton.jit
+def choose_ranked_code(left_score, left_key, right_score, right_key):
+    """Keep the larger draw score and break ties by the earlier candidate rank."""
+    take_left = (left_score > right_score) | (
+        (left_score == right_score) & (left_key < right_key)
+    )
+    return tl.where(take_left, left_score, right_score), tl.where(
+        take_left, left_key, right_key
+    )
+
+
+@triton.jit
 def sample_code_rows_kernel(
     logits_pointer,
     slots_pointer,
@@ -60,12 +104,14 @@ def sample_code_rows_kernel(
     softcap,
     inverse_softcap,
     NO_CODE_ID: tl.constexpr,
+    APPLY_SOFTCAP: tl.constexpr,
     WINDOW_ROWS: tl.constexpr,
     PENALIZED_CODEBOOKS: tl.constexpr,
     BLOCK_VOCABULARY: tl.constexpr,
     BLOCK_HEAD: tl.constexpr,
     SPECIAL_IDS: tl.constexpr,
     CANDIDATES: tl.constexpr,
+    USE_SHORT_KEYS: tl.constexpr,
 ):
     """One (request, codebook) row, with the request's knobs read from its slot: the logits soft-capped, the pad code masked, the repetition penalty on the codes the slot's window holds, temperature (0 takes the best code), top-k, top-p, and the draw argmax(probability / noise) over the candidates in rank order, with Exp(1) noise from the slot's seeded Philox stream at (step, codebook, rank); then the drawn code replaces the window's oldest row.
 
@@ -86,7 +132,10 @@ def sample_code_rows_kernel(
     head_logits = tl.load(
         row_logits_pointer + head_index, mask=head_index < vocabulary_size, other=0.0
     ).to(tl.float32)
-    head_logits = soft_capped(head_logits, softcap, inverse_softcap)
+    if APPLY_SOFTCAP:
+        head_logits = soft_capped(head_logits, softcap, inverse_softcap)
+    else:
+        pass
     head_logits = tl.where(
         (head_index < vocabulary_size) & (head_index != pad_id),
         head_logits,
@@ -113,30 +162,48 @@ def sample_code_rows_kernel(
     else:
         pass
     head_scaled = tl.where(temperature > 0, head_logits / temperature, head_logits)
-    head_keys = (orderable_bits(head_scaled).to(tl.int64) << 32) | (
-        BLOCK_VOCABULARY - 1 - head_index
-    ).to(tl.int64)
-    candidate_keys = tl.topk(head_keys, CANDIDATES)
+    scores_by_code = orderable_bits(head_scaled)
+    if USE_SHORT_KEYS:
+        candidate_keys, lowest_selected = rank_chat_head(
+            scores_by_code, head_index, BLOCK_HEAD, CANDIDATES
+        )
+    else:
+        head_keys = (scores_by_code.to(tl.int64) << 32) | (
+            BLOCK_VOCABULARY - 1 - head_index
+        ).to(tl.int64)
+        candidate_keys = tl.topk(head_keys, CANDIDATES)
     candidate_index = tl.arange(0, CANDIDATES)
     # Each id past the head (end-of-audio and pad, never penalized) enters the ranked keys at its rank.
     for special_offset in tl.static_range(SPECIAL_IDS):
         special_id = BLOCK_HEAD + special_offset
         special_logit = tl.load(row_logits_pointer + special_id).to(tl.float32)
-        special_logit = soft_capped(special_logit, softcap, inverse_softcap)
+        if APPLY_SOFTCAP:
+            special_logit = soft_capped(special_logit, softcap, inverse_softcap)
+        else:
+            pass
         special_logit = tl.where(special_id == pad_id, float("-inf"), special_logit)
         special_scaled = tl.where(
             temperature > 0, special_logit / temperature, special_logit
         )
-        special_key = (orderable_bits(special_scaled).to(tl.int64) << 32) | (
-            BLOCK_VOCABULARY - 1 - special_id
-        )
-        higher_keys = tl.gather(
-            candidate_keys, tl.maximum(candidate_index - 1, 0), axis=0
-        )
-        displaced_keys = tl.where(
-            candidate_index == 0, special_key, tl.minimum(special_key, higher_keys)
-        )
-        candidate_keys = tl.maximum(candidate_keys, displaced_keys)
+        special_score = orderable_bits(special_scaled)
+        if USE_SHORT_KEYS:
+            # note (zhaochenyang20): Even before exact reranking, CANDIDATES ordinary codes beat this bound or tie it with smaller ids.
+            insert_special = special_score > lowest_selected
+        else:
+            insert_special = True
+        if insert_special:
+            special_key = (special_score.to(tl.int64) << 32) | (
+                BLOCK_VOCABULARY - 1 - special_id
+            )
+            higher_keys = tl.gather(
+                candidate_keys, tl.maximum(candidate_index - 1, 0), axis=0
+            )
+            displaced_keys = tl.where(
+                candidate_index == 0, special_key, tl.minimum(special_key, higher_keys)
+            )
+            candidate_keys = tl.maximum(candidate_keys, displaced_keys)
+        else:
+            pass
     candidate_codes = BLOCK_VOCABULARY - 1 - (candidate_keys & 0xFFFFFFFF)
     candidate_values = float_from_orderable_bits((candidate_keys >> 32).to(tl.int32))
     candidate_values = tl.where(
@@ -156,23 +223,40 @@ def sample_code_rows_kernel(
         )
     )
     scores = tl.where(probabilities > 0, probabilities / noise, -1.0)
-    choice = tl.where(temperature > 0, tl.argmax(scores, axis=0), 0)
-    code = tl.sum(tl.where(candidate_index == choice, candidate_codes, 0), axis=0)
+    if USE_SHORT_KEYS:
+        # note (zhaochenyang20): Carry the code through the draw reduction. The 256 ranks and 8192-wide stride fit in 21 bits, with rank deciding ties before code.
+        ranked_codes = candidate_index * BLOCK_VOCABULARY + candidate_codes.to(tl.int32)
+        draw_scores = tl.where(temperature > 0, scores, 0.0)
+        _, winner = tl.reduce((draw_scores, ranked_codes), 0, choose_ranked_code)
+        code = (winner & (BLOCK_VOCABULARY - 1)).to(tl.int64)
+    else:
+        choice = tl.where(temperature > 0, tl.argmax(scores, axis=0), 0)
+        code = tl.sum(tl.where(candidate_index == choice, candidate_codes, 0), axis=0)
     tl.store(codes_pointer + row, code)
     if is_penalized_codebook:
         ring_pointer = windows_pointer + window_index * WINDOW_ROWS + step % WINDOW_ROWS
         evicted_code = tl.load(ring_pointer)
         entered_code = tl.where(code < codebook_size, code, NO_CODE_ID)
-        tl.atomic_add(
-            window_counts_row_pointer + tl.maximum(evicted_code, 0),
-            -1,
-            mask=evicted_code != NO_CODE_ID,
-        )
-        tl.atomic_add(
-            window_counts_row_pointer + tl.maximum(entered_code, 0),
-            1,
-            mask=entered_code != NO_CODE_ID,
-        )
+        if USE_SHORT_KEYS:
+            # note (zhaochenyang20): Both lanes can update the same bin when the code repeats. Atomic additions preserve the net count in either order.
+            lane = tl.arange(0, 2)
+            changed_code = tl.where(lane == 0, evicted_code, entered_code)
+            tl.atomic_add(
+                window_counts_row_pointer + tl.maximum(changed_code, 0),
+                2 * lane - 1,
+                mask=changed_code != NO_CODE_ID,
+            )
+        else:
+            tl.atomic_add(
+                window_counts_row_pointer + tl.maximum(evicted_code, 0),
+                -1,
+                mask=evicted_code != NO_CODE_ID,
+            )
+            tl.atomic_add(
+                window_counts_row_pointer + tl.maximum(entered_code, 0),
+                1,
+                mask=entered_code != NO_CODE_ID,
+            )
         tl.store(ring_pointer, entered_code)
     else:
         pass
@@ -233,9 +317,10 @@ def sample_code_rows(
     max_top_k: int,
     pad_id: int,
     codebook_size: int,
-    softcap: float,
+    softcap: float | None,
+    use_chat_short_keys: bool = False,
 ) -> torch.Tensor:
-    """Codes [requests, codebooks] drawn from logits [requests, codebooks, vocabulary], soft-capped first.
+    """Codes [requests, codebooks] drawn from logits [requests, codebooks, vocabulary], soft-capped first unless softcap is None (logits capped already, such as guided ones).
 
     Per-slot state, indexed by slots [requests]: knobs [3, slots] holds temperature, top-p and repetition penalty, top_k [slots] the top-k, seeds [slots] the Philox seed, steps [slots] the generated row count, windows [slots, penalized codebooks, window rows] the latest codes of the leading codebooks as a ring (NO_CODE where none), and window_counts [slots, penalized codebooks, codebook size] int32 how often the ring holds each code; the draw advances both.
     """
@@ -267,15 +352,25 @@ def sample_code_rows(
         pad_id,
         codebook_size,
         # note (zhaochenyang20): the reciprocal mirrors torch's division by a scalar; every bfloat16 logit caps bit-identically to the float, divide, tanh and multiply ops this replaces.
-        softcap,
-        1.0 / softcap,
+        softcap or 1.0,
+        1.0 / (softcap or 1.0),
         NO_CODE_ID=NO_CODE,
+        APPLY_SOFTCAP=softcap is not None,
         WINDOW_ROWS=windows.shape[2],
         PENALIZED_CODEBOOKS=windows.shape[1],
         BLOCK_VOCABULARY=vocabulary_block,
         BLOCK_HEAD=head_block,
         SPECIAL_IDS=vocabulary_size - head_block if is_split else 0,
         CANDIDATES=candidate_count,
+        USE_SHORT_KEYS=(
+            use_chat_short_keys
+            and logits.dtype == torch.bfloat16
+            and softcap is not None
+            and codebook_count == 10
+            and codebook_size == 4096
+            and vocabulary_size == codebook_size + 2
+            and candidate_count == 256
+        ),
         num_warps=SAMPLE_WARPS,
     )
     return codes

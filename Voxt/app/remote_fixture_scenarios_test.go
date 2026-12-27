@@ -22,16 +22,11 @@ func remoteFixtureScenarios() []meetingFixtureScenario {
 		mutate(&input)
 		scenarios = append(scenarios, meetingFixtureScenario{name: name, kind: "remote", remote: input})
 	}
-	addPage("remote-page-empty", func(input *remotePageStateInput) { input.Cards.Services = nil })
 	addPage("remote-page-loading", func(input *remotePageStateInput) {
 		input.Cards.Services[0].Mask, input.Cards.Services[0].KeyRead = "", false
 		input.Cards.Services[0].Test = providerTest{running: true}
 	})
 	addPage("remote-page-normal", func(input *remotePageStateInput) {})
-	addPage("remote-translate-first", func(input *remotePageStateInput) {
-		input.Models = []local.Model{{Kind: local.LLM, ID: "fixture-language", Name: "Fixture language model"}, {Kind: local.LLM, ID: "fixture-language-fallback", Name: "Fixture fallback language model"}}
-		input.TranslateFirst = "fixture-language-fallback"
-	})
 	addPage("remote-page-error", func(input *remotePageStateInput) {
 		input.Cards.Services[0].Test = remoteFixtureTest(&llm.Error{Code: llm.CodeNetwork})
 	})
@@ -40,20 +35,6 @@ func remoteFixtureScenarios() []meetingFixtureScenario {
 	for _, missing := range []string{providers.MissingKey, providers.MissingEndpoint, providers.MissingAddress, providers.MissingModel} {
 		addPage("remote-missing-"+missing, func(input *remotePageStateInput) { input.Cards.Services[0].Missing = missing })
 	}
-	for _, wait := range settings.WaitChoices {
-		name := wait
-		if name == "" {
-			name = "automatic"
-		}
-		addPage("remote-wait-"+name, func(input *remotePageStateInput) {
-			input.Wait.Value = wait
-			input.Wait.CurrentMinutes = settings.Models{LLMWait: wait}.LLMWaitFor().Minutes()
-		})
-	}
-	addPage("remote-wait-custom", func(input *remotePageStateInput) {
-		input.Wait.Value = "45m"
-		input.Wait.CurrentMinutes = 45
-	})
 
 	addCards := func(name string, mutate func(*remoteCardsStateInput)) {
 		input := remoteFixtureCardsInput()
@@ -215,7 +196,6 @@ func remoteFixturePageInput() remotePageStateInput {
 	onlineService := remoteFixtureServiceState(local.LLM)
 	onlineService.Service.id, onlineService.Service.name = "online-fixture", "Online fixture"
 	return remotePageStateInput{
-		Wait:  remoteWaitStateInput{Locale: "en"},
 		Cards: remoteCardsStateInput{Kind: local.LLM, Services: []remoteServiceStateInput{configured, localService, onlineService}},
 	}
 }
@@ -356,7 +336,7 @@ func localizeRemoteDebugInput(input *llmDebugStateInput, translator *i18n.Transl
 
 func remoteDebugPresetTitle(translator *i18n.Translator, feature, group string) string {
 	if group != "" {
-		return translator.T("App enhancement: %s", group)
+		return translator.T("App rules: %s", group)
 	}
 	switch feature {
 	case hotkey.Translate:

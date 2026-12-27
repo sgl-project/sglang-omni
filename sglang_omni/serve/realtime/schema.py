@@ -63,6 +63,9 @@ class ImageFormat(TypedDict):
     max_bytes: int
     max_frames_per_unit: int
     max_slice_nums: int
+    default_max_slice_nums: int
+    max_stack_frames: int
+    max_stack_slice_nums: int
 
 
 class TurnDetectionConfig(TypedDict, total=False):
@@ -229,11 +232,17 @@ class SessionExtension(TypedDict, total=False):
     timebase: TimebaseConfig
     sampling: SamplingConfig
     priority_output_control: bool
+    tentative_barge_in: bool
     voice: str
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    # Options of the Session's nodes by node name, for a graph whose nodes take options (a cascade).
+    nodes: dict[str, dict[str, object]]
+    stack_frames: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
+    # Options of the deployment's own engine by name, for an engine that takes them per session (Sophon-Realtime v2)
+    engine: dict[str, object]
 
 
 class FunctionTool(TypedDict, total=False):
@@ -282,6 +291,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_resume: bool
     supports_natural_finish: bool
     supports_priority_output_control: bool
+    supports_tentative_barge_in: bool
+    tentative_barge_in: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
     strict_order: bool
@@ -367,6 +378,17 @@ class ConversationItemCreateEvent(ClientEvent):
     item: FunctionCallOutputItem
 
 
+# The longest text a client asks the session to speak
+MAX_SPOKEN_TEXT_LENGTH = 4000
+
+
+class SayEvent(ClientEvent):
+    """Words the session speaks verbatim in its voice, after what it is saying now."""
+
+    type: Literal["sglang.say"]
+    text: str = Field(min_length=1, max_length=MAX_SPOKEN_TEXT_LENGTH)
+
+
 class SessionCommandEvent(ClientEvent):
     type: Literal[
         "input_audio_buffer.clear",
@@ -384,6 +406,7 @@ CLIENT_EVENT: TypeAdapter[
     | ImageAppendEvent
     | ConversationItemTruncateEvent
     | ConversationItemCreateEvent
+    | SayEvent
     | SessionCommandEvent
 ] = TypeAdapter(
     Annotated[
@@ -392,6 +415,7 @@ CLIENT_EVENT: TypeAdapter[
         | ImageAppendEvent
         | ConversationItemTruncateEvent
         | ConversationItemCreateEvent
+        | SayEvent
         | SessionCommandEvent,
         Field(discriminator="type"),
     ]

@@ -408,7 +408,7 @@ class Alignment(StreamComponent):
                 else:
                     pass
                 for text_end, audio_ms in boundaries:
-                    progress(emit, sentence.turn, text_end, audio_ms)
+                    progress(emit, sentence.turn, text_end, audio_ms, aligned=True)
 
     async def hear(self, heard: HeardAudio) -> int:
         """How many characters of the sentence's text its audio up to the cut says, by the transcript's strict prefix; 0 when a word end at or after the cut covers the sentence, or when the service fails or the first words differ."""
@@ -525,8 +525,20 @@ class Alignment(StreamComponent):
         await self.client.aclose()
 
 
-def progress(emit: ChunkEmitter, turn: int, text_end: int, audio_ms: float) -> None:
-    emit(control_chunk(REPLY_PROGRESS, turn=turn, text_end=text_end, audio_ms=audio_ms))
+def progress(
+    emit: ChunkEmitter,
+    turn: int,
+    text_end: int,
+    audio_ms: float,
+    *,
+    aligned: bool = False,
+) -> None:
+    timing = {"aligned": True} if aligned else {}
+    emit(
+        control_chunk(
+            REPLY_PROGRESS, turn=turn, text_end=text_end, audio_ms=audio_ms, **timing
+        )
+    )
 
 
 def pcm16_bytes(samples: np.ndarray) -> bytes:

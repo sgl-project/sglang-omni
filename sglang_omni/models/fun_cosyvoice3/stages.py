@@ -13,7 +13,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from types import ModuleType
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 import torch
@@ -2028,11 +2028,15 @@ class CosyVoice3Vocoder(BatchVocoderBase[FunCosyVoice3State, torch.Tensor]):
                     for (request, _), wav in zip(group, wavs, strict=True):
                         results[request.index] = (wav, request.sample_rate)
 
-        if any(result is None for result in results):
-            raise RuntimeError("Fun-CosyVoice3 vocoder did not decode every request")
-        else:
-            pass
-        return [cast(tuple[torch.Tensor, int], result) for result in results]
+        decoded: list[tuple[torch.Tensor, int]] = []
+        for result in results:
+            if result is None:
+                raise RuntimeError(
+                    "Fun-CosyVoice3 vocoder did not decode every request"
+                )
+            else:
+                decoded.append(result)
+        return decoded
 
     async def decode_payload(self, payload: StagePayload) -> StagePayload:
         results = await self.decode_payloads([payload])
@@ -2492,6 +2496,7 @@ def create_vocoder_executor(
     dtype: str | None = None,
     max_batch_size: int | None = None,
     max_batch_wait_ms: int = 30,
+    generated_tokens_per_row: int = FunCosyVoice3EngineBuilder.context_length,
     flow_batch_admission_frames: int = DEFAULT_FLOW_BATCH_ADMISSION_FRAMES,
     flow_prefix_extra_frames: tuple[int, ...] = (),
     prioritize_ready_continuations: bool = False,
@@ -2517,6 +2522,10 @@ def create_vocoder_executor(
         FunCosyVoice3StreamingVocoderScheduler,
     )
 
+    if generated_tokens_per_row <= 0:
+        raise ValueError("generated_tokens_per_row must be greater than zero")
+    else:
+        pass
     if flow_batch_admission_frames <= 0:
         raise ValueError("flow_batch_admission_frames must be greater than zero")
     else:
@@ -2814,13 +2823,13 @@ def create_vocoder_executor(
         else:
             prefix_forward = forward_prefix
         # note (ratish): the pool takes what is free, so it leaves the largest step
-        # the scheduler admits: max_batch_size rows of at most the AR's context each.
+        # the scheduler admits: max_batch_size rows of generated_tokens_per_row each.
         step_bytes: int | None
         try:
             step_bytes = scheduler.measure_peak_step_bytes(
                 device_obj,
                 row_count=max_batch_size,
-                generated_tokens_per_row=FunCosyVoice3EngineBuilder.context_length,
+                generated_tokens_per_row=generated_tokens_per_row,
             )
         except torch.OutOfMemoryError:
             # note (emre): the pool sits under this step's reserve, so no block fits.

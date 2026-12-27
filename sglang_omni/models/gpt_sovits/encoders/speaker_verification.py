@@ -18,6 +18,10 @@ from torch import nn
 from sglang_omni.utils.audio_features import cached_fbank
 
 SPEAKER_SAMPLE_RATE = 16000
+# note (XXXXRT666): The 10 ms filter bank hop gives at most 1,000 frames for a ten-second reference. Capture the largest graph first to share its workspace.
+SPEAKER_GRAPH_FRAMES = (1000, 512)
+# note (XXXXRT666): Stages two through four halve time with stride-two convolutions.
+SPEAKER_FRAME_STRIDE = 8
 # note (XXXXRT666): the blocks clip activations at this value instead of a plain ReLU
 BLOCK_ACTIVATION_CEILING = 20.0
 # note (XXXXRT666): the fusion gate's hidden layer has this many times fewer channels than its inputs
@@ -34,6 +38,14 @@ class ERes2NetV2Config:
     blocks_per_stage: list[int]
     stem_channels: int
     mel_bins: int
+
+
+@dataclass(kw_only=True)
+class SpeakerGraph:
+    features: torch.Tensor
+    valid_frames: torch.Tensor
+    hidden_states: torch.Tensor
+    graph: torch.cuda.CUDAGraph
 
 
 def clipped_relu(x: torch.Tensor) -> torch.Tensor:
@@ -130,7 +142,9 @@ class ERes2NetV2Block(nn.Module):
         else:
             self.shortcut = nn.Sequential()
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, valid_frames: torch.Tensor | None = None
+    ) -> torch.Tensor:
         splits = torch.split(
             clipped_relu(self.bn1(self.conv1(x))), self.branch_channels, 1
         )
@@ -142,6 +156,11 @@ class ERes2NetV2Block(nn.Module):
                 branch = self.fuse_models[i - 1](branch, splits[i])
             else:
                 branch = branch + splits[i]
+            if valid_frames is not None:
+                # note (XXXXRT666): Pointwise biases and fusion repopulate padding. Clear it before each convolution that mixes neighboring frames.
+                branch = branch * valid_frames
+            else:
+                pass
             branch = clipped_relu(norm(conv(branch)))
             branches.append(branch)
         hidden_states = self.bn3(self.conv3(torch.cat(branches, dim=1)))
@@ -154,6 +173,7 @@ class ERes2NetV2(nn.Module):
     def __init__(self, config: ERes2NetV2Config) -> None:
         super().__init__()
         self.config = config
+        self.graphs: list[SpeakerGraph] = []
         channels = config.stem_channels
         self.conv1 = nn.Conv2d(1, channels, kernel_size=3, padding=1, bias=False)
         self.bn1 = nn.BatchNorm2d(channels)
@@ -224,12 +244,54 @@ class ERes2NetV2(nn.Module):
 
     def forward(self, filter_bank_features: torch.Tensor) -> torch.Tensor:
         """[batch, frames, mel_bins] log-mel features -> [batch, embedding_size] embeddings."""
-        x = filter_bank_features.transpose(1, 2).unsqueeze(1)
+        return self.frame_features(filter_bank_features).mean(-1)
+
+    def frame_features(
+        self, features: torch.Tensor, valid_frames: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        def stage(layer: nn.Sequential, x: torch.Tensor, stride: int) -> torch.Tensor:
+            if valid_frames is None:
+                return layer(x)
+            else:
+                mask = valid_frames[::stride]
+                for block in layer:
+                    x = block(x, mask)
+                return x * mask
+
+        x = features.transpose(1, 2).unsqueeze(1)
         x = F.relu(self.bn1(self.conv1(x)))
-        stage3 = self.layer3(self.layer2(self.layer1(x)))
-        stage4 = self.layer4(stage3)
+        x = stage(self.layer1, x, 1)
+        x = stage(self.layer2, x, 2)
+        stage3 = stage(self.layer3, x, 4)
+        stage4 = stage(self.layer4, stage3, SPEAKER_FRAME_STRIDE)
         fused = self.fuse34(stage4, self.layer3_ds(stage3))
-        return fused.flatten(start_dim=1, end_dim=2).mean(-1)
+        return fused.flatten(start_dim=1, end_dim=2)
+
+    @torch.no_grad()
+    def capture_graphs(self, stream: torch.cuda.Stream, pool: tuple[int, int]) -> None:
+        """Record single-reference graphs on the frontend's serial stream."""
+        self.graphs.clear()
+        with torch.cuda.stream(stream):
+            for frames in SPEAKER_GRAPH_FRAMES:
+                features = self.conv1.weight.new_zeros(
+                    (1, frames, self.config.mel_bins)
+                )
+                valid = features.new_ones(frames)
+                self.frame_features(features, valid)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(
+                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
+                ):
+                    hidden_states = self.frame_features(features, valid)
+                self.graphs.insert(
+                    0,
+                    SpeakerGraph(
+                        features=features,
+                        valid_frames=valid,
+                        hidden_states=hidden_states,
+                        graph=graph,
+                    ),
+                )
 
     @torch.no_grad()
     def embed(self, waveform: torch.Tensor) -> torch.Tensor:
@@ -239,6 +301,19 @@ class ERes2NetV2(nn.Module):
             num_mel_bins=self.config.mel_bins,
             sample_frequency=SPEAKER_SAMPLE_RATE,
         )
+        frames = filter_bank_features.shape[0]
+        for captured in self.graphs:
+            if frames > captured.features.shape[1]:
+                continue
+            else:
+                captured.features[0, :frames].copy_(filter_bank_features)
+                captured.features[0, frames:].zero_()
+                captured.valid_frames[:frames].fill_(1)
+                captured.valid_frames[frames:].zero_()
+                captured.graph.replay()
+                # note (XXXXRT666): Pool only valid frames into independent storage before the next replay reuses this workspace.
+                length = (frames + SPEAKER_FRAME_STRIDE - 1) // SPEAKER_FRAME_STRIDE
+                return captured.hidden_states[..., :length].mean(-1).float()
         return self(
             filter_bank_features.unsqueeze(0).to(self.conv1.weight.dtype)
         ).float()

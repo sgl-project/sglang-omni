@@ -23,6 +23,13 @@ func TestUncommittedSuffix(t *testing.T) {
 		{"We tested with 15 speakers.", "We tested with five speakers.", "15 speakers."},
 		{"We tested with fifteen speakers. 15 speakers.", "We tested with fifteen speakers.", "15 speakers."},
 		{"We tested with new speakers. Thank you.", "We tested with fifteen speakers.", "new speakers. Thank you."},
+		// 12-19 trial: the model respelled the committed word; its second half is not a new line.
+		{"We use SG Lang. The core", "We use SGLang,", "The core"},
+		{"We use SGLang. The core", "We use SG Lang,", "The core"},
+		{"We use sglang. The core", "We use SGLang,", "The core"},
+		{"We use SGLanguage tools", "We use SG Lang,", "Language tools"},
+		{"They said go, go on.", "They said go.", "go on."},
+		{"We use SG La", "We use SGLang,", ""},
 	}
 	for _, tc := range tests {
 		got := uncommittedSuffix(tc.cumulative, tc.committed)
@@ -44,6 +51,9 @@ func TestCaptionRevisedEnding(t *testing.T) {
 		{"They said go.", "They said go, don't go. Wait here.", "don't go. Wait here."},
 		// A clause cut is reworded like a sentence.
 		{"We tested with fifteen speakers,", "We tested with 15 speakers, and more.", "and more."},
+		// 12-19 trial: a dictionary hint made the model switch a term's spelling after the cut.
+		{"Our framework, SGLang,", "Our framework, SG Lang. The core of it.", "The core of it."},
+		{"Our framework, SG Lang,", "Our framework, SGLang. The core of it.", "The core of it."},
 	} {
 		c := Committer{captionLimit: 5 * time.Second}
 		c.Partial(tc.first)

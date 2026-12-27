@@ -266,6 +266,11 @@ def register_transcriptions(app: FastAPI) -> None:
                     "requires a segment-timestamp capability"
                 ),
             )
+        elif form.keyterms is not None and not adapter.supports_keyterms:
+            raise HTTPException(
+                status_code=400,
+                detail="keyterms requires a model whose prompt takes hotwords",
+            )
         elif beam_width > 1 and not adapter.supports_beam_search:
             raise HTTPException(
                 status_code=400,
@@ -275,6 +280,13 @@ def register_transcriptions(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=f"beam_width must be at most {MAX_BEAM_WIDTH}, got {beam_width}",
+            )
+        elif form.return_word_timestamps and (
+            beam_width == 1 or response_format not in {"json", "verbose_json"}
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="return_word_timestamps requires beam_width > 1 and json or verbose_json",
             )
         elif beam_width > 1 and form.stream:
             raise HTTPException(
@@ -344,6 +356,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 language=language,
                 prompt=form.prompt,
                 temperature=form.temperature,
+                keyterms=form.keyterms,
                 repetition_penalty=form.repetition_penalty,
                 max_new_tokens=form.max_new_tokens,
                 stream=True,
@@ -535,10 +548,12 @@ async def transcribe_planned_upload(
             language=language,
             prompt=form.prompt,
             temperature=form.temperature,
+            keyterms=form.keyterms,
             repetition_penalty=form.repetition_penalty,
             max_new_tokens=form.max_new_tokens,
             segment_timestamps=segment_timestamps,
             beam_width=form.beam_width,
+            return_word_timestamps=form.return_word_timestamps,
             beam_search_diversity_rate=form.beam_search_diversity_rate,
             beam_search_diversity_mode=form.beam_search_diversity_mode,
             beam_search_length_penalty=form.beam_search_length_penalty,
@@ -566,6 +581,7 @@ async def transcribe_planned_upload(
                     finish_reason=hypothesis.finish_reason,
                     token_ids=list(hypothesis.token_ids),
                     token_logprobs=list(hypothesis.token_logprobs),
+                    words=hypothesis.words,
                 )
                 for hypothesis in result.n_best
             ]
@@ -598,6 +614,7 @@ async def transcribe_planned_upload(
                     reported_language if form.return_language_probability else None
                 ),
             ),
+            applied_keyterms=None if form.keyterms is None else len(form.keyterms),
         )
     else:
         pass

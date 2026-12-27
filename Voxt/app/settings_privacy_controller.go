@@ -11,7 +11,8 @@ import (
 
 func (a *app) privacySettingsModel(now time.Time) settingsPrivacyViewState {
 	return buildSettingsPrivacyViewState(i18n.CurrentTranslator(), settingsPrivacyStateInput{
-		Privacy: a.prefs.Privacy, SessionsOn: a.prefs.Features.SessionsOn, HasUpdateFeed: a.upd != nil, ClearHistoryAsk: a.clearHistoryAsk,
+		History: a.prefs.History,
+		Privacy: a.prefs.Privacy, SessionsOn: a.prefs.Features.SessionsOn, ClearHistoryAsk: a.clearHistoryAsk,
 		HistoryAccess: a.historyAccessModel(now),
 	})
 }
@@ -25,10 +26,6 @@ func (a *app) setSendWindow(on bool) {
 
 func (a *app) setSendClipboardImage(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Privacy.SendClipboardImage = on })
-}
-
-func (a *app) setSendClipboardImageWithSelection(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Privacy.SendClipboardImageWithSelection = on })
 }
 
 func (a *app) setKeepHistory(on bool) {
@@ -61,10 +58,14 @@ func (a *app) askScreenRecording() {
 	})
 }
 
-// clearHistory deletes every history entry, in the background.
+// clearHistory deletes every history entry and the tasks at rest, in the
+// background.
 func (a *app) clearHistory() {
 	h := a.lib.store.History()
+	tasks := a.forgetTasks() // tasks_forget.go
+	kept := a.savingTasks()
 	a.async(func() {
+		kept() // before DeleteAll, which rewrites the database without what was deleted
 		n, err := h.DeleteAll(context.Background(), "")
 		a.post(func() {
 			if n > 0 {
@@ -77,6 +78,7 @@ func (a *app) clearHistory() {
 				a.toast(i18n.T("Could not clear the history: %v", err))
 				return
 			}
+			n += tasks
 			a.toast(i18n.N(n, "Deleted %d entry", "Deleted %d entries", n))
 		})
 	})

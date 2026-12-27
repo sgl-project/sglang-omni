@@ -147,6 +147,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.speculative_aborts: dict[str, None] = {}
         self.aborted_futures: set[Future] = set()
         self.running = False
+        self.stopped = False
         self.abort_callback = abort_callback
 
     def initialize_worker(self) -> None:
@@ -160,8 +161,12 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         pass
 
     def start(self) -> None:
-        self.running = True
         try:
+            with self.capacity_freed:
+                if self.stopped:
+                    return
+                else:
+                    self.running = True
             while self.running:
                 self.wait_for_capacity()
                 if not self.running:
@@ -176,7 +181,9 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 request_id = msg.request_id
                 with self.lock:
                     try:
-                        if self.consume_reachable_tombstone(request_id):
+                        if not self.running:
+                            break
+                        elif self.consume_reachable_tombstone(request_id):
                             continue
                         else:
                             pass
@@ -191,6 +198,9 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                     lambda fut, request_id=request_id: self.finish(request_id, fut)
                 )
         finally:
+            with self.capacity_freed:
+                self.running = False
+                self.capacity_freed.notify_all()
             if self.executor is not None:
                 self.executor.shutdown(wait=False, cancel_futures=True)
             else:
@@ -198,6 +208,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
 
     def stop(self) -> None:
         with self.capacity_freed:
+            self.stopped = True
             self.running = False
             self.capacity_freed.notify_all()
         self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
@@ -233,6 +244,11 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         else:
             pass
         self.run_abort_callback(request_id)
+
+    def has_pending_cache_writes(self) -> bool:
+        """Report in-flight compute that can still write a cache."""
+        with self.lock:
+            return bool(self.pending or self.aborted_futures)
 
     def run_abort_callback(self, request_id: str) -> None:
         if self.abort_callback is None:
@@ -308,15 +324,15 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
             else:
                 pass
             aborted = future in self.aborted_futures
-            if aborted:
-                self.aborted_futures.discard(future)
-            else:
-                pass
         if aborted or future.cancelled():
             # Note: (Jiaxin Deng) a compute that finished after the abort may
             # have registered side effects the abort-time callback ran too
             # early to see.
-            self.run_abort_callback(request_id)
+            try:
+                self.run_abort_callback(request_id)
+            finally:
+                with self.lock:
+                    self.aborted_futures.discard(future)
             return
         else:
             pass

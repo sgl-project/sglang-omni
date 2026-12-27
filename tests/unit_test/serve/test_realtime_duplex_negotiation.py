@@ -22,6 +22,14 @@ FRAMES_BY_SLICES = (4, 3, 2, 2, 1, 1, 1, 1, 1)
 IMAGE_CAPABILITIES = Capabilities(
     input_modalities=("audio", "image"), image_frames_per_unit=FRAMES_BY_SLICES
 )
+RECOVERY_CAPABILITIES = Capabilities(
+    interaction="turn_based",
+    turn_control=("server_vad", None),
+    output_modalities=("text", "audio"),
+    max_granted_modalities=2,
+    supports_priority_output_control=True,
+    supports_tentative_barge_in=True,
+)
 REFERENCE = {"media_type": "audio/wav", "data": wav_reference()}
 DELEGATE_TOOL: JsonObject = {
     "type": "function",
@@ -67,6 +75,8 @@ def test_empty_update_grants_deployment_defaults() -> None:
     assert granted["native_full_duplex"] is True
     assert granted["client_commit"] is False
     assert granted["supports_priority_output_control"] is False
+    assert granted["supports_tentative_barge_in"] is False
+    assert "tentative_barge_in" not in granted
     assert granted["native_unit_ms"] == 20
     assert granted["microturn_ms"] is None
     assert granted["limits"] == asdict(limits)
@@ -157,6 +167,84 @@ def test_priority_output_control_is_explicit_and_admission_only() -> None:
     assert exc_info.value.code == "invalid_state"
 
 
+def test_tentative_barge_in_is_opt_in_and_requires_admission_support() -> None:
+    negotiation = build_negotiation(RECOVERY_CAPABILITIES)
+    config, granted = negotiation.negotiate(
+        {},
+        "CREATED",
+        {
+            "output_modalities": ["audio"],
+            "sglang": {
+                "priority_output_control": True,
+                "tentative_barge_in": True,
+            },
+        },
+    )
+
+    assert config["sglang"]["tentative_barge_in"] is True
+    assert granted["supports_tentative_barge_in"] is True
+    assert "tentative_barge_in" not in granted
+
+    with pytest.raises(ProtocolError) as exc_info:
+        build_negotiation().negotiate(
+            {}, "CREATED", {"sglang": {"tentative_barge_in": True}}
+        )
+    assert (exc_info.value.code, exc_info.value.param) == (
+        "not_applicable",
+        "session.sglang.tentative_barge_in",
+    )
+
+    for patch, message in (
+        (
+            {
+                "output_modalities": ["audio"],
+                "sglang": {"tentative_barge_in": True},
+            },
+            "tentative barge-in requires priority output control",
+        ),
+        (
+            {
+                "output_modalities": ["text"],
+                "sglang": {
+                    "priority_output_control": True,
+                    "tentative_barge_in": True,
+                },
+            },
+            "tentative barge-in requires granted audio output",
+        ),
+    ):
+        with pytest.raises(ProtocolError, match=message) as exc_info:
+            negotiation.negotiate({}, "CREATED", patch)
+        assert (exc_info.value.code, exc_info.value.param) == (
+            "invalid_request",
+            "session.sglang.tentative_barge_in",
+        )
+
+
+def test_tentative_barge_in_freezes_turn_detection_after_admission() -> None:
+    negotiation = build_negotiation(RECOVERY_CAPABILITIES)
+    config, _ = negotiation.negotiate(
+        {},
+        "CREATED",
+        {
+            "output_modalities": ["audio"],
+            "audio": {"input": {"turn_detection": {"type": "server_vad"}}},
+            "sglang": {
+                "priority_output_control": True,
+                "tentative_barge_in": True,
+            },
+        },
+    )
+
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate(
+            config,
+            "OPEN",
+            {"audio": {"input": {"turn_detection": None}}},
+        )
+    assert exc_info.value.code == "invalid_state"
+
+
 @pytest.mark.parametrize(
     ("patch", "code", "param"),
     [
@@ -201,6 +289,16 @@ def test_priority_output_control_is_explicit_and_admission_only() -> None:
             {"sglang": {"max_slice_nums": 0}},
             "invalid_request",
             "session.sglang.max_slice_nums",
+        ),
+        (
+            {"sglang": {"stack_frames": 1}},
+            "not_applicable",
+            "session.sglang.stack_frames",
+        ),
+        (
+            {"sglang": {"stack_frames": 0}},
+            "invalid_request",
+            "session.sglang.stack_frames",
         ),
         ({"tool_choice": "required"}, "not_applicable", "session.tool_choice"),
     ],
@@ -328,6 +426,7 @@ def test_invalid_sampling_is_rejected(field: str, value: JsonValue) -> None:
             }
         },
         {"sglang": {"max_slice_nums": 2}},
+        {"sglang": {"stack_frames": 2}},
     ],
 )
 def test_open_session_freezes_admission_fields(patch: JsonObject) -> None:
@@ -387,3 +486,50 @@ def test_image_frame_grant_follows_slice_setting(
     else:
         _, granted = negotiation.negotiate({}, "CREATED", patch)
         assert granted["input_image_format"]["max_frames_per_unit"] == frames
+
+
+@pytest.mark.parametrize(
+    ("stack_limit", "stack_frames", "slices", "frames"),
+    [(1, 2, 1, None), (5, 1, 1, 4), (5, 5, 1, 5), (5, 5, 4, 5), (5, 5, 5, None)],
+)
+def test_stacked_frames_grant_one_frame_per_slot(
+    stack_limit: int, stack_frames: int, slices: int, frames: int | None
+) -> None:
+    """Stacking is granted up to the deployment's stacking slice count, which a client can read from the grant, with stack_frames frames per unit."""
+    negotiation = build_negotiation(
+        replace(
+            IMAGE_CAPABILITIES, max_stack_frames=stack_limit, max_stack_slice_nums=4
+        )
+    )
+    patch = {"sglang": {"stack_frames": stack_frames, "max_slice_nums": slices}}
+    if frames is None:
+        with pytest.raises(ProtocolError) as exc_info:
+            negotiation.negotiate({}, "CREATED", patch)
+        assert (exc_info.value.code, exc_info.value.param) == (
+            "invalid_request",
+            "session.sglang.stack_frames",
+        )
+    else:
+        _, granted = negotiation.negotiate({}, "CREATED", patch)
+        assert granted["input_image_format"]["max_frames_per_unit"] == frames
+        assert granted["input_image_format"]["max_stack_frames"] == stack_limit
+        assert granted["input_image_format"]["max_stack_slice_nums"] == 4
+
+
+def test_stacking_checks_a_default_slice_count_the_grant_advertises() -> None:
+    """A stacking session that leaves max_slice_nums unset is checked against the deployment default, which the grant advertises so a client can pick a lower slice count."""
+    negotiation = build_negotiation(
+        replace(
+            IMAGE_CAPABILITIES,
+            default_max_slice_nums=5,
+            max_stack_frames=5,
+            max_stack_slice_nums=4,
+        )
+    )
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate({}, "CREATED", {"sglang": {"stack_frames": 5}})
+    assert exc_info.value.param == "session.sglang.stack_frames"
+    _, granted = negotiation.negotiate(
+        {}, "CREATED", {"sglang": {"stack_frames": 5, "max_slice_nums": 4}}
+    )
+    assert granted["input_image_format"]["default_max_slice_nums"] == 5

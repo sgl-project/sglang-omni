@@ -94,8 +94,10 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.shutdown_callback = shutdown_callback
         self.request_arrival_hook = request_arrival_hook
         self.shutdown_lock = threading.Lock()
-        self.aborted: set[str] = set()
+        self.stop_requested = False
+        self.aborted: collections.OrderedDict[str, None] = collections.OrderedDict()
         self.abort_lock = threading.Lock()
+        self.active_work = 0
         self.running = False
         self.pending_messages: collections.deque[IncomingMessage] = collections.deque()
 
@@ -119,9 +121,14 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 return False
             else:
                 pass
-            self.aborted.discard(request_id)
+            self.aborted.pop(request_id, None)
         self.cleanup_aborted_request(request_id)
         return True
+
+    def has_pending_cache_writes(self) -> bool:
+        """Report in-flight compute that can still write a cache."""
+        with self.abort_lock:
+            return self.active_work > 0
 
     def enqueue(self, message: IncomingMessage) -> None:
         """Runs on the stage event loop, so the arrival hook must not block."""
@@ -158,7 +165,7 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
             if self.batch_wait_when_idle
             else None
         )
-        while len(batch) < self.max_batch_size:
+        while len(batch) < self.max_batch_size and not self.stop_requested:
             try:
                 msg = self.inbox.get_nowait()
             except _queue_mod.Empty:
@@ -296,7 +303,11 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
 
     def start(self) -> None:
         """Run the processing loop (blocks the thread)."""
-        self.running = True
+        with self.shutdown_lock:
+            if self.stop_requested:
+                return
+            else:
+                self.running = True
         if self.max_concurrency > 1:
             self.start_concurrent()
         else:
@@ -307,15 +318,22 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
         try:
             while self.running:
                 msg = self.next_message()
-                if msg.type == "new_request":
-                    if self.consume_if_aborted(msg.request_id):
-                        continue
-                    else:
-                        pass
+                if not self.running:
+                    break
+                elif msg.type == "new_request":
                     batch = [msg]
+                    with self.abort_lock:
+                        self.active_work += 1
                     try:
+                        if self.consume_if_aborted(msg.request_id):
+                            continue
+                        else:
+                            pass
                         batch = self.collect_batch(msg)
-                        self.run_batch(batch, loop)
+                        if not self.running:
+                            break
+                        else:
+                            self.run_batch(batch, loop)
                     except Exception as exc:
                         logger.exception(
                             "SimpleScheduler: compute_fn failed for %s", msg.request_id
@@ -330,6 +348,9 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                                 exc,
                                 self.outbox,
                             )
+                    finally:
+                        with self.abort_lock:
+                            self.active_work -= 1
                 else:
                     pass
         finally:
@@ -361,15 +382,19 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                     msg = await asyncio.wait_for(async_inbox.get(), timeout=0.1)
                 except asyncio.TimeoutError:
                     continue
-                if msg.type != "new_request":
+                if not self.running:
+                    return
+                elif msg.type != "new_request":
                     continue
                 else:
                     pass
-                if self.consume_if_aborted(msg.request_id):
-                    continue
-                else:
-                    pass
+                with self.abort_lock:
+                    self.active_work += 1
                 try:
+                    if self.consume_if_aborted(msg.request_id):
+                        continue
+                    else:
+                        pass
                     result = await loop.run_in_executor(
                         compute_executor,
                         contextvars.copy_context().run,
@@ -390,6 +415,9 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                         "SimpleScheduler: compute_fn failed for %s", msg.request_id
                     )
                     self.emit_error(msg.request_id, exc, self.outbox)
+                finally:
+                    with self.abort_lock:
+                        self.active_work -= 1
 
         # note (luojiaxuan): compute owns exactly max_concurrency threads because every thread that runs a CUDA stage keeps its own cuBLAS and cuDNN handles and workspaces for the life of the process; the loop's default executor, shared with the inbox poll, grows toward 32 threads.
         with ThreadPoolExecutor(
@@ -407,11 +435,12 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 logger.debug("SimpleScheduler: run_workers cancelled during shutdown")
 
     def stop(self) -> None:
-        self.running = False
-        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
         with self.shutdown_lock:
+            self.stop_requested = True
+            self.running = False
             callback = self.shutdown_callback
             self.shutdown_callback = None
+        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
         if callback is not None:
             callback()
         else:
@@ -419,11 +448,11 @@ class SimpleScheduler(Generic[ComputeInput, ComputeResult]):
 
     def abort(self, request_id: str) -> None:
         with self.abort_lock:
-            self.aborted.add(request_id)
+            self.aborted[request_id] = None
+            self.aborted.move_to_end(request_id)
             if len(self.aborted) > 10000:
-                excess = len(self.aborted) - 5000
-                for stale_request_id in list(self.aborted)[:excess]:
-                    self.aborted.discard(stale_request_id)
+                for _ in range(len(self.aborted) - 5000):
+                    self.aborted.popitem(last=False)
             else:
                 pass
         self.cleanup_aborted_request(request_id)

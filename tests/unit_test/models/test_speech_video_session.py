@@ -180,6 +180,38 @@ def video():
     stop(session.hooks, renderer)
 
 
+def test_idle_frames_and_speech_share_the_session_cursor(video, monkeypatch) -> None:
+    renderer, session, _ = video
+
+    def advance_idle(state: ScriptedState) -> tuple[ScriptedState, bytes]:
+        return (
+            ScriptedState(first_frame=state.first_frame + 1),
+            f"idle:{state.first_frame}".encode(),
+        )
+
+    monkeypatch.setattr(renderer, "advance_idle", advance_idle)
+    session.user(0)
+    session.wait_outputs(5)
+    assert [chunk.payload for chunk in session.outputs] == [
+        b"idle:0",
+        b"idle:1",
+        b"idle:2",
+        b"idle:3",
+        b"idle:4",
+    ]
+    assert session.timeline() == [(40 * k, None) for k in range(5)]
+    assert not renderer.windows
+    session.speech(500, turn=1)
+    session.wait_outputs(15)
+    assert renderer.first_frames == [5, 10]
+    session.turn_done(1)
+    session.wait_outputs(20)
+    session.user(800)
+    session.wait_outputs(25)
+    assert session.outputs[20].payload == b"idle:20"
+    assert session.timeline()[20:] == [(800 + 40 * k, None) for k in range(5)]
+
+
 def test_while_the_agent_is_silent_the_node_publishes_held_frames_after_one_idle_picture(
     video,
 ):

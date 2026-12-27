@@ -140,5 +140,6 @@ final class RightOptionTests: XCTestCase {
         XCTAssertTrue(InjectedEvent.isOurs(0x564F_5854))
         XCTAssertFalse(InjectedEvent.isOurs(InjectedEvent.auralinkMarker))
         XCTAssertFalse(InjectedEvent.isOurs(0))
+        XCTAssertFalse(InjectedEvent.isOurs(InjectedEvent.sgliveMarker), "a press of SGLive is no press of Voxt")
     }
 }

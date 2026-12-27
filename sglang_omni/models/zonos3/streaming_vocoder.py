@@ -16,22 +16,23 @@ from sglang_omni.models.zonos3.components.codec import (
     SAMPLE_RATE_HZ,
     Zonos3CodecDecoder,
 )
-from sglang_omni.models.zonos3.components.codec_stream import (
-    Zonos3DecoderSlots,
-    Zonos3DecoderStream,
-)
+from sglang_omni.models.zonos3.components.codec_stream import Zonos3DecoderSlots
 from sglang_omni.models.zonos3.request_builders import (
+    TextTokenLogprob,
     Zonos3GenerationResult,
     result_metadata,
 )
 from sglang_omni.models.zonos3.stream_steps import (
     DecodeUrgency,
     Zonos3StreamState,
+    decode_prefixes,
     extend_step,
-    stable_sample_count,
+    prefix_sample_ranges,
     step_urgency,
 )
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.proto.streams import TEXT
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.streaming_vocoder import (
     StreamingVocoderBase,
@@ -45,7 +46,9 @@ NO_SPEECH_SAMPLE_COUNT = EXTERNAL_SAMPLES_PER_FRAME
 MAX_COALESCED_STREAM_CHUNKS = 256
 
 
-class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, None]):
+class Zonos3StreamingVocoderScheduler(
+    StreamingVocoderBase[Zonos3StreamState, list[tuple[int, int]] | None]
+):
     """Decode causal prefixes while retaining the boundary affected by future frames."""
 
     can_batch_stream_chunks: bool = True
@@ -64,7 +67,9 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
         max_step_streams: int,
     ) -> None:
         self.batched_decode = Zonos3BatchedDecode(
-            decoder, headroom_gain=headroom_gain, slots=slots
+            decoder,
+            headroom_gain=headroom_gain,
+            slots=slots,
         )
         self.initial_chunk_frames = initial_chunk_frames
         self.steady_chunk_frames = steady_chunk_frames
@@ -79,7 +84,14 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
         """Non-streaming requests decode their whole result at once."""
         result = payload.data
         assert isinstance(result, Zonos3GenerationResult)
-        if result.codes.shape[1] == 0:
+        if result.codes.shape[1] == 0 and result.text is not None:
+            # A request that generated only text has no waveform.
+            return StagePayload(
+                request_id=payload.request_id,
+                request=payload.request,
+                data=result_metadata(result),
+            )
+        elif result.codes.shape[1] == 0:
             waveform = torch.zeros(NO_SPEECH_SAMPLE_COUNT)
         else:
             [waveform] = self.batched_decode.decode_waveforms(
@@ -125,6 +137,35 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
             or self.steady_chunk_frames
         )
 
+    def ingest_stream_item(
+        self, request_id: str, item: StreamItem
+    ) -> Zonos3StreamState | None:
+        """Generated text goes on to the client as it arrives, ahead of the audio decoded after it; codes join the stream state."""
+        metadata = item.metadata
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("modality") != TEXT
+            or "text" not in metadata
+        ):
+            # Codes, and a session's text chunks, which the base relays with their session controls.
+            return super().ingest_stream_item(request_id, item)
+        elif (
+            self.is_aborted(request_id)
+            or request_id in self.completed_stream_request_ids
+        ):
+            return None
+        else:
+            # The stream state is left to the codes or the result, which latch its chunk contract.
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="stream",
+                    data={"text": metadata["text"], "modality": TEXT},
+                    metadata={"modality": TEXT},
+                )
+            )
+            return None
+
     def validate_chunk(
         self, request_id: str, state: Zonos3StreamState, codes: torch.Tensor
     ) -> torch.Tensor:
@@ -151,7 +192,7 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
         with self.state_lock:
             return any(
                 state.is_finished for state in self.stream_states.values()
-            ) or bool(self.select_step_participants())
+            ) or bool(self.streaming_participants(time.monotonic()))
 
     def run_non_streaming_batch(
         self, batch: list[IncomingMessage], loop: asyncio.AbstractEventLoop
@@ -165,56 +206,47 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
                 step_urgency(state, now_seconds)[0] != DecodeUrgency.BUFFERED
                 for state in self.stream_states.values()
                 if state.is_finished
-            ) or bool(self.select_step_participants())
+            ) or bool(self.streaming_participants(time.monotonic()))
         if is_stream_waiting:
             self.run_ready_step()
         else:
             pass
 
-    def run_ready_step(self) -> None:
-        """One step led by the most urgent stream in step_urgency order; a finished lead runs its final decode, which other streams join."""
-        with self.state_lock:
-            now_seconds = time.monotonic()
-            finished_streams = [
-                (request_id, state)
-                for request_id, state in self.stream_states.items()
-                if state.is_finished
-            ]
-            final_lead = min(
-                finished_streams,
-                key=lambda finished_stream: step_urgency(
-                    finished_stream[1], now_seconds
-                ),
-                default=None,
-            )
-            streaming_participants = self.select_step_participants()
-            # note (zhaochenyang20): A first chunk that rode along a long final decode waited 93 ms on average in the vocoder; ranking finals that are neither due nor unplayed behind ready streams brought SeedTTS EN first audio from 0.294 s to 0.277 s and throughput from 22.6 to 23.5 requests per second at concurrency 16 on one H100 (4 interleaved runs each).
-            if final_lead is not None and (
-                not streaming_participants
-                or step_urgency(final_lead[1], now_seconds)
-                <= step_urgency(streaming_participants[0][1], now_seconds)
-            ):
-                request_id, state = final_lead
-                try:
-                    self.complete_stream_request(
-                        request_id, self.finish_stream(request_id)
-                    )
-                except Exception as exc:
-                    failed = self.on_step_failure([(request_id, state)], exc)
-                else:
-                    failed = []
-            else:
-                failed = self.pump_one_step() or []
-        for request_id in failed:
-            self.cleanup_aborted_request(request_id)
-
     def select_step_participants(self) -> list[tuple[str, Zonos3StreamState]]:
+        """A final lead owns the flush. Companions remain eligible to retry if that flush fails."""
+        now_seconds = time.monotonic()
+        finished_streams = [
+            (request_id, state)
+            for request_id, state in self.stream_states.items()
+            if state.is_finished
+        ]
+        final_lead = min(
+            finished_streams,
+            key=lambda finished_stream: step_urgency(finished_stream[1], now_seconds),
+            default=None,
+        )
+        streaming_participants = self.streaming_participants(time.monotonic())
+        # note (zhaochenyang20): A first chunk that rode along a long final decode waited 93 ms on average in the vocoder; ranking finals that are neither due nor unplayed behind ready streams brought SeedTTS EN first audio from 0.294 s to 0.277 s and throughput from 22.6 to 23.5 requests per second at concurrency 16 on one H100 (4 interleaved runs each).
+        if final_lead is not None and (
+            not streaming_participants
+            or step_urgency(final_lead[1], now_seconds)
+            <= step_urgency(streaming_participants[0][1], now_seconds)
+        ):
+            return [final_lead]
+        else:
+            # note (zhaochenyang20): A playing stream may become due while comparing final and streaming leads, so dispatch samples the clock again.
+            return self.streaming_participants(time.monotonic())
+
+    def streaming_participants(
+        self, now_seconds: float
+    ) -> list[tuple[str, Zonos3StreamState]]:
         """A streaming step decodes only unfinished streams; a finished one waits for its final decode."""
         return extend_step(
             [],
             self.stream_states,
             self.session_appends,
             include_finished=False,
+            now_seconds=now_seconds,
             max_step_streams=self.max_step_streams,
             steady_chunk_frames=self.steady_chunk_frames,
         )
@@ -234,23 +266,26 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
 
     def build_step_plan(
         self, participants: list[tuple[str, Zonos3StreamState]]
-    ) -> None:
-        """A step decodes every participant's whole prefix, so it needs no plan."""
-        return None
+    ) -> list[tuple[int, int]] | None:
+        """A final lead must resolve the full payload before planning the companion windows."""
+        if participants[0][1].is_finished:
+            return None
+        else:
+            return prefix_sample_ranges(participants, [])
 
     def run_step(
-        self, participants: list[tuple[str, Zonos3StreamState]], plan: None
+        self,
+        participants: list[tuple[str, Zonos3StreamState]],
+        plan: list[tuple[int, int]] | None,
     ) -> dict[str, torch.Tensor]:
-        prefixes = [self.compact_prefix(state) for _, state in participants]
-        sample_ranges = [
-            (state.emitted_sample_count, stable_sample_count(state))
-            for _, state in participants
-        ]
-        waveforms = self.batched_decode.decode_waveforms(
-            prefixes,
-            sample_ranges,
-            exact_prefix_count=0,
-            decoder_streams=[self.decoder_stream(state) for _, state in participants],
+        if plan is None:
+            [(request_id, _)] = participants
+            self.complete_stream_request(request_id, self.finish_stream(request_id))
+            return {}
+        else:
+            sample_ranges = plan
+        waveforms = decode_prefixes(
+            self.batched_decode, participants, [], sample_ranges
         )
         for (_, state), (_, stop_sample) in zip(
             participants, sample_ranges, strict=True
@@ -260,24 +295,6 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
             request_id: waveform
             for (request_id, _), waveform in zip(participants, waveforms, strict=True)
         }
-
-    def decoder_stream(self, state: Zonos3StreamState) -> Zonos3DecoderStream | None:
-        """A stream takes a free slot at its first decode, unless that decode is its last; it keeps the slot to its end."""
-        slots = self.batched_decode.slots
-        if (
-            slots is not None
-            and state.decoder_stream is None
-            and state.emitted_sample_count == 0
-            and not state.is_finished
-        ):
-            with (
-                self.batched_decode.decode_lock,
-                self.batched_decode.stream_context(),
-            ):
-                state.decoder_stream = slots.acquire()
-        else:
-            pass
-        return state.decoder_stream
 
     def release_stream_resources(
         self, request_id: str, state: Zonos3StreamState
@@ -290,12 +307,6 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
             self.batched_decode.slots.release(state.decoder_stream)
             state.decoder_stream = None
 
-    def compact_prefix(self, state: Zonos3StreamState) -> torch.Tensor:
-        """The stream's codes [codebooks, frames] so far, kept as one chunk for the next decode."""
-        prefix = torch.cat(state.code_chunks, dim=1)
-        state.code_chunks = [prefix]
-        return prefix
-
     def decode_delta(
         self, request_id: str, state: Zonos3StreamState, *, is_final: bool
     ) -> torch.Tensor | None:
@@ -305,77 +316,47 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
         assert isinstance(result, Zonos3GenerationResult)
         final_sample_count = result.codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME
         assert final_sample_count >= state.emitted_sample_count
-        if final_sample_count == 0:
+        if final_sample_count == 0 and result.text is not None:
+            # A request that generated only text streamed it already and has no waveform.
+            return None
+        elif final_sample_count == 0:
             return torch.zeros(NO_SPEECH_SAMPLE_COUNT)
         elif final_sample_count == state.emitted_sample_count:
             return None
         else:
             pass
+        # note (zhaochenyang20): Only the lead aborts on failure. Ranking before grouping final payloads keeps later finishes from displacing a due stream.
         companions = extend_step(
             [(request_id, state)],
             self.stream_states,
             self.session_appends,
             include_finished=True,
+            now_seconds=time.monotonic(),
             max_step_streams=self.max_step_streams,
             steady_chunk_frames=self.steady_chunk_frames,
         )[1:]
-        finished_companions = [
-            (companion_request_id, companion_state)
-            for companion_request_id, companion_state in companions
-            if companion_state.is_finished
-        ]
-        streaming_companions = [
-            (companion_request_id, companion_state)
-            for companion_request_id, companion_state in companions
-            if not companion_state.is_finished
-        ]
-        finished_codes: list[torch.Tensor] = []
-        for companion_request_id, _ in finished_companions:
-            companion_result = self.stream_payloads[companion_request_id].data
-            assert isinstance(companion_result, Zonos3GenerationResult)
-            finished_codes.append(companion_result.codes)
-        companion_ranges = [
-            (
-                companion_state.emitted_sample_count,
-                codes.shape[1] * EXTERNAL_SAMPLES_PER_FRAME,
-            )
-            for (_, companion_state), codes in zip(
-                finished_companions, finished_codes, strict=True
-            )
-        ] + [
-            (
-                companion_state.emitted_sample_count,
-                stable_sample_count(companion_state),
-            )
-            for _, companion_state in streaming_companions
-        ]
-        waveform, *companion_waveforms = self.batched_decode.decode_waveforms(
-            [result.codes]
-            + finished_codes
-            + [
-                self.compact_prefix(companion_state)
-                for _, companion_state in streaming_companions
-            ],
-            [(state.emitted_sample_count, final_sample_count)] + companion_ranges,
-            exact_prefix_count=1 + len(finished_companions),
-            decoder_streams=[
-                self.decoder_stream(stream_state)
-                for _, stream_state in [(request_id, state)]
-                + finished_companions
-                + streaming_companions
-            ],
+        participants = [(request_id, state)]
+        final_codes = [result.codes]
+        streaming_companions: list[tuple[str, Zonos3StreamState]] = []
+        for companion_request_id, companion_state in companions:
+            if companion_state.is_finished:
+                companion_result = self.stream_payloads[companion_request_id].data
+                assert isinstance(companion_result, Zonos3GenerationResult)
+                participants.append((companion_request_id, companion_state))
+                final_codes.append(companion_result.codes)
+            else:
+                streaming_companions.append((companion_request_id, companion_state))
+        participants.extend(streaming_companions)
+        sample_ranges = prefix_sample_ranges(participants, final_codes)
+        waveform, *companion_waveforms = decode_prefixes(
+            self.batched_decode, participants, final_codes, sample_ranges
         )
-        state.emitted_sample_count = final_sample_count
+        state.emitted_sample_count = sample_ranges[0][1]
         for (
             (companion_request_id, companion_state),
             (_, companion_stop_sample),
             companion_waveform,
-        ) in zip(
-            finished_companions + streaming_companions,
-            companion_ranges,
-            companion_waveforms,
-            strict=True,
-        ):
+        ) in zip(participants[1:], sample_ranges[1:], companion_waveforms, strict=True):
             companion_state.emitted_sample_count = companion_stop_sample
             self.mark_stream_emitted(companion_request_id)
             if companion_state.is_finished:
@@ -400,7 +381,7 @@ class Zonos3StreamingVocoderScheduler(StreamingVocoderBase[Zonos3StreamState, No
 
     def final_result_data(
         self, request_id: str, payload: StagePayload, state: Zonos3StreamState
-    ) -> dict[str, str | int | dict[str, int]]:
+    ) -> dict[str, str | int | dict[str, int] | list[TextTokenLogprob]]:
         result = payload.data
         assert isinstance(result, Zonos3GenerationResult)
         return result_metadata(result)

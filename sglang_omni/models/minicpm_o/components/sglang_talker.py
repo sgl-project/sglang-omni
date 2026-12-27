@@ -4,16 +4,25 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import nullcontext
+from dataclasses import replace
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_context import (
+    forward_context,
+    get_forward_context,
+)
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.llama import LlamaForCausalLM
 from torch import nn
 from transformers import LlamaConfig, PretrainedConfig
 
+from sglang_omni.models.minicpm_o.components.npu_talker_attention import (
+    TalkerPagedAttention,
+)
 from sglang_omni.models.minicpm_o.components.talker import (
     MiniCPMTTSProjector,
     build_tts_condition,
@@ -24,6 +33,7 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
     """MiniCPM-o TTS llama backbone emitting s3tokenizer codec tokens."""
 
     capture_aux_hidden_states: bool = False
+    use_device_lengths: bool = False
 
     def __init__(
         self,
@@ -125,12 +135,27 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         else:
             pass
 
-        hidden_states = self.llama.model(
-            input_ids=input_ids,
-            positions=positions,
-            forward_batch=forward_batch,
-            input_embeds=input_embeds,
-        )
+        if (
+            self.use_device_lengths
+            and forward_mode.is_decode()
+            and get_forward_context().attn_backend.graph_mode
+        ):
+            active_context = get_forward_context()
+            paged_attention = TalkerPagedAttention(
+                active_context.attn_backend, input_ids.shape[0]
+            )
+            attention_scope = forward_context(
+                replace(active_context, attn_backend=paged_attention)
+            )
+        else:
+            attention_scope = nullcontext()
+        with attention_scope:
+            hidden_states = self.llama.model(
+                input_ids=input_ids,
+                positions=positions,
+                forward_batch=forward_batch,
+                input_embeds=input_embeds,
+            )
         if self.capture_aux_hidden_states:
             hidden_states, aux_hidden_states = hidden_states
             captured_hidden_states = torch.cat(aux_hidden_states, dim=-1)

@@ -1,0 +1,20 @@
+{
+  "name": "sglive-page-permission",
+  "kind": "sglive-page",
+  "sglive_page": {
+    "status": "SGLive is closed.",
+    "problem": "Fixture: Screen Recording is missing.",
+    "permission_url": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "key": {
+      "id": "sglive/0",
+      "label": "SGLive",
+      "text": "⌃⌥S"
+    },
+    "model": "OpenAI · gpt-4.1",
+    "examples": [
+      "“Open Safari and look up the weather in Paris.”",
+      "“Create a note with three ideas for dinner.”",
+      "“Open the newest PDF in my Downloads folder.”"
+    ]
+  }
+}

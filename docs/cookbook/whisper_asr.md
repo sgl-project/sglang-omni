@@ -24,7 +24,7 @@ Pipeline startup defaults to `mem_fraction_static=0.50` on NPU and `0.85` elsewh
 
 NPU decode graphs are disabled by default so Whisper can use the existing attention backend with ordinary decode. Prefill graph and compilation settings are preserved. Explicit graph overrides retain their precedence, but re-enabling NPU decode graphs is outside the validated scope. Ordinary decode can reduce throughput.
 
-The encoder uses NPU SDPA; the encoder CUDA Graph and optional dense-prefill optimizations described below apply to CUDA only.
+The encoder uses NPU SDPA; the encoder CUDA Graph and the dense prefill CUDA Graph described below apply to CUDA only.
 
 ## Server Configuration
 
@@ -102,6 +102,22 @@ stages:
   asr:
     engine:
       cuda_graph_backend_prefill: disabled
+```
+
+## Dense Prefill CUDA Graph
+
+When the pre-LM encoder and the prefill CUDA Graph above are on, as they are by default, Whisper on CUDA also captures
+its whole decoder prefill as one CUDA Graph per batch size, so disabling the prefill graph disables this one too. A
+prefill batch replays it when every request has the default four-token prompt, no cached prefix and full encoder
+states, which is the shape of ordinary transcription and translation once the language is known. Any other batch, for
+example the language detection prefill that a request without a language sends first, one for srt or vtt timestamps,
+a longer prompt or logprobs, uses the breakable graph above. To turn off only the dense graph:
+
+```yaml
+stages:
+  asr:
+    factory:
+      enable_dense_prefill_cuda_graph: false
 ```
 
 ## Prefill Coalescing
@@ -281,11 +297,36 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 
 Greedy and beam requests share one server and one decode step, and beam requests take the async-decode lookahead as greedy requests do. A beam step selects its candidates on the device when it launches and commits them after it resolves, so a group runs one more step after the step that finishes it, and that step is discarded. A decode step whose batch also holds a timestamped greedy request runs without the lookahead, as it does without beams.
 
+Pass `--asr.factory.enable_shared_beam_cross_attention true` (or set `enable_shared_beam_cross_attention: true` under `stages.asr.factory` in YAML; opt-in, off by default) on NVIDIA CUDA with FlashInfer in float16 or bfloat16 to read each beam group's shared encoder K/V once per decode step across all active beams via a grouped Triton cross-attention kernel captured inside the existing decode CUDA graphs; outputs are not bitwise identical to the default FlashInfer per-beam decode path due to floating-point reduction order, enabling the flag also routes greedy decode rows through the grouped kernel (leaving high-concurrency greedy throughput near baseline), and unsupported setups fall back to standard cross-attention on non-CUDA/ROCm, non-FlashInfer, non-NHD or translated KV caches, float32/FP8/FP4 or mismatched-dtype KV caches, speculative servers, `SGLANG_ENABLE_METADATA_GLUE_GRAPH=1`, or `enable_torch_compile=true`.
+
 `beam_search_length_penalty` and `beam_search_early_stopping` replace the two Hugging Face defaults above and behave like `generate`'s `length_penalty` and `early_stopping`. `score` becomes `cum_logprob` divided by the number of generated tokens raised to the length penalty, so `0` ranks by the raw log-probability. `false` stops once the best running beam, scored at its current length, cannot beat the worst finished hypothesis; `true` stops as soon as `beam_width` hypotheses are finished; `never` scores the running beam at `max_new_tokens` instead when the length penalty is positive. TensorRT-LLM's defaults, `length_penalty=0` and `early_stopping=1`, are `beam_search_length_penalty=0` and `beam_search_early_stopping=true` here.
 
 `repetition_penalty` reaches beam requests the way TensorRT-LLM's beam search and Hugging Face `generate` apply it: after the log-softmax, the log-probability of a token already in a beam's sequence, decoder prompt included, is multiplied by the penalty, and the other tokens' log-probabilities are left as they are. Greedy requests use SGLang's penalty, which scales the logits before the softmax and counts generated tokens only.
 
 Beam search returns final transcripts only. These requests return HTTP 400 with `beam_width` above 1: `stream=true`, `temperature` above 0, audio long enough to be split into chunks, `/v1/audio/translations`, and servers running speculative decoding. A `beam_width` above 16 also returns 400. `json` and `verbose_json` carry `sglext.n_best`; `srt`, `vtt` and `text` are plain text and return the best hypothesis only.
+
+### Word Timestamps for Each Hypothesis
+
+Add `-F return_word_timestamps=true` to the beam request above to get a `words` list on each entry in `sglext.n_best`. The entries give the word as decoded, including leading spaces, and its start and end times in seconds from the beginning of the upload. An empty transcript has an empty list.
+
+```json
+[
+  {"word": " Hello", "start": 0.0, "end": 0.42},
+  {"word": " there.", "start": 0.42, "end": 0.98}
+]
+```
+
+Use `beam_width` from 2 to 16 and `response_format=json` or `verbose_json` on `/v1/audio/transcriptions`. This option needs the `openai-whisper` package, the pre-LM encoder and a checkpoint with `alignment_heads`. The alignment head indices must refer to existing decoder layers and attention heads.
+
+If your CPU installation omits Whisper, install `openai-whisper` before requesting word timestamps. On Ascend, use the same install command as NPU CI. On x86-64 Linux, `--no-deps` prevents pip from installing CUDA Triton alongside `triton-ascend`.
+
+```bash
+python -m pip install --no-deps openai-whisper==20250625
+```
+
+Install any missing alignment dependencies such as `more-itertools`, `numba` and `tiktoken` separately. Run `python -c "import whisper.timing"` to check the installation.
+
+After beam search finishes, Whisper reuses the encoded audio and runs an extra decoder pass over the final hypotheses. A separate worker waits for the CUDA copy and aligns each hypothesis using dynamic time warping. This adds latency and memory use. A replica reserves up to 128 MiB for outstanding alignment cost matrices across at most `max_running_requests` requests. It estimates each matrix using the full encoder length and one FP32 row per generated token plus a final boundary. If either limit would be exceeded, the replica returns HTTP 503 before the extra decoder pass. Cancelling a queued request keeps its reservation until the copy completes. Ordinary transcriptions skip this work and omit `words`.
 
 ## No-Speech and Language Probabilities
 

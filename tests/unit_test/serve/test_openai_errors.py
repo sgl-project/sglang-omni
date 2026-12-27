@@ -84,6 +84,25 @@ def test_request_id_conflicts_are_bad_requests() -> None:
         assert is_bad_request_error(RuntimeError(message))
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "voxcpm2 ref_text requires reference audio",
+        "voxcpm accepts at most one reference audio",
+        "ref_continuation requires VoxCPM2, reference audio and ref_text",
+        "VoxCPM min_len must be >= 0 and below max_new_tokens",
+        "VoxCPM inference_timesteps plus one must fit in int64",
+        "VoxCPM temperature must be non-negative and finite in FP32",
+        "VoxCPM cfg_value must be non-negative and finite in FP32",
+        "VoxCPM prompt is too long: 129 > 128",
+        "VoxCPM prompt plus max_new_tokens exceeds model context: 100 + 50 > 128",
+    ],
+)
+def test_voxcpm_request_errors_return_400(message: str) -> None:
+    """Invalid VoxCPM speech parameters surfaced as internal server errors."""
+    assert generation_error_status_code(RuntimeError(message)) == 400
+
+
 def test_an_unrelated_failure_stays_internal() -> None:
     for message in (
         "CUDA out of memory",

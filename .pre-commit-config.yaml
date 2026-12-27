@@ -35,10 +35,10 @@ repos:
       - id: isort
         exclude: ^\.claude/skills/
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.11.10
+    rev: v0.15.1
     hooks:
       - id: ruff
-        args: [--select=F401, --fixable=F401]
+        args: [--isolated, --select=F401, --fixable=F401]
         files: ^(benchmarks/|docs/|examples/)
         exclude: \.ipynb$
       - id: ruff-check
@@ -101,6 +101,15 @@ repos:
         language: system
         types: [python]
         files: ^(sglang_omni|tests|benchmarks|examples|scripts|playground)/
+        exclude: ^sglang_omni/vendor/
+      # Check only. Function-local imports that duplicate an unconditional
+      # module-scope import are redundant; see AGENTS.md.
+      - id: duplicate-local-imports
+        name: duplicate local imports shadowing module-scope imports
+        entry: python3 scripts/check_duplicate_local_imports.py
+        language: system
+        types: [python]
+        files: ^sglang_omni/
         exclude: ^sglang_omni/vendor/
       # Check only. Each doc must have exactly one H1 and may not go deeper
       # than H3 (#### is rejected). Headings inside fenced code blocks are
