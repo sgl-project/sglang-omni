@@ -54,35 +54,36 @@ func TestSidebarSwitchesCoverEveryFeature(t *testing.T) {
 }
 
 // TestSidebarDefaultsCoverEveryFeature: the features shown by default in
-// the main window are exactly the switches Appearance shows as on.
+// the main window are exactly the switches Appearance shows as on, and
+// adding a feature to the catalog keeps the two sets equal.
 func TestSidebarDefaultsCoverEveryFeature(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	features := settings.Defaults().Features
-	var sidebar []string
-	for _, group := range buildNavViewState(translator, navViewStateInput{Features: features}).Groups {
-		if group.ID != "Features" {
-			continue
-		}
-		for _, page := range group.Pages {
-			sidebar = append(sidebar, strings.TrimPrefix(page.Path, "/"))
-		}
-	}
-	var switches []string
-	for _, feature := range sidebarFeatureStates(translator, features) {
-		if feature.On {
-			switches = append(switches, feature.ID)
-		}
-	}
-	if !slices.Equal(sidebar, switches) {
-		t.Fatalf("default sidebar %q, Appearance switches on %q", sidebar, switches)
-	}
-}
-
-// TestSidebarSwitchesFollowNavigationCatalog: adding a feature to the
-// sidebar must also add its Appearance switch; a hard-coded second list
-// would leave the two out of step.
-func TestSidebarSwitchesFollowNavigationCatalog(t *testing.T) {
 	original := navGroups
+	t.Cleanup(func() { navGroups = original })
+	assertCoverage := func(stage string) {
+		t.Helper()
+		var sidebar []string
+		for _, group := range buildNavViewState(translator, navViewStateInput{Features: features}).Groups {
+			if group.ID != "Features" {
+				continue
+			}
+			for _, page := range group.Pages {
+				sidebar = append(sidebar, strings.TrimPrefix(page.Path, "/"))
+			}
+		}
+		var switches []string
+		for _, feature := range sidebarFeatureStates(translator, features) {
+			if feature.On {
+				switches = append(switches, feature.ID)
+			}
+		}
+		if !slices.Equal(sidebar, switches) {
+			t.Fatalf("%s: sidebar %q, Appearance switches on %q", stage, sidebar, switches)
+		}
+	}
+
+	assertCoverage("default features")
 	groups := slices.Clone(navGroups)
 	for i := range groups {
 		if groups[i].id == "Features" {
@@ -90,12 +91,7 @@ func TestSidebarSwitchesFollowNavigationCatalog(t *testing.T) {
 		}
 	}
 	navGroups = groups
-	t.Cleanup(func() { navGroups = original })
-
-	got := sidebarFeatureStates(i18n.NewTranslator("en"), settings.Defaults().Features)
-	if len(got) == 0 || got[len(got)-1].ID != "catalog-probe" {
-		t.Fatalf("the switches do not follow the sidebar feature catalog: %+v", got)
-	}
+	assertCoverage("extended feature catalog")
 }
 
 // TestVocodeFeatureName: the feature is Vocode in English and Chinese,
