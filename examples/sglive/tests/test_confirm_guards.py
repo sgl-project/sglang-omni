@@ -427,6 +427,76 @@ def test_enter_on_a_focused_payment_of_a_post_form_asks_first() -> None:
     run_on_page('<form method="post"><input><button>Pay</button></form>', check)
 
 
+@pytest.mark.parametrize(
+    "submitter,method,asks",
+    [
+        ("<button id=go form=order>Pay</button>", "get", True),
+        ("<input id=go form=order type=image alt=Pay>", "get", True),
+        ("<button id=go form=order formmethod=post></button>", "get", True),
+        ("<button id=go form=order formmethod=get></button>", "post", False),
+    ],
+)
+def test_enter_uses_the_actual_submitter(
+    submitter: str, method: str, asks: bool
+) -> None:
+    """Enter missed a payment or used the wrong method when the first submit button was outside the form."""
+    content = (
+        f'{submitter}<form id=order method={method} onsubmit="event.preventDefault();document.title=event.submitter.id">'
+        "<input id=field><button id=other></button></form>"
+    )
+
+    async def check(page: Page) -> None:
+        await page.focus("#field")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "enter"}, None) != asks
+        await page.keyboard.press("Enter")
+        assert await page.title() == "go"
+
+    run_on_page(content, check)
+
+
+def test_space_uses_the_focused_submitters_method() -> None:
+    """Space submitted an unlabeled POST without asking when the form itself used GET."""
+
+    async def check(page: Page) -> None:
+        await page.focus("button")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": "Space"}, None)
+
+    run_on_page("<form method=get><button formmethod=post></button></form>", check)
+
+
+@pytest.mark.parametrize("enter_first", [False, True])
+def test_click_and_enter_recheck_the_same_external_submitter(enter_first: bool) -> None:
+    """Switching between a click and Enter submitted the same registration twice without asking."""
+
+    async def check(page: Page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        click = {"action": "click", "x": 40, "y": 40}
+        enter = {"action": "enter"}
+        async with runner.reading():
+            for action in (enter, click) if enter_first else (click, enter):
+                await page.focus("#field")
+                if await runner.allowed(action, None):
+                    await runner.execute(action)
+                else:
+                    pass
+        assert await page.evaluate("window.submitted") == ["register"]
+        confirm.assert_awaited_once()
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(
+        f'<button id=register form=signup style="{PLACE}">Submit registration</button>'
+        '<form id=signup onsubmit="event.preventDefault();window.submitted.push(event.submitter.id)">'
+        "<input id=field><button>Preview</button></form><script>window.submitted=[]</script>",
+        check,
+    )
+
+
 def test_a_clicked_field_value_is_never_its_label() -> None:
     async def check(page) -> None:
         box = await page.locator("input").bounding_box()
