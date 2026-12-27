@@ -42,7 +42,7 @@ def visible_device_count() -> int | None:
         return None
 
 
-# PyZMQ checks the filesystem path after ``ipc://`` against this budget.
+# PyZMQ checks the filesystem path after ipc:// against this budget.
 _IPC_SUN_PATH_BUDGET = getattr(zmq, "IPC_PATH_MAX_LEN", 100)
 _TEMPFILE_RANDOM_SUFFIX_LEN = 8
 
@@ -213,6 +213,12 @@ def allocate_endpoints(
     }
     for stage in stages:
         endpoints[f"stage_{stage.name}"] = f"ipc://{base_dir}/stage_{stage.name}.sock"
+        if stage.http_routes:
+            # A plain socket path, shorter than the stage endpoint, so the
+            # path budget above covers it.
+            endpoints[f"http_{stage.name}"] = f"{base_dir}/http_{stage.name}.sock"
+        else:
+            pass
         for tp_rank in range(stage.tp_size):
             endpoint_name = f"comm_{stage.name}_rank{tp_rank}"
             endpoints[endpoint_name] = f"ipc://{base_dir}/{endpoint_name}.sock"

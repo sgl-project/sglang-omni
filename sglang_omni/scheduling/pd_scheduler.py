@@ -12,11 +12,22 @@ from contextlib import nullcontext
 from typing import Callable
 from uuid import uuid4
 
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, ScheduleBatch
+from sglang.srt.disaggregation.mode import DisaggregationMode
+from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
+from sglang.srt.managers.scheduler_components.request_list import (
+    IndexedReqList,
+    ListKind,
+    move,
+)
+from sglang.srt.mem_cache.allocator.swa import (
+    PureSWATokenToKVPoolAllocator,
+    SWATokenToKVPoolAllocator,
+)
+from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 
 from sglang_omni.comm import KVPageTransfer
-from sglang_omni.scheduling.message import OutgoingMessage
+from sglang_omni.scheduling.message import OutgoingMessage, put_messages
 from sglang_omni.scheduling.omni_scheduler import AdminActionResult, OmniScheduler
 from sglang_omni.scheduling.pd_utils import (
     DecodeKVReceiver,
@@ -29,6 +40,7 @@ from sglang_omni.scheduling.pd_utils import (
     request_page_indices,
     serialize_kv_allocator,
 )
+from sglang_omni.scheduling.types import RequestOutput
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +88,9 @@ class PDKVLifecycle(OmniScheduler):
             except queue.Empty:
                 return
             try:
-                self.release_request_kv_cache(req)
+                # note (ratish): PD runs with the radix cache off, so the KV
+                # leaves without a checkpoint.
+                self.request_retirer.release(req, checkpoint=False)
             except Exception:
                 # One bad request must not strand the rest of the queue.
                 logger.exception("PD release failed for %r", getattr(req, "rid", req))
@@ -187,7 +201,7 @@ class OmniPrefillScheduler(PDKVLifecycle):
                 f"Prefill request {req.rid!r} terminated before KV handoff"
             )
             self.emit_request_error(req.rid, error)
-            req.finished_reason = FINISH_ABORT(str(error))
+            req.finish_outside_step(FINISH_ABORT(str(error)))
         return super().stream_output(reqs, return_logprob, skip_req)
 
     def handoff_prefilled_requests(
@@ -197,7 +211,7 @@ class OmniPrefillScheduler(PDKVLifecycle):
     ) -> None:
         retained = []
         for req in batch.reqs:
-            if id(req) not in sampled or req.inflight_middle_chunks > 0:
+            if id(req) not in sampled or req is batch.chunked_req:
                 retained.append(req)
                 continue
             else:
@@ -218,13 +232,13 @@ class OmniPrefillScheduler(PDKVLifecycle):
                 terminal_error, _ = self.finalize_prefill_request(
                     req, terminal_error=exc
                 )
-                self.release_request_kv_cache(req)
+                self.request_retirer.release(req, checkpoint=False)
                 self.emit_request_error(req.rid, terminal_error)
                 continue
 
             terminal_error, abort_cleanup_needed = self.finalize_prefill_request(req)
             if terminal_error is not None or abort_cleanup_needed:
-                self.release_request_kv_cache(req)
+                self.request_retirer.release(req, checkpoint=False)
                 if terminal_error is not None:
                     self.emit_request_error(req.rid, terminal_error)
                 else:
@@ -233,6 +247,7 @@ class OmniPrefillScheduler(PDKVLifecycle):
             else:
                 pass
 
+            move([req], self.disagg_prefill_transfer_queue)
             transfer = KVPageTransfer(
                 request_id=req.rid,
                 transfer_id=transfer_id,
@@ -295,12 +310,14 @@ class OmniDecodeScheduler(PDKVLifecycle):
         stage_name: str,
         state_restorer: Callable,
         resume_schema: str,
+        emit_transferred_token: bool = False,
         **kwargs,
     ) -> None:
         self.pd_admissions = queue.SimpleQueue()
         self.pd_deferred_admission = None
         self.pd_lifecycle_lock = threading.RLock()
         self.pd_state_restorer = state_restorer
+        self.emit_transferred_token = emit_transferred_token
         super().__init__(*args, **kwargs)
         validate_pd_runtime(self)
         serialize_kv_allocator(
@@ -322,10 +339,32 @@ class OmniDecodeScheduler(PDKVLifecycle):
         )
         self.pd_receiver = receiver
         self.kv_registrations = ((pool, receiver),)
-        self.disagg_decode_prealloc_queue = types.SimpleNamespace(
-            queue=[], retracted_queue=[], num_tokens_pre_allocated=0
+        receiving_queue = IndexedReqList(ListKind.PD_RECEIVING)
+        self.disagg_decode_transfer_queue = types.SimpleNamespace(
+            queue=receiving_queue,
+            num_pending_deferred_releases=lambda: 0,
+            has_pending_deferred_releases=lambda: False,
+            num_host_staged_landed=0,
+            request_lists=lambda: {ListKind.PD_RECEIVING: receiving_queue},
         )
-        self.disagg_decode_transfer_queue = types.SimpleNamespace(queue=[])
+        prealloc_queue = IndexedReqList(ListKind.PD_PREALLOC)
+        retracted_queue = IndexedReqList(ListKind.PD_RETRACTED)
+        self.disagg_decode_prealloc_queue = types.SimpleNamespace(
+            queue=prealloc_queue,
+            retracted_queue=retracted_queue,
+            num_tokens_pre_allocated=0,
+            num_tokens_pending_prealloc=0,
+            pre_allocated_token_counts=lambda window_sub_pools: (
+                0,
+                {sub_pool: 0 for sub_pool in window_sub_pools},
+            ),
+            host_pool_blocked=False,
+            transfer_queue=self.disagg_decode_transfer_queue,
+            request_lists=lambda: {
+                ListKind.PD_PREALLOC: prealloc_queue,
+                ListKind.PD_RETRACTED: retracted_queue,
+            },
+        )
 
     def pd_holds_kv(self) -> bool:
         with self.pd_lifecycle_lock:
@@ -352,8 +391,6 @@ class OmniDecodeScheduler(PDKVLifecycle):
         return self.pd_receiver.suspend_reservations()
 
     def initial_disaggregation_mode(self):
-        from sglang.srt.disaggregation.utils import DisaggregationMode
-
         return DisaggregationMode.DECODE
 
     def get_next_batch_to_run(self):
@@ -399,7 +436,10 @@ class OmniDecodeScheduler(PDKVLifecycle):
                 admitted = OutgoingMessage(
                     request_id=request_id,
                     type="admitted",
-                    metadata={"replica_bindings": admission.replica_bindings},
+                    metadata={
+                        "replica_bindings": admission.replica_bindings,
+                        "generation": admission.generation,
+                    },
                 )
                 if request_id in self.aborted_request_ids:
                     self.pd_deferred_admission = None
@@ -424,8 +464,55 @@ class OmniDecodeScheduler(PDKVLifecycle):
                     self.emit_request_error(request_id, exc)
                     continue
                 self.pd_deferred_admission = None
-                self.waiting_queue.append(req)
+                move([req], self.waiting_queue)
                 self.outbox.put(admitted)
+
+    def stream_output(
+        self,
+        reqs: list[Req],
+        return_logprob: bool = False,
+        skip_req: Req | None = None,
+    ) -> None:
+        if not self.emit_transferred_token:
+            super().stream_output(reqs, return_logprob, skip_req)
+            return
+        else:
+            pass
+        step_messages: list[OutgoingMessage] = []
+        for request in reqs:
+            if (
+                request is skip_req
+                or request.rid in self.aborted_request_ids
+                or isinstance(request.finished_reason, FINISH_ABORT)
+                or request.rid in self.first_emit_done
+                or request.omni_data is None
+                or len(request.output_ids) != 1
+                or self.stream_output_builder is None
+            ):
+                continue
+            else:
+                pass
+            try:
+                messages = list(
+                    self.stream_output_builder(
+                        request.rid,
+                        request.omni_data,
+                        RequestOutput(
+                            request_id=request.rid, data=request.output_ids[0]
+                        ),
+                    )
+                )
+            except Exception as error:
+                logger.exception(f"PD first-token stream failed for {request.rid}")
+                request.finish_outside_step(FINISH_ABORT(str(error)))
+                self.release_request_kv_cache(request)
+                self.emit_model_path_end_once(request.rid, status="error")
+                self.close_completed_request(request)
+                self.emit_request_error(request.rid, error)
+            else:
+                self.stage_stream_messages(request.rid, messages, step_messages)
+        put_messages(self.outbox, step_messages)
+        super().stream_output(reqs, return_logprob, skip_req)
 
     def discard_pending_request_admissions(self) -> None:
         super().discard_pending_request_admissions()
@@ -446,21 +533,36 @@ class OmniDecodeScheduler(PDKVLifecycle):
 
     def abort(self, request_id: str, *, defer_running_cleanup: bool = True) -> None:
         with self.pd_lifecycle_lock:
-            for req in self.waiting_queue:
-                if req.rid == request_id:
-                    # Note(Yue Yin): abort runs on the Stage event loop, and
-                    # only the scheduler thread may mutate the request table.
-                    self.defer_pd_kv_release(req)
-                    break
-                else:
-                    pass
             super().abort(
                 request_id,
                 defer_running_cleanup=defer_running_cleanup,
             )
 
+    def release_aborted_waiting_request(self, req: Req) -> None:
+        if req.rid not in self.pd_outstanding_releases:
+            # Note(Yue Yin): abort runs on the Stage event loop, and
+            # only the scheduler thread may mutate the request table.
+            self.defer_pd_kv_release(req)
+        else:
+            pass
+
 
 def validate_pd_runtime(scheduler: OmniScheduler) -> None:
+    if scheduler.session_adapter is not None:
+        raise NotImplementedError(
+            "PD session adapters require a retained-state ownership contract"
+        )
+    else:
+        pass
+    if isinstance(scheduler.req_to_token_pool, HybridReqToTokenPool):
+        raise NotImplementedError("PD does not transfer linear-attention state")
+    elif isinstance(
+        scheduler.token_to_kv_pool_allocator,
+        (PureSWATokenToKVPoolAllocator, SWATokenToKVPoolAllocator),
+    ):
+        raise NotImplementedError("PD does not transfer sliding-window KV ownership")
+    else:
+        pass
     if scheduler.tp_size != 1:
         raise NotImplementedError("PD currently requires tp_size == 1")
     else:

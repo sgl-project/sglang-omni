@@ -1,6 +1,6 @@
 default_stages: [pre-commit, pre-push, manual]
 
-exclude: \.(txt|ulaw)$
+exclude: \.(txt|ulaw|patch)$
 
 repos:
   - repo: https://github.com/PyCQA/autoflake
@@ -15,7 +15,9 @@ repos:
       - id: check-symlinks
       - id: destroyed-symlinks
       - id: trailing-whitespace
+        exclude: (^Voxt/third_party/|^Voxt/internal/lang/.*\.tsv$)
       - id: end-of-file-fixer
+        exclude: (^Voxt/third_party/)
       - id: check-yaml
         args: [--allow-multiple-documents]
       - id: check-toml
@@ -23,7 +25,7 @@ repos:
       - id: check-added-large-files
       - id: check-merge-conflict
       - id: check-shebang-scripts-are-executable
-        exclude: (?:^\.claude/skills/|^sglang_omni_router/rust/tests/.*\.rs$)
+        exclude: (?:^\.claude/skills/|^sglang_omni_router/tests/.*\.rs$)
       - id: detect-private-key
       - id: debug-statements
       - id: no-commit-to-branch
@@ -33,10 +35,10 @@ repos:
       - id: isort
         exclude: ^\.claude/skills/
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.11.10
+    rev: v0.15.1
     hooks:
       - id: ruff
-        args: [--select=F401, --fixable=F401]
+        args: [--isolated, --select=F401, --fixable=F401]
         files: ^(benchmarks/|docs/|examples/)
         exclude: \.ipynb$
       - id: ruff-check
@@ -68,9 +70,9 @@ repos:
         pass_filenames: false
       - id: rustfmt-sglang-omni-router
         name: rustfmt sglang-omni-router
-        entry: bash -c 'cd sglang_omni_router/rust && cargo fmt --all -- --check'
+        entry: bash -c 'cd sglang_omni_router && cargo fmt --all -- --check'
         language: system
-        files: ^sglang_omni_router/rust/.*\.rs$
+        files: ^sglang_omni_router/.*\.rs$
         pass_filenames: false
       # Matches every new/existing file under sglang_omni/ and tests/, including
       # models/*. Check only. Do not pass --fix: it renames within one file and
@@ -91,3 +93,37 @@ repos:
         types: [python]
         files: ^sglang_omni/
         exclude: ^sglang_omni/vendor/
+      # Check only. Backticks are Markdown/reST syntax and are not allowed in
+      # Python comments or docstrings; see AGENTS.md.
+      - id: no-backticks-in-comments
+        name: no backticks in Python comments or docstrings
+        entry: python3 scripts/check_comment_backticks.py
+        language: system
+        types: [python]
+        files: ^(sglang_omni|tests|benchmarks|examples|scripts|playground)/
+        exclude: ^sglang_omni/vendor/
+      # Check only. Function-local imports that duplicate an unconditional
+      # module-scope import are redundant; see AGENTS.md.
+      - id: duplicate-local-imports
+        name: duplicate local imports shadowing module-scope imports
+        entry: python3 scripts/check_duplicate_local_imports.py
+        language: system
+        types: [python]
+        files: ^sglang_omni/
+        exclude: ^sglang_omni/vendor/
+      # Check only. Each doc must have exactly one H1 and may not go deeper
+      # than H3 (#### is rejected). Headings inside fenced code blocks are
+      # ignored.
+      - id: doc-heading-structure
+        name: document heading structure (one H1, max H3)
+        entry: python3 scripts/check_doc_headings.py
+        language: system
+        types: [markdown]
+        files: ^docs/
+      - id: doc-style
+        name: document style
+        entry: python3 scripts/check_doc_style.py
+        language: python
+        additional_dependencies: [emoji==2.15.0]
+        files: ^(docs/.*\.(md|rst)$|scripts/check_doc_style\.py$|tests/unit_test/scripts/test_check_doc_style.*\.py$)
+        pass_filenames: false

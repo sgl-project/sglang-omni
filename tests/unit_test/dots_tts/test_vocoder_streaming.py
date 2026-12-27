@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+"""Slot-pooled streaming and final waveform delivery."""
 
 from __future__ import annotations
 
@@ -30,6 +31,8 @@ class RecordingSlotPool:
                 f"dots.tts streaming vocoder admission failed: ran out of slots "
                 f"(num_slots={self.num_slots})"
             )
+        else:
+            pass
         slot = self.free.pop()
         self.in_use.add(slot)
         return slot
@@ -38,6 +41,8 @@ class RecordingSlotPool:
         slot = int(slot)
         if slot not in self.in_use:
             return
+        else:
+            pass
         self.in_use.remove(slot)
         self.free.append(slot)
 
@@ -64,7 +69,7 @@ class FakeInference:
         self.latent_dim = latent_dim
         self.hop_size = hop_size
 
-    def init_stream_state(self, *, batch_size: int, chunk_size: int):
+    def init_stream_state(self, *, batch_size: int, chunk_size: int) -> SimpleNamespace:
         window = torch.zeros(batch_size, self.latent_dim, chunk_size + 4)
         hidden = torch.zeros(1, batch_size, 8)
         return SimpleNamespace(
@@ -74,18 +79,26 @@ class FakeInference:
 
     def _decoder_stream_lookahead(
         self,
-    ) -> int:  # noqa: leading-underscore  # upstream name
+    ) -> (
+        int
+    ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         return 1
 
     def _validate_stream_latents(
         self, latents: torch.Tensor
-    ) -> None:  # noqa: leading-underscore  # upstream name
+    ) -> (
+        None
+    ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         if latents.ndim != 3 or int(latents.shape[1]) != self.latent_dim:
             raise ValueError(f"bad latents {tuple(latents.shape)}")
+        else:
+            pass
 
     def _decode_stream_latents(
-        self, latents, hidden
-    ):  # noqa: leading-underscore  # upstream name
+        self, latents: torch.Tensor, hidden: tuple[torch.Tensor, torch.Tensor]
+    ) -> tuple[
+        torch.Tensor, tuple[torch.Tensor, torch.Tensor]
+    ]:  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         batch, channels, frames = latents.shape
         self.batch_steps.append((batch, frames))
         decoder_input = latents.clone()
@@ -93,10 +106,10 @@ class FakeInference:
 
     def _decode_stream_window(
         self, window: torch.Tensor
-    ) -> torch.Tensor:  # noqa: leading-underscore  # upstream name
-        return torch.zeros(
-            window.size(0), 1, window.size(-1) * self.hop_size, dtype=window.dtype
-        )
+    ) -> (
+        torch.Tensor
+    ):  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        return window[:, :1].repeat_interleave(self.hop_size, dim=-1)
 
 
 def make_codec(*, latent_dim: int = 5, patch_size: int = 3) -> SimpleNamespace:
@@ -115,17 +128,6 @@ def patch(value: float = 0.0, *, frames: int = 3, dim: int = 5) -> torch.Tensor:
     return torch.full((1, frames, dim), value)
 
 
-def test_append_decoder_input_per_row_matches_scalar_when_ages_equal() -> None:
-    window = torch.zeros(2, 2, 6)
-    window[0, :, :2] = 1
-    window[1, :, :2] = 1
-    decoder_input = torch.full((2, 2, 2), 3.0)
-    valid = torch.tensor([2, 2], dtype=torch.int64)
-    out = append_decoder_input_per_row(decoder_input, window, valid)
-    assert out.shape == window.shape
-    assert torch.equal(out[0], out[1])
-
-
 def test_append_decoder_input_keeps_independent_row_ages() -> None:
     window = torch.zeros(2, 1, 6)
     window[0, :, :1] = 1
@@ -139,7 +141,7 @@ def test_append_decoder_input_keeps_independent_row_ages() -> None:
 
 def test_slot_pool_batches_equal_t_and_preserves_independent_counters() -> None:
     inference = FakeInference()
-    pool = DotsVocoderSlotPool(inference, num_slots=4, chunk_size=6)
+    pool = DotsVocoderSlotPool(inference, num_slots=4, chunk_size=6, latent_dim=5)
     s0 = pool.acquire()
     s1 = pool.acquire()
     older = torch.ones(1, 3, 5)
@@ -162,7 +164,7 @@ def test_slot_pool_batches_equal_t_and_preserves_independent_counters() -> None:
 
 
 def test_slot_pool_rejects_mixed_step_lengths() -> None:
-    pool = DotsVocoderSlotPool(FakeInference(), num_slots=2, chunk_size=6)
+    pool = DotsVocoderSlotPool(FakeInference(), num_slots=2, chunk_size=6, latent_dim=5)
     a = pool.acquire()
     b = pool.acquire()
     with pytest.raises(ValueError, match="uniform latent length"):
@@ -199,17 +201,19 @@ def test_streaming_coalesces_equal_t_requests_into_one_pool_step() -> None:
     assert set(decoded) == {"a", "b"}
 
 
-def test_select_step_participants_respects_max_batch_size() -> None:
+@pytest.mark.parametrize("intake", [None, 8])
+def test_select_step_participants_respects_max_batch_size(intake: int | None) -> None:
     pool = RecordingSlotPool(num_slots=8)
     vocoder = DotsTTSStreamingVocoder(
         make_codec(),
         optimize=True,
         merge_steps=2,
         max_batch_size=2,
+        stream_intake_max=intake,
         stream_slots=8,
         slot_pool=pool,
     )
-    assert vocoder.stream_chunk_batch_max == 2
+    assert vocoder.stream_chunk_batch_max == (intake or 2)
 
     for request_id in ("a", "b", "c", "d"):
         state = vocoder.create_stream_state(request_id)
@@ -286,6 +290,37 @@ def test_stream_done_flushes_and_releases_slot() -> None:
     assert slot not in pool.in_use
 
 
+def test_single_patch_steps_and_final_drain_preserve_pcm_order() -> None:
+    codec = make_codec()
+    pool = DotsVocoderSlotPool(codec.inference, num_slots=1, chunk_size=3, latent_dim=5)
+    vocoder = DotsTTSStreamingVocoder(
+        codec, optimize=True, merge_steps=1, stream_slots=1, slot_pool=pool
+    )
+    state = vocoder.create_stream_state("voice")
+    vocoder.stream_states["voice"] = state
+    chunks: list[torch.Tensor] = []
+    for index in range(5):
+        vocoder.ingest("voice", state, patch(float(index)))
+        participants = vocoder.select_step_participants()
+        chunks.append(
+            vocoder.run_step(participants, vocoder.build_step_plan(participants))[
+                "voice"
+            ]
+        )
+    vocoder.ingest("voice", state, patch(5.0))
+    final = vocoder.decode_delta("voice", state, is_final=True)
+    assert final is not None
+    chunks.append(final)
+    assert [chunk.numel() for chunk in chunks] == [4, 6, 6, 6, 6, 8]
+    pcm = torch.cat(chunks, dim=-1)
+    assert pcm.nbytes == 144
+    torch.testing.assert_close(
+        pcm.reshape(6, 6), torch.arange(6.0)[:, None].expand(6, 6)
+    )
+    assert not state.pending and state.slot is None
+    assert pool.acquire() == 0
+
+
 def test_release_stream_resources_returns_slot() -> None:
     pool = RecordingSlotPool()
     vocoder = DotsTTSStreamingVocoder(
@@ -302,7 +337,7 @@ def test_release_stream_resources_returns_slot() -> None:
 
 
 def test_slot_exhaustion_raises_clear_admission_error() -> None:
-    pool = RecordingSlotPool(num_slots=1)
+    pool = DotsVocoderSlotPool(FakeInference(), num_slots=1, chunk_size=6, latent_dim=5)
     vocoder = DotsTTSStreamingVocoder(
         make_codec(),
         optimize=True,

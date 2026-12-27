@@ -1,0 +1,56 @@
+{
+  "name": "session-problem-no-asr",
+  "kind": "session-overlay",
+  "session": {
+    "revision": 2,
+    "session_id": "session-problem",
+    "state": "failed",
+    "problem_code": "noASR",
+    "mode": "notice",
+    "pill": {
+      "kind": "",
+      "title": "",
+      "working_label": "",
+      "elapsed_text": "",
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "heard": false,
+      "starting": false,
+      "waiting": "",
+      "can_think": false
+    },
+    "notice": {
+      "text": "还没安装语音识别模型",
+      "action": "models",
+      "action_label": "打开模型",
+      "tone": "error"
+    }
+  },
+  "session_ui": {
+    "overlay": {
+      "position": "bottom",
+      "opacity": 0.8,
+      "radius": 16,
+      "margin": 96,
+      "show_time": false,
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
+    }
+  }
+}

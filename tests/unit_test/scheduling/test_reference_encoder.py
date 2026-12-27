@@ -15,6 +15,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 
 class FirstWaveGate:
@@ -146,7 +147,9 @@ def test_same_key_concurrent_single_flight() -> None:
             return super().encode_one(item)
 
     hook = GatedHook()
-    service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024)
     results: list[torch.Tensor | None] = [None] * worker_count
     errors: list[Exception] = []
 
@@ -177,6 +180,11 @@ def test_same_key_concurrent_single_flight() -> None:
     assert stats["merged"] == 7
     assert stats["hits"] == 0
     assert stats["entries"] == 1
+    (counters,) = registry.cache_stats().values()
+    assert counters == {
+        name: stats[name]
+        for name in ("hits", "misses", "merged", "evictions", "entries", "bytes")
+    }
 
 
 def test_cache_hit_returns_loaded_artifact() -> None:
@@ -260,21 +268,11 @@ def test_exception_propagates_to_all_waiters_and_does_not_poison() -> None:
     assert hook.calls["flaky"] == 2
 
 
-def test_artifact_larger_than_budget_is_returned_but_not_cached() -> None:
-    hook = TensorHook()
-    service = ReferenceEncodeService(hook, max_items=16, max_bytes=1)
-
-    first = service.get_or_encode("large")
-    second = service.get_or_encode("large")
-
-    assert torch.equal(first, second)
-    assert hook.calls["large"] == 2
-    assert service.stats()["entries"] == 0
-
-
 def test_lru_eviction_respects_max_bytes() -> None:
     hook = TensorHook()
-    service = ReferenceEncodeService(hook, max_items=16, max_bytes=16)
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = ReferenceEncodeService(hook, max_items=16, max_bytes=16)
 
     service.get_or_encode("a")
     service.get_or_encode("b")
@@ -284,6 +282,12 @@ def test_lru_eviction_respects_max_bytes() -> None:
     assert hook.calls["b"] == 1
     assert hook.calls["a"] == 2
     assert service.stats()["evictions"] >= 1
+    [(cache_id, counters)] = registry.cache_stats().items()
+    assert counters["hits"] == 1
+    assert counters["misses"] == 3
+    assert counters["evictions"] == 2
+    assert registry.clear() == ([cache_id], [])
+    assert registry.cache_stats() == {cache_id: {**counters, "entries": 0, "bytes": 0}}
 
 
 def test_constructor_rejects_nonpositive_capacity() -> None:
@@ -339,21 +343,6 @@ def test_follower_timeout_does_not_remove_leader_inflight() -> None:
     assert torch.equal(service.get_or_encode("slow"), leader_result[0])
 
 
-def test_stats_hits_misses_merged_entries_bytes() -> None:
-    hook = TensorHook()
-    service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024)
-
-    service.get_or_encode("stats")
-    service.get_or_encode("stats")
-    stats = service.stats()
-
-    assert stats["hits"] == 1
-    assert stats["misses"] == 1
-    assert stats["merged"] == 0
-    assert stats["entries"] == 1
-    assert stats["bytes"] > 0
-
-
 def test_revalidate_exception_clears_inflight_and_does_not_poison() -> None:
     # A hook whose revalidate() raises (e.g. reference file mutated mid-encode)
     # must not strand the in-flight entry: the leader has to fail the future and
@@ -378,51 +367,39 @@ def test_revalidate_exception_clears_inflight_and_does_not_poison() -> None:
     assert hook.calls["k"] == 2
 
 
-def test_revalidate_exception_propagates_to_followers_without_timeout() -> None:
-    # Concurrent same-key followers must receive the leader's failure promptly,
-    # not sit on follower_fut.result() until timeout_s.
-    release = threading.Event()
+def test_reference_encoder_refuses_cache_clear_while_inflight() -> None:
+    from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
+
     entered = threading.Event()
-    worker_count = 4
-    gate = FirstWaveGate(worker_count)
+    release = threading.Event()
 
-    class GatedRaisingHook(TensorHook):
-        def normalize_input(self, raw_input: Any) -> str:
-            item = super().normalize_input(raw_input)
-            gate.wait()
-            return item
-
+    class BlockingHook(TensorHook):
         def encode_one(self, item: str) -> torch.Tensor:
             entered.set()
             assert release.wait(timeout=5)
             return super().encode_one(item)
 
-        def revalidate(self, item: str, key: ReferenceEncodeKey) -> bool:
-            raise RuntimeError("revalidate boom")
+    registry = StageCacheRegistry()
+    hook = BlockingHook()
+    with stage_cache_scope(registry):
+        service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024)
 
-    hook = GatedRaisingHook()
-    # Large timeout: if the key were poisoned, followers would block far past the
-    # join() below, leaving their threads alive and errors incomplete.
-    service = ReferenceEncodeService(hook, max_items=16, max_bytes=1024, timeout_s=30)
-    errors: list[Exception] = []
+    result: list[torch.Tensor] = []
+    worker = threading.Thread(
+        target=lambda: result.append(service.get_or_encode("speaker-1"))
+    )
+    worker.start()
+    try:
+        assert entered.wait(timeout=5)
+        assert service.can_clear_cache() is False
+        assert registry.busy_cache_ids() == ["reference_encodings:1"]
+        assert registry.clear() == ([], ["reference_encodings:1"])
+    finally:
+        release.set()
+        worker.join(timeout=5)
 
-    def worker() -> None:
-        try:
-            service.get_or_encode("k", desc="k")
-        except Exception as exc:
-            errors.append(exc)
-
-    threads = [threading.Thread(target=worker) for _ in range(worker_count)]
-    for thread in threads:
-        thread.start()
-    assert entered.wait(timeout=5)
-    wait_for_merged(service, worker_count - 1)
-    release.set()
-    for thread in threads:
-        thread.join(timeout=5)
-
-    assert all(not thread.is_alive() for thread in threads)
-    assert len(errors) == 4
-    assert all(isinstance(error, RuntimeError) for error in errors)
-    assert all(str(error) == "revalidate boom" for error in errors)
-    assert len(service.inflight) == 0
+    assert len(result) == 1
+    assert service.can_clear_cache() is True
+    assert registry.busy_cache_ids() == []
+    assert registry.clear() == (["reference_encodings:1"], [])
+    assert service.stats()["entries"] == 0

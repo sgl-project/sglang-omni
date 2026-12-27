@@ -5,17 +5,17 @@ Pipeline shape::
 
     preprocessing → audio_encoder → tts_engine → vocoder
 
-- ``create_preprocessing_executor``: text tokenize + (if raw audio path)
+- create_preprocessing_executor: text tokenize + (if raw audio path)
   load waveform; fast path also delay-encodes client-supplied
-  ``reference_codes`` and builds the prompt. Returns a
-  :class:`ThreadedSimpleScheduler` for CPU-heavy work.
-- ``create_audio_encoder_executor``: GPU codec encode for the raw-audio
+  reference_codes and builds the prompt. Returns a
+  ThreadedSimpleScheduler for CPU-heavy work.
+- create_audio_encoder_executor: GPU codec encode for the raw-audio
   path → delayed ref codes + prompt assembly. No-op on the fast path.
-- ``create_sglang_tts_engine_executor``: runs :class:`HiggsTTSModel` under
+- create_sglang_tts_engine_executor: runs HiggsTTSModel under
   sglang's worker; the model runner computes the fused multi-codebook
-  embedding inline in prefill from ``reference_codes_delayed`` and overlays
-  it at ``-100`` placeholder positions. Returns a :class:`OmniScheduler`.
-- ``create_vocoder_executor``: creates the Higgs vocoder scheduler, preserving
+  embedding inline in prefill from reference_codes_delayed and overlays
+  it at -100 placeholder positions. Returns a OmniScheduler.
+- create_vocoder_executor: creates the Higgs vocoder scheduler, preserving
   batched non-streaming decode and incremental streaming audio chunks.
 """
 
@@ -95,6 +95,20 @@ _VOCODER_COMPILE_WARMUP_FRAME_COUNTS = (1, 8)
 _CONSUMED_REFERENCE_INPUT_KEYS = frozenset(
     {"reference_audio", "references", "reference_codes"}
 )
+
+# note (ratish): measured on SeedTTS EN, top_k 50 without top_p raises WER,
+# and top_k 50 with top_p 0.8 matches these values.
+SPEECH_SAMPLING_DEFAULTS: dict[str, float | int] = {
+    "temperature": 0.8,
+    "top_p": 0.8,
+    "top_k": 30,
+}
+# note (ratish): rollouts sample the full vocabulary, the distribution their logprobs report.
+OTHER_SAMPLING_DEFAULTS: dict[str, float | int] = {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "top_k": -1,
+}
 
 
 def reference_audio_cache_key(reference_audio: object) -> str | None:
@@ -258,11 +272,11 @@ def create_preprocessing_executor(
     """CPU stage: text tokenize + optional ref-audio file IO.
 
     Builds the full prompt + delays the codes when the client supplied
-    pre-encoded ``reference_codes``. When raw audio is supplied, defers
+    pre-encoded reference_codes. When raw audio is supplied, defers
     codec encoding (and prompt assembly) to the audio_encoder stage —
     only the loaded waveform is shipped forward.
 
-    Reference media is dropped from ``request.inputs`` once folded into the
+    Reference media is dropped from request.inputs once folded into the
     state, so downstream cross-process hops stop re-pickling the raw audio
     into the payload header.
     """
@@ -276,6 +290,7 @@ def create_preprocessing_executor(
     reference_waveform_cache = StageOutputCache(
         max_size=_REF_WAVEFORM_CACHE_MAX_ITEMS,
         max_bytes=_REF_WAVEFORM_CACHE_MAX_BYTES,
+        name="reference_waveform",
     )
     reference_waveform_cache_lock = threading.Lock()
     speaker_cache = get_speaker_artifact_cache()
@@ -283,6 +298,11 @@ def create_preprocessing_executor(
     def _preprocess(payload: StagePayload) -> StagePayload:
         inputs = payload.request.inputs or {}
         params = payload.request.params or {}
+        sampling_defaults = (
+            SPEECH_SAMPLING_DEFAULTS
+            if (payload.request.metadata or {}).get("task") == "tts"
+            else OTHER_SAMPLING_DEFAULTS
+        )
         if isinstance(inputs, str):
             inputs = {"text": inputs}
         else:
@@ -424,9 +444,11 @@ def create_preprocessing_executor(
             num_codebooks=num_codebooks,
             codebook_size=codebook_size,
             max_new_tokens=int(params.get("max_new_tokens", 2048)),
-            temperature=float(params.get("temperature", 1.0)),
-            top_p=params.get("top_p"),
-            top_k=params.get("top_k"),
+            temperature=float(
+                params.get("temperature", sampling_defaults["temperature"])
+            ),
+            top_p=params.get("top_p", sampling_defaults["top_p"]),
+            top_k=params.get("top_k", sampling_defaults["top_k"]),
             seed=params.get("seed"),
             return_logprob=bool(params.get("return_logprob", False)),
             return_omni_rollout=bool(params.get("return_omni_rollout", False)),
@@ -450,9 +472,9 @@ def create_audio_encoder_executor(
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """GPU stage: codec-encode raw ref audio → delayed codes + prompt assembly.
 
-    No-op when preprocessing already produced ``reference_codes_delayed`` (the
+    No-op when preprocessing already produced reference_codes_delayed (the
     client-supplied pre-encoded fast path). Codec weights are extracted from
-    the TTS checkpoint itself (bundled at ``tied.embedding.modality_embeddings``).
+    the TTS checkpoint itself (bundled at tied.embedding.modality_embeddings).
     """
     from sglang_omni.platforms import current_platform
     from sglang_omni.utils.device import resolve_concrete_device
@@ -546,7 +568,7 @@ def create_sglang_tts_engine_executor(
     cuda_graph_max_bs: int = 64,
     server_args_overrides: Mapping[str, object] | None = None,
     enable_async_decode: bool = False,
-    async_decode_min_batch_size: int = 2,
+    async_decode_min_batch_size: int = 1,
     stream_stride: int = DEFAULT_HIGGS_STREAM_STRIDE,
     stream_followup_stride: int = DEFAULT_HIGGS_STREAM_FOLLOWUP_STRIDE,
     initial_chunk_frames: int = DEFAULT_HIGGS_INITIAL_CHUNK_FRAMES,

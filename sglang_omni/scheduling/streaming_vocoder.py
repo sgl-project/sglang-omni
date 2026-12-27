@@ -1,36 +1,38 @@
 # SPDX-License-Identifier: Apache-2.0
 """Streaming vocoder scheduler base.
 
-``StreamingVocoderBase`` owns the request-local streaming-vocoder lifecycle
+StreamingVocoderBase owns the request-local streaming-vocoder lifecycle
 shared by model schedulers:
 
 - per-request state registry: created on first chunk/payload via
-  ``create_stream_state``, popped by ``clear_stream_state``
-- ``is_streaming_payload`` = ``bool(params["stream"])`` with params validation
+  create_stream_state, popped by clear_stream_state
+- is_streaming_payload = bool(params["stream"]) with params validation
 - the chunk validation scaffold (metadata dict / modality / stream flag /
-  tensor type) with per-request contract latching via ``latch_stream_contract``
+  tensor type) with per-request contract latching via latch_stream_contract
 - threshold-accumulate -> decode-delta -> emit ordering, wrapping waveforms in
-  ``OutgoingMessage(type="stream", metadata={"modality": "audio"})``
-- request-level ``initial_codec_chunk_frames`` resolution
-- ``on_stream_done`` sequencing: flush remainder -> final stream chunk ->
+  OutgoingMessage(type="stream", metadata={"modality": "audio"})
+- request-level initial_codec_chunk_frames resolution
+- on_stream_done sequencing: flush remainder -> final stream chunk ->
   terminal result -> state cleared
-- whole-utterance ``fallback_full_decode`` when nothing was emitted
-- abort and scheduler stop -> ``release_stream_resources`` -> state pop; late
+- whole-utterance fallback_full_decode when nothing was emitted
+- abort and scheduler stop -> release_stream_resources -> state pop; late
   chunks for aborted/cleared request ids are dropped and never recreate state
-- opt-in cross-request coalescing (``can_batch_stream_chunks``) through
-  ``select_step_participants`` / ``build_step_plan`` / ``run_step`` /
-  ``on_step_failure``; a failed step errors and aborts all its participants,
-  and chunk delivery is batch-only (direct ``on_stream_chunk`` is rejected)
+- opt-in cross-request coalescing (can_batch_stream_chunks) through
+  select_step_participants / build_step_plan / run_step /
+  on_step_failure; a failed step errors and aborts all its participants,
+  and chunk delivery is batch-only (direct on_stream_chunk is rejected)
 
 Models own cursor math, buffers, codec invocation/sessions, CUDA-graph
 handling, and result shapes through the hooks. The base adds no locking of its
 own beyond the inherited scheduler locks: subclasses that share codec state
-across threads keep their own ``state_lock`` discipline.
+across threads keep their own state_lock discipline.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import queue
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from types import ModuleType
@@ -40,7 +42,25 @@ from typing_extensions import Generic, TypeVar
 
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import StagePayload
-from sglang_omni.scheduling.message import OutgoingMessage
+from sglang_omni.proto.session import (
+    SessionOperation,
+    TimedChunk,
+    find_session_operation,
+)
+from sglang_omni.proto.streams import (
+    AUDIO,
+    CONTROL,
+    INTERRUPT,
+    PCM_F32,
+    REPLY_PROGRESS,
+    REPLY_TRUNCATED,
+    SESSION_CONTROL,
+    TEXT,
+    TURN_DONE,
+    TURN_STARTED,
+    control_type,
+)
+from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
@@ -106,16 +126,20 @@ class StreamingVocoderBase(
     """Template-method base for streaming vocoder schedulers.
 
     The base owns the lifecycle skeleton; subclasses implement the abstract
-    hooks (``create_stream_state``, ``validate_chunk``, ``ingest``,
-    ``decode_delta``, ``final_result_data``) and optionally the contract
+    hooks (create_stream_state, validate_chunk, ingest,
+    decode_delta, final_result_data) and optionally the contract
     latch, fallback, resource-release, serving-lifecycle, and coalescing
-    hooks. Non-streaming requests use ``compute_fn`` / ``batch_compute_fn``
-    exactly like :class:`StreamingSimpleScheduler`.
+    hooks. Non-streaming requests use compute_fn / batch_compute_fn
+    exactly like StreamingSimpleScheduler.
 
-    ``stream_source_hint`` names the model in client-visible payloads and in
+    stream_source_hint names the model in client-visible payloads and in
     the base-owned scaffold error/log text; it defaults to the subclass name.
-    ``stream_input_modality`` defaults to discrete ``audio_codes`` and can be
-    set to ``audio_latents`` by continuous-latent vocoders.
+    stream_input_modality defaults to discrete audio_codes and can be
+    set to audio_latents by continuous-latent vocoders.
+    reply_unit_format names the Session unit format whose one unit is a
+    whole reply; the vocoder then publishes turn.started before that
+    unit's first chunk and turn.done after its last. Other units carry
+    text deltas of a reply and publish neither.
     """
 
     pump_on_chunk_batch = True
@@ -133,6 +157,7 @@ class StreamingVocoderBase(
         sample_rate: int,
         stream_source_hint: str | None = None,
         stream_input_modality: str = "audio_codes",
+        reply_unit_format: str | None = None,
         batch_compute_fn: (
             Callable[
                 [list[StagePayload]],
@@ -149,7 +174,19 @@ class StreamingVocoderBase(
         self.stream_states: dict[str, StreamStateT] = {}
         self.emitted_stream_ids: set[str] = set()
         self.completed_stream_request_ids: dict[str, None] = {}
+        # Note (Junnan Li): A Session's appends reach the client as timed chunks in arrival order; a control unit waits for the units before it.
+        self.session_appends: dict[str, SessionOperation] = {}
+        # Note (Junnan Li): A unit that is a whole reply publishes turn.started before its first chunk and turn.done after its last.
+        self.started_reply_units: set[str] = set()
+        # A reply whose generation stopped at the talker's token budget; its turn.done carries the flag.
+        self.truncated_reply_units: set[str] = set()
+        self.session_units: dict[str, list[str]] = {}
+        self.session_unit_audio_ms: dict[str, float] = {}
+        self.pending_session_controls: dict[str, list[OutgoingMessage]] = {}
+        self.session_reads: dict[str, IncomingMessage] = {}
+        self.reply_progress: dict[str, tuple[int | None, int, float]] = {}
         self.sample_rate = int(sample_rate)
+        self.reply_unit_format = reply_unit_format
         self.stream_source_hint = stream_source_hint or type(self).__name__
         self.stream_input_modality = str(stream_input_modality)
         super().__init__(
@@ -178,10 +215,10 @@ class StreamingVocoderBase(
             pass
 
     def shutdown_stream_states(self) -> None:
-        """Release every live state through ``clear_stream_state`` (the same
-        path as completion/abort, so ``release_stream_resources`` runs), then
+        """Release every live state through clear_stream_state (the same
+        path as completion/abort, so release_stream_resources runs), then
         let the subclass tear down session-level resources. A failing release
-        is logged so the remaining states and ``on_serving_stop`` still run."""
+        is logged so the remaining states and on_serving_stop still run."""
         with self.state_lock:
             for request_id in list(self.stream_states):
                 try:
@@ -196,19 +233,90 @@ class StreamingVocoderBase(
             self.completed_stream_request_ids.clear()
             self.on_serving_stop()
 
+    def handle_new_request_batch_with_loop(
+        self, batch: list[IncomingMessage], loop: asyncio.AbstractEventLoop
+    ) -> None:
+        """A Session's open, read, close and control are answered here; an interrupt drops the units of its turn."""
+        requests: list[IncomingMessage] = []
+        for message in batch:
+            operation = find_session_operation(message.data.request.metadata)
+            if operation is None or operation.operation == "append":
+                requests.append(message)
+                continue
+            else:
+                pass
+            session_id = operation.session_identity.id
+            if operation.operation == "open":
+                self.session_units.setdefault(session_id, [])
+                self.answer_session_operation(message, {"opened": True})
+            elif operation.operation == "read":
+                # Note (Junnan Li): The read stays open until the close answers it; the units' chunks stream on their own request ids.
+                self.session_reads[session_id] = message
+            elif operation.operation == "close":
+                for request_id in list(self.session_units.get(session_id, [])):
+                    self.pending_session_controls.pop(request_id, None)
+                    self.abort(request_id)
+                self.session_units.pop(session_id, None)
+                self.reply_progress.pop(session_id, None)
+                read = self.session_reads.pop(session_id, None)
+                if read is not None:
+                    self.answer_session_operation(read, {"closed": True})
+                else:
+                    pass
+                self.answer_session_operation(message, {"closed": True})
+            elif operation.operation == "control":
+                event = operation.chunk
+                if control_type(event) == INTERRUPT and event.turn is not None:
+                    for request_id, unit in list(self.session_appends.items()):
+                        if (
+                            unit.session_identity == operation.session_identity
+                            and unit.chunk.turn == event.turn
+                        ):
+                            self.abort(request_id)
+                        else:
+                            pass
+                else:
+                    pass
+                self.answer_session_operation(message, {"controlled": True})
+            else:
+                raise ValueError("unknown session operation")
+        super().handle_new_request_batch_with_loop(requests, loop)
+
+    def answer_session_operation(
+        self, message: IncomingMessage, data: dict[str, bool]
+    ) -> None:
+        self.outbox.put(
+            OutgoingMessage(
+                request_id=message.request_id,
+                type="result",
+                data=StagePayload(message.request_id, message.data.request, data),
+            )
+        )
+
     def is_streaming_payload(self, payload: StagePayload) -> bool:
+        """A Session unit always streams; a control unit relays at its stream done."""
         params = payload.request.params
         if not isinstance(params, dict):
             raise TypeError(
                 f"{self.stream_source_hint} request params must be a dict, got "
                 f"{type(params).__name__}"
             )
+        elif find_session_operation(payload.request.metadata) is not None:
+            return True
         else:
-            pass
-        return bool(params.get("stream", False))
+            return bool(params.get("stream", False))
 
     def on_streaming_new_request(self, request_id: str, payload: StagePayload) -> None:
         self.completed_stream_request_ids.pop(request_id, None)
+        operation = find_session_operation(payload.request.metadata)
+        if operation is not None and operation.operation == "append":
+            self.session_appends[request_id] = operation
+            self.session_units.setdefault(operation.session_identity.id, []).append(
+                request_id
+            )
+            self.session_unit_audio_ms[request_id] = 0.0
+        else:
+            pass
         state = self.get_or_create_stream_state(request_id)
         if state is None:
             return
@@ -220,8 +328,8 @@ class StreamingVocoderBase(
         self, request_id: str, item: StreamItem
     ) -> list[OutgoingMessage]:
         if self.can_batch_stream_chunks:
-            # note (Gaokai): the coalesced pump must run under ``state_lock``
-            # with abort cleanup deferred; only ``on_stream_chunk_batch``
+            # note (Gaokai): the coalesced pump must run under state_lock
+            # with abort cleanup deferred; only on_stream_chunk_batch
             # provides that, so reject the unlocked entry point outright.
             raise RuntimeError(
                 f"{type(self).__name__} coalesces stream chunks; deliver them "
@@ -237,7 +345,7 @@ class StreamingVocoderBase(
         return self.decode_and_emit(request_id, state)
 
     def on_stream_chunk_batch(self, items: list[tuple[str, StreamItem]]) -> None:
-        """Ingest every chunk then run one coalesced pump under ``state_lock``;
+        """Ingest every chunk then run one coalesced pump under state_lock;
         external abort callbacks for failed requests run after the lock is
         released, matching the serving loop."""
         failed: list[str] = []
@@ -262,8 +370,8 @@ class StreamingVocoderBase(
 
     def handle_stream_chunk(self, request_id: str, item: object) -> None:
         """Coalescing schedulers route single-chunk deliveries through the
-        batch backbone, so the deferred abort cleanup stays off ``state_lock``
-        (the inherited path would run ``on_stream_chunk`` with the lock held)."""
+        batch backbone, so the deferred abort cleanup stays off state_lock
+        (the inherited path would run on_stream_chunk with the lock held)."""
         if not self.can_batch_stream_chunks:
             super().handle_stream_chunk(request_id, item)
             return
@@ -284,8 +392,17 @@ class StreamingVocoderBase(
             return []
         else:
             pass
+        operation = self.session_appends.get(request_id)
+        if operation is not None and operation.chunk.format == SESSION_CONTROL:
+            return self.finish_session_control(request_id, payload, state)
+        else:
+            pass
         waveform = self.decode_delta(request_id, state, is_final=True)
-        if waveform is None and not self.stream_has_emitted(request_id):
+        if (
+            waveform is None
+            and not self.stream_has_emitted(request_id)
+            and operation is None
+        ):
             waveform = self.fallback_full_decode(request_id, payload, state)
         else:
             pass
@@ -295,6 +412,31 @@ class StreamingVocoderBase(
             messages.append(self.stream_chunk_message(request_id, waveform))
         else:
             pass
+        messages.extend(self.terminal_messages(request_id, payload, state))
+        return messages
+
+    def terminal_messages(
+        self, request_id: str, payload: StagePayload, state: StreamStateT
+    ) -> list[OutgoingMessage]:
+        """The request's result, preceded for a Session unit by its reply progress and followed by the controls that waited for it."""
+        messages: list[OutgoingMessage] = []
+        operation = self.session_appends.get(request_id)
+        if operation is not None:
+            messages.extend(self.reply_unit_start(request_id, operation))
+            messages.append(self.reply_progress_message(request_id, operation))
+            if self.is_reply_unit(operation):
+                messages.append(
+                    self.session_control_message(
+                        request_id,
+                        operation,
+                        TURN_DONE,
+                        truncated=request_id in self.truncated_reply_units,
+                    )
+                )
+            else:
+                pass
+        else:
+            pass
         messages.append(
             OutgoingMessage(
                 request_id=request_id,
@@ -302,15 +444,121 @@ class StreamingVocoderBase(
                 data=StagePayload(
                     request_id=payload.request_id,
                     request=payload.request,
-                    data=self.final_result_data(request_id, payload, state),
+                    data=(
+                        {}
+                        if operation is not None
+                        else self.final_result_data(request_id, payload, state)
+                    ),
                 ),
             )
         )
         self.record_completed_stream_request_id(request_id)
+        messages.extend(self.release_session_unit(request_id))
         return messages
+
+    def reply_progress_message(
+        self, request_id: str, operation: SessionOperation
+    ) -> OutgoingMessage:
+        chunk = operation.chunk
+        session_id = operation.session_identity.id
+        turn, text_end, audio_ms = self.reply_progress.get(session_id, (None, 0, 0.0))
+        if turn != chunk.turn:
+            text_end, audio_ms = 0, 0.0
+        else:
+            pass
+        if not self.is_reply_unit(operation):
+            text_end += len(str(chunk.payload["text"]))
+        else:
+            pass
+        audio_ms += self.session_unit_audio_ms.get(request_id, 0.0)
+        self.reply_progress[session_id] = (chunk.turn, text_end, audio_ms)
+        progress = TimedChunk(
+            "control",
+            0,
+            0,
+            chunk.seq,
+            {"type": REPLY_PROGRESS, "text_end": text_end, "audio_ms": audio_ms},
+            format=SESSION_CONTROL,
+            turn=chunk.turn,
+        )
+        return OutgoingMessage(
+            request_id=request_id,
+            type="stream",
+            data=progress.to_dict(),
+            metadata={"modality": progress.modality},
+        )
+
+    def finish_session_control(
+        self, request_id: str, payload: StagePayload, state: StreamStateT
+    ) -> list[OutgoingMessage]:
+        """Relay an appended control to the client once every unit appended before it has finished."""
+        operation = self.session_appends[request_id]
+        chunk = operation.chunk
+        session_id = operation.session_identity.id
+        if self.reply_progress.get(session_id, (None,))[0] == chunk.turn:
+            del self.reply_progress[session_id]
+        else:
+            pass
+        messages = [
+            OutgoingMessage(
+                request_id=request_id,
+                type="stream",
+                data=chunk.to_dict(),
+                metadata={"modality": chunk.modality},
+            ),
+            OutgoingMessage(
+                request_id=request_id,
+                type="result",
+                data=StagePayload(
+                    request_id=payload.request_id, request=payload.request, data={}
+                ),
+            ),
+        ]
+        if self.session_units[session_id][0] == request_id:
+            self.record_completed_stream_request_id(request_id)
+            return [*messages, *self.release_session_unit(request_id)]
+        else:
+            self.pending_session_controls[request_id] = messages
+            return []
+
+    def release_session_unit(self, request_id: str) -> list[OutgoingMessage]:
+        """Forget a finished unit; the controls queued behind it that are now first in line go out."""
+        operation = self.session_appends.pop(request_id, None)
+        self.session_unit_audio_ms.pop(request_id, None)
+        self.started_reply_units.discard(request_id)
+        if operation is None:
+            return []
+        else:
+            pass
+        units = self.session_units[operation.session_identity.id]
+        units.remove(request_id)
+        released: list[OutgoingMessage] = []
+        while units and units[0] in self.pending_session_controls:
+            control_id = units[0]
+            released.extend(self.pending_session_controls.pop(control_id))
+            self.record_completed_stream_request_id(control_id)
+            released.extend(self.release_session_unit(control_id))
+        if not units:
+            self.session_units.pop(operation.session_identity.id, None)
+        else:
+            pass
+        return released
 
     def clear_stream_state(self, request_id: str) -> None:
         self.emitted_stream_ids.discard(request_id)
+        self.truncated_reply_units.discard(request_id)
+        if request_id in self.pending_session_controls and not self.is_aborted(
+            request_id
+        ):
+            # Note (Junnan Li): A relayed control keeps waiting for the units before it after its own request state is gone.
+            pass
+        elif request_id in self.session_appends:
+            # Note (Junnan Li): An aborted unit still lets the controls queued behind it go out.
+            self.pending_session_controls.pop(request_id, None)
+            for message in self.release_session_unit(request_id):
+                self.outbox.put(message)
+        else:
+            pass
         state = self.stream_states.pop(request_id, None)
         if state is not None:
             self.release_stream_resources(request_id, state)
@@ -382,6 +630,28 @@ class StreamingVocoderBase(
             )
         else:
             pass
+        operation = self.session_appends.get(request_id)
+        if operation is not None and metadata.get(REPLY_TRUNCATED) is True:
+            # The talker reports a reply it could not finish; the flag rides the reply's turn.done, in order with its audio.
+            self.truncated_reply_units.add(request_id)
+            return None
+        else:
+            pass
+        if operation is not None and metadata.get("modality") == TEXT:
+            # Note (Junnan Li): A reply's text reaches the client through its audio's owner, in order with the audio.
+            for message in self.reply_unit_start(request_id, operation):
+                self.outbox.put(message)
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="stream",
+                    data=metadata["chunk"],
+                    metadata={"modality": TEXT},
+                )
+            )
+            return None
+        else:
+            pass
         if metadata.get("modality") not in (None, self.stream_input_modality):
             raise ValueError(
                 f"{self.stream_source_hint} stream chunk modality must be "
@@ -429,11 +699,78 @@ class StreamingVocoderBase(
     def stream_chunk_message(
         self, request_id: str, waveform: torch.Tensor
     ) -> OutgoingMessage:
+        operation = self.session_appends.get(request_id)
+        if operation is None:
+            return OutgoingMessage(
+                request_id=request_id,
+                type="stream",
+                data=self.stream_payload(request_id, waveform),
+                metadata={"modality": "audio"},
+            )
+        else:
+            for message in self.reply_unit_start(request_id, operation):
+                self.outbox.put(message)
+            samples = waveform.detach().reshape(-1).to(torch.float32).cpu().numpy()
+            duration_ms = len(samples) * 1000 / self.sample_rate
+            chunk = TimedChunk(
+                AUDIO,
+                self.session_unit_audio_ms[request_id],
+                duration_ms,
+                operation.chunk.seq,
+                samples.astype("<f4").tobytes(),
+                format=PCM_F32,
+                turn=operation.chunk.turn,
+            )
+            self.session_unit_audio_ms[request_id] += duration_ms
+            return OutgoingMessage(
+                request_id=request_id,
+                type="stream",
+                data=chunk.to_dict(),
+                metadata={"modality": AUDIO},
+            )
+
+    def is_reply_unit(self, operation: SessionOperation) -> bool:
+        return (
+            self.reply_unit_format is not None
+            and operation.chunk.format == self.reply_unit_format
+        )
+
+    def reply_unit_start(
+        self, request_id: str, operation: SessionOperation
+    ) -> list[OutgoingMessage]:
+        if not self.is_reply_unit(operation) or request_id in self.started_reply_units:
+            return []
+        else:
+            self.started_reply_units.add(request_id)
+            return [self.session_control_message(request_id, operation, TURN_STARTED)]
+
+    @staticmethod
+    def session_control_message(
+        request_id: str,
+        operation: SessionOperation,
+        event: str,
+        *,
+        truncated: bool = False,
+    ) -> OutgoingMessage:
+        payload: dict[str, object] = {"type": event}
+        if truncated:
+            payload[REPLY_TRUNCATED] = True
+        else:
+            pass
+        chunk = TimedChunk(
+            CONTROL,
+            0,
+            0,
+            operation.chunk.seq,
+            payload,
+            format=SESSION_CONTROL,
+            turn=operation.chunk.turn,
+        )
         return OutgoingMessage(
             request_id=request_id,
             type="stream",
-            data=self.stream_payload(request_id, waveform),
-            metadata={"modality": "audio"},
+            data=chunk.to_dict(),
+            metadata={"modality": chunk.modality},
         )
 
     def pump_one_step(self) -> list[str] | None:
@@ -479,6 +816,31 @@ class StreamingVocoderBase(
         for request_id in failed:
             self.cleanup_aborted_request(request_id)
 
+    def ingest_queued_stream_chunks(self) -> None:
+        """Ingest the stream chunks still queued, keeping every other message in
+        order, so a ready-step decision sees the streams they make ready. With
+        pump_on_chunk_batch False this decodes nothing."""
+        queued = list(self.pending_messages)
+        self.pending_messages.clear()
+        while True:
+            try:
+                queued.append(self.inbox.get_nowait())
+            except queue.Empty:
+                break
+        self.pending_messages.extend(
+            message for message in queued if message.type != "stream_chunk"
+        )
+        chunks = [
+            message
+            for message in queued
+            if message.type == "stream_chunk"
+            and not self.is_aborted(message.request_id)
+        ]
+        if chunks:
+            self.handle_stream_chunk_batch(chunks)
+        else:
+            pass
+
     @abstractmethod
     def create_stream_state(self, request_id: str) -> StreamStateT:
         """Fresh per-request state; created on the first chunk or payload."""
@@ -491,9 +853,9 @@ class StreamingVocoderBase(
         *,
         origin: str,
     ) -> None:
-        """Latch the per-request codec contract. ``source`` is the
-        :class:`StagePayload` when ``origin == "payload"`` and the chunk
-        metadata mapping when ``origin == "stream metadata"``. Implementations
+        """Latch the per-request codec contract. source is the
+        StagePayload when origin == "payload" and the chunk
+        metadata mapping when origin == "stream metadata". Implementations
         must enforce immutability of already-latched values."""
         del request_id, state, source, origin
 
@@ -509,8 +871,8 @@ class StreamingVocoderBase(
 
     def should_decode(self, state: StreamStateT, *, is_final: bool) -> bool:
         """Threshold gate for the per-chunk decode. Consulted only with
-        ``is_final=False``: the stream-done flush always calls ``decode_delta``
-        directly. Defaults to letting ``decode_delta`` decide (it may return
+        is_final=False: the stream-done flush always calls decode_delta
+        directly. Defaults to letting decode_delta decide (it may return
         None)."""
         del state, is_final
         return True
@@ -520,7 +882,7 @@ class StreamingVocoderBase(
         self, request_id: str, state: StreamStateT, *, is_final: bool
     ) -> torch.Tensor | None:
         """All cursor/overlap/crossfade/holdback math plus the codec call;
-        ``is_final`` flushes the remainder at stream-done. None emits nothing."""
+        is_final flushes the remainder at stream-done. None emits nothing."""
 
     def stream_payload(
         self, request_id: str, waveform: torch.Tensor
@@ -537,7 +899,7 @@ class StreamingVocoderBase(
     def final_result_data(
         self, request_id: str, payload: StagePayload, state: StreamStateT
     ) -> Mapping[str, object]:
-        """Terminal ``result`` payload data (metadata-only or full audio)."""
+        """Terminal result payload data (metadata-only or full audio)."""
 
     def fallback_full_decode(
         self, request_id: str, payload: StagePayload, state: StreamStateT
@@ -549,14 +911,14 @@ class StreamingVocoderBase(
 
     def release_stream_resources(self, request_id: str, state: StreamStateT) -> None:
         """Release per-request resources (e.g. codec session slots); invoked
-        from ``clear_stream_state`` on completion, abort, and scheduler stop."""
+        from clear_stream_state on completion, abort, and scheduler stop."""
         del request_id, state
 
     def on_serving_start(self) -> None:
         """Runs once before the serving loop."""
 
     def on_serving_stop(self) -> None:
-        """Session teardown; runs after the serving loop exits (or on ``stop``
+        """Session teardown; runs after the serving loop exits (or on stop
         of a never-started scheduler) with the state registry already cleared."""
 
     def warmup_now(self) -> None:
@@ -593,10 +955,10 @@ class StreamingVocoderBase(
     def on_step_failure(
         self, participants: list[tuple[str, StreamStateT]], exc: BaseException
     ) -> list[str]:
-        """Runs under ``state_lock``: emits the error and clears state for
+        """Runs under state_lock: emits the error and clears state for
         every participant, then returns the request ids whose external abort
         callback the caller must run once the lock is released (never invoke
-        ``abort``/``cleanup_aborted_request`` here — the callback must stay
+        abort/cleanup_aborted_request here — the callback must stay
         off the GPU-serializing lock)."""
         logger.exception(
             "%s streaming decode step failed; aborting %d participating request(s)",

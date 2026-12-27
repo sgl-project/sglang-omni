@@ -14,7 +14,7 @@ from sglang_omni.serve.realtime.events import (
     INTERIM_TRANSCRIPTION_EVENT,
 )
 from sglang_omni.serve.realtime.session import _TRANSCRIPTION_PROMPT, RealtimeSession
-from sglang_omni.serve.realtime.vad import Emit, VADEvent
+from sglang_omni.audio.vad import Emit, VADEvent
 from tests.unit_test.serve.test_realtime_barge_in import (
     FakeVAD,
     RecordingWebSocket,

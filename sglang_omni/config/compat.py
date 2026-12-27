@@ -1,35 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
 """Translation of dotted CLI keys into canonical configuration paths.
 
-On the command line the ``stages.`` prefix is implied: a per-stage flag
-starts from the stage name (``--thinker.engine.mem_fraction_static 0.6``),
-mirroring the YAML ``stages:`` mapping where the stage name is also the
+On the command line the stages. prefix is implied: a per-stage flag
+starts from the stage name (--thinker.engine.mem_fraction_static 0.6),
+mirroring the YAML stages: mapping where the stage name is also the
 outermost key the user writes. This module owns that rewrite. Everything downstream sees canonical paths
-(``stages.thinker.engine.mem_fraction_static``) and nothing else.
+(stages.thinker.engine.mem_fraction_static) and nothing else.
 
 The canonical surfaces themselves -- dotted CLI flags and the YAML
-``stages:`` mapping -- live in :mod:`sglang_omni.config.sources`.
+stages: mapping -- live in sglang_omni.config.sources.
 """
 
 from __future__ import annotations
 
 import difflib
 
-from sglang_omni.config.path import ConfigPathError
+from sglang_omni.config.path import ConfigPath, ConfigPathError
 from sglang_omni.config.schema import PipelineConfig
 
 __all__ = ["canonicalize_dotted_key"]
 
 
 def canonicalize_dotted_key(key: str, config: PipelineConfig) -> str:
-    """Rewrite a dotted CLI key into canonical form against ``config``.
+    """Rewrite a dotted CLI key into canonical form against config.
 
     The first segment decides the rewrite: a stage name of this pipeline
-    gets the implied ``stages.``
+    gets the implied stages.
     prefix, a top-level field passes through, and anything else is refused
     with both kinds of candidates. A path that already starts with
-    ``stages.`` is accepted as canonical, so pasted canonical paths (e.g.
-    into ``config explain``) keep working; the CLI flag surface refuses that
+    stages. is accepted as canonical, so pasted canonical paths (e.g.
+    into config explain) keep working; the CLI flag surface refuses that
     prefix separately.
     """
     parts = key.split(".")
@@ -39,6 +39,17 @@ def canonicalize_dotted_key(key: str, config: PipelineConfig) -> str:
 
     if head in stage_names and len(parts) > 1:
         if head in top_fields:
+            candidates = []
+            for candidate in (key, f"stages.{key}"):
+                try:
+                    ConfigPath.parse(candidate, type(config))
+                except ConfigPathError:
+                    continue
+                candidates.append(candidate)
+            if len(candidates) == 1:
+                return candidates[0]
+            else:
+                pass
             raise ConfigPathError(
                 f"{key!r} is ambiguous: {head!r} is both a stage name and a "
                 "top-level configuration field. Rename the stage; the CLI "

@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
+from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import (
     AutoConfig,
     AutoTokenizer,
@@ -17,7 +21,6 @@ from transformers import (
 )
 
 from sglang_omni.model_runner.base import ModelRunner
-from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.arkasr import request_builders
 from sglang_omni.models.arkasr.encoder_service import (
     ArkasrPreLMEncoderService,
@@ -25,25 +28,49 @@ from sglang_omni.models.arkasr.encoder_service import (
 )
 from sglang_omni.models.arkasr.request_builders import ArkASRRequestData
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.bootstrap import (
+    InfrastructureOptions,
+    resolve_speculative_async_decode,
+)
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
     GenerationDefaults,
     SchedulerExtras,
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
-from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.scheduling.types import DeferredAdmission
+from sglang_omni.speculative.dflash_draft import (
+    dflash_speculative_reserve_tokens,
+    prepare_dflash_draft,
+)
+from sglang_omni.utils import checkpoint
 from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 
 if TYPE_CHECKING:
-    from sglang.srt.hardware_backend.mlx.tp_worker import MlxTpModelWorker
 
+    from sglang_omni.model_runner.model_worker import ModelWorker
     from sglang_omni.models.arkasr.sglang_model import ArkasrForConditionalGeneration
+    from sglang_omni.scheduling.sglang_backend import SGLangOutputProcessor
 else:
     pass
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_PREFILL_COALESCE_WAIT_MILLISECONDS = 32.0
+DEFAULT_REQUEST_BUILD_WORKERS = 2
+DFLASH_REQUEST_BUILD_WORKERS = 4
+
+
+class ArkasrModelRunner(ModelRunner[ArkASRRequestData]):
+    """The shared AR runner, opted into speculative overlap.
+
+    Audio embeddings enter only at prefill, so a decode round reads nothing but the tokens the previous round left on the device.
+    """
+
+    supports_speculative_async_decode: bool = True
 
 
 class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
@@ -57,18 +84,19 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         max_running_requests: int,
         encoder_max_batch_size: int,
         max_new_tokens: int,
-        enable_async_decode: bool,
+        enable_async_decode: bool | None,
         async_decode_min_batch_size: int,
         mem_fraction_static: float | None,
         mm_embedding_cache_size_bytes: int,
         enable_torch_compile: bool | None,
         mm_attention_backend: str | None,
-        request_build_max_workers: int,
+        request_build_max_workers: int | None,
         request_build_max_pending: int | None,
         prefill_coalesce_requests: int,
-        prefill_coalesce_wait_ms: float,
+        prefill_coalesce_wait_ms: float | None,
         prefill_coalesce_when_idle: bool,
         prefill_coalesce_requires_pending_builds: bool,
+        early_request_builds: bool | None = None,
         enable_pre_lm_encoder: bool = True,
         pre_lm_cache_max_entries: int = 4096,
         pre_lm_cache_size_bytes: int = 2 * 1024**3,
@@ -107,6 +135,7 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         self.mm_attention_backend = mm_attention_backend
         self.request_build_max_workers = request_build_max_workers
         self.request_build_max_pending = request_build_max_pending
+        self.early_request_builds = early_request_builds
         self.prefill_coalesce_requests = prefill_coalesce_requests
         self.prefill_coalesce_wait_ms = prefill_coalesce_wait_ms
         self.prefill_coalesce_when_idle = prefill_coalesce_when_idle
@@ -128,6 +157,14 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         self.context_length = 0
         self.model_path: str | None = None
         self.audio_encoder_service: ArkasrPreLMEncoderService | None = None
+        self.speculative_worker_class: type[BaseSpecWorker] | None = None
+        self.draft_checkpoint: TemporaryDirectory[str] | None = None
+
+    def resolve_checkpoint(self, model_path: str) -> str:
+        if "@" in model_path:
+            return checkpoint.resolve_checkpoint(model_path)
+        else:
+            return model_path
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         self.model_path = checkpoint_dir
@@ -141,29 +178,25 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         encoder_token_count = self.feature_extractor.nb_max_frames // 2
         self.context_length = encoder_token_count + self.max_new_tokens + 8
 
-    def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        if use_mlx():
-            if not current_platform.is_mps():
-                raise RuntimeError("SGLANG_USE_MLX=1 requires the Apple Metal platform")
-            else:
-                pass
-            # Note (yexiaodong): Audio embeddings exist only inside native MLX
-            # prefill, so token-only radix reuse and split prefill are unsafe.
-            return {
-                "max_running_requests": self.max_running_requests,
-                "disable_cuda_graph": True,
-                "disable_overlap_schedule": True,
-                "disable_radix_cache": True,
-                "enable_torch_compile": False,
-                "max_prefill_tokens": self.context_length,
-                "chunked_prefill_size": -1,
-                "mem_fraction_static": self.mem_fraction_static,
-                "dtype": dtype,
-            }
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        """Reject incompatible runtime settings before allocating engine resources."""
+        cfg = resolved_view(server_args)
+        # NPU pre-LM graphs need independent Host queues so a blocked stream does not stall submission on another stream. See the Host queue guidance in docs/other_platforms/installation_npu.md.
+        if (
+            current_platform.is_npu()
+            and self.enable_pre_lm_encoder
+            and (
+                self.enable_encoder_cuda_graph
+                or cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+                or cfg.cuda_graph_config.prefill.backend != CudaGraphBackend.DISABLED
+            )
+        ):
+            validate_npu_graph_environment(self.model_name)
         else:
             pass
+        super().validate_before_infrastructure(server_args)
+
+    def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
         defaults: GenerationDefaults = {
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": False,
@@ -176,6 +209,7 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             "dtype": dtype,
             "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
         }
+        self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
         else:
@@ -186,50 +220,91 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
                 pass
         return defaults
 
-    def make_model_runner(
-        self,
-        model_worker: ModelWorker | MlxTpModelWorker,
-        output_proc: SGLangOutputProcessor,
-    ) -> ModelRunner[ArkASRRequestData]:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        if use_mlx():
-            from sglang_omni.model_runner.mlx_model_worker import (
-                MlxSchedulerModelRunner,
-            )
-
-            return MlxSchedulerModelRunner(model_worker, output_proc)
-        else:
-            pass
-        return super().make_model_runner(model_worker, output_proc)
-
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        if "context_length" in overrides:
+        """Cap the host-RAM-sized CPU KV pool at a full context per running request and validate the draft."""
+        has_context_length_override = "context_length" in overrides
+        if has_context_length_override:
             self.context_length = int(overrides.pop("context_length"))
         else:
             pass
-        if use_mlx():
-            # Note (yexiaodong): Typed pipeline defaults are merged after the
-            # backend profile and otherwise re-enable Torch compilation.
-            overrides["enable_torch_compile"] = False
+
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                overrides["max_running_requests"] * self.context_length
+            )
         else:
             pass
+
+        draft_model_path = overrides.get("speculative_draft_model_path")
+        speculative_algorithm = SpeculativeAlgorithm.from_string(
+            overrides.get("speculative_algorithm")
+        )
+        if speculative_algorithm.is_none():
+            if draft_model_path is not None:
+                raise ValueError(
+                    "speculative_draft_model_path needs a speculative_algorithm"
+                )
+            else:
+                pass
+            if self.enable_async_decode is None:
+                self.enable_async_decode = True
+            else:
+                pass
+        elif not speculative_algorithm.is_dflash():
+            raise ValueError(
+                f"{self.model_name} speculative decoding supports DFLASH, "
+                f"not {speculative_algorithm.name}"
+            )
+        elif draft_model_path is None:
+            raise ValueError(
+                "speculative_algorithm=DFLASH needs speculative_draft_model_path"
+            )
+        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
+            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
+        else:
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides
+            )
+            # note (wilsonzheng0327): async decode under a draft means speculative overlap, so it stays off unless the operator asks for it.
+            if self.enable_async_decode is None:
+                self.enable_async_decode = False
+            else:
+                pass
+            overrides["disable_overlap_schedule"] = not self.enable_async_decode
+            # note (wilsonzheng0327): the compiled path made each DFlash verify step several times slower (no gain at c1 despite 6.8 accepted tokens), while decode without a draft still gains from it.
+            overrides["enable_torch_compile"] = False
+            if not has_context_length_override:
+                # note (Ruilin Gao): verification reserves two effective draft blocks.
+                self.context_length += dflash_speculative_reserve_tokens(
+                    overrides, self.draft_checkpoint.name
+                )
+            else:
+                pass
+
+    def infra_kwargs(self) -> InfrastructureOptions:
+        if self.speculative_worker_class is None:
+            return {}
+        else:
+            # note (wilsonzheng0327): the worker is built for overlap or for the synchronous verify loop, so the choice must reach it at construction.
+            return {
+                "supports_speculative_decoding": True,
+                "speculative_worker_class": self.speculative_worker_class,
+                "enable_async_decode": bool(self.enable_async_decode),
+            }
+
+    def make_model_runner(
+        self,
+        model_worker: ModelWorker,
+        output_proc: SGLangOutputProcessor,
+    ) -> ArkasrModelRunner:
+        return ArkasrModelRunner(model_worker, output_proc)
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         self.context_length = int(server_args.context_length)
-
-    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
-        from sglang.srt.arg_groups.model_override_base import resolved_view
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        cfg = resolved_view(server_args)
-        if use_mlx() and cfg.mlx_enable_sampling:
-            raise ValueError("ARK-ASR MLX currently requires mlx_enable_sampling=False")
-        else:
-            pass
-        super().validate_before_infrastructure(server_args)
 
     def setup_model_resources(
         self,
@@ -238,14 +313,6 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         *,
         generation_cuda_graph_enabled: bool,
     ) -> None:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        if use_mlx():
-            # Note (yexiaodong): Native MLX prefill owns audio encoding, so the
-            # Torch pre-LM service and CUDA graphs must remain uninitialized.
-            return
-        else:
-            pass
         del generation_cuda_graph_enabled
         model.set_encoder_max_batch_size(self.encoder_max_batch_size)
         if self.enable_encoder_cuda_graph:
@@ -289,27 +356,20 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
         else:
             pass
 
-    def make_adapters(
-        self, model: object
-    ) -> tuple[
+    def make_adapters(self, model: object) -> tuple[
         Callable[
             [StagePayload], ArkASRRequestData | DeferredAdmission[ArkASRRequestData]
         ],
         Callable[[ArkASRRequestData], StagePayload],
     ]:
         del model
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        mlx_mode = use_mlx()
         return request_builders.make_arkasr_scheduler_adapters(
             tokenizer=self.tokenizer,
             feature_extractor=self.feature_extractor,
             max_new_tokens=self.max_new_tokens,
-            context_length=self.context_length if mlx_mode else None,
             merge_factor=self.merge_factor,
             audio_token_id=self.audio_token_id,
             audio_encoder_service=self.audio_encoder_service,
-            mlx_mode=mlx_mode,
         )
 
     def extra_scheduler_callbacks(self) -> dict[str, Callable[[], None]]:
@@ -327,6 +387,31 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             pass
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[ArkASRRequestData]:
+        is_synchronous_dflash = (
+            self.speculative_worker_class is not None
+            and not resolve_speculative_async_decode(bool(self.enable_async_decode))
+        )
+        # note (Ruilin Gao): H200 c16 traces show DFlash waiting in the build pool and the prefill hold.
+        request_build_max_workers = self.request_build_max_workers
+        if request_build_max_workers is None:
+            request_build_max_workers = (
+                DFLASH_REQUEST_BUILD_WORKERS
+                if is_synchronous_dflash
+                else DEFAULT_REQUEST_BUILD_WORKERS
+            )
+        else:
+            pass
+        prefill_coalesce_requests = self.prefill_coalesce_requests
+        prefill_coalesce_wait_ms = self.prefill_coalesce_wait_ms
+        if prefill_coalesce_wait_ms is None:
+            prefill_coalesce_wait_ms = DEFAULT_PREFILL_COALESCE_WAIT_MILLISECONDS
+            if is_synchronous_dflash:
+                # note (wilsonzheng0327): with builds starting on arrival, H100 c8 first text missed the gate under a 0.5 ms hold and passed with none; an explicit wait brings the hold back.
+                prefill_coalesce_requests = 0
+            else:
+                pass
+        else:
+            pass
         return {
             "stream_output_builder": request_builders.make_arkasr_stream_output_builder(
                 tokenizer=self.tokenizer,
@@ -334,12 +419,18 @@ class ArkasrEngineBuilder(AsrEngineBuilder[ArkASRRequestData]):
             ),
             "enable_async_decode": self.enable_async_decode,
             "async_decode_min_batch_size": self.async_decode_min_batch_size,
-            "request_build_max_workers": self.request_build_max_workers,
+            "request_build_max_workers": request_build_max_workers,
             "request_build_max_pending": self.request_build_max_pending,
-            "prefill_coalesce_requests": self.prefill_coalesce_requests,
-            "prefill_coalesce_wait_ms": self.prefill_coalesce_wait_ms,
+            "prefill_coalesce_requests": prefill_coalesce_requests,
+            "prefill_coalesce_wait_ms": prefill_coalesce_wait_ms,
             "prefill_coalesce_when_idle": self.prefill_coalesce_when_idle,
             "prefill_coalesce_requires_pending_builds": (
                 self.prefill_coalesce_requires_pending_builds
+            ),
+            # note (wilsonzheng0327): only with the draft by default, where a request would otherwise wait for the rest of a verify round before its build starts.
+            "early_request_builds": (
+                self.speculative_worker_class is not None
+                if self.early_request_builds is None
+                else self.early_request_builds
             ),
         }

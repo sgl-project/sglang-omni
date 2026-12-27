@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import TYPE_CHECKING, Iterable, Optional, Tuple
+from typing import TYPE_CHECKING, Iterable
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
@@ -164,8 +164,8 @@ class S2ProDecoderLayer(nn.Module):
         positions: Tensor,
         hidden_states: Tensor,
         forward_batch: ForwardBatch,
-        residual: Optional[Tensor],
-    ) -> Tuple[Tensor, Tensor]:
+        residual: Tensor | None,
+    ) -> tuple[Tensor, Tensor]:
         if residual is None:
             residual = hidden_states
             hidden_states = self.input_layernorm(hidden_states)
@@ -320,7 +320,7 @@ class S2ProSGLangTextModel(nn.Module):
         self.sampling_rep_penalty = torch.full(
             (max_batch_size,), _DEFAULT_REP_PENALTY, device=device
         )
-        # Per-request seed (``_NO_SEED`` = unseeded) + AR step for reproducible
+        # Per-request seed (_NO_SEED = unseeded) + AR step for reproducible
         # semantic-token sampling via multinomial_with_seed.
         self.sampling_seeds = torch.full(
             (max_batch_size,), _NO_SEED, dtype=torch.long, device=device
@@ -335,6 +335,7 @@ class S2ProSGLangTextModel(nn.Module):
             max_batch_size, dtype=torch.long, device=device
         )
         self.rep_history_len = rep_history_len
+        self.async_decode_state_enabled = False
         self.rep_positions = torch.arange(rep_history_len, device=device)
         self.top_k_positions = torch.arange(_GRAPH_TOP_K, device=device)
         self.ras_range = torch.arange(4, 0, -1, device=device)
@@ -354,7 +355,7 @@ class S2ProSGLangTextModel(nn.Module):
         input_ids: Tensor,
         positions: Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[Tensor] = None,
+        input_embeds: Tensor | None = None,
     ) -> LogitsProcessorOutput:
         if input_embeds is None and forward_batch.input_embeds is not None:
             input_embeds = forward_batch.input_embeds
@@ -508,10 +509,31 @@ class S2ProSGLangTextModel(nn.Module):
 
         self.output_semantic_ids[:bs] = semantic_token
 
+        if getattr(self, "async_decode_state_enabled", False):
+            # The next launch can start before the host resolves this step.
+            self.vq_codes[:bs].copy_(self.output_codes[:bs, 1:])
+            previous = self.prev_tokens[:bs]
+            count = self.prev_token_count[:bs]
+            insert_at = count.clamp(max=self.rep_history_len - 1).unsqueeze(1)
+            appended = previous.scatter(1, insert_at, semantic_token.unsqueeze(1))
+            shifted = torch.cat((previous[:, 1:], semantic_token.unsqueeze(1)), dim=1)
+            updated = torch.where(
+                (count >= self.rep_history_len).unsqueeze(1), shifted, appended
+            )
+            self.prev_tokens[:bs].copy_(
+                torch.where(is_eos.unsqueeze(1), previous, updated)
+            )
+            self.prev_token_count[:bs].copy_(
+                torch.where(is_eos, count, (count + 1).clamp(max=self.rep_history_len))
+            )
+            self.step_count[:bs].add_((~is_eos).long())
+        else:
+            pass
+
     def get_embed_tokens(self):
         return self.embed_tokens
 
-    def load_weights(self, weights: Iterable[Tuple[str, Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, Tensor]]):
         """Load weights from fish_speech FishQwen3OmniForCausalLM checkpoint."""
         params_dict = dict(self.named_parameters())
 

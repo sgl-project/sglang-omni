@@ -7,6 +7,8 @@ import importlib
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+import torch
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -14,11 +16,12 @@ from sglang_omni.models.moss_tts.hf_loading import (
     MOSS_TTS_DEFAULT_CONTEXT_LENGTH,
     resolve_moss_tts_context_length,
 )
-from sglang_omni.models.moss_tts_local import request_builders
+from sglang_omni.models.moss_tts_local import CAPABILITIES, request_builders
 from sglang_omni.models.moss_tts_local import stages as moss_local_stages
 from sglang_omni.models.moss_tts_local.request_builders import (
     MossTTSLocalSGLangRequestData,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
@@ -26,9 +29,10 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
     TtsEngineBuilder,
 )
+from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
-    from sglang.srt.hardware_backend.mlx.tp_worker import MlxTpModelWorker
 
     from sglang_omni.models.moss_tts_local.model_runner import MossTTSLocalModelRunner
     from sglang_omni.models.moss_tts_local.sglang_model import MossTTSLocalSGLangModel
@@ -45,6 +49,7 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
     context_length = MOSS_TTS_DEFAULT_CONTEXT_LENGTH
     model_arch_override = "MossTTSLocalSGLangModel"
     supports_context_length_override = True
+    supports_full_prefill_cuda_graph = CAPABILITIES.supports_full_prefill_cuda_graph
 
     def resolve_context_length(
         self,
@@ -90,7 +95,10 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
         defaults: GenerationDefaults = {
             "max_running_requests": 16,
             "dtype": dtype,
-            "disable_cuda_graph": False,
+            "disable_cuda_graph": current_platform.is_xpu(),
+            "cuda_graph_backend_prefill": CudaGraphBackend.FULL,
+            # note (Zhang Yiyang): Keep the measured buckets to bound prefill capture time and memory.
+            "cuda_graph_bs_prefill": [64, 128, 256, 512],
             "disable_overlap_schedule": True,
             # note (Zhang Yiyang): Tests showed costly startup with no consistent throughput gain from compile.
             "enable_torch_compile": False,
@@ -99,14 +107,60 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
             "trust_remote_code": True,
         }
         if self.total_gpu_memory_fraction is None:
+            device_module = torch.get_device_module(current_platform.device_type)
             defaults["mem_fraction_static"] = (
-                0.6 if moss_local_stages.torch.cuda.device_count() > 1 else 0.5
+                0.6 if device_module.device_count() > 1 else 0.5
             )
         else:
             pass
         return defaults
 
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "MOSS-TTS Local on CPU requires a bfloat16 backbone because "
+                "SGLang's CPU RMSNorm kernel has no float32 path. Set dtype=bfloat16."
+            )
+        else:
+            pass
+        if not current_platform.is_xpu():
+            return
+        else:
+            pass
+
+        # note (jianan): Bootstrap reads the global flag, but explicit phase
+        # overrides can still enable graph capture independently.
+        cfg = resolved_view(server_args)
+        if (
+            not cfg.disable_cuda_graph
+            or cfg.cuda_graph_config.prefill.backend != CudaGraphBackend.DISABLED
+            or cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+        ):
+            raise ValueError(
+                "MOSS-TTS Local on XPU requires eager execution. "
+                "Set disable_cuda_graph=true and disable both prefill and decode "
+                "graph backends."
+            )
+        else:
+            pass
+
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if current_platform.is_cpu():
+            if (
+                overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * self.context_length
+                )
+            else:
+                pass
+            return
+        else:
+            pass
         self.memory_budget = moss_local_stages.apply_colocated_ar_memory_budget(
             overrides,
             total_gpu_memory_fraction=self.total_gpu_memory_fraction,
@@ -141,8 +195,6 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
             pass
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
-        from sglang.srt.arg_groups.model_override_base import resolved_view
-
         cfg = resolved_view(server_args)
         moss_local_stages.logger.info(
             f"MOSS-TTS Local SGLang startup: gpu_id={self.gpu_id} "
@@ -165,7 +217,7 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
     def setup_model(
         self,
         *,
-        model_worker: ModelWorker | MlxTpModelWorker,
+        model_worker: ModelWorker,
         checkpoint_dir: str,
         device: str,
         gpu_id: int,
@@ -192,7 +244,7 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
 
     def make_model_runner(
         self,
-        model_worker: ModelWorker | MlxTpModelWorker,
+        model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> MossTTSLocalModelRunner:
         model_runner_mod = importlib.import_module(

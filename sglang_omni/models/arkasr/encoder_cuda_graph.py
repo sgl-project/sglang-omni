@@ -15,6 +15,10 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 
+from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
+from sglang_omni.utils.device import has_device_streams
+
 logger = logging.getLogger(__name__)
 
 _T_BUCKET_STEP = 64
@@ -24,7 +28,7 @@ _PRECAPTURE_MEL_FRAMES = 1024
 
 @dataclass
 class CapturedGraph:
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     static_mel: torch.Tensor
     static_ilens: torch.Tensor
     static_out: torch.Tensor
@@ -114,6 +118,12 @@ class ArkasrEncoderCudaGraphRunner:
         )
         self.t_buckets: tuple[int, ...] = ()
         self.min_free_bytes = int(float(min_free_gb) * (1024**3))
+        self.graph_backend: DeviceGraphBackend | None = (
+            current_platform.get_device_graph_backend(self.device)
+            if has_device_streams(self.device)
+            else None
+        )
+        self.device_module = torch.get_device_module(self.device)
         self.graphs: dict[tuple[int, int], CapturedGraph] = {}
         self.failed: set[tuple[int, int]] = set()
         self.pool = None
@@ -122,7 +132,9 @@ class ArkasrEncoderCudaGraphRunner:
         # both the pre-LM worker and the scheduler's inline prefill path can
         # reach get_audio_feature.
         self.lock = threading.Lock()
-        self.done_event = torch.cuda.Event() if self.device.type == "cuda" else None
+        self.done_event = (
+            self.device_module.Event() if self.graph_backend is not None else None
+        )
         self.event_recorded = False
 
     @property
@@ -139,7 +151,7 @@ class ArkasrEncoderCudaGraphRunner:
         return self.audio_encoder(mel, attention_mask=mask)
 
     def enough_free_vram(self) -> tuple[bool, int]:
-        free, _ = torch.cuda.mem_get_info(self.device)
+        free, _ = self.device_module.mem_get_info(self.device)
         return free >= self.min_free_bytes, free
 
     def capture(
@@ -157,9 +169,10 @@ class ArkasrEncoderCudaGraphRunner:
         def _masked_forward() -> torch.Tensor:
             return self.forward(static_mel, static_ilens)
 
-        stream = torch.cuda.Stream(device=self.device)
-        stream.wait_stream(torch.cuda.current_stream(self.device))
-        with torch.cuda.stream(stream):
+        assert self.graph_backend is not None
+        stream = self.device_module.Stream(device=self.device)
+        stream.wait_stream(self.device_module.current_stream(self.device))
+        with self.device_module.stream(stream):
             for _ in range(3):
                 _masked_forward()
         # note (guozhihao-224): sync only the warmup stream. A device-wide
@@ -167,14 +180,19 @@ class ArkasrEncoderCudaGraphRunner:
         stream.synchronize()
 
         if self.pool is None:
-            self.pool = torch.cuda.graph_pool_handle()
+            self.pool = self.graph_backend.graph_pool_handle()
         else:
             pass
-        graph = torch.cuda.CUDAGraph()
         # note (guozhihao-224): thread_local isolates capture from other CUDA
         # threads that may still exist after generation-graph warmup.
-        with torch.cuda.graph(graph, pool=self.pool, capture_error_mode="thread_local"):
-            static_out = _masked_forward()
+        capture_entry_stream = self.device_module.current_stream(self.device)
+        try:
+            with self.graph_backend.capture(
+                pool=self.pool, thread_local_errors=True
+            ) as graph:
+                static_out = _masked_forward()
+        finally:
+            self.device_module.set_stream(capture_entry_stream)
         logger.info(
             "Captured ARK-ASR encoder CUDA graph batch=%d t=%d -> out %s "
             "(%d cached)",
@@ -209,7 +227,7 @@ class ArkasrEncoderCudaGraphRunner:
         else:
             pass
         try:
-            with torch.cuda.device(self.device):
+            with self.device_module.device(self.device):
                 entry = self.capture(batch_bucket, t_bucket, num_mel_bins)
         except Exception as exc:
             logger.warning(
@@ -236,7 +254,7 @@ class ArkasrEncoderCudaGraphRunner:
         max_mel_frames defaults to _PRECAPTURE_MEL_FRAMES. Uncaptured shapes
         stay on the eager path; run() never captures.
         """
-        if self.device.type != "cuda":
+        if self.graph_backend is None:
             return
         else:
             pass
@@ -279,7 +297,7 @@ class ArkasrEncoderCudaGraphRunner:
         or None when the shape was not captured at startup / replay failed
         (caller falls back to the eager path). Requests never trigger capture.
         """
-        if self.device.type != "cuda" or mel.ndim != 3:
+        if self.graph_backend is None or mel.ndim != 3:
             return None
         else:
             pass
@@ -305,7 +323,7 @@ class ArkasrEncoderCudaGraphRunner:
                 return None
             else:
                 pass
-            stream = torch.cuda.current_stream(self.device)
+            stream = self.device_module.current_stream(self.device)
             if self.event_recorded and self.done_event is not None:
                 self.done_event.wait(stream)
             else:

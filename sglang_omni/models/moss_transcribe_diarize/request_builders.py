@@ -25,14 +25,16 @@ from transformers import PreTrainedTokenizerBase, ProcessorMixin
 from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
     BatchedAudioEncoderService,
 )
+from sglang_omni.models.moss_transcribe_diarize.fast_features import TrimmedWhisperFbank
 from sglang_omni.preprocessing.transcription import prepare_audio
-from sglang_omni.proto import EXPLICIT_GENERATION_PARAMS_KEY, StagePayload
+from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import RequestOutput
+from sglang_omni.utils.audio import audio_item_identity
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,8 @@ _AUDIO_PAD = "<|audio_pad|>"
 _AUDIO_START = "<|audio_start|>"
 _AUDIO_END = "<|audio_end|>"
 _SPECIAL_TOKEN_RE = re.compile(r"<\|(?:im_start|im_end|endoftext)\|>")
+# note (Wilson Zheng): CJK Unified Ideographs and Extension A pick the Chinese hotword label.
+HAN_CHARACTER_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _WHISPER_ENCODER_STRIDE = 2
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_TOP_P = 0.95
@@ -99,8 +103,8 @@ def only_audio(value: object) -> object:
 
 def audio_source_from_payload(payload: StagePayload) -> object:
     """Extended source resolver: MOSS accepts more sources than the shared
-    default (``audio_data``, single-item ``audios`` lists, metadata fallbacks,
-    and ``{"data"|"path"|"url": ...}`` dict entries)."""
+    default (audio_data, single-item audios lists, metadata fallbacks,
+    and {"data"|"path"|"url": ...} dict entries)."""
     inputs = payload.request.inputs
     if isinstance(inputs, dict):
         for key in ("audio_bytes", "bytes", "file", "audio_data"):
@@ -164,25 +168,9 @@ def unwrap_source_dict(source: object) -> object:
     return source
 
 
-def explicit_generation_fields(metadata: dict[str, object]) -> set[str]:
-    """Sampling fields the caller set explicitly (see EXPLICIT_GENERATION_PARAMS_KEY).
-
-    Anything not listed here resolves to the model's own default, so a client
-    layer that fills every SamplingParams field with a placeholder no longer
-    shadows the MOSS defaults.
-    """
-    fields = metadata.get(EXPLICIT_GENERATION_PARAMS_KEY)
-    if isinstance(fields, (list, tuple)):
-        return {str(field) for field in fields}
-    else:
-        pass
-    return set()
-
-
 @overload
 def sampling_param(
     params: dict[str, object],
-    explicit_fields: set[str],
     field: str,
     default: int,
     cast: type[int],
@@ -192,7 +180,6 @@ def sampling_param(
 @overload
 def sampling_param(
     params: dict[str, object],
-    explicit_fields: set[str],
     field: str,
     default: float,
     cast: type[float],
@@ -201,15 +188,10 @@ def sampling_param(
 
 def sampling_param(
     params: dict[str, object],
-    explicit_fields: set[str],
     field: str,
     default: int | float,
     cast: type[int] | type[float],
 ) -> int | float:
-    if field not in explicit_fields:
-        return default
-    else:
-        pass
     value = params.get(field)
     return default if value is None else cast(value)
 
@@ -268,6 +250,8 @@ def prompt_from_payload(
     else:
         pass
 
+    keyterms: object = params.get("keyterms", [])
+    assert isinstance(keyterms, list), keyterms
     input_text: object = params.get("prompt")
     if isinstance(inputs, dict):
         input_text = inputs.get("prompt", inputs.get("text", input_text))
@@ -281,17 +265,30 @@ def prompt_from_payload(
     else:
         pass
     input_text = input_text or ""
-    if _AUDIO_PAD in input_text:
+    if _AUDIO_PAD in input_text and keyterms:
+        raise ValueError(
+            "keyterms cannot extend a prompt that already holds the audio placeholder"
+        )
+    elif _AUDIO_PAD in input_text:
         return str(input_text)
     else:
         pass
 
     if not str(input_text).strip():
-        if default_prompt is not None:
+        if default_prompt is not None and not keyterms:
             return default_prompt
         else:
             pass
         input_text = DEFAULT_TRANSCRIBE_DIARIZE_PROMPT
+    else:
+        pass
+    if keyterms:
+        hotword_label = (
+            "热词提示："
+            if HAN_CHARACTER_PATTERN.search(str(input_text))
+            else " Hotwords: "
+        )
+        input_text = f"{input_text}{hotword_label}{', '.join(keyterms)}"
     else:
         pass
 
@@ -401,6 +398,31 @@ def extract_audio_features(
     )
 
 
+def extract_audio_features_fast(
+    processor: ProcessorMixin,
+    audio: np.ndarray,
+    fast_fbank: TrimmedWhisperFbank | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+    """extract_audio_features, using the verified single-window fast log-mel."""
+    if fast_fbank is None or not fast_fbank.supports(int(audio.shape[0])):
+        return extract_audio_features(processor, audio)
+    else:
+        pass
+    audio_feature_lengths = audio_feature_lengths_from_waveform(
+        processor,
+        int(audio.shape[0]),
+    )
+    input_features = torch.from_numpy(
+        fast_fbank.compute(np.asarray(audio, dtype=np.float32))
+    ).unsqueeze(0)
+    return (
+        input_features,
+        audio_feature_lengths,
+        torch.zeros_like(audio_feature_lengths),
+        int(audio_feature_lengths.sum().item()),
+    )
+
+
 def make_moss_transcribe_diarize_scheduler_adapters(
     processor: ProcessorMixin,
     tokenizer: PreTrainedTokenizerBase,
@@ -408,6 +430,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
     context_length: int,
     duration_scaled_default: bool = True,
     audio_encoder_service: BatchedAudioEncoderService | None = None,
+    enable_trimmed_fbank: bool = True,
 ) -> tuple[
     Callable[[StagePayload], MossTranscribeDiarizeRequestData],
     Callable[[MossTranscribeDiarizeRequestData], StagePayload],
@@ -421,6 +444,11 @@ def make_moss_transcribe_diarize_scheduler_adapters(
     eos_token_id = int(tokenizer.eos_token_id)
     vocab_size = int(tokenizer.vocab_size)
     audio_token = str(processor.audio_token)
+    fast_fbank = (
+        TrimmedWhisperFbank.verified(processor.feature_extractor)
+        if enable_trimmed_fbank
+        else None
+    )
     default_prompt = render_prompt(processor, DEFAULT_TRANSCRIBE_DIARIZE_PROMPT)
     default_prompt_parts = prompt_token_parts(
         default_prompt,
@@ -430,8 +458,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
     def request_builder(payload: StagePayload) -> MossTranscribeDiarizeRequestData:
         params = payload.request.params or {}
-        metadata = payload.request.metadata or {}
-        explicit_fields = explicit_generation_fields(metadata)
         prepared = prepare_audio(
             payload,
             source_name="MOSS-Transcribe-Diarize",
@@ -473,7 +499,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 audio_feature_lengths,
                 audio_chunk_mapping,
                 audio_token_count,
-            ) = extract_audio_features(processor, audio)
+            ) = extract_audio_features_fast(processor, audio, fast_fbank)
         else:
             features = None
             audio_chunk_mapping = torch.zeros_like(audio_feature_lengths)
@@ -508,7 +534,6 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "audio_feature_lengths": audio_feature_lengths,
@@ -516,7 +541,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "audio_fingerprint": fingerprint,
             },
         )
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_item.offsets = offsets
 
         if audio_encoder_service is not None:
@@ -545,16 +570,12 @@ def make_moss_transcribe_diarize_scheduler_adapters(
             audio_end_id=audio_end_id,
         )
 
-        temperature = sampling_param(
-            params, explicit_fields, "temperature", DEFAULT_TEMPERATURE, float
-        )
-        top_p = sampling_param(params, explicit_fields, "top_p", DEFAULT_TOP_P, float)
-        top_k = sampling_param(params, explicit_fields, "top_k", DEFAULT_TOP_K, int)
+        temperature = sampling_param(params, "temperature", DEFAULT_TEMPERATURE, float)
+        top_p = sampling_param(params, "top_p", DEFAULT_TOP_P, float)
+        top_k = sampling_param(params, "top_k", DEFAULT_TOP_K, int)
         # Opt-in mitigation for repetition loops (#975): honoured only when
         # the caller sets it explicitly, so greedy defaults stay unchanged.
-        repetition_penalty = sampling_param(
-            params, explicit_fields, "repetition_penalty", 1.0, float
-        )
+        repetition_penalty = sampling_param(params, "repetition_penalty", 1.0, float)
         # Same range SamplingParams enforces; failing here keeps the error
         # on the request path instead of inside the scheduler.
         if not 0.0 < repetition_penalty <= 2.0:
@@ -670,6 +691,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
                 "usage": {"engine_time_s": engine_time_s},
                 "finish_reason": data.finish_reason,
                 "weight_version": getattr(data, "weight_version", None),
+                "spec_tokens_details": data.spec_tokens_details,
                 "modality": "text",
             },
         )

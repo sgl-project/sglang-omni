@@ -24,11 +24,17 @@ from sglang_omni.models.ming_omni.io import (
 )
 from sglang_omni.models.ming_omni.pipeline.next_stage import AUDIO_STAGE, IMAGE_STAGE
 from sglang_omni.preprocessing.audio import compute_audio_cache_key, load_audio_path
+from sglang_omni.preprocessing.base import is_url
 from sglang_omni.preprocessing.image import (
     compute_image_cache_key,
     ensure_image_list_async,
 )
+from sglang_omni.preprocessing.resource_connector import (
+    MediaPolicyError,
+    get_global_resource_connector,
+)
 from sglang_omni.preprocessing.video import (
+    check_caller_video_budget,
     compute_video_cache_key,
     ensure_video_list_async,
 )
@@ -102,11 +108,11 @@ def compute_mel_spectrogram(
         mel = whisper.log_mel_spectrogram(audio_tensor, n_mels=n_mels)
         # mel shape: [n_mels, num_frames] -> transpose to [num_frames, n_mels]
         return mel.numpy().T
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "whisper package is required for Ming-Omni audio preprocessing. "
             "Install with: pip install openai-whisper"
-        )
+        ) from exc
 
 
 def compute_mel_features_for_waveform(
@@ -159,10 +165,10 @@ def inject_top_level_images(
     messages: Sequence[Mapping[str, object]],
     images: list[str],
 ) -> list[Mapping[str, object]]:
-    """Convert top-level ``images`` into inline content items.
+    """Convert top-level images into inline content items.
 
-    When the request uses ``{"images": ["url1"], "messages": [...]}`` instead of
-    inline ``image_url`` content items, we prepend the images to the first user
+    When the request uses {"images": ["url1"], "messages": [...]} instead of
+    inline image_url content items, we prepend the images to the first user
     message so that the rest of the preprocessor handles both formats uniformly.
 
     Returns a shallow copy of messages with the first user message modified;
@@ -193,7 +199,7 @@ def inject_top_level_audios(
     messages: Sequence[Mapping[str, object]],
     audios: list[str],
 ) -> list[Mapping[str, object]]:
-    """Convert top-level ``audios`` into inline content items.
+    """Convert top-level audios into inline content items.
 
     Ming-Omni was trained with text BEFORE audio in user turns
     (see /tmp/Ming-src/test_audio_tasks.py and processing_bailingmm2.py
@@ -228,9 +234,9 @@ def inject_top_level_videos(
     messages: Sequence[Mapping[str, object]],
     videos: list[str],
 ) -> list[Mapping[str, object]]:
-    """Convert top-level ``videos`` into inline content items.
+    """Convert top-level videos into inline content items.
 
-    Mirrors ``_inject_top_level_audios``: text comes before video so attention
+    Mirrors _inject_top_level_audios: text comes before video so attention
     can condition the video interpretation on the user's instruction.
     """
     messages = list(messages)
@@ -266,8 +272,9 @@ class MingPreprocessor:
     - Placeholder token insertion for audio/image segments
     """
 
-    def __init__(self, model_path: str) -> None:
+    def __init__(self, model_path: str, *, video_decode_threads: int) -> None:
         self.model_path = model_path
+        self.video_decode_threads = video_decode_threads
         self.config = load_ming_config(model_path)
         self.tokenizer = load_ming_tokenizer(model_path)
         self.audio_config = self.config.audio_config
@@ -352,15 +359,15 @@ class MingPreprocessor:
     ) -> tuple[torch.Tensor, torch.Tensor, list[int]]:
         """Process video frames into pixel_values_videos, video_grid_thw, token counts.
 
-        ``videos`` is a list where each item is the per-video frame stack
-        produced by ``ensure_video_list_async`` (torch.Tensor shape ``(T, C, H, W)``
-        of float pixels in 0..255). ``Qwen2VLVideoProcessor.preprocess(videos=...)``
-        groups consecutive frames by ``temporal_patch_size`` and returns flattened
-        patches plus ``video_grid_thw`` with the merged temporal dim.
+        videos is a list where each item is the per-video frame stack
+        produced by ensure_video_list_async (torch.Tensor shape (T, C, H, W)
+        of float pixels in 0..255). Qwen2VLVideoProcessor.preprocess(videos=...)
+        groups consecutive frames by temporal_patch_size and returns flattened
+        patches plus video_grid_thw with the merged temporal dim.
         """
         processor = self.get_video_processor()
         # Convert per-video tensors to numpy arrays in (T, H, W, C) uint8 — the
-        # format Qwen2VLVideoProcessor expects when ``videos`` is a list of
+        # format Qwen2VLVideoProcessor expects when videos is a list of
         # per-video frame stacks.
         np_videos: list[np.ndarray[tuple[int, ...], np.dtype[np.uint8]]] = []
         for v in videos:
@@ -496,16 +503,37 @@ class MingPreprocessor:
         }
 
         # --- Load images, videos and audio concurrently ---
+        if raw_videos:
+            check_caller_video_budget(
+                max_frames=video_kwargs["max_frames"],
+                min_pixels=video_kwargs["min_pixels"],
+                total_pixels=video_kwargs["total_pixels"],
+            )
+        else:
+            pass
         image_coro = ensure_image_list_async(raw_images) if raw_images else None
         video_coro = (
-            ensure_video_list_async(raw_videos, **video_kwargs) if raw_videos else None
+            ensure_video_list_async(
+                raw_videos,
+                **video_kwargs,
+                video_decode_threads=self.video_decode_threads,
+            )
+            if raw_videos
+            else None
         )
+        # note (Richard Wang): check client audio paths against the server's
+        # media policy before any read, so a refused path fails the request.
+        connector = get_global_resource_connector()
+        audio_paths = [
+            url if is_url(url) else connector.local_media_path(url)
+            for url in audio_urls
+        ]
         audio_coros = (
             [
-                asyncio.to_thread(load_audio_path, url, target_sr=WHISPER_SAMPLE_RATE)
-                for url in audio_urls
+                asyncio.to_thread(load_audio_path, path, target_sr=WHISPER_SAMPLE_RATE)
+                for path in audio_paths
             ]
-            if audio_urls
+            if audio_paths
             else []
         )
 
@@ -533,7 +561,9 @@ class MingPreprocessor:
         if image_coro is not None:
             img_result = results[idx]
             idx += 1
-            if isinstance(img_result, list):
+            if isinstance(img_result, MediaPolicyError):
+                raise img_result
+            elif isinstance(img_result, list):
                 images = img_result
             elif isinstance(img_result, BaseException):
                 logger.error("Failed to load images: %s", img_result)
@@ -544,7 +574,9 @@ class MingPreprocessor:
         if video_coro is not None:
             vid_result = results[idx]
             idx += 1
-            if isinstance(vid_result, BaseException):
+            if isinstance(vid_result, MediaPolicyError):
+                raise vid_result
+            elif isinstance(vid_result, BaseException):
                 logger.error("Failed to load videos: %s", vid_result)
             else:
                 # ensure_video_list_async returns (videos, sample_fps, audio)

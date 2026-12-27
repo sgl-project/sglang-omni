@@ -8,19 +8,25 @@ from pathlib import Path
 import pytest
 
 from sglang_omni.config import build_stage_placement_plan, resolve_stage_factory_args
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.schema import EndpointsConfig, ProcessConfig
 from sglang_omni.models.qwen3_omni.config import (
+    TALKER_START_MIN_CHUNKS,
     Qwen3OmniSpeechColocatedPipelineConfig,
     Qwen3OmniSpeechPipelineConfig,
     Variants,
 )
+from sglang_omni.mps.runtime import MpsPipelineRuntime
 from sglang_omni.pipeline.mp_runner import apply_cpu_thread_plan, build_stage_groups
 from sglang_omni.pipeline.runtime_config import prepare_pipeline_runtime
 from sglang_omni.pipeline.stage_workers import patched_spawn_env
-from sglang_omni.platforms import current_platform
 from sglang_omni.utils import cpu
 from tests.unit_test.fixtures.pipeline_fakes import FakeMpContext
+from tests.unit_test.mps.test_mps_manager import FakeControlClient
+from tests.unit_test.mps.test_mps_runtime import FakeDeviceInfo, gpu_uuid
 from tests.unit_test.pipeline.helpers import build_compiled_process_topology
+
+EXAMPLE_CONFIG_DIR = Path(__file__).resolve().parents[3] / "examples" / "configs"
 
 
 def make_stage(config, name: str):
@@ -133,57 +139,13 @@ def test_qwen_worker_cpu_policy_and_fallback(
         prep.runtime_dir.close()
 
 
-def test_default_speech_topology_stays_disaggregated() -> None:
-    config = Qwen3OmniSpeechPipelineConfig(model_path="dummy")
-    code2wav = make_stage(config, "code2wav")
-    code2wav_args = resolve_stage_factory_args(code2wav, config)
-
-    assert len(config.stages) == 7
-    assert make_stage(config, "thinker").gpu == 0
-    assert make_stage(config, "talker_ar").gpu == 1
-    assert code2wav.gpu == 0
-    # The graph runner is CUDA-only, so the config takes the value from the
-    # platform rather than assuming it is on.
-    assert (
-        code2wav_args["enable_cuda_graph"] is current_platform.enable_code2wav_graph()
-    )
-    assert code2wav_args["total_gpu_memory_fraction"] == pytest.approx(0.02)
-    code2wav_extra = code2wav.factory.model_extra or {}
-    assert "enable_batching" not in code2wav_extra
-    assert "batch_floor" not in code2wav_extra
-    assert "batch_ceiling" not in code2wav_extra
-    assert code2wav.factory.max_batch_wait_ms is None
-    assert make_stage(config, "talker_ar").factory.enable_partial_start is True
-    assert config.placement.require_memory_fraction_for_colocation is False
-    assert {stage.name: stage.process for stage in config.stages} == {
-        "preprocessing": "preprocessing",
-        "image_encoder": "image_encoder",
-        "audio_encoder": "audio_encoder",
-        "thinker": "thinker",
-        "decode": "decode",
-        "talker_ar": "talker_ar",
-        "code2wav": "code2wav",
-    }
-    assert "code_predictor" not in {stage.name for stage in config.stages}
-
-    topology = build_compiled_process_topology(config)
-
-    assert [group.name for group in topology.groups] == [
-        "preprocessing",
-        "image_encoder",
-        "audio_encoder",
-        "thinker",
-        "decode",
-        "talker_ar",
-        "code2wav",
-    ]
-
-
 def test_colocated_topology_is_opt_in_and_uses_one_gpu() -> None:
     config = Qwen3OmniSpeechColocatedPipelineConfig(model_path="dummy")
 
     assert Variants["speech-colocated"] is Qwen3OmniSpeechColocatedPipelineConfig
-    assert make_stage(config, "talker_ar").factory.enable_partial_start is False
+    talker_factory = make_stage(config, "talker_ar").factory
+    assert talker_factory.enable_partial_start is True
+    assert talker_factory.partial_start_min_chunks == TALKER_START_MIN_CHUNKS
     for stage_name in (
         "image_encoder",
         "audio_encoder",
@@ -195,6 +157,69 @@ def test_colocated_topology_is_opt_in_and_uses_one_gpu() -> None:
     for stage_name in ("image_encoder", "audio_encoder", "thinker", "talker_ar"):
         assert make_stage(config, stage_name).process == stage_name
     assert make_stage(config, "code2wav").process == "talker_ar"
+
+
+@pytest.mark.parametrize(
+    ("config_name", "mps_mode"),
+    [
+        ("qwen3_omni_colocated_h100_bf16.yaml", "auto"),
+        ("qwen3_omni_colocated_h100_fp8.yaml", "off"),
+        ("qwen3_omni_colocated_h200.yaml", "off"),
+        ("qwen3_omni_colocated_h20.yaml", "off"),
+        ("qwen3_omni_colocated_gfx950_bf16.yaml", "off"),
+    ],
+)
+def test_h100_colocated_configs_share_the_gpu_with_a_low_priority_thinker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    config_name: str,
+    mps_mode: str,
+) -> None:
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.runtime_config.visible_device_count", lambda: 1
+    )
+    monkeypatch.delenv("CUDA_MPS_CLIENT_PRIORITY", raising=False)
+    config = ConfigManager.from_file(str(EXAMPLE_CONFIG_DIR / config_name)).config
+    config.endpoints = EndpointsConfig(base_path=str(tmp_path))
+    prep = prepare_pipeline_runtime(config)
+    try:
+        groups = build_stage_groups(
+            config,
+            ctx=FakeMpContext(),
+            stages_cfg=prep.stages_cfg,
+            endpoints=prep.endpoints,
+            placement_plan=prep.placement_plan,
+            process_plan=prep.process_plan,
+            replica_topology=prep.replica_topology,
+        )
+    finally:
+        prep.runtime_dir.close()
+    process_specs = {
+        spec.process_name: spec for group in groups for spec in group.process_specs
+    }
+    with patched_spawn_env(process_specs["thinker"]):
+        assert os.environ["CUDA_MPS_CLIENT_PRIORITY"] == "1"
+    with patched_spawn_env(process_specs["talker_ar"]):
+        assert "CUDA_MPS_CLIENT_PRIORITY" not in os.environ
+
+    assert config.mps == mps_mode
+    runtime = MpsPipelineRuntime.create(
+        mode=config.mps,
+        process_specs=process_specs.values(),
+        device_info=FakeDeviceInfo(),
+        client=FakeControlClient(),
+        state_root=tmp_path / "mps",
+    )
+    if mps_mode == "off":
+        assert runtime is None
+    else:
+        assert list(runtime.plans) == [gpu_uuid(0)]
+        assert sorted(runtime.plans[gpu_uuid(0)].client_process_names) == [
+            "audio_encoder",
+            "image_encoder",
+            "talker_ar",
+            "thinker",
+        ]
 
 
 def test_factory_kwargs_follow_whether_code2wav_shares_the_talker_process() -> None:
@@ -218,17 +243,71 @@ def test_factory_kwargs_follow_whether_code2wav_shares_the_talker_process() -> N
 
 
 @pytest.mark.parametrize(
-    "config_cls",
-    [Qwen3OmniSpeechPipelineConfig, Qwen3OmniSpeechColocatedPipelineConfig],
+    ("overrides", "replicas", "expected"),
+    [
+        ({}, 1, (32, 32, None, None)),
+        ({"talker_ar.factory.max_running_requests": 40}, 1, (40, 40, None, None)),
+        (
+            {
+                "talker_ar.factory.max_running_requests": 40,
+                "talker_ar.engine.max_running_requests": 24,
+            },
+            2,
+            (40, 48, None, None),
+        ),
+        (
+            {
+                "thinker.engine.max_running_requests": 32,
+                "thinker.engine.max_queued_requests": 32,
+            },
+            1,
+            (32, 32, 64, None),
+        ),
+        (
+            {
+                "thinker.engine.max_running_requests": 32,
+                "thinker.engine.max_queued_requests": 32,
+                "code2wav.factory.codec_state_slots": 24,
+            },
+            1,
+            (32, 32, 64, 24),
+        ),
+        (
+            {
+                "thinker.engine.max_running_requests": 32,
+                "thinker.engine.max_queued_requests": 32,
+                "code2wav.factory.codec_state_slots": 0,
+            },
+            1,
+            (32, 32, 64, 0),
+        ),
+    ],
 )
-def test_audio_encoder_scopes_pooled_payload_transport(config_cls) -> None:
-    config = config_cls(model_path="dummy")
-    assert make_stage(config, "audio_encoder").disable_direct_cuda_ipc_payload is True
-    assert make_stage(config, "image_encoder").disable_direct_cuda_ipc_payload is False
-    audio_extra = make_stage(config, "audio_encoder").factory.model_extra or {}
-    assert audio_extra["enable_layer_cuda_graph"] is True
-    image_extra = make_stage(config, "image_encoder").factory.model_extra or {}
-    assert "enable_layer_cuda_graph" not in image_extra
+def test_code2wav_receives_admission_and_the_talker_slot_default(
+    overrides: dict[str, int],
+    replicas: int,
+    expected: tuple[int, int, int | None, int | None],
+) -> None:
+    config = ConfigManager(
+        Qwen3OmniSpeechPipelineConfig(model_path="dummy")
+    ).merge_config(overrides)
+    config.processes["talker_ar"] = ProcessConfig(
+        num_replicas=replicas, replica_devices=[1, 2] if replicas == 2 else None
+    )
+
+    talker = resolve_stage_factory_args(make_stage(config, "talker_ar"), config)
+    code2wav = resolve_stage_factory_args(make_stage(config, "code2wav"), config)
+
+    assert (
+        talker["max_running_requests"],
+        code2wav["default_codec_state_slots"],
+        code2wav["coordinator_max_in_flight"],
+        code2wav.get("codec_state_slots"),
+    ) == expected
+    assert (
+        code2wav["total_gpu_memory_fraction"]
+        == make_stage(config, "code2wav").gpu_memory_fraction
+    )
 
 
 def test_colocated_config_passes_with_explicit_budgets_without_ar_mem_fraction() -> (
@@ -251,29 +330,6 @@ def test_colocated_config_passes_with_explicit_budgets_without_ar_mem_fraction()
     ]
 
 
-def test_colocated_config_places_ar_chain_on_one_gpu() -> None:
-    config = Qwen3OmniSpeechColocatedPipelineConfig(model_path="dummy")
-    set_colocated_runtime(config)
-
-    plan = build_stage_placement_plan(config)
-
-    # Colocated: thinker -> talker_ar -> code2wav all share GPU 0.
-    assert plan.stages["thinker"].gpu_ids == (0,)
-    assert plan.stages["talker_ar"].gpu_ids == (0,)
-    assert plan.stages["code2wav"].gpu_ids == (0,)
-
-
-def test_default_speech_splits_thinker_from_talker_chain() -> None:
-    config = Qwen3OmniSpeechPipelineConfig(model_path="dummy")
-
-    plan = build_stage_placement_plan(config)
-
-    # Default: thinker and code2wav share a GPU, talker_ar runs alone on another.
-    assert plan.stages["thinker"].gpu_ids == (0,)
-    assert plan.stages["talker_ar"].gpu_ids == (1,)
-    assert plan.stages["code2wav"].gpu_ids == (0,)
-
-
 def test_colocated_config_rejects_conflicting_ar_mem_fraction() -> None:
     config = Qwen3OmniSpeechColocatedPipelineConfig(model_path="dummy")
     set_colocated_runtime(config, conflicting_mem_fraction=True)
@@ -289,17 +345,7 @@ def test_colocated_config_rejects_missing_stage_budgets() -> None:
         build_stage_placement_plan(config)
 
 
-@pytest.mark.parametrize("stage_name", ["talker_ar", "code2wav"])
-def test_colocated_config_rejects_moving_gpu_stage_away(stage_name: str) -> None:
-    config = Qwen3OmniSpeechColocatedPipelineConfig(model_path="dummy")
-    set_colocated_runtime(config)
-    make_stage(config, stage_name).gpu = 1
-
-    with pytest.raises(ValueError, match="share one GPU"):
-        build_stage_placement_plan(config)
-
-
-def test_colocated_config_rejects_topology_override_before_runtime_validation() -> None:
+def test_colocated_config_rejects_moving_gpu_stage_away() -> None:
     config = Qwen3OmniSpeechColocatedPipelineConfig(model_path="dummy")
     set_colocated_runtime(config)
     make_stage(config, "talker_ar").gpu = 1

@@ -21,20 +21,31 @@ from sglang_omni.serve.realtime.control import (
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    FunctionCallFinished,
+    InputTranscription,
     OutputEvent,
+    PlaybackControl,
+    PluginChunk,
     ResponseFinished,
+    ResponseHeard,
+    ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseStatus,
+    SpeechStarted,
+    SpeechStopped,
     TextDelta,
     TextFinished,
     TurnFailure,
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
+    FunctionTool,
     GrantedCapabilities,
     SessionExtension,
     SessionType,
     TailPolicy,
+    ToolChoice,
 )
 
 
@@ -77,6 +88,8 @@ class WireSession(TypedDict, total=False):
     instructions: str
     output_modalities: list[str]
     audio: AudioConfig
+    tools: list[FunctionTool]
+    tool_choice: ToolChoice
     sglang: GrantedSessionExtension
 
 
@@ -105,13 +118,15 @@ class ServerEvent(TypedDict, total=False):
     type: str
     event_id: str
     response: WireResponse
-    response_id: str
+    response_id: str | None
     item_id: str
     output_index: int
     content_index: int
     delta: str
     transcript: str
     text: str
+    audio_start_ms: float
+    audio_end_ms: float
     error: WireError
     session: WireSession
     client_event_id: str | None
@@ -124,6 +139,17 @@ class ServerEvent(TypedDict, total=False):
     consumed_ms: float
     padding_ms: float
     tail_policy: TailPolicy
+    text_end: int
+    audio_ms: float
+    call_id: str
+    name: str
+    arguments: str
+    modality: str
+    format: str
+    t_start_ms: float
+    duration_ms: float
+    payload: dict[str, object] | None
+    payload_b64: str
 
 
 def project_output(
@@ -141,6 +167,13 @@ def project_output(
                 output=[],
             ),
         )
+    elif isinstance(event, PlaybackControl):
+        event_type = {
+            "yield_output": "sglang.output.pause",
+            "resume_output": "sglang.output.resume",
+            "interrupt": "sglang.output.stop",
+        }[event.command]
+        return dict(type=event_type, response_id=event.response_id)
     elif isinstance(event, ResponseFinished):
         if output_modalities is not None and "text" not in output_modalities:
             content: list[ResponseContent] = []
@@ -198,10 +231,89 @@ def project_output(
         else:
             pass
         return server_event
+    elif isinstance(event, FunctionCallFinished):
+        return dict(
+            type="response.function_call_arguments.done",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=event.output_index,
+            call_id=event.call_id,
+            name=event.name,
+            arguments=event.arguments,
+        )
+    elif isinstance(event, ResponseProgress):
+        return dict(
+            type="sglang.response.progress",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=0,
+            content_index=0,
+            text_end=event.text_end,
+            audio_ms=event.audio_ms,
+            **({"aligned": True} if event.aligned else {}),
+        )
+    elif isinstance(event, ResponseScreen):
+        return dict(
+            type="sglang.response.screen",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            text=event.text,
+        )
+    elif isinstance(event, ResponseHeard):
+        return dict(
+            type="sglang.response.heard",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            output_index=0,
+            content_index=0,
+            text_end=event.text_end,
+        )
     elif isinstance(event, TurnFailure):
         return dict(
             type="error",
             error=dict(type=event.error_type, code=event.code, message=event.message),
+        )
+    elif isinstance(event, SpeechStarted):
+        return dict(
+            type="input_audio_buffer.speech_started",
+            item_id=event.item_id,
+            audio_start_ms=event.audio_start_ms,
+        )
+    elif isinstance(event, SpeechStopped):
+        return dict(
+            type="input_audio_buffer.speech_stopped",
+            item_id=event.item_id,
+            audio_end_ms=event.audio_end_ms,
+        )
+    elif isinstance(event, PluginChunk):
+        server_event = dict(
+            type="sglang.output_chunk",
+            response_id=event.response_id,
+            modality=event.modality,
+            format=event.format,
+            t_start_ms=event.t_start_ms,
+            duration_ms=event.duration_ms,
+        )
+        if isinstance(event.payload, bytes):
+            server_event["payload_b64"] = base64.b64encode(event.payload).decode(
+                "ascii"
+            )
+        else:
+            server_event["payload"] = event.payload
+        return server_event
+    elif isinstance(event, InputTranscription) and event.is_final:
+        return dict(
+            type="conversation.item.input_audio_transcription.completed",
+            item_id=event.item_id,
+            content_index=0,
+            transcript=event.text,
+        )
+    elif isinstance(event, InputTranscription):
+        return dict(
+            type="conversation.item.input_audio_transcription.delta",
+            item_id=event.item_id,
+            content_index=0,
+            delta=event.text,
         )
     else:
         raise TypeError(f"Unsupported typed output: {type(event)}")
@@ -218,7 +330,11 @@ def project_control(event: ControlEvent) -> ServerEvent:
                 object="realtime.session",
                 type=event.session_type,
                 model=event.model,
-                sglang=dict(granted=None),
+                sglang=dict(
+                    granted=None,
+                    supports_priority_output_control=event.supports_priority_output_control,
+                    supports_tentative_barge_in=event.supports_tentative_barge_in,
+                ),
             ),
         )
     elif isinstance(event, Updated):

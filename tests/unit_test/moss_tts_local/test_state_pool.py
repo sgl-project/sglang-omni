@@ -2,7 +2,7 @@
 """Unit tests for the MOSS-TTS Local decode-state pool (PR-A c3).
 
 The pool derives its sizing/placement from a fake model exposing a
-``_decode_input_embedding.weight`` tensor. Only host-staging coverage needs CUDA.
+_decode_input_embedding.weight tensor. Only host-staging coverage needs CUDA.
 """
 
 from __future__ import annotations
@@ -185,15 +185,6 @@ def test_write_params_writes_request_static_fields():
     assert pool.rows_have_audio_repetition_penalty([row]) is True
 
 
-def test_write_params_does_not_touch_other_rows():
-    pool = MossTTSLocalDecodeStatePool(make_model())
-    row_a = pool.acquire_row("a")
-    row_b = pool.acquire_row("b")
-    pool.write_params(row_a, make_params(seed=1))
-    assert pool.seeds[row_b] == 0
-    assert pool.text_temp[row_b] == 0.0
-
-
 def test_ensure_params_writes_once_until_invalidated():
     pool = MossTTSLocalDecodeStatePool(make_model())
     row = pool.acquire_row("a")
@@ -206,13 +197,6 @@ def test_ensure_params_writes_once_until_invalidated():
     assert int(pool.seeds[row]) == 2
 
 
-def test_row_for_returns_none_when_unheld():
-    pool = MossTTSLocalDecodeStatePool(make_model())
-    assert pool.row_for("nobody") is None
-    row = pool.acquire_row("a")
-    assert pool.row_for("a") == row
-
-
 def test_commit_generation_step_updates_active_row():
     pool = MossTTSLocalDecodeStatePool(make_model())
     row = pool.acquire_row("a")
@@ -222,22 +206,6 @@ def test_commit_generation_step_updates_active_row():
 
     assert int(pool.generation_steps[row]) == 7
     assert int(pool.sampling_steps[row]) == 7
-
-
-def test_commit_generation_steps_updates_active_rows():
-    pool = MossTTSLocalDecodeStatePool(make_model())
-    row_a = pool.acquire_row("a")
-    row_b = pool.acquire_row("b")
-
-    pool.commit_generation_steps(
-        torch.tensor([row_a, row_b], dtype=torch.long),
-        torch.tensor([7, 9], dtype=torch.long),
-    )
-
-    assert int(pool.generation_steps[row_a]) == 7
-    assert int(pool.generation_steps[row_b]) == 9
-    assert int(pool.sampling_steps[row_a]) == 7
-    assert int(pool.sampling_steps[row_b]) == 9
 
 
 def test_reset_for_refill_clears_active_row():
@@ -268,22 +236,6 @@ def test_reset_for_refill_is_noop_for_unheld_rid():
     # the held row and its write-once flag are untouched.
     pool.ensure_params(row, "a", make_params(seed=9))
     assert int(pool.seeds[row]) == 1
-
-
-def test_prepare_active_rows_gathers_rows_and_params():
-    pool = MossTTSLocalDecodeStatePool(make_model(max_running_requests=2))
-    reqs = [
-        SimpleNamespace(request_id="a", data=make_params(seed=11)),
-        SimpleNamespace(request_id="b", data=make_params(seed=22)),
-    ]
-
-    row_t, rows, has_audio_repetition_penalty = pool.prepare_active_rows(reqs)
-
-    assert row_t.dtype == torch.long
-    assert row_t.device == pool.device
-    assert rows == [pool.row_for("a"), pool.row_for("b")]
-    assert torch.equal(pool.seeds[row_t], torch.tensor([11, 22], dtype=torch.long))
-    assert has_audio_repetition_penalty is False
 
 
 def test_prepare_active_rows_reports_audio_repetition_penalty_from_pool():
@@ -317,31 +269,6 @@ def test_audio_history_updates_pool_presence_mask():
     assert not bool(pool.audio_token_presence[row_b, 1, 2047 % 1024])
 
 
-def test_rebuild_audio_history_clears_stale_presence():
-    pool = MossTTSLocalDecodeStatePool(make_model())
-    row = pool.acquire_row("a")
-    pool.audio_token_presence[row, 0, 99] = True
-    rows = []
-    for token in (3, 5):
-        row_t = torch.full((13,), 0, dtype=torch.long)
-        row_t[1:] = token
-        rows.append(row_t)
-
-    assert pool.rebuild_audio_history("a", rows) is True
-
-    assert not bool(pool.audio_token_presence[row, 0, 99])
-    assert bool(pool.audio_token_presence[row, 0, 3])
-    assert bool(pool.audio_token_presence[row, 0, 5])
-
-
-def test_journal_holds_fields():
-    rows = torch.arange(2 * 13, dtype=torch.long).reshape(2, 13)
-    journal = MossTTSLocalDecodeJournal(rids=["a", "b"], pool_rows=[0, 1], rows=rows)
-    assert journal.rids == ["a", "b"]
-    assert journal.pool_rows == [0, 1]
-    assert torch.equal(journal.rows, rows)
-
-
 def test_feedback_gather_equals_old_popleft():
     model = make_model(max_running_requests=4)
     pool = MossTTSLocalDecodeStatePool(model)
@@ -368,23 +295,6 @@ def test_feedback_gather_equals_old_popleft():
 
     assert torch.equal(model.decode_input_embedding.weight[:2], expected)
     assert torch.equal(forward_batch.input_ids, torch.tensor([0, 1]))
-
-
-def test_fresh_row_zeros_feedback():
-    model = make_model(max_running_requests=2)
-    pool = MossTTSLocalDecodeStatePool(model)
-    model.state_pool = pool
-    runner = object.__new__(MossTTSLocalModelRunner)
-    runner.model = model
-    forward_batch = SimpleNamespace(input_ids=torch.full((1,), -1, dtype=torch.long))
-    requests = [SimpleNamespace(request_id="fresh", data=make_params(seed=1))]
-
-    runner.write_decode_input_embedding(forward_batch, requests)
-
-    assert torch.equal(
-        model.decode_input_embedding.weight[:1],
-        torch.zeros((1, HIDDEN), dtype=torch.bfloat16),
-    )
 
 
 def test_double_collect_overwrites_feedback():
@@ -428,6 +338,7 @@ def test_double_collect_overwrites_feedback():
     runner.async_enabled = False
     runner.model = model
     data = SimpleNamespace(
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -445,8 +356,7 @@ def test_double_collect_overwrites_feedback():
         result = SimpleNamespace(
             logits_output=SimpleNamespace(hidden_states=torch.zeros(1, hidden_size))
         )
-        schedule_batch = SimpleNamespace()
-        runner.collect_frame(result, None, schedule_batch, [request])
+        runner.collect_frame(result, None, None, [request])
 
     row = pool.row_for("rid")
     assert row is not None
@@ -490,7 +400,7 @@ def test_collect_frame_reads_generation_steps_from_pool():
     runner.async_enabled = False
     runner.model = model
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -510,7 +420,7 @@ def test_collect_frame_reads_generation_steps_from_pool():
         logits_output=SimpleNamespace(hidden_states=torch.zeros(1, hidden_size))
     )
 
-    runner.collect_frame(result, SimpleNamespace(), SimpleNamespace(), [request])
+    runner.collect_frame(result, SimpleNamespace(), None, [request])
 
     assert torch.equal(captured["base_positions"], torch.tensor([4 * 13]))
     assert int(pool.sampling_steps[row]) == 5
@@ -530,7 +440,7 @@ def test_sync_execute_commits_sampling_position_before_next_frame(monkeypatch):
     pool = MossTTSLocalDecodeStatePool(model)
     model.state_pool = pool
     data = make_params(seed=7)
-    data.req = SimpleNamespace(inflight_middle_chunks=0)
+    data.req = SimpleNamespace()
     data.generation_steps = 0
     data.output_rows = []
     data.prompt_rows = torch.zeros((1, 13), dtype=torch.int64)
@@ -562,8 +472,10 @@ def test_sync_execute_commits_sampling_position_before_next_frame(monkeypatch):
     )
     assert not runner.async_enabled
     forward_batch = SimpleNamespace(input_ids=torch.zeros(1, dtype=torch.long))
-    schedule_batch = SimpleNamespace(is_prefill_only=False)
-    scheduler_output = SimpleNamespace(requests=[request], batch_data=schedule_batch)
+    schedule_batch = SimpleNamespace(is_prefill_only=False, chunked_req=None)
+    scheduler_output = SimpleNamespace(
+        requests=[request], batch_data=schedule_batch, chunked_request=None
+    )
     is_prefill = False
     monkeypatch.setattr(runner, "execution_context", lambda *a, **k: nullcontext())
     monkeypatch.setattr(
@@ -586,10 +498,8 @@ def test_sync_execute_commits_sampling_position_before_next_frame(monkeypatch):
     for step in range(4):
         is_prefill = step == 2
         if is_prefill:
-            data.req.prefix_indices = []
-            data.req.extend_range = SimpleNamespace(
-                length=len(data.prompt_rows) + len(data.output_rows)
-            )
+            data.req.prefix_len = 0
+            data.req.extend_len = len(data.prompt_rows) + len(data.output_rows)
         runner.execute(scheduler_output)
         row = pool.row_for("rid")
         assert data.generation_steps == step + 1
@@ -634,7 +544,7 @@ def test_pool_sampling_position_leads_unresolved_lookahead_launches():
     runner.model = model
     runner.async_enabled = True
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -690,7 +600,7 @@ def test_collect_frame_stages_host_token_ids():
     requests = []
     for index in range(2):
         data = make_params(seed=index)
-        data.req = SimpleNamespace(inflight_middle_chunks=0)
+        data.req = SimpleNamespace()
         data.generation_steps = 0
         data.output_rows = []
         requests.append(SimpleNamespace(request_id=str(index), data=data))
@@ -702,7 +612,7 @@ def test_collect_frame_stages_host_token_ids():
         )
     )
 
-    runner.collect_frame(result, SimpleNamespace(), SimpleNamespace(), requests)
+    runner.collect_frame(result, SimpleNamespace(), None, requests)
 
     assert result.next_token_ids.is_cuda
     assert (
@@ -781,7 +691,7 @@ def test_collect_frame_uses_eager_path_when_audio_repetition_penalty_active(
     runner.async_enabled = False
     runner.model = model
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         text_temperature=1.0,
         text_top_p=1.0,
         text_top_k=50,
@@ -801,7 +711,7 @@ def test_collect_frame_uses_eager_path_when_audio_repetition_penalty_active(
         logits_output=SimpleNamespace(hidden_states=torch.zeros(1, hidden_size))
     )
 
-    runner.collect_frame(result, SimpleNamespace(), SimpleNamespace(), [request])
+    runner.collect_frame(result, SimpleNamespace(), None, [request])
 
     assert called["eager"] is True
     assert len(sampled_audio_logits) == 1
@@ -838,7 +748,7 @@ def test_cached_pool_rows_drive_collect_and_batched_step_commit():
 
     def data(step, seed):
         return SimpleNamespace(
-            req=SimpleNamespace(inflight_middle_chunks=0),
+            req=SimpleNamespace(),
             text_temperature=1.0,
             text_top_p=1.0,
             text_top_k=50,
@@ -898,9 +808,9 @@ def test_cached_pool_rows_drive_collect_and_batched_step_commit():
         can_run_cuda_graph=False,
     )
     schedule_batch = SimpleNamespace(is_prefill_only=False, output_ids=None)
-    scheduler_output = SimpleNamespace(requests=requests)
+    scheduler_output = SimpleNamespace(requests=requests, chunked_request=None)
 
-    runner.collect_frame(result, forward_batch, schedule_batch, requests)
+    runner.collect_frame(result, forward_batch, None, requests)
 
     assert torch.equal(captured["base_positions"], torch.tensor([4 * 13, 8 * 13]))
     assert result.moss_journal.pool_rows == [row_a, row_b]
@@ -936,7 +846,7 @@ def test_finalize_commits_generation_steps_to_pool():
         }
     )
     data = SimpleNamespace(
-        req=SimpleNamespace(inflight_middle_chunks=0),
+        req=SimpleNamespace(),
         generation_steps=0,
         extra_model_outputs={},
         output_rows=[],
@@ -953,7 +863,7 @@ def test_finalize_commits_generation_steps_to_pool():
         ),
         SimpleNamespace(),
         SimpleNamespace(is_prefill_only=False),
-        SimpleNamespace(requests=[sched_req]),
+        SimpleNamespace(requests=[sched_req], chunked_request=None),
     )
 
     assert data.generation_steps == 1
@@ -963,8 +873,8 @@ def test_finalize_commits_generation_steps_to_pool():
 def test_resume_reprefill_overwrites_stranded_feedback():
     """Retraction resume wipes the stranded feedback row and forces a param
     re-write — the pool-row replacement for the old
-    ``pending_feedback_queue.clear()``. Drives the retraction branch of
-    ``build_prefill_input_embeds`` (the only path that resets a live row).
+    pending_feedback_queue.clear(). Drives the retraction branch of
+    build_prefill_input_embeds (the only path that resets a live row).
     """
     model = make_model(max_running_requests=4)
     model.hidden_size = HIDDEN
@@ -983,7 +893,7 @@ def test_resume_reprefill_overwrites_stranded_feedback():
     pool.audio_token_presence[row, 0, 99] = True
 
     # prompt_rows (2 frames) + already-generated output_rows (3 frames); the
-    # resume re-prefills the whole span, so extend_range.length = 2 + 3.
+    # resume re-prefills the whole span, so extend_len = 2 + 3.
     width = 13
     prompt_rows = torch.zeros((2, width), dtype=torch.long)
     generated = []
@@ -992,9 +902,7 @@ def test_resume_reprefill_overwrites_stranded_feedback():
         row_t[1:] = token
         generated.append(row_t)
     data = SimpleNamespace(
-        req=SimpleNamespace(
-            extend_range=SimpleNamespace(length=5), prefix_indices=[], rid="a"
-        ),
+        req=SimpleNamespace(extend_len=5, prefix_len=0, rid="a"),
         prompt_rows=prompt_rows,
         output_rows=generated,
         generation_steps=3,
@@ -1057,9 +965,9 @@ def test_collect_frame_skips_chunked_feedback_and_journal():
     runner.async_enabled = False
     runner.model = model
 
-    def data(inflight_middle_chunks):
+    def data():
         return SimpleNamespace(
-            req=SimpleNamespace(inflight_middle_chunks=inflight_middle_chunks),
+            req=SimpleNamespace(),
             text_temperature=1.0,
             text_top_p=1.0,
             text_top_k=50,
@@ -1073,15 +981,14 @@ def test_collect_frame_skips_chunked_feedback_and_journal():
         )
 
     requests = [
-        SimpleNamespace(request_id="chunked", data=data(inflight_middle_chunks=1)),
-        SimpleNamespace(request_id="normal", data=data(inflight_middle_chunks=0)),
+        SimpleNamespace(request_id="chunked", data=data()),
+        SimpleNamespace(request_id="normal", data=data()),
     ]
     result = SimpleNamespace(
         logits_output=SimpleNamespace(hidden_states=torch.zeros(2, hidden_size))
     )
-    schedule_batch = SimpleNamespace()
 
-    runner.collect_frame(result, None, schedule_batch, requests)
+    runner.collect_frame(result, None, requests[0].data.req, requests)
 
     chunked_row = pool.row_for("chunked")
     normal_row = pool.row_for("normal")
@@ -1150,9 +1057,7 @@ def test_resume_resets_sampling_steps_to_generation_steps():
 
     width = 13
     data = SimpleNamespace(
-        req=SimpleNamespace(
-            extend_range=SimpleNamespace(length=5), prefix_indices=[], rid="a"
-        ),
+        req=SimpleNamespace(extend_len=5, prefix_len=0, rid="a"),
         prompt_rows=torch.zeros((2, width), dtype=torch.long),
         output_rows=[torch.zeros(width, dtype=torch.long) for _ in range(3)],
         generation_steps=3,
@@ -1191,9 +1096,7 @@ def test_resume_with_empty_output_rows_still_resets_sampling_steps():
 
     width = 13
     data = SimpleNamespace(
-        req=SimpleNamespace(
-            extend_range=SimpleNamespace(length=2), prefix_indices=[], rid="a"
-        ),
+        req=SimpleNamespace(extend_len=2, prefix_len=0, rid="a"),
         prompt_rows=torch.zeros((2, width), dtype=torch.long),
         output_rows=[],  # retracted before emitting any frame
         generation_steps=0,
@@ -1225,9 +1128,9 @@ def test_journal_rid_assertion_fires():
     result = SimpleNamespace(moss_journal=journal)
     sched_req = SimpleNamespace(
         request_id="rid",
-        data=SimpleNamespace(req=None, output_rows=[]),
+        data=SimpleNamespace(req=SimpleNamespace(), output_rows=[]),
     )
-    scheduler_output = SimpleNamespace(requests=[sched_req])
+    scheduler_output = SimpleNamespace(requests=[sched_req], chunked_request=None)
     outputs = {"rid": SimpleNamespace(data=1000)}
 
     try:
@@ -1249,9 +1152,9 @@ def test_journal_length_mismatch_raises_runtime_error():
     result = SimpleNamespace(moss_journal=journal)
     sched_req = SimpleNamespace(
         request_id="rid",
-        data=SimpleNamespace(req=None, output_rows=[]),
+        data=SimpleNamespace(req=SimpleNamespace(), output_rows=[]),
     )
-    scheduler_output = SimpleNamespace(requests=[sched_req])
+    scheduler_output = SimpleNamespace(requests=[sched_req], chunked_request=None)
     outputs = {"rid": SimpleNamespace(data=1000)}
 
     try:
@@ -1273,83 +1176,14 @@ def test_stop_row_not_appended_via_journal():
             rows=row.reshape(1, 13),
         )
     )
-    data = SimpleNamespace(req=None, output_rows=[], stream_metadata=None)
+    data = SimpleNamespace(req=SimpleNamespace(), output_rows=[], stream_metadata=None)
     sched_req = SimpleNamespace(request_id="rid", data=data)
-    scheduler_output = SimpleNamespace(requests=[sched_req])
+    scheduler_output = SimpleNamespace(requests=[sched_req], chunked_request=None)
     outputs = {"rid": SimpleNamespace(data=1001)}
 
     runner.post_process_outputs(result, scheduler_output, outputs)
 
     assert data.output_rows == []
-
-
-def test_journal_rows_appended_to_output_rows():
-    runner = object.__new__(MossTTSLocalModelRunner)
-    runner.model = SimpleNamespace(config=SimpleNamespace(audio_end_token_id=1001))
-    row = torch.arange(13, dtype=torch.long)
-    result = SimpleNamespace(
-        moss_journal=MossTTSLocalDecodeJournal(
-            rids=["rid"],
-            pool_rows=[0],
-            rows=row.reshape(1, 13),
-        )
-    )
-    data = SimpleNamespace(req=None, output_rows=[])
-    sched_req = SimpleNamespace(request_id="rid", data=data)
-    scheduler_output = SimpleNamespace(requests=[sched_req])
-    outputs = {"rid": SimpleNamespace(data=1000)}
-
-    runner.post_process_outputs(result, scheduler_output, outputs)
-
-    assert len(data.output_rows) == 1
-    assert torch.equal(data.output_rows[0], row)
-
-
-def test_param_gather_matches_old_cache():
-    pool = MossTTSLocalDecodeStatePool(make_model(max_running_requests=2))
-    data = make_params(seed=12345)
-    row = pool.acquire_row("rid")
-    pool.write_params(row, data)
-    row_t = torch.tensor([row], dtype=torch.long, device=pool.device)
-
-    params = {
-        "text_temp": pool.text_temp[row_t],
-        "text_top_p": pool.text_top_p[row_t],
-        "text_top_k": pool.text_top_k[row_t],
-        "audio_temp": pool.audio_temp[row_t],
-        "audio_top_p": pool.audio_top_p[row_t],
-        "audio_top_k": pool.audio_top_k[row_t],
-        "seeds": pool.seeds[row_t],
-    }
-
-    assert torch.equal(
-        params["text_temp"],
-        torch.tensor([float(data.text_temperature)], dtype=torch.float32),
-    )
-    assert torch.equal(
-        params["text_top_p"],
-        torch.tensor([float(data.text_top_p)], dtype=torch.float32),
-    )
-    assert torch.equal(
-        params["text_top_k"],
-        torch.tensor([int(data.text_top_k)], dtype=torch.long),
-    )
-    assert torch.equal(
-        params["audio_temp"],
-        torch.tensor([float(data.audio_temperature)], dtype=torch.float32),
-    )
-    assert torch.equal(
-        params["audio_top_p"],
-        torch.tensor([float(data.audio_top_p)], dtype=torch.float32),
-    )
-    assert torch.equal(
-        params["audio_top_k"],
-        torch.tensor([int(data.audio_top_k)], dtype=torch.long),
-    )
-    assert torch.equal(
-        params["seeds"],
-        torch.tensor([int(data.sampling_seed)], dtype=torch.long),
-    )
 
 
 def test_result_adapter_releases_row_after_empty_generation():

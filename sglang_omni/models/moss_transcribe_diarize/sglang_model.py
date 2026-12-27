@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
 from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
+from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
     general_mm_embed_routine,
@@ -23,13 +25,15 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.models.whisper import WhisperEncoder
-from sglang.srt.utils import add_prefix
 
 from sglang_omni.models.moss_transcribe_diarize.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
 from sglang_omni.models.moss_transcribe_diarize.hf_config import (
     MossTranscribeDiarizeConfig,
+)
+from sglang_omni.models.moss_transcribe_diarize.whisper_encoder import (
+    PackedWhisperEncoder,
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -74,11 +78,12 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
     def __init__(
         self,
         config: MossTranscribeDiarizeConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
         self.config = config
+        self.encoder_is_unquantized = quant_config is None
         self.whisper_encoder = WhisperEncoder(config.audio_config, quant_config)
         self.vq_adaptor = VQAdaptor(
             input_dim=config.adaptor_input_dim,
@@ -91,7 +96,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
             prefix=add_prefix("model.language_model", prefix),
         )
         self.pattern = MultiModalityDataPaddingPatternMultimodalTokens()
-        self.encoder_cache: Optional[StageOutputCache] = None
+        self.encoder_cache: StageOutputCache | None = None
         self.encoder_graph_runner = None
         self.compiled_encoder = None
         self.compiled_chunk_buckets: frozenset[int] = frozenset()
@@ -103,6 +108,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
                 max_size=_ENCODER_CACHE_MAX_ENTRIES,
                 max_bytes=max_bytes,
                 cache_device="cpu",
+                name="inline_audio_embeddings",
             )
             if max_bytes and max_bytes > 0
             else None
@@ -111,7 +117,14 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
     def get_input_embeddings(self):
         return self.language_model.get_input_embeddings()
 
-    def pad_input_ids(self, input_ids: List[int], mm_inputs: MultimodalInputs):
+    @property
+    def lm_head(self) -> VocabParallelEmbedding:
+        return self.language_model.lm_head
+
+    def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
+        self.language_model.set_dflash_layers_to_capture(layer_ids)
+
+    def pad_input_ids(self, input_ids: list[int], mm_inputs: MultimodalInputs):
         return self.pattern.pad_input_tokens(input_ids, mm_inputs)
 
     def init_encoder_graphs(self, chunk_buckets, input_feature_len: int) -> None:
@@ -133,8 +146,20 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
             return
         else:
             pass
+        encoder = self.whisper_encoder
+        can_pack = (
+            current_platform.is_cuda()
+            and next(encoder.parameters()).dtype == torch.bfloat16
+            and self.encoder_is_unquantized
+            and all(
+                layer.self_attn.num_heads == layer.self_attn.total_num_heads
+                and layer.self_attn.head_dim == 64
+                for layer in encoder.layers
+            )
+        )
+        graph_encoder = PackedWhisperEncoder(encoder) if can_pack else encoder
         runner = WhisperEncoderCudaGraphRunner(
-            self.whisper_encoder,
+            graph_encoder,
             num_mel_bins=int(self.config.audio_config.num_mel_bins),
             input_feature_len=int(input_feature_len),
             graph_backend=graph_backend,
@@ -146,7 +171,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
         """torch.compile the Whisper encoder, warming one specialization per
         chunk-count bucket.
 
-        Mutually exclusive with ``init_encoder_graphs``. ``dynamic=False``
+        Mutually exclusive with init_encoder_graphs. dynamic=False
         matches shape exactly, so an off-bucket chunk count or frame length --
         or a bucket whose warmup fails -- falls back to eager. Default mode
         only: reduce-overhead's cudagraph trees corrupt memory alongside the
@@ -197,7 +222,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
 
     def get_audio_feature(
         self,
-        items: List[MultimodalDataItem],
+        items: list[MultimodalDataItem],
         forward_batch: ForwardBatch,
     ) -> torch.Tensor:
         cache = self.encoder_cache
@@ -218,10 +243,9 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
 
     def get_audio_feature_uncached(
         self,
-        items: List[MultimodalDataItem],
+        items: list[MultimodalDataItem],
         forward_batch: ForwardBatch | None,
     ) -> torch.Tensor:
-        merge_size = int(self.config.audio_merge_size)
         device = next(self.whisper_encoder.parameters()).device
         encoder_dtype = next(self.whisper_encoder.parameters()).dtype
 
@@ -287,6 +311,19 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
             pass
 
         with torch.no_grad():
+            graph_runner = self.encoder_graph_runner
+            if (
+                current_platform.is_cuda()
+                and self.compiled_encoder is None
+                and graph_runner is not None
+                and graph_runner.can_run_chunks(len(chunks), chunks[0].shape[-1])
+            ):
+                # The graph output aliases its static buffer; the slicing below
+                # copies what it needs before the next replay is enqueued.
+                features = graph_runner.run_chunks(chunks)
+                return self.merge_and_adapt(features, token_lens, audio_spans)
+            else:
+                pass
             batched_features = torch.stack(chunks).to(
                 device=device, dtype=encoder_dtype
             )
@@ -310,21 +347,27 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
                 features = self.whisper_encoder(
                     batched_features, encoder_position_ids, forward_batch
                 )
+            return self.merge_and_adapt(features, token_lens, audio_spans)
 
-            adaptor_dtype = next(self.vq_adaptor.parameters()).dtype
-            merged = [
-                self.time_merge(
-                    torch.cat(
-                        [
-                            features[i : i + 1, : token_lens[i] * merge_size]
-                            for i in ids
-                        ],
-                        dim=1,
-                    ).to(dtype=adaptor_dtype)
-                ).squeeze(0)
-                for ids in audio_spans
-            ]
-            return self.vq_adaptor(torch.cat(merged, dim=0))
+    def merge_and_adapt(
+        self,
+        features: torch.Tensor,
+        token_lens: list[int],
+        audio_spans: list[list[int]],
+    ) -> torch.Tensor:
+        """Keep each chunk's valid frames, time-merge per audio, and adapt."""
+        merge_size = int(self.config.audio_merge_size)
+        adaptor_dtype = next(self.vq_adaptor.parameters()).dtype
+        merged = [
+            self.time_merge(
+                torch.cat(
+                    [features[i : i + 1, : token_lens[i] * merge_size] for i in ids],
+                    dim=1,
+                ).to(dtype=adaptor_dtype)
+            ).squeeze(0)
+            for ids in audio_spans
+        ]
+        return self.vq_adaptor(torch.cat(merged, dim=0))
 
     def forward(
         self,
@@ -346,7 +389,7 @@ class MossTranscribeDiarizeForConditionalGeneration(nn.Module):
             positions=positions,
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         stacked_params_mapping = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),

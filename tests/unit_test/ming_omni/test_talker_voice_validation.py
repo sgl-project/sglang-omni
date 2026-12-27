@@ -4,15 +4,19 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
 
-from sglang_omni.models.ming_omni.components.streaming_talker import (
-    MingStreamingTalkerScheduler,
+from sglang_omni.models.ming_omni.components.voice_presets import load_voice_presets
+from sglang_omni.models.ming_omni.stages import (
+    create_streaming_talker_executor,
+    create_talker_executor,
 )
-from sglang_omni.models.ming_omni.components.talker_executor import MingTalkerExecutor
 from sglang_omni.models.ming_omni.talker.modeling_ming_omni_talker import MingOmniTalker
 
 
@@ -32,150 +36,102 @@ def write_voice_manifest(
     return manifest
 
 
-def test_executor_validate_resolves_paths_when_default_voice_present(tmp_path: Path):
-    talker_dir = tmp_path / "talker"
-    wav_rel = "spks/DB30.wav"
-    manifest = write_voice_manifest(
-        talker_dir,
-        {"DB30": {"prompt_text": "x", "prompt_wav_path": wav_rel}},
-        {wav_rel: b"\x00" * 16},
-    )
-    voice_dict = {"DB30": {"prompt_text": "x", "prompt_wav_path": wav_rel}}
-    executor = MingTalkerExecutor(
-        model_path=str(tmp_path / "model"),
-        talker_model_path=str(talker_dir),
-        voice="DB30",
-    )
-    executor.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
-    assert voice_dict["DB30"]["prompt_wav_path"] == str(talker_dir / wav_rel)
-
-
-def test_executor_validate_raises_when_default_voice_missing(tmp_path: Path):
-    talker_dir = tmp_path / "talker"
-    wav_rel = "spks/OTHER.wav"
-    manifest = write_voice_manifest(
-        talker_dir,
-        {"OTHER": {"prompt_text": "x", "prompt_wav_path": wav_rel}},
-        {wav_rel: b"\x00" * 16},
-    )
-    voice_dict = {"OTHER": {"prompt_text": "x", "prompt_wav_path": wav_rel}}
-    executor = MingTalkerExecutor(
-        model_path=str(tmp_path / "model"),
-        talker_model_path=str(talker_dir),
-        voice="DB30",
-    )
-    with pytest.raises(ValueError, match="default voice 'DB30' not found"):
-        executor.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
-
-
-def test_executor_validate_raises_when_wav_missing(tmp_path: Path):
-    talker_dir = tmp_path / "talker"
-    wav_rel = "spks/DB30.wav"
-    manifest = write_voice_manifest(
-        talker_dir,
-        {"DB30": {"prompt_text": "x", "prompt_wav_path": wav_rel}},
-        wav_files=None,
-    )
-    voice_dict = {"DB30": {"prompt_text": "x", "prompt_wav_path": wav_rel}}
-    executor = MingTalkerExecutor(
-        model_path=str(tmp_path / "model"),
-        talker_model_path=str(talker_dir),
-        voice="DB30",
-    )
-    with pytest.raises(FileNotFoundError, match="missing prompt wav"):
-        executor.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
-
-
-def test_executor_validate_raises_value_error_not_key_error_on_bad_manifest(
+def test_load_voice_presets_resolves_checkpoint_paths_against_talker_dir(
     tmp_path: Path,
 ):
-    """Manifest entry without prompt_wav_path must surface a clear ValueError,
-    not a bare KeyError from dict[...] access."""
     talker_dir = tmp_path / "talker"
-    manifest = write_voice_manifest(
-        talker_dir,
-        {"DB30": {"prompt_text": "x"}},  # missing prompt_wav_path key
-    )
-    voice_dict = {"DB30": {"prompt_text": "x"}}
-    executor = MingTalkerExecutor(
-        model_path=str(tmp_path / "model"),
-        talker_model_path=str(talker_dir),
-        voice="DB30",
-    )
-    with pytest.raises(ValueError, match="missing prompt_wav_path"):
-        executor.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
-
-
-def test_executor_validate_allows_voice_none_with_unrelated_presets(tmp_path: Path):
-    talker_dir = tmp_path / "talker"
-    wav_rel = "spks/OTHER.wav"
-    manifest = write_voice_manifest(
-        talker_dir,
-        {"OTHER": {"prompt_text": "x", "prompt_wav_path": wav_rel}},
-        {wav_rel: b"\x00" * 16},
-    )
-    voice_dict = {"OTHER": {"prompt_text": "x", "prompt_wav_path": wav_rel}}
-    executor = MingTalkerExecutor(
-        model_path=str(tmp_path / "model"),
-        talker_model_path=str(talker_dir),
-        voice=None,
-    )
-    executor.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
-
-
-def test_scheduler_validate_raises_when_default_voice_missing(tmp_path: Path):
-    talker_dir = tmp_path / "talker"
-    wav_rel = "spks/OTHER.wav"
-    manifest = write_voice_manifest(
-        talker_dir,
-        {"OTHER": {"prompt_text": "x", "prompt_wav_path": wav_rel}},
-        {wav_rel: b"\x00" * 16},
-    )
-    voice_dict = {"OTHER": {"prompt_text": "x", "prompt_wav_path": wav_rel}}
-    scheduler = MingStreamingTalkerScheduler(
-        model_path=str(tmp_path / "model"),
-        voice="DB30",
-        talker=object(),
-        sample_rate=44100,
-    )
-    with pytest.raises(ValueError, match="default voice 'DB30' not found"):
-        scheduler.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
-
-
-def test_scheduler_validate_raises_when_wav_missing(tmp_path: Path):
-    talker_dir = tmp_path / "talker"
-    wav_rel = "spks/DB30.wav"
-    manifest = write_voice_manifest(
+    wav_rel = "data/spks/prompt.wav"
+    write_voice_manifest(
         talker_dir,
         {"DB30": {"prompt_text": "x", "prompt_wav_path": wav_rel}},
-        wav_files=None,
+        {wav_rel: b"\x00" * 16},
     )
-    voice_dict = {"DB30": {"prompt_text": "x", "prompt_wav_path": wav_rel}}
-    scheduler = MingStreamingTalkerScheduler(
-        model_path=str(tmp_path / "model"),
-        voice="DB30",
-        talker=object(),
-        sample_rate=44100,
+    presets = load_voice_presets(str(talker_dir), "DB30")
+    assert presets == {
+        "DB30": {"prompt_text": "x", "prompt_wav_path": str(talker_dir / wav_rel)}
+    }
+
+
+def test_load_voice_presets_falls_back_to_bundled_db30_without_manifest(
+    tmp_path: Path,
+):
+    """The published checkpoint ships no talker/data/voice_name.json; DB30 must still resolve."""
+    presets = load_voice_presets(str(tmp_path / "talker"), "DB30")
+    wav_path = Path(presets["DB30"]["prompt_wav_path"])
+    assert wav_path.is_file()
+    assert wav_path.read_bytes()[:4] == b"RIFF"
+    assert presets["DB30"]["prompt_text"]
+
+
+def test_load_voice_presets_allows_voice_none_with_unrelated_presets(tmp_path: Path):
+    talker_dir = tmp_path / "talker"
+    wav_rel = "spks/OTHER.wav"
+    write_voice_manifest(
+        talker_dir,
+        {"OTHER": {"prompt_text": "x", "prompt_wav_path": wav_rel}},
+        {wav_rel: b"\x00" * 16},
+    )
+    assert set(load_voice_presets(str(talker_dir), None)) == {"OTHER"}
+
+
+@pytest.mark.parametrize(
+    ("manifest", "wav_files", "default_voice", "error", "message"),
+    [
+        (
+            {"OTHER": {"prompt_text": "x", "prompt_wav_path": "spks/OTHER.wav"}},
+            {"spks/OTHER.wav": b"\x00" * 16},
+            "DB30",
+            ValueError,
+            "Default voice 'DB30' not found",
+        ),
+        (
+            {"DB30": {"prompt_text": "x", "prompt_wav_path": "spks/DB30.wav"}},
+            None,
+            "DB30",
+            FileNotFoundError,
+            "missing prompt wav",
+        ),
+        ({"DB30": {"prompt_text": "x"}}, None, "DB30", ValueError, "prompt_wav_path"),
+        (
+            {"DB30": {"prompt_wav_path": "spks/DB30.wav"}},
+            {"spks/DB30.wav": b"\x00" * 16},
+            "DB30",
+            ValueError,
+            "prompt_text",
+        ),
+        (None, None, "lingguang", ValueError, "Default voice 'lingguang' not found"),
+    ],
+)
+def test_load_voice_presets_rejects_unusable_manifest(
+    tmp_path: Path,
+    manifest: dict | None,
+    wav_files: dict | None,
+    default_voice: str,
+    error: type[Exception],
+    message: str,
+):
+    talker_dir = tmp_path / "talker"
+    if manifest is not None:
+        write_voice_manifest(talker_dir, manifest, wav_files)
+    else:
+        pass
+    with pytest.raises(error, match=message):
+        load_voice_presets(str(talker_dir), default_voice)
+
+
+@pytest.mark.parametrize(
+    "factory", [create_talker_executor, create_streaming_talker_executor]
+)
+def test_talker_factories_reject_bad_voice_setup_at_construction(
+    tmp_path: Path, factory
+):
+    """A bad voice setup used to surface only on the first speech request, after /health was green."""
+    write_voice_manifest(
+        tmp_path / "talker",
+        {"DB30": {"prompt_text": "x", "prompt_wav_path": "spks/DB30.wav"}},
     )
     with pytest.raises(FileNotFoundError, match="missing prompt wav"):
-        scheduler.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
-
-
-def test_scheduler_validate_raises_value_error_on_bad_manifest(tmp_path: Path):
-    talker_dir = tmp_path / "talker"
-    manifest = write_voice_manifest(
-        talker_dir,
-        {"DB30": {"prompt_text": "x"}},  # missing prompt_wav_path key
-    )
-    voice_dict = {"DB30": {"prompt_text": "x"}}
-    scheduler = MingStreamingTalkerScheduler(
-        model_path=str(tmp_path / "model"),
-        voice="DB30",
-        talker=object(),
-        sample_rate=44100,
-    )
-    with pytest.raises(ValueError, match="missing prompt_wav_path"):
-        scheduler.validate_voice_presets(voice_dict, str(manifest), str(talker_dir))
+        factory(str(tmp_path), device="cpu", voice="DB30")
 
 
 def bare_talker(voice_json_dict: dict | None = None) -> MingOmniTalker:
@@ -400,13 +356,6 @@ def test_process_segment_streams_every_internal_segment():
     assert second_outputs[0][2][0] == len("First segment.")
 
 
-def test_process_segment_single_chunk_below_duration_guard():
-    outputs = run_process_segment_with_chunk_lengths([10], text="Longer text.")
-
-    assert len(outputs) == 1
-    assert outputs[0][0].shape == (1, 10)
-
-
 def test_process_segment_multi_chunk_below_duration_guard():
     outputs = run_process_segment_with_chunk_lengths(
         [10, 15, 20], text="This segment is long enough to keep streaming."
@@ -433,12 +382,6 @@ def test_process_segment_duration_guard_preserves_strict_two_second_boundary():
     outputs = run_process_segment_with_chunk_lengths([20, 5, 5], text="Hi.")
 
     assert [item[0].shape[-1] for item in outputs] == [20, 5]
-
-
-def test_process_segment_empty_generation_has_no_outputs():
-    outputs = run_process_segment_with_chunk_lengths([], text="Hi.")
-
-    assert outputs == []
 
 
 def test_process_segment_duration_guard_does_not_concat_per_chunk(monkeypatch):
@@ -754,6 +697,7 @@ def test_duration_capped_steps_short_text_uses_floor():
         text_len=1, audio_detokenizer=detok, requested_max_steps=10_000
     )
     assert capped == expected
+    assert capped == 22
 
 
 def test_duration_capped_steps_long_text_uses_per_char_rate():
@@ -772,6 +716,7 @@ def test_duration_capped_steps_long_text_uses_per_char_rate():
         requested_max_steps=10_000,
     )
     assert capped == expected
+    assert capped == 417
 
 
 def test_duration_capped_steps_respects_requested_ceiling():
@@ -935,3 +880,45 @@ def test_generate_emits_final_true_when_duration_cap_hits(monkeypatch):
     assert len(yields) == 3
     flags = [bool(flag) for _, flag in yields]
     assert flags == [False, False, True]
+
+
+def test_generate_captures_the_decode_graph_with_thread_local_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    talker = object.__new__(MingOmniTalker)
+    stub_for_generate(talker, num_steps_before_stop=1)
+    pool_entry = talker.model_graph_pool.get()
+    talker.model_graph_pool.put((*pool_entry[:4], None))
+    events: list[str] = []
+
+    class FakeGraph:
+        def replay(self) -> None:
+            pass
+
+    class FakeGraphBackend:
+        @contextmanager
+        def capture(self, *, thread_local_errors: bool) -> Iterator[FakeGraph]:
+            events.append(f"capture:{thread_local_errors}")
+            yield FakeGraph()
+
+    def get_device_graph_backend(device: torch.device) -> FakeGraphBackend:
+        return FakeGraphBackend()
+
+    monkeypatch.setattr(
+        "sglang_omni.models.ming_omni.talker.modeling_ming_omni_talker.current_platform",
+        SimpleNamespace(
+            get_device_graph_backend=get_device_graph_backend,
+        ),
+    )
+
+    list(
+        MingOmniTalker.generate(
+            talker,
+            input_ids=torch.zeros(1, 2, dtype=torch.long),
+            inputs_embeds=torch.zeros(1, 2, 1),
+            min_new_token=0,
+            max_decode_steps=20,
+        )
+    )
+
+    assert events == ["capture:True"]

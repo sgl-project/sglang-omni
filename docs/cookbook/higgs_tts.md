@@ -61,6 +61,41 @@ sgl-omni serve \
 The voice-cloning examples below use local reference clips from
 `docs/_static/audio`.
 
+CUDA reference encoding temporarily disables cuDNN convolutions and cuDNN
+attention. These settings affect the whole process, so `audio_encoder` must
+run in a separate process from CUDA stages such as `tts_engine` and `vocoder`,
+even when they use different GPUs. The default layout already does this:
+CPU preprocessing and the audio encoder share `tts_frontend`, while the
+engine and vocoder share `pipeline` on the same GPU. Custom layouts that
+combine the CUDA encoder with another CUDA stage are rejected at configuration
+validation; CPU encoding does not have this restriction.
+
+## Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md). Run the server from the repository root on one Ascend 910B so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`.
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md) and run the server from the repository root so it can read the [voice cloning](#voice-cloning) clips in `docs/_static/audio`. Every stage runs on CPU; the codec decode graphs and the AR engine's graph capture stay off, and the AR engine decodes synchronously because async decode only pays for a device-to-host copy the CPU engine does not have.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --allowed-local-media-path docs/_static/audio \
+  --port 8000
+```
+
+The CPU engine sizes its KV pool in bytes rather than as a fraction of host RAM, defaulting to 8 GiB — about 58,000 tokens, or 14 sequences at the engine's context length. Resize it with `--tts_engine.engine.kv_cache_bytes`, which accepts a byte count or a binary size such as `4GiB`. The byte budget is mutually exclusive with the other ways of sizing the pool, so `--mem-fraction-static` or `--tts_engine.engine.max_total_tokens` needs `--tts_engine.engine.kv_cache_bytes null` beside it.
+
+Every request below works unchanged against the CPU server, streaming included. Generation runs slower than real time, so send one request at a time when latency matters.
+
 ## Synthesizing Speech
 
 ### Zero-shot
@@ -204,7 +239,9 @@ actual stream sample rate, channel count, and bit depth. Higgs defaults
 flushes the corresponding delayed-code rows at row 27. Clients can still set
 another value, including `0` to use the steady chunk size from the start. The
 producer and vocoder share the effective value, and it controls only the first
-chunk. Follow-up chunks return to the normal Higgs streaming window.
+chunk.
+
+After the first flush, both the producer and vocoder advance by `stream_followup_stride` delayed-code rows (75 by default). The default non-final flush positions are rows 27, 102, and 177. With four holdback frames, the corresponding audio chunks contain 20, 71, and 75 new codec frames; the second audio chunk is shorter because holdback starts after the first chunk. A final flush emits the remaining audio.
 
 2. Use Python
 
@@ -489,7 +526,7 @@ Reference output:
   <source src="../_static/audio/gaokao-listening.wav" type="audio/wav">
 </audio>
 
-#### Emotion
+**Emotion**
 
 | Token | Description |
 |---|---|
@@ -515,7 +552,7 @@ Reference output:
 | `<\|emotion:shame\|>` | Shame |
 | `<\|emotion:helplessness\|>` | Helplessness |
 
-#### Style
+**Style**
 
 | Token | Description |
 |---|---|
@@ -523,7 +560,7 @@ Reference output:
 | `<\|style:shouting\|>` | Shouting / projected voice |
 | `<\|style:whispering\|>` | Whisper |
 
-#### Sound Effects
+**Sound Effects**
 
 Pair each token with the matching onomatopoeia immediately after it.
 
@@ -539,7 +576,7 @@ Pair each token with the matching onomatopoeia immediately after it.
 | `<\|sfx:sniff\|>` | Sniff | Sff |
 | `<\|sfx:sneeze\|>` | Sneeze | Achoo |
 
-#### Prosody
+**Prosody**
 
 | Token | Effect |
 |---|---|
@@ -568,15 +605,15 @@ Pair each token with the matching onomatopoeia immediately after it.
 | `reference_codes` | list[list[int]] | `null` | Pre-encoded discrete codes, shape `[T, 8]` — alternative to `references[0].audio_path` |
 | `reference_text` | string | `null` | Transcript of reference audio when supplying `reference_codes` |
 | `max_new_tokens` | int | `2048` | Maximum number of generated multi-codebook steps |
-| `temperature` | float | `1.0` | Sampling temperature |
-| `top_p` | float | `null` | Top-p sampling |
-| `top_k` | int | `null` | Top-k sampling |
+| `temperature` | float | `0.8` | Sampling temperature |
+| `top_p` | float | `0.8` | Top-p sampling |
+| `top_k` | int | `30` | Top-k sampling |
 | `seed` | int | `null` | Random seed for reproducibility |
 
 
 ### Performance
 
-Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--max-concurrency` sweep against a Higgs server (`max_running_requests=16`, bf16, CUDA Graph on). Each row is the **mean of 3 runs**. Hardware: **1× H100**.
+Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--concurrency` sweep against a Higgs server (`max_running_requests=16`, bf16, CUDA Graph on). Each row is the **mean of 3 runs**. Hardware: **1× H100**.
 
 | Concurrency | Throughput (req/s) | Mean latency | RTF (per-req) | audio_s/s |
 |---:|---:|---:|---:|---:|
@@ -587,10 +624,10 @@ Throughput on Seed-TTS EN (full set, **N=1088** per run). Client `--max-concurre
 | 16 | 14.74 | 1079 ms | 0.262 | 61.84 |
 
 
-- **Concurrency** — Maximum number of in-flight client requests (`--max-concurrency`).
+- **Concurrency** — Maximum number of in-flight client requests (`--concurrency`).
 - **Throughput (req/s)** — Completed requests divided by total benchmark wall-clock time.
 - **Mean latency** — Average end-to-end time per request (send to full response received).
 - **RTF (per-req)** — Average ratio of processing time to generated audio duration per request. `<1` is faster than real time.
 - **audio_s/s** — Total seconds of audio produced divided by total benchmark wall-clock time.
 
-To reproduce the results, follow the instructions in [this script](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/eval/benchmark_tts_seedtts.py).
+To reproduce the results, run `python -m benchmarks run tts/seedtts-en` as described in the [benchmarks README](https://github.com/sgl-project/sglang-omni/blob/main/benchmarks/README.md).

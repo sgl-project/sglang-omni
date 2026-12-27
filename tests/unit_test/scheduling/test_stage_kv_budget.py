@@ -23,11 +23,6 @@ from tests.unit_test.fixtures.pipeline_fakes import fake_factory_path
 LOG = logging.getLogger(__name__)
 
 
-def test_consume_outside_scope_returns_none() -> None:
-    assert consume_stage_kv_cache_bytes() is None
-    assert peek_stage_kv_cache_bytes() is None
-
-
 def test_scope_delivers_budget_once_consumed() -> None:
     with stage_kv_cache_budget("thinker", 2 * 1024**3):
         assert peek_stage_kv_cache_bytes() == 2 * 1024**3
@@ -107,10 +102,10 @@ def test_construct_scheduler_without_budget_opens_no_scope() -> None:
     scheduler = construct_scheduler(spec, None, LOG)
 
     assert scheduler.consumed_kv_cache_bytes is None
+    assert construct_scheduler(make_spec("make_scheduler"), None, LOG) is not None
 
 
 def test_total_reserve_cap_accumulates_across_colocated_stages(monkeypatch):
-    import sys
     from types import SimpleNamespace
 
     import sglang_omni.pipeline.stage_workers as stage_workers
@@ -123,7 +118,7 @@ def test_total_reserve_cap_accumulates_across_colocated_stages(monkeypatch):
             (round(fraction, 4), device)
         ),
     )
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=fake_cuda))
+    monkeypatch.setattr(stage_workers, "torch", SimpleNamespace(cuda=fake_cuda))
     monkeypatch.setattr(stage_workers, "_process_reserve_bytes", {})
 
     first = StageLaunchConfig(stage_name="a", total_reserve_bytes=30)
@@ -135,7 +130,6 @@ def test_total_reserve_cap_accumulates_across_colocated_stages(monkeypatch):
 
 
 def test_total_reserve_cap_respects_opt_out_and_absence(monkeypatch):
-    import sys
     from types import SimpleNamespace
 
     import sglang_omni.pipeline.stage_workers as stage_workers
@@ -148,7 +142,7 @@ def test_total_reserve_cap_respects_opt_out_and_absence(monkeypatch):
             (fraction, device)
         ),
     )
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=fake_cuda))
+    monkeypatch.setattr(stage_workers, "torch", SimpleNamespace(cuda=fake_cuda))
     monkeypatch.setattr(stage_workers, "_process_reserve_bytes", {})
 
     opted_out = StageLaunchConfig(

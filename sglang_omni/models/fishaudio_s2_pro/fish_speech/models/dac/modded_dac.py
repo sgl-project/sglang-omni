@@ -1,16 +1,16 @@
 import math
-import typing as tp
 from dataclasses import dataclass
 from types import EllipsisType
-from typing import Optional, Union
 
 import numpy as np
 import torch
 from audiotools.ml import BaseModel
 from dac.model.base import CodecMixin
 from dac.nn.layers import Snake1d, WNConv1d, WNConvTranspose1d
+from dac.nn.quantize import VectorQuantize
 from torch import Tensor, nn
 from torch.nn import functional as F
+from torch.nn.utils import remove_weight_norm
 from torch.nn.utils.parametrizations import weight_norm
 from torch.nn.utils.parametrize import remove_parametrizations
 
@@ -123,9 +123,6 @@ class Transformer(nn.Module):
         else:
             self.register_buffer("freqs_cis", None)
 
-        causal_mask = torch.tril(torch.ones(32768, 32768, dtype=torch.bool))
-        self.register_buffer("causal_mask", causal_mask, persistent=False)
-
         self.max_batch_size = -1
         self.max_seq_length = -1
         self.use_kv_cache = False
@@ -155,8 +152,8 @@ class Transformer(nn.Module):
     def forward(
         self,
         x: Tensor,
-        input_pos: Optional[Tensor] = None,
-        mask: Optional[Tensor] = None,
+        input_pos: Tensor,
+        mask: Tensor,
     ) -> Tensor:
         if self.config.pos_embed_type == "rope":
             assert (
@@ -166,16 +163,6 @@ class Transformer(nn.Module):
             freqs_cis = self.freqs_cis[input_pos]
         else:
             freqs_cis = None
-
-        if mask is None:  # in case of non-causal model
-            if not self.training and self.use_kv_cache:
-                mask = self.causal_mask[None, None, input_pos]
-                mask = mask[..., : input_pos.max() + 1]
-            else:
-                mask = self.causal_mask[None, None, input_pos]
-                mask = mask[..., input_pos]
-        else:
-            pass
 
         for i, layer in enumerate(self.layers):
             x = layer(x, input_pos, freqs_cis, mask)
@@ -259,7 +246,7 @@ class Attention(nn.Module):
         x: Tensor,
         freqs_cis: Tensor,
         mask: Tensor,
-        input_pos: Optional[Tensor] = None,
+        input_pos: Tensor | None = None,
     ) -> Tensor:
         bsz, seqlen, _ = x.shape
 
@@ -357,7 +344,7 @@ class LayerScale(nn.Module):
     def __init__(
         self,
         dim: int,
-        init_values: Union[float, Tensor] = 1e-2,
+        init_values: float | Tensor = 1e-2,
         inplace: bool = False,
     ) -> None:
         super().__init__()
@@ -377,7 +364,7 @@ class WindowLimitedTransformer(Transformer):
         self,
         config: ModelArgs,
         input_dim: int = 512,
-        window_size: Optional[int] = None,
+        window_size: int | None = None,
         causal: bool = True,
         look_ahead_conv: nn.Module = None,
     ):
@@ -402,45 +389,46 @@ class WindowLimitedTransformer(Transformer):
     def make_window_limited_mask(
         self,
         max_length: int,
-        x_lens: Optional[Tensor] = None,
+        device: torch.device,
+        x_lens: Tensor | None = None,
     ) -> Tensor:
         """
         Make mask to form window limited attention.
         """
         if self.causal:
-            mask = torch.tril(torch.ones(max_length, max_length))
-            row_indices = torch.arange(max_length).view(-1, 1)
+            row_indices = torch.arange(max_length, device=device).view(-1, 1)
             window_size = self.window_size or max_length
             valid_range = (row_indices - window_size + 1).clamp(min=0)
-            column_indices = torch.arange(max_length)
-            mask = (column_indices >= valid_range) & mask.bool()
+            column_indices = torch.arange(max_length, device=device)
+            mask = (column_indices <= row_indices) & (column_indices >= valid_range)
         else:
             raise NotImplementedError
-        mask = mask.bool()[None, None]
-        return mask
+        return mask[None, None]
 
     def make_mask(
         self,
         max_length: int,
-        x_lens: Optional[Tensor] = None,
+        device: torch.device,
+        x_lens: Tensor | None = None,
     ) -> Tensor:
         """
         Make ordinary mask if window size is not specified.
         """
         if self.causal:
-            mask = torch.tril(torch.ones(max_length, max_length))
+            row_indices = torch.arange(max_length, device=device).view(-1, 1)
+            column_indices = torch.arange(max_length, device=device)
+            return (column_indices <= row_indices)[None, None]
+        elif x_lens is None:
+            return torch.ones((1, 1, 1, max_length), dtype=torch.bool, device=device)
         else:
-            mask = torch.ones(max_length, max_length)
-            mask = mask.bool()[None, None]
-            for i, x_len in enumerate(x_lens):
-                mask[:x_len, i] = 0
-        mask = mask.bool()[None, None]
-        return mask
+            lengths = torch.as_tensor(x_lens, device=device).view(-1, 1)
+            key_positions = torch.arange(max_length, device=device).view(1, -1)
+            return (key_positions < lengths)[:, None, None, :]
 
     def forward(
         self,
         x: Tensor,
-        x_lens: Optional[Tensor] = None,
+        x_lens: Tensor | None = None,
     ) -> Tensor:
         if self.channels_first:
             x = x.transpose(1, 2)
@@ -452,10 +440,9 @@ class WindowLimitedTransformer(Transformer):
         # construct mask to form window limited attention
         max_length = x.shape[1]
         if self.window_size is not None:
-            mask = self.make_window_limited_mask(max_length, x_lens)
+            mask = self.make_window_limited_mask(max_length, x.device, x_lens)
         else:
-            mask = self.make_mask(max_length, x_lens)
-        mask = mask.to(x.device)
+            mask = self.make_mask(max_length, x.device, x_lens)
         x = super().forward(x, input_pos, mask)
         x = self.output_proj(x)  # (B, T, D)
         if self.channels_first:
@@ -501,7 +488,7 @@ def init_weights(m):
         pass
 
 
-def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
+def unpad1d(x: torch.Tensor, paddings: tuple[int, int]):
     """Remove padding from x, handling properly zero padding. Only for 1d!"""
     padding_left, padding_right = paddings
     assert padding_left >= 0 and padding_right >= 0, (padding_left, padding_right)
@@ -513,7 +500,7 @@ def unpad1d(x: torch.Tensor, paddings: tp.Tuple[int, int]):
 def get_extra_padding_for_conv1d(
     x: torch.Tensor, kernel_size: int, stride: int, padding_total: int = 0
 ) -> int:
-    """See `pad_for_conv1d`."""
+    """See pad_for_conv1d."""
     length = x.shape[-1]
     n_frames = (length - kernel_size + padding_total) / stride + 1
     ideal_length = (math.ceil(n_frames) - 1) * stride + (kernel_size - padding_total)
@@ -522,7 +509,7 @@ def get_extra_padding_for_conv1d(
 
 def pad1d(
     x: torch.Tensor,
-    paddings: tp.Tuple[int, int],
+    paddings: tuple[int, int],
     mode: str = "zeros",
     value: float = 0.0,
 ):
@@ -586,7 +573,7 @@ class CausalConvNet(nn.Module):
         return self
 
     def remove_weight_norm(self):
-        self.conv = remove_parametrizations(self.conv)
+        self.conv = remove_parametrizations(self.conv, "weight")
         return self
 
 
@@ -614,7 +601,7 @@ class CausalTransConvNet(nn.Module):
         return self
 
     def remove_weight_norm(self):
-        self.conv = remove_parametrizations(self.conv)
+        self.conv = remove_parametrizations(self.conv, "weight")
         return self
 
 
@@ -722,7 +709,7 @@ class Encoder(nn.Module):
         # Create first convolution
         self.block = [conv_class(1, d_model, kernel_size=7, padding=3)]
 
-        # Create EncoderBlocks that double channels as they downsample by `stride`
+        # Create EncoderBlocks that double channels as they downsample by stride
         for stride, n_t_layer in zip(strides, n_transformer_layers):
             d_model *= 2
             self.block += [
@@ -761,7 +748,8 @@ class DecoderBlock(nn.Module):
     ):
         super().__init__()
         conv_trans_class = CausalWNConvTranspose1d if causal else WNConvTranspose1d
-        transformer_module = (
+        # note (0xtoward): keep the constructor call for RNG parity until verified separately.
+        _ = (
             nn.Identity()
             if n_t_layer == 0
             else (
@@ -779,7 +767,6 @@ class DecoderBlock(nn.Module):
             )
         )
         self.block = nn.Sequential(
-            # transformer_module,
             Snake1d(input_dim),
             conv_trans_class(
                 input_dim,
@@ -850,7 +837,7 @@ class DAC(BaseModel, CodecMixin):
         self,
         encoder_dim: int = 64,
         encoder_rates: list[int] | None = None,
-        latent_dim: int = None,
+        latent_dim: int | None = None,
         decoder_dim: int = 1536,
         decoder_rates: list[int] | None | EllipsisType = ...,
         quantizer: torch.nn.Module = None,
@@ -939,7 +926,7 @@ class DAC(BaseModel, CodecMixin):
         self,
         audio_data: torch.Tensor,
         audio_lengths: torch.Tensor = None,
-        n_quantizers: int = None,
+        n_quantizers: int | None = None,
         **kwargs,
     ):
         """Encode given audio data and return quantized latent codes
@@ -982,14 +969,34 @@ class DAC(BaseModel, CodecMixin):
             pass
 
         z = self.encoder(audio_data)
-        vq_results = self.quantizer(z, n_quantizers, **kwargs)
-        indices = vq_results.codes
+        encode_codes = getattr(self.quantizer, "encode_codes", None)
+        # note (Zhuofeng-Li): encoding needs codes, without reconstructing unused latents.
+        if (
+            not self.training
+            and not self.quantizer.training
+            and not kwargs
+            and callable(encode_codes)
+        ):
+            indices = encode_codes(z, n_quantizers=n_quantizers)
+        else:
+            vq_results = self.quantizer(z, n_quantizers, **kwargs)
+            indices = vq_results.codes
         indices_lens = torch.ceil(audio_lengths / self.frame_length).long()
         return indices, indices_lens
 
     def from_indices(self, indices: torch.Tensor):
         z = self.quantizer.decode(indices)
         return self.decoder(z)
+
+    def fold_weight_norm(self) -> None:
+        for module in list(self.modules()):
+            if isinstance(module, (CausalConvNet, CausalTransConvNet)):
+                module.remove_weight_norm()
+            elif isinstance(module, VectorQuantize):
+                remove_weight_norm(module.in_proj)
+                remove_weight_norm(module.out_proj)
+            else:
+                pass
 
     def decode(self, z: torch.Tensor):
         """Decode given latent codes and return audio data
@@ -1015,8 +1022,8 @@ class DAC(BaseModel, CodecMixin):
         audio_data: torch.Tensor,
         template: torch.Tensor = None,
         mask: torch.Tensor = None,
-        sample_rate: int = None,
-        n_quantizers: int = None,
+        sample_rate: int | None = None,
+        n_quantizers: int | None = None,
         **kwargs,
     ):
         """Model forward pass
@@ -1027,7 +1034,7 @@ class DAC(BaseModel, CodecMixin):
             Audio data to encode
         sample_rate : int, optional
             Sample rate of audio data in Hz, by default None
-            If None, defaults to `self.sample_rate`
+            If None, defaults to self.sample_rate
         n_quantizers : int, optional
             Number of quantizers to use, by default None.
             If None, all quantizers are used.

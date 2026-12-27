@@ -13,9 +13,12 @@ from sglang_omni.config import (
 from sglang_omni.config.schema import stage_process_name
 from sglang_omni.platforms import current_platform
 from sglang_omni.utils.cpu import bounded_intraop_threads
+from sglang_omni.utils.device import resolve_device_spec
 
 _PKG = "sglang_omni.models.higgs_tts"
 _PREPROCESS_MAX_WORKERS = 2
+# note (siju-samuel): a fraction of host RAM is no KV budget; 8 GiB holds 14 sequences at 4096 tokens.
+CPU_KV_CACHE_BYTES = 8 * 1024**3
 
 
 class HiggsTtsPipelineConfig(PipelineConfig):
@@ -23,7 +26,7 @@ class HiggsTtsPipelineConfig(PipelineConfig):
 
     Preprocessing normalizes text/reference inputs; audio_encoder codec-encodes
     raw reference audio and builds the prompt; tts_engine composes the delayed
-    reference-code embeddings at ``-100`` placeholder positions and drives the
+    reference-code embeddings at -100 placeholder positions and drives the
     SGLang AR loop; vocoder reverses the delay pattern and decodes the waveform.
     """
 
@@ -119,8 +122,43 @@ class HiggsTtsPipelineConfig(PipelineConfig):
             pass
         return env_defaults
 
+    def validate_processes(self) -> None:
+        super().validate_processes()
+        audio_encoder = self.stage_named("audio_encoder")
+        if resolve_device_spec(audio_encoder.factory.device) != "cuda":
+            return
+        else:
+            pass
+
+        encoder_process = stage_process_name(audio_encoder)
+        for stage in self.stages:
+            if stage.name == audio_encoder.name or (
+                stage.gpu is None and stage.name not in ("tts_engine", "vocoder")
+            ):
+                continue
+            elif (
+                stage_process_name(stage) == encoder_process
+                and resolve_device_spec(stage.factory.device) == "cuda"
+            ):
+                # note (Ratish): cuDNN and SDPA policy is process-wide, even across GPUs.
+                raise ValueError(
+                    "CUDA audio_encoder must use a separate process from "
+                    f"CUDA stage {stage.name!r}; reference encoding changes "
+                    "process-wide cuDNN and SDPA settings"
+                )
+            else:
+                pass
+
     def model_post_init(self, __context: object = None) -> None:
         super().model_post_init(__context)
+        # note (siju-samuel): a configuration rebuilt from written stages keeps what it wrote.
+        if current_platform.is_cpu() and "stages" not in self.model_fields_set:
+            tts_engine = self.stage_named("tts_engine")
+            # note (siju-samuel): async decode overlaps a device-to-host copy a CPU engine does not have.
+            tts_engine.factory.enable_async_decode = False
+            tts_engine.engine.kv_cache_bytes = CPU_KV_CACHE_BYTES
+        else:
+            pass
         stages = {stage.name: stage for stage in self.stages}
         vocoder_extra = stages["vocoder"].factory.model_extra or {}
         tts_engine_extra = stages["tts_engine"].factory.model_extra or {}

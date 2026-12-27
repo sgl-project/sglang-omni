@@ -14,17 +14,26 @@ tests/
 │   ├── test_tts_latency_ci.py
 │   ├── test_asr_ci_multi_speaker.py
 │   ├── test_asr_ci_seedtts.py
-│   └── test_fun_asr_realtime.py
+│   ├── test_asr_ci_realtime.py
+│   ├── test_fun_asr_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
+    │   ├── test_duplex_*.py
+    │   ├── test_fdb_*.py
     │   ├── test_dataset_regressions.py
     │   └── test_runtime_metrics.py
     ├── ci/
-    │   ├── test_cpu_contention.py
-    │   ├── test_cpuset_pinning.py
-    │   ├── test_ci_model_pick.py
-    │   ├── test_tts_mps_runtime.py
-    │   └── test_tts_mps_workflow_contract.py
+    │   ├── test_ci_stage_suggestion.py
+    │   ├── test_ensure_hf_models.py
+    │   ├── test_parallel_accelerator_pytest.py
+    │   ├── test_pr_ci_approval.py
+    │   ├── test_pr_description.py
+    │   ├── test_pr_labeler.py
+    │   ├── test_run_accelerator_unit_tests.py
+    │   ├── test_stale_branch_hint.py
+    │   └── test_workflows.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
@@ -38,13 +47,15 @@ tests/
     │   ├── test_integration.py
     │   └── test_weight_preprocess.py
     ├── fixtures/
+    │   ├── duplex_fakes.py
     │   ├── fish_fakes.py
     │   ├── mini_checkpoint.py
     │   ├── pipeline_fakes.py
     │   └── qwen_fakes.py
     ├── utils/
     │   ├── test_audio.py
-    │   └── test_g711.py
+    │   ├── test_g711.py
+    │   └── test_managed_workers.py
     ├── preprocessing/
     │   ├── test_cache_key.py
     │   ├── test_resample_cache.py
@@ -52,6 +63,18 @@ tests/
     │   └── test_video.py
     ├── sampling/
     │   └── test_seed.py
+    ├── scripts/
+    │   ├── test_asr_ci_labels.py
+    │   ├── test_check_comment_backticks.py
+    │   ├── test_check_diff_style.py
+    │   ├── test_check_doc_style.py
+    │   ├── test_check_doc_style_navigation.py
+    │   ├── test_check_if_else.py
+    │   ├── test_docs_diff.py
+    │   ├── test_mac_ci_gate.py
+    │   ├── test_mac_metal_ci_gate.py
+    │   ├── test_review_docs.py
+    │   └── test_xpu_ci_model_labels.py
     ├── vendor/
     │   ├── test_sglang_layers_patch.py
     │   └── test_sglang_server_args.py
@@ -83,6 +106,7 @@ tests/
     │   └── test_model_capabilities.py
     ├── model_runner/
     │   ├── test_arch_override.py
+    │   ├── test_jit_warmup.py
     │   └── test_prefill_cuda_graph_usage.py
     ├── audar_tts/
     │   └── test_pipeline.py
@@ -98,7 +122,6 @@ tests/
     │   ├── test_fp8_backend_config.py
     │   ├── test_example_launcher.py
     │   ├── test_logit_shaping.py
-    │   ├── test_model_fixture_overrides.py
     │   ├── test_mrope_positions.py
     │   ├── test_pipeline.py
     │   ├── test_sglang_ar_budget.py
@@ -134,6 +157,7 @@ tests/
     │   ├── test_engine_builder.py
     │   ├── test_flow_head.py
     │   ├── test_hf_config.py
+    │   ├── test_incremental_codec.py
     │   ├── test_model_runner.py
     │   ├── test_pipeline.py
     │   ├── test_preprocessing.py
@@ -147,6 +171,12 @@ tests/
     │   └── test_vocoder_streaming.py
     ├── llada2_uni/
     │   └── test_request_builders.py
+    ├── miburi/
+    │   ├── test_gesture_stage.py
+    │   ├── test_miburi_config.py
+    │   ├── test_miburi_gesture_xpu.py
+    │   ├── test_miburi_loading.py
+    │   └── test_miburi_motion.py
     ├── minimax_music3/
     │   ├── test_core.py
     │   └── test_request_builders.py
@@ -155,6 +185,10 @@ tests/
     │   ├── test_paged_rollback.py
     │   ├── test_request_builders.py
     │   └── test_streaming_codec.py
+    ├── haru/
+    │   ├── test_moe_checkpoint.py
+    │   ├── test_realtime.py
+    │   └── test_runner.py
     ├── personaplex/
     │   ├── test_code2wav_stream.py
     │   ├── test_depformer.py
@@ -182,8 +216,6 @@ tests/
     ├── fun_cosyvoice3/
     │   ├── test_flow_batch.py
     │   ├── test_engine_builder.py
-    │   ├── test_mlx_model.py
-    │   ├── test_mlx_vocoder_backend.py
     │   ├── test_model_runner.py
     │   ├── test_pipeline.py
     │   ├── test_request_builders.py
@@ -222,9 +254,6 @@ tests/
     │   ├── test_s0_gate.py
     │   ├── test_state_pool.py
     │   └── test_streaming_vocoder.py
-    ├── router/
-    │   ├── test_app.py
-    │   └── test_core.py
     ├── profiler/
     │   ├── test_event_recorder.py
     │   ├── test_stop_run_id.py
@@ -367,6 +396,12 @@ Relevant model CI ownership:
   and drives `/v1/realtime?intent=transcription` over a real WebSocket:
   manual commit across several rollback refreshes, server-VAD finalization
   without a commit, and recovery after a mid-decode disconnect.
+- `test_haru_realtime.py`: starts Haru-4B from `HARU_MODEL_PATH` with
+  `--enable-realtime`, so startup warmup runs, then drives `/v1/realtime` over
+  a real WebSocket twice with the same seed and reference voice: frames arrive
+  before the 400 ms unit completes, the tail pads to one unit, and the second
+  session replays the first byte for byte. Marked `accelerator`; skipped
+  without the checkpoint or `haru-speech`.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -381,10 +416,15 @@ Relevant model CI ownership:
   benchmarks retain concurrency 32.
 - CI env alignment on the H100 repro host: `source .github/scripts/ci_env.sh`
   then `source omni/bin/activate`.
-  Omni CI (`omni-ci.yaml`) runs benchmark suites sequentially after one shared
-  setup: PR Test (`test.yaml` unit tests) → ASR CI → TTS CI → Qwen3-Omni CI. A
-  failure in an earlier suite does not skip later ones; only a failed setup
-  blocks the chain.
+  Omni CI (`omni-ci.yaml`) runs eight CPU unit-test partitions on GitHub-hosted
+  Ubuntu VMs directly after preflight, in parallel with shared H100 setup and PR Test
+  (`test.yaml` accelerator unit tests). When PR Test finishes, ASR CI, TTS CI,
+  MPS CI and Omni model CI start independently and run in parallel without
+  waiting for the hosted CPU partitions (MPS uses `github.sha`, the merge commit
+  on a regular `pull_request` run). Any CI stage
+  label except `run-mac-ci` runs both unit-test suites; each other suite runs
+  only when its stage is selected (see the CI section of the pull request template). A failed or
+  skipped suite does not skip any other; only a failed setup blocks the H100 stages.
   Full WER sweep: `.github/scripts/run_all_wer_ci_aligned.sh` (milestones on
   stdout; details in `/tmp/wer_ci_qwen3.log` and `/tmp/wer_ci_tts.log`).
 - GPU handoff between stages: `.github/scripts/delete_gpu_process.sh --kill-orphans` (kills orphan
@@ -446,16 +486,17 @@ python3 -m pytest tests/test_model/test_ming_tp_parity_ci.py -q -s
 - CLI flag `--tts-ci-model {higgs,moss,qwen3-tts,cosyvoice3,qwen3-tts-custom-voice}`:
   select the TTS CI model preset for `test_tts_ci.py` without editing source.
   Defaults to the `TTS_CI_MODEL` environment variable, then `higgs`.
-- CLI flag `--asr-ci-model {fun,qwen3,whisper}`: select the ASR CI model preset for
+- CLI flag `--asr-ci-model {ark,fun,qwen3,whisper}`: select the ASR CI model preset for
   `test_asr_ci_seedtts.py` without editing source. Defaults to the
   `ASR_CI_MODEL` environment variable, then `fun`.
+  `ark` serves ARK-ASR's default DFlash configuration at a pinned target revision. Select it in GitHub CI with `run-ark-asr-3b`, which runs SeedTTS ASR alone, or add `run-asr-ci` to run MOSS-TD multi-speaker as well. Calibration uses two H100 workers behind the managed router, at the stage's concurrency of 96.
 - CLI flag `--omni-ci-model {qwen3-omni,minicpmo}` selects the offline Omni
   model tests. It defaults to `OMNI_CI_MODEL`, then `qwen3-omni`.
-  GitHub CI accepts the mutually exclusive `run-qwen3-omni` and `run-minicpmo`
-  labels, or the `omni_ci_model` manual-dispatch input. The input overrides
-  a single label; conflicting labels fail selection. Without either, Qwen3-Omni
-  remains selected. `/tag-and-rerun-ci minicpmo` selects MiniCPM-O 4.5 and
-  reruns Omni CI; it can be combined with one TTS and one ASR model target.
+  GitHub CI runs the Omni stage with `run-omni-ci`, or with one of the
+  mutually exclusive `run-qwen3-omni-30b-a3b-instruct` and
+  `run-minicpm-o-4.5` labels, which also select the model; with neither,
+  the stage draws one at random. A manual dispatch takes the same labels through its
+  `ci_labels` input.
   Model selection does not imply calibrated performance or quality thresholds.
   MiniCPM uses two complete one-GPU workers behind the Rust router, with
   non-streaming speech output. The shared stages cover thinker length, SeedTTS,
@@ -538,6 +579,10 @@ that happened to contain an older version of the test.
     definitions in `benchmarks/realtime_asr/metrics.py` pinned with hand-built
     traces (first-partial refresh-point lookup, partial gaps, committed→final,
     protocol invariant violations, percentile summaries). No GPU or server.
+  - `test_duplex_*.py` and `test_fdb_*.py`: Full-Duplex-Bench recording,
+    protocol oracle, scoring and runbook. The fake peers, traces, datasets and
+    scoring trees they share live in `fixtures/duplex_fakes.py`; test files do
+    not import each other.
 - `unit_test/utils/`: Shared utility tests:
   - audio loading helpers for data URIs, file URIs, HTTP URLs, timeout fallback,
     and mono/channel preservation, plus the 8 kHz telephony fixtures under
@@ -560,6 +605,11 @@ that happened to contain an older version of the test.
     Graph replay without exposing padded rows.
   - prefill CUDA Graph usage: isolated counter state, replay/eager phase
     classification, executed-bucket counts, and JSON-safe model-info output.
+  - parallel JIT kernel warmup (`test_jit_warmup.py`): non-CUDA and
+    `SGLANG_CRASH_ON_JIT_COMPILE=1` gating, KV-width/alignment kernel
+    selection, concurrent execution and failure isolation, native SGLang
+    warmup-pool delegation, `SGLModelRunner` init/finally join lifecycle, and
+    an `accelerator` CUDA cache-population round-trip.
 - `unit_test/models/`: Model registry and cross-model contract tests:
   - static TTS `ModelCapabilities` declarations, registry lookup, aliases, and
     launcher startup logging.
@@ -585,6 +635,16 @@ that happened to contain an older version of the test.
     builder resolved once, the CUDA Graph config it declared reads back through
     `resolution_result` and the generation batch policy accessors, and the
     encoder memory reserve is applied to the declared fraction.
+  - session unit KV admission (`test_session_row_admission.py`): a unit SGLang's
+    prefill budget refuses for KV while nothing is running or admitted is marked
+    for a `session_capacity_exhausted` end; a unit held behind other work, or
+    held back for another reason, keeps waiting.
+  - session unit KV refusal through the real scheduler, bridge, streaming
+    session and a four-page CPU KV pool (`test_session_kv_refusal.py`): the
+    refused unit leaves the waiting queue and the bridge with a
+    `session_capacity_exhausted` error, its session keeps its KV until it
+    closes, the unit queued behind it is admitted on the next pass, and the
+    session's next unit is admitted once capacity returns.
 - `unit_test/qwen3_asr/`: Qwen3-ASR unit tests:
   - pipeline config and stage factory `max_running_requests=64` default,
     async-decode default,
@@ -690,13 +750,21 @@ that happened to contain an older version of the test.
   - talker behavior, including partial-prefix startup gate, the real
     `_build_talker_request_data` propagation contract (input_ids,
     tts_pad_embed, sampling_seed, fallback chunks, thinker_done), and the
-    `_rollback_decode_prep_after_skip` idempotency contract, projected prefill
+    per-row decode readiness (a row without its next text is excluded from the step with its KV and rejoins after it), projected prefill
     tensor storage/slicing, decode feedback/text FIFO consumption, and replay
     of generated-token input embeds after decode retract
   - `test_talker_codec_coalesce.py`: CPU frame-threshold, snapshot
     ownership, first-flush, post-prefix window cadence, EOS removal, final-tail,
     and feedback-order contracts. Early Talker startup opt-in, chunk gates, and
     config forwarding are covered in `test_talker.py` and `test_config_manager.py`.
+  - the realtime Session route (`test_session_config.py`, `test_session_stage_graph.py`,
+    `test_session_input.py`, `test_session_preprocessing.py`, `test_session_encoders.py`,
+    `test_thinker_session.py`, `test_thinker_session_positions.py`, `test_talker_session.py`):
+    the profile's stage routes and graph, the dialog's turn cutting, frame cap, interrupt
+    and truncate forwarding over real coordinator routes, one prompt per turn with
+    retained media rows, the thinker's native-session history, refill of an interrupted
+    reply and rebuild after a truncate, M-RoPE positions over retained history against a
+    one-shot computation, and the talker's one request per reply.
   - Code2Wav streaming/cleanup behavior plus bounded batching deadlines,
     fire rules, sub-batch decomposition, output equivalence, and lifecycle.
     `test_code2wav_batching.py` also covers per-window batch ceilings,
@@ -839,12 +907,8 @@ that happened to contain an older version of the test.
   - scheduler terminal/abort cleanup, complete row reset and reuse, mixed-batch
     ownership, and async resolve contracts.
 
-- `unit_test/router/`: SGLang-Omni Router unit tests:
-  - router CLI/config behavior
-  - worker metadata and health-state contracts
-  - request routing, proxying, and streaming relay
-  - worker selection policy behavior
-  - managed launcher command construction and cleanup.
+- `unit_test/utils/test_managed_workers.py`: CI worker command construction, GPU placement, parallel readiness, and process-group cleanup for `tests/utils/managed_workers.py`.
+- `sglang_omni_router/tests/` (from the repository root): Rust router process, HTTP, media, WebSocket, and voice integration tests. Unit tests live next to the Rust implementation.
 
 - `unit_test/serve/`: In-process serving API unit tests:
   - generation-stage SGLang server-args role mapping and CLI override capability boundaries
@@ -901,13 +965,9 @@ that happened to contain an older version of the test.
   speech validation, reference-audio encoding and caching, llama.cpp generation,
   and 24 kHz vocoder output contracts.
 
-- `unit_test/ci/`: CPU unit tests for CI configuration and infrastructure,
-  including CPU allocation and contention accounting, TTS model rotation, and
-  same-GPU MPS launcher, evidence, cleanup, and workflow contracts. These tests
-  use synthetic state and do not launch an MPS workload.
-
 - `unit_test/cli/`: SGLang backend registration, option forwarding,
-  configuration-only launch behavior, and backend-specific help ownership.
+  configuration-only launch behavior, and parity between
+  `sglang serve --model-type omni` and `sgl-omni serve`.
 
 - `unit_test/client/`: Audio conversion, resampling, channel preservation, and
   response decoding for completion, speech, log-probability, and rollout fields.
@@ -919,6 +979,13 @@ that happened to contain an older version of the test.
   lowering, reference encoding, model-runner lifecycle, flow matching, bounded
   acoustic state, vocoder batching, and streaming cleanup. CUDA Graph parity in
   `test_tail.py` is marked `accelerator`; the remaining tests run on CPU.
+
+- `unit_test/haru/`: Haru realtime admission and first-frame output over a
+  fake session client, and loading a mixture-of-experts checkpoint into a small
+  model with bias-selected experts. Runner tests cover which steps replay the
+  decode CUDA graph and how conversations borrow codec streams and prompts.
+  Tests run on CPU without model weights and require SGLang and `haru-speech`,
+  but do not start an engine.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
   contract (thinker tokens vs talker steps), streaming code2wav equivalence
@@ -938,16 +1005,35 @@ that happened to contain an older version of the test.
   channel, `audios` input, role prompt, voice resolution, `stage_params`),
   voice-archive unpacking (read-only fallback, no partial folder), and
   request lowering (decode budget, reference sampling defaults over client
-  filler values, seeds, stream chunks, context limit, input validation). CPU
-  only, no weights; runner and request tests need SGLang but start no engine.
+  filler values, seeds, stream chunks, context limit, input validation), and
+  full-duplex sessions (a session stepped unit by unit through the LM session
+  adapter matches one offline request row for row, frame for frame and word
+  for word, however the audio is cut into units; per-session Mimi encode and
+  batched decode on the offline decode slots; the prompt handed on once; stage
+  sizes and settings resolved through the session config; deployment and
+  session voice, role prompt and sampling; the `/v1/realtime` events, and a
+  session over the WebSocket against a scripted pipeline). CPU only, no
+  weights; runner and request tests need SGLang but start no engine.
+
+- `unit_test/miburi/`: MIBURI on tiny random native models: release-layout
+  checkpoint keys mapped onto the gesture LM and motion codecs (every tensor
+  loaded or named unused, weight norms folded), codec features to
+  `smplx_motion` rows, the gesture stage's session contract (one 80 ms motion
+  chunk per agent frame, idle slices in silence, batched sessions keeping the
+  codes and, up to batched rounding, the motion they have alone), and the
+  speech and gesture Session graph config. No weights; the `accelerator` cases
+  put the same tiny runtime on the device for the gesture frame's device graph
+  and its replay, a session, and the loader's weight placement.
 
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.
 
 - `unit_test/minimax_music3/`: MiniMax Music 3 request validation, placement,
   acoustic configuration, hidden-frame buffering, deterministic sampling,
-  attention and decoder contracts, abort handling, and relay tensor validation.
-  Kernel and CUDA Graph parity cases in `test_core.py` are marked `accelerator`.
+  attention and decoder contracts, abort handling, relay tensor validation, and
+  AR async decode committing the same frames as synchronous decode.
+  Kernel, CUDA Graph and seeded-sampler async decode parity cases in
+  `test_core.py` are marked `accelerator`.
 
 - `unit_test/preprocessing/`: Reference-audio cache identity, bit-exact cached
   resampling, audio-source resolution (including declared G.711 bytes getting
@@ -1003,7 +1089,20 @@ that happened to contain an older version of the test.
   accounting, exact binary chunk wire sizes and state cleanup without worker processes. Run the session suite with
   `python -m pytest tests/unit_test/pipeline/test_session_*.py tests/unit_test/scheduling/test_session.py -q`.
 
+- `unit_test/pipeline/test_session_graph_edges.py`: Graph edge semantics over spawned
+  stage owners: a preempting interrupt drops the turn's queued output and not the next
+  turn, input during an interrupt waits unfenced, `drop_oldest` edges between nodes and
+  on the client's input, a control edge passing a full data edge, a blocking edge
+  holding its producer, and a node failure failing the outputs and closing the graph.
 - `unit_test/pipeline/test_session_shutdown.py`: Deterministic thread and trace
   fences cover shutdown during abort/append hooks and the open/append window
   between the final hook check and owner unlock, requiring exactly-once cleanup
   after native work returns without blocking shutdown.
+
+### Streaming cascade
+
+`unit_test/models/test_streaming_cascade.py`, `unit_test/pipeline/test_streaming_cascade.py`, `unit_test/serve/test_session_bridge.py`, `unit_test/serve/test_session_wire.py`, `unit_test/serve/test_realtime_turn_based.py`, `unit_test/pipeline/test_session_graph.py` and `unit_test/scheduling/test_streaming_vocoder_session.py` cover the cascade and the turn-based realtime interaction on CPU with loopback services; `test_model/test_streaming_cascade_realtime.py` runs against live services as described in the [Full-Duplex Guide](../docs/developer_reference/full_duplex_guide.md#streaming-cascade).
+
+```bash
+python -m pytest tests/unit_test/models/test_streaming_cascade.py tests/unit_test/pipeline/test_streaming_cascade.py tests/unit_test/serve/test_session_bridge.py tests/unit_test/serve/test_session_wire.py tests/unit_test/serve/test_realtime_turn_based.py tests/unit_test/pipeline/test_session_graph.py -q
+```

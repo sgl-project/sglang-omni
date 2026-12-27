@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Literal, TypedDict, overload
 
 import torch
 
+from sglang_omni.models.ming_omni.components.voice_presets import load_voice_presets
 from sglang_omni.models.ming_omni.io import (
     MingOmniPipelineState,
     StreamState,
@@ -17,6 +19,7 @@ from sglang_omni.models.ming_omni.io import (
 from sglang_omni.models.ming_omni.pipeline.next_stage import AUDIO_STAGE, IMAGE_STAGE
 from sglang_omni.models.ming_omni.tp_utils import validate_stage_tp_support
 from sglang_omni.proto import StagePayload
+from sglang_omni.utils.cpu import automatic_video_decode_threads
 
 
 def project_preprocessing_to_audio_encoder(payload: StagePayload) -> StagePayload:
@@ -242,11 +245,19 @@ def single_encoder_stage_name(state: MingOmniPipelineState) -> str:
     return next(iter(state.encoder_outs))
 
 
-def create_preprocessing_executor(model_path: str):
+def create_preprocessing_executor(
+    model_path: str, video_decode_threads: int | None = None
+):
     from sglang_omni.models.ming_omni.components.preprocessor import MingPreprocessor
     from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 
-    preprocessor = MingPreprocessor(model_path=model_path)
+    if video_decode_threads is None:
+        video_decode_threads = automatic_video_decode_threads(1)
+    else:
+        pass
+    preprocessor = MingPreprocessor(
+        model_path=model_path, video_decode_threads=video_decode_threads
+    )
 
     async def _preprocess(payload: StagePayload) -> StagePayload:
         return await preprocessor(payload)
@@ -432,9 +443,11 @@ def create_talker_executor(
 
     device = str(resolve_concrete_device(device, gpu_id))
     local_path = resolve_model_path(model_path)
+    talker_dir = talker_model_path or str(Path(local_path) / "talker")
     executor = MingTalkerExecutor(
         model_path=local_path,
-        talker_model_path=talker_model_path,
+        voice_presets=load_voice_presets(talker_dir, voice),
+        talker_model_path=talker_dir,
         device=device,
         voice=voice,
     )
@@ -482,6 +495,7 @@ def create_streaming_talker_executor(
         model_path=local_path,
         device=device,
         voice=voice,
+        voice_presets=load_voice_presets(str(Path(local_path) / "talker"), voice),
     )
 
 

@@ -13,6 +13,7 @@ import os
 import queue
 import threading
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import torch
@@ -20,6 +21,7 @@ import torch
 from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.stage_cache import StageOutputCache
 
 
 @dataclass
@@ -105,10 +107,10 @@ class FakeRelay:
 
 
 class DestructiveFakeRelay(FakeRelay):
-    """FakeRelay whose ``get_async`` unlinks the blob after a single read,
-    modeling the SHM backend (``ShmGetOperation`` unlinks on read). A second
+    """FakeRelay whose get_async unlinks the blob after a single read,
+    modeling the SHM backend (ShmGetOperation unlinks on read). A second
     read of the same key fails -- so this exposes multi-consumer ref-resolve
-    bugs that the non-destructive ``FakeRelay`` cannot.
+    bugs that the non-destructive FakeRelay cannot.
     """
 
     async def get_async(
@@ -125,6 +127,18 @@ class DestructiveFakeRelay(FakeRelay):
         return op
 
 
+@dataclass(kw_only=True, eq=False)
+class DenseModelConfig:
+    """A ModelConfig of a model without a beam trie output head, hashed by identity like ModelConfig."""
+
+    hf_config: SimpleNamespace = field(default_factory=SimpleNamespace)
+    model_path: str = ""
+    revision: str | None = None
+    is_draft_model: bool = False
+    vocab_size: int = 0
+    context_len: int = 0
+
+
 class FakeScheduler:
     def __init__(self, *, fail_start: BaseException | None = None):
         self.inbox: queue.Queue[IncomingMessage] = queue.Queue()
@@ -133,6 +147,9 @@ class FakeScheduler:
         self.started = False
         self.stopped = False
         self.aborted: list[str] = []
+
+    def warm_up_serving_thread(self) -> None:
+        pass
 
     def start(self) -> None:
         self.started = True
@@ -296,10 +313,14 @@ class ReplicaProcessProbeScheduler:
         self.outbox: queue.Queue[OutgoingMessage] = queue.Queue()
         self.requires_tp_work_fanout = True
         self.marker = marker
+        self.output_cache = StageOutputCache(name=marker)
         self.emit_stream = emit_stream
         self.running = False
         self.stream_chunks: dict[str, list[Any]] = {}
         self.stream_done: set[str] = set()
+
+    def warm_up_serving_thread(self) -> None:
+        pass
 
     def start(self) -> None:
         self.running = True
@@ -329,6 +350,7 @@ class ReplicaProcessProbeScheduler:
 
     def handle_request(self, msg: IncomingMessage) -> None:
         payload = msg.data
+        self.output_cache.put(msg.request_id, self.marker.encode())
         process_name = multiprocessing.current_process().name
         process_id = os.getpid()
         if self.emit_stream:
@@ -581,3 +603,27 @@ def make_scheduler_consuming_kv_budget(**kwargs: Any) -> FakeScheduler:
     scheduler.consumed_kv_cache_bytes = consume_stage_kv_cache_bytes()
     scheduler.factory_kwargs = kwargs
     return scheduler
+
+
+def block_on_inbox(monkeypatch: Any) -> None:
+    """Make the SimpleScheduler loop wait for a message instead of polling.
+
+    Only a message then wakes the loop, and stop puts a wakeup to end it, so a
+    scheduler check that runs only when the loop polls never runs.
+    """
+    from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
+
+    stop = SimpleScheduler.stop
+
+    def next_message(self: SimpleScheduler) -> IncomingMessage:
+        if self.pending_messages:
+            return self.pending_messages.popleft()
+        else:
+            return self.inbox.get()
+
+    def stop_and_wake(self: SimpleScheduler) -> None:
+        stop(self)
+        self.inbox.put(IncomingMessage("", "wakeup"))
+
+    monkeypatch.setattr(SimpleScheduler, "next_message", next_message)
+    monkeypatch.setattr(SimpleScheduler, "stop", stop_and_wake)

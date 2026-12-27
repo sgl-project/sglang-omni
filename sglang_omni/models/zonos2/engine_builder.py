@@ -29,11 +29,11 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
     TtsEngineBuilder,
 )
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 if TYPE_CHECKING:
-    from sglang.srt.hardware_backend.mlx.tp_worker import MlxTpModelWorker
     from sglang.srt.server_args import ServerArgs
 
     from sglang_omni.models.zonos2.model_runner import Zonos2ModelRunner
@@ -229,6 +229,16 @@ class Zonos2EngineBuilder(TtsEngineBuilder["Zonos2SGLangRequestData"]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         self.cuda_graph_bs = cuda_graph_buckets(int(overrides["cuda_graph_max_bs"]))
         overrides["cuda_graph_bs"] = self.cuda_graph_bs
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         # note (Chenchen Hong): per-frame feedback/EOS state has no rollback, so a
@@ -243,7 +253,7 @@ class Zonos2EngineBuilder(TtsEngineBuilder["Zonos2SGLangRequestData"]):
     def setup_model(
         self,
         *,
-        model_worker: ModelWorker | MlxTpModelWorker,
+        model_worker: ModelWorker,
         checkpoint_dir: str,
         device: str,
         gpu_id: int,
@@ -273,7 +283,7 @@ class Zonos2EngineBuilder(TtsEngineBuilder["Zonos2SGLangRequestData"]):
 
     def make_model_runner(
         self,
-        model_worker: ModelWorker | MlxTpModelWorker,
+        model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> Zonos2ModelRunner:
         from sglang_omni.models.zonos2.model_runner import Zonos2ModelRunner

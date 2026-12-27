@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import copy
 import logging
 import os
-import socket
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Mapping
@@ -16,6 +16,7 @@ from sglang_omni.quantization import (
     needs_quant_config_normalization,
     normalize_quant_config,
     resolve_quant_config,
+    rewrite_stage_module_exclusions,
 )
 from sglang_omni.utils.misc import model_config_has_moe
 from sglang_omni.vendor.sglang.server_args import override_server_args
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
     from sglang.srt.configs.model_config import ModelConfig
     from sglang.srt.model_executor.forward_batch_info import ForwardBatch
     from sglang.srt.server_args import ServerArgs
+    from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+
+    from sglang_omni.speculative.target_worker import SpeculativeTargetWorker
 else:
     pass
 
@@ -38,8 +42,6 @@ class ModelWorkerConfig:
     total_gpu_memory_fraction: float | None = None
     kv_cache_bytes: int | None = None
     enable_prefill_input_embeds: bool = False
-    mlx_model_path: str | None = None
-    mlx_model_revision: str | None = None
 
 
 @dataclass(slots=True)
@@ -69,6 +71,7 @@ _ARCH_CONFIG_MAP: dict[str, tuple[str, str | None]] = {
     "Qwen3OmniTalker": ("talker_config", "text_config"),
     "Qwen3OmniThinkerForCausalLM": ("thinker_config", "text_config"),
     "Qwen3ASRForConditionalGeneration": ("thinker_config", "text_config"),
+    "DuplexJevForConditionalGeneration": ("text_config", None),
     "FunAsrNanoForConditionalGeneration": ("text_config", None),
     "Qwen3TTSTalker": ("talker_config", None),
     "MossTTSDelaySGLangModel": ("language_config", None),
@@ -95,12 +98,16 @@ class ModelWorker:
 
         self.gpu_id = gpu_id
         self.tp_rank = tp_rank
+        # Set by create_sglang_infrastructure when speculative decoding is on.
+        self.speculative_target_worker: SpeculativeTargetWorker | None = None
+        self.speculative_worker: BaseSpecWorker | None = None
         self.init_model_config()
         effective_quantization = self.configure_backend_policy()
         from sglang.srt.distributed import bootstrap
         from sglang.srt.runtime_context import (
             SpawnRanks,
             get_device,
+            get_parallel,
             publish,
             spawn_world_rank,
         )
@@ -120,6 +127,7 @@ class ModelWorker:
             self.nccl_port = resolve_nccl_port()
         else:
             pass
+        current_platform.prepare_engine_runtime(bootstrap)
         bootstrap.init_parallel_runtime(
             server_args=self.server_args,
             device=get_device().device,
@@ -138,7 +146,7 @@ class ModelWorker:
         self.random_seed = broadcast_pyobj(
             [get_device().random_seed],
             self.tp_rank,
-            self.model_runner.tp_group.cpu_group,
+            get_parallel().tp_group.cpu_group,
         )[0]
         set_random_seed(self.random_seed)
 
@@ -165,6 +173,14 @@ class ModelWorker:
             )
 
             register_minicpm_o_hf_config()
+        else:
+            pass
+        if self.model_arch_override == "DuplexJevForConditionalGeneration":
+            from sglang_omni.models.sophon_realtime.hf_config import (
+                register_sophon_realtime_hf_config,
+            )
+
+            register_sophon_realtime_hf_config()
         else:
             pass
         if self.model_arch_override == "DotsTTSForConditionalGeneration":
@@ -204,6 +220,20 @@ class ModelWorker:
             model_config.vocab_size = int(cfg.vocab_size)
             model_config.head_dim = int(cfg.d_model) // int(cfg.decoder_attention_heads)
             model_config.v_head_dim = model_config.head_dim
+            return
+        else:
+            pass
+        if arch == "CohereAsrV2ForConditionalGeneration":
+            # note (0xjeffro): the model expands self-attention key/value heads
+            # to one per query head at load, so every pool layer holds the
+            # cross-attention head count; the model's own config keeps the
+            # checkpoint's grouped count for that expansion.
+            text_config = copy.copy(model_config.hf_config.decoder_config)
+            text_config.num_key_value_heads = text_config.num_attention_heads
+            model_config.hf_text_config = text_config
+            model_config.is_encoder_decoder = True
+            model_config.num_key_value_heads = int(text_config.num_attention_heads)
+            model_config.num_attention_layers = 2 * int(text_config.num_hidden_layers)
             return
         else:
             pass
@@ -252,6 +282,11 @@ class ModelWorker:
             model_config.head_dim = int(text_cfg.head_dim)
             model_config.v_head_dim = model_config.head_dim
             model_config.vocab_size = int(text_cfg.vocab_size)
+        elif arch == "Qwen3OmniTalker":
+            # Note:(Chenchen Hong) align the talker vocab to the codec vocab: post1 sizes
+            # the repetition-penalty orchestrator from model_config.vocab_size (the
+            # thinker text vocab), which mismatches the talker's codec-vocab logits.
+            model_config.vocab_size = int(text_cfg.vocab_size)
         else:
             pass
 
@@ -284,7 +319,7 @@ class ModelWorker:
             self.model_runner.effective_max_total_num_tokens
         )
         max_req_len = min(
-            self.server_args.context_length - 1,
+            self.model_config.context_len - 1,
             effective_max_total_num_tokens - 1,
         )
         max_req_input_len = max_req_len - 1
@@ -306,13 +341,17 @@ class ModelWorker:
         )
 
     def get_tp_group(self):
-        return self.model_runner.tp_group
+        from sglang.srt.runtime_context import get_parallel
+
+        return get_parallel().tp_group
 
     def get_attention_tp_group(self):
-        return self.model_runner.attention_tp_group
+        from sglang.srt.runtime_context import get_parallel
+
+        return get_parallel().attn_tp_group
 
     def get_attention_tp_cpu_group(self):
-        return self.model_runner.attention_tp_group.cpu_group
+        return self.get_attention_tp_group().cpu_group
 
     def get_pad_input_ids_func(self):
         return getattr(self.model_runner.model, "pad_input_ids", None)
@@ -619,16 +658,15 @@ def resolve_nccl_port() -> int:
     else:
         pass
 
+    from sglang_omni.utils.port_claim import NCCL_PORT_BASE, claim_tcp_port
+
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind(("", 0))
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            port = sock.getsockname()[1]
+        port = claim_tcp_port()
     except PermissionError:
-        # Some restricted CI / sandbox environments do not allow ephemeral socket
-        # binding during test-time configuration. Fall back to a stable default so
+        # Some restricted CI / sandbox environments do not allow socket binding
+        # during test-time configuration. Fall back to a stable default so
         # callers still receive a valid NCCL port choice.
-        port = 29500
+        port = NCCL_PORT_BASE
 
     os.environ["MASTER_PORT"] = str(port)
     return port
@@ -659,8 +697,16 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
     SGLang owns detection, config parsing, layer construction, and post-load
     hooks. The only Omni-specific step needed here is stage-local checkpoint
     name normalization for methods whose per-block quant names are matched
-    against runtime module names, currently AutoRound.
+    against runtime module names, currently AutoRound and compressed-tensors.
     """
+    # A stage that loads its checkpoint weights under another runtime root
+    # must rewrite module exclusions naming its checkpoint prefix, whatever
+    # the quant method: the MiniCPM-o AWQ checkpoint leaves the talker in
+    # bf16 (modules_to_not_convert names it "tts") while the stage serves
+    # those weights from the stripped model. root of its Llama decoder
+    # (#4665).
+    rewrite_stage_module_exclusions(model_config)
+
     quant_dict = resolve_quant_config(model_config.hf_config)
     if quant_dict is None:
         return
@@ -673,13 +719,25 @@ def apply_omni_quantization_adapters(model_config: ModelConfig) -> None:
         pass
 
 
+FP4_GEMM_QUANTIZATIONS = frozenset(
+    {
+        "compressed-tensors",
+        "compressed_tensors",
+        "modelopt",
+        "modelopt_fp4",
+        "modelopt_mixed",
+        "nvfp4_online",
+    }
+)
+
+
 def initialize_model_worker_backend_globals(
     model_config: ModelConfig,
     effective_quantization: str | None,
 ) -> None:
     """Initialize backend globals needed by direct workers before model loading.
 
-    Both initializers read the published config bags, so this runs after publish.
+    These initializers read the published config bags, so this runs after publish.
     """
 
     if model_config_has_moe(model_config):
@@ -693,5 +751,12 @@ def initialize_model_worker_backend_globals(
         from sglang.srt.layers.quantization.fp8_utils import initialize_fp8_gemm_config
 
         initialize_fp8_gemm_config()
+    else:
+        pass
+
+    if effective_quantization in FP4_GEMM_QUANTIZATIONS:
+        from sglang.srt.layers.quantization.fp4_utils import initialize_fp4_gemm_config
+
+        initialize_fp4_gemm_config()
     else:
         pass

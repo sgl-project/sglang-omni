@@ -3,12 +3,15 @@
 
 import asyncio
 import logging
+import os
+import threading
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-from typing import AsyncIterator, TypedDict
+from typing import AsyncIterator, TypedDict, TypeVar
 
-from sglang_omni.admission import QueueFullError
+from sglang_omni.admission import AdminDroppedRequestError, QueueFullError
 from sglang_omni.config.topology import LogicalProcessPlan
 from sglang_omni.pipeline.control_plane import CoordinatorControlPlane
 from sglang_omni.pipeline.replicas import (
@@ -17,8 +20,9 @@ from sglang_omni.pipeline.replicas import (
     RoundRobinBindingPolicy,
     assign_replica_bindings,
 )
-from sglang_omni.pipeline.sessions import CoordinatorSessions
+from sglang_omni.pipeline.session_graph import SessionGraphRunner
 from sglang_omni.profiler.event_recorder import emit as _emit_event
+from sglang_omni.profiler.event_recorder import get_recorder as _get_event_recorder
 from sglang_omni.proto import (
     AbortMessage,
     AdminMessage,
@@ -26,6 +30,7 @@ from sglang_omni.proto import (
     AdminResult,
     AdminResultMessage,
     CompleteMessage,
+    FreezeGCMessage,
     OmniRequest,
     RequestInfo,
     RequestState,
@@ -35,9 +40,55 @@ from sglang_omni.proto import (
     SubmitMessage,
     is_update_action,
 )
-from sglang_omni.proto.admin import AdminResponse
+from sglang_omni.proto.admin import (
+    ADMIN_CACHE_STATS,
+    ADMIN_FLUSH_CACHE,
+    AdminResponse,
+    AdminTimeoutError,
+)
+from sglang_omni.proto.session import (
+    DEFAULT_MAX_OUTPUT_LEAD_MS,
+    SessionGraph,
+    TentativeBargeInSourcesResolver,
+)
+from sglang_omni.scheduling.stage_cache import PROCESS_STAGE_CACHES
 
 logger = logging.getLogger(__name__)
+AdminStepResultT = TypeVar("AdminStepResultT")
+
+
+def discard_saved_media(result: object) -> None:
+    """Remove the saved media of a completion that no caller receives.
+
+    Saved media files belong to whoever receives the completion naming them
+    (CompletionResult.media), so a completion the coordinator drops leaves
+    them with the coordinator. Results without saved media are untouched.
+    """
+    media = result.get("media") if isinstance(result, dict) else None
+    if not isinstance(media, list):
+        return
+    else:
+        pass
+    for item in media:
+        path = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(path, str):
+            continue
+        else:
+            pass
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Could not remove dropped media %s", path, exc_info=True)
+
+
+class StreamDeliveryHealth(TypedDict):
+    stream_backlog_bytes: int
+    open_stream_count: int
+    generation_finished_stream_count: int
+    longest_reader_idle_s: float
+    failed_stream_count: int
 
 
 class CoordinatorHealth(TypedDict):
@@ -47,6 +98,28 @@ class CoordinatorHealth(TypedDict):
     total_requests: int
     pending_completions: int
     request_states: dict[str, int]
+    stream_delivery: StreamDeliveryHealth
+
+
+def stream_message_payload_bytes(msg: CompleteMessage | StreamMessage) -> int:
+    """Binary payload bytes a stream reader gets with msg, such as an audio waveform."""
+    if isinstance(msg, CompleteMessage):
+        payload = msg.result
+    else:
+        payload = msg.chunk
+    if isinstance(payload, dict):
+        return sum(len(value) for value in payload.values() if isinstance(value, bytes))
+    else:
+        return 0
+
+
+@dataclass(kw_only=True)
+class StreamBacklog:
+    """Payload bytes queued for one stream reader that it has not taken yet."""
+
+    undelivered_bytes: int
+    # note (Haoling Pu): time of the last read, or when the backlog became non-empty.
+    reader_idle_since_s: float
 
 
 @dataclass
@@ -57,7 +130,7 @@ class AdminPendingOperation:
     future: asyncio.Future[dict[str, AdminResult]] | None = None
 
 
-class Coordinator(CoordinatorSessions):
+class Coordinator(SessionGraphRunner):
     """Central coordinator for the multi-stage pipeline.
 
     Responsibilities:
@@ -81,6 +154,13 @@ class Coordinator(CoordinatorSessions):
         logical_process_plan: LogicalProcessPlan | None = None,
         binding_policy: BindingPolicy | None = None,
         max_in_flight: int | None = None,
+        max_total_backlog_bytes: int | None = None,
+        session_route: Callable[[], list[str]] | None = None,
+        session_graph: SessionGraph | None = None,
+        max_output_lead_ms: float = DEFAULT_MAX_OUTPUT_LEAD_MS,
+        tentative_barge_in_sources_resolver: (
+            TentativeBargeInSourcesResolver | None
+        ) = None,
     ) -> None:
         """Initialize coordinator.
 
@@ -96,8 +176,29 @@ class Coordinator(CoordinatorSessions):
             max_in_flight: If set, reject new submits once this many requests
                 are already tracked. Intended as generation capacity
                 (max_running_requests + max_queued_requests).
+            max_total_backlog_bytes: If set, once all streams together hold
+                more undelivered bytes than this, fail the streams whose
+                readers have been idle longest until the total fits.
+            session_route: Gives the stage chain a Session follows when the
+                caller names none; session_graph the node graph it is
+                instead. A pipeline declares one of them.
+            max_output_lead_ms: How far ahead of real time, counted from
+                the release of a reply's first audio, a Session delivers the
+                reply's audio.
         """
-        super().__init__()
+        super().__init__(
+            max_output_lead_ms,
+            tentative_barge_in_sources_resolver,
+        )
+        if session_route is not None and session_graph is not None:
+            raise ValueError(
+                "pass session_route or session_graph, not both: a pipeline's "
+                "Session is one route or one graph"
+            )
+        else:
+            pass
+        self.session_route = session_route
+        self.session_graph = session_graph
         self.entry_stage = entry_stage
         self.terminal_stages: set[str] = (
             set(terminal_stages) if terminal_stages else set()
@@ -134,11 +235,17 @@ class Coordinator(CoordinatorSessions):
         self.stream_queues: dict[
             str, asyncio.Queue[CompleteMessage | StreamMessage]
         ] = {}
+        self.max_total_backlog_bytes = max_total_backlog_bytes
+        # note (Haoling Pu): removed on reader close, failed submit, or cap failure.
+        self.stream_backlogs: dict[str, StreamBacklog] = {}
+        self.stream_backlog_bytes = 0
+        self.failed_stream_count = 0
         # Abort messages carry only the request ID. A strongly held task keeps
         # local admission closed and lets the broadcast survive caller cancellation.
         self.abort_tasks: dict[str, asyncio.Task[bool]] = {}
         self.admin_ops: dict[str, AdminPendingOperation] = {}
         self.admin_lock = asyncio.Lock()
+        self.next_request_generation = 0
 
         # State
         self.running = False
@@ -210,6 +317,434 @@ class Coordinator(CoordinatorSessions):
             except Exception as e:
                 logger.warning("Failed to send shutdown to stage %s: %s", name, e)
 
+    def busy_flush_reasons(self) -> list[str]:
+        reasons: list[str] = []
+        if self.requests:
+            reasons.append(f"requests={len(self.requests)}")
+        else:
+            pass
+        pending_completions = sum(
+            1 for fut in self.completion_futures.values() if not fut.done()
+        )
+        if pending_completions:
+            reasons.append(f"pending_completions={pending_completions}")
+        else:
+            pass
+        if self.abort_tasks:
+            reasons.append(f"abort_tasks={len(self.abort_tasks)}")
+        else:
+            pass
+        if self.sessions:
+            reasons.append(f"sessions={len(self.sessions)}")
+        else:
+            pass
+        if self.graphs:
+            reasons.append(f"graphs={len(self.graphs)}")
+        else:
+            pass
+        return reasons
+
+    @staticmethod
+    def admin_result_timed_out_or_expired(item: AdminResult) -> bool:
+        return bool(
+            item.data.get("timed_out") is True
+            or item.data.get("expired") is True
+            or item.data.get("prefix_cache") == "expired"
+        )
+
+    @staticmethod
+    def build_api_skipped_result(
+        *,
+        op_id: str,
+        action: str,
+        message: str,
+        error: str,
+        timed_out: bool = False,
+        busy_process_caches: list[str] | None = None,
+    ) -> AdminResult:
+        data: dict[str, object] = {
+            "prefix_cache": "not_applicable",
+            "skipped": True,
+            "process_cache_owner": "api_server",
+        }
+        if timed_out:
+            data["timed_out"] = True
+        else:
+            pass
+        if action == ADMIN_FLUSH_CACHE:
+            data["cleared_process_caches"] = []
+        else:
+            pass
+        if busy_process_caches is not None:
+            data["busy_stage_caches"] = []
+            data["busy_process_caches"] = list(busy_process_caches)
+        else:
+            pass
+        return AdminResult(
+            op_id=op_id,
+            stage="api_server",
+            action=action,
+            success=False,
+            message=message,
+            data=data,
+            error=error,
+            role="api_server",
+        )
+
+    async def dispatch_cache_admin_round(
+        self,
+        *,
+        op_id: str,
+        action: str,
+        payload: dict[str, object],
+        target_stages: list[str],
+        deadline: float,
+        include_api_process_caches: bool,
+    ) -> list[AdminResult]:
+        """Dispatch one cache admin round under a single monotonic deadline."""
+        loop = asyncio.get_running_loop()
+        pending = AdminPendingOperation(
+            expected_stages=set(target_stages),
+            action=action,
+            future=loop.create_future(),
+        )
+        initial_remaining = max(0.0, deadline - time.monotonic())
+        operation = AdminOperation(
+            op_id=op_id,
+            action=action,
+            payload=dict(payload),
+            target_stages=list(target_stages),
+            timeout_s=initial_remaining,
+        )
+        self.admin_ops[op_id] = pending
+
+        async def send_and_wait() -> dict[str, AdminResult]:
+            for stage_name in target_stages:
+                if time.monotonic() > deadline:
+                    raise TimeoutError()
+                else:
+                    pass
+                info = self.stages[stage_name]
+                await self.control_plane.send_admin(
+                    stage_name,
+                    info.control_endpoint,
+                    AdminMessage(operation=operation),
+                )
+            assert pending.future is not None
+            return await pending.future
+
+        try:
+            remaining = max(0.0, deadline - time.monotonic())
+            if remaining <= 0.0:
+                raise TimeoutError()
+            else:
+                pass
+            raw_results = await asyncio.wait_for(send_and_wait(), timeout=remaining)
+        except TimeoutError as exc:
+            completed = dict(pending.results)
+            partial: list[AdminResult] = []
+            for stage_name in target_stages:
+                existing = completed.get(stage_name)
+                if existing is not None:
+                    partial.append(existing)
+                else:
+                    timeout_msg = (
+                        f"stage {stage_name} timed out after {initial_remaining:.1f}s"
+                    )
+                    partial.append(
+                        AdminResult(
+                            op_id=op_id,
+                            stage=stage_name,
+                            action=action,
+                            success=False,
+                            message=timeout_msg,
+                            data={"timed_out": True},
+                            error=timeout_msg,
+                        )
+                    )
+            if include_api_process_caches:
+                partial.append(
+                    self.build_api_skipped_result(
+                        op_id=op_id,
+                        action=action,
+                        message="skipped API process caches after stage timeout",
+                        error="stage operation timed out",
+                        timed_out=True,
+                    )
+                )
+            else:
+                pass
+            response = self.aggregate_admin_results(
+                op_id=op_id,
+                action=action,
+                results=partial,
+            )
+            raise AdminTimeoutError(response) from exc
+        finally:
+            self.admin_ops.pop(op_id, None)
+
+        return [raw_results[stage_name] for stage_name in target_stages]
+
+    async def run_api_cache_step(
+        self,
+        fn: Callable[[], AdminStepResultT],
+        *,
+        deadline: float,
+        op_id: str,
+        action: str,
+        results: list[AdminResult],
+        skipped_if_started: bool = False,
+    ) -> AdminStepResultT:
+        gate = threading.Lock()
+        cancelled = False
+        started = False
+
+        def run_if_unexpired() -> AdminStepResultT:
+            nonlocal started
+            with gate:
+                if cancelled or time.monotonic() > deadline:
+                    raise TimeoutError
+                else:
+                    started = True
+            return fn()
+
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining > 0.0:
+            try:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(run_if_unexpired), timeout=remaining
+                )
+            except TimeoutError:
+                with gate:
+                    cancelled = True
+                    was_started = started
+        else:
+            was_started = False
+
+        timeout_results = list(results)
+        if was_started and not skipped_if_started:
+            timeout_results.append(
+                AdminResult(
+                    op_id=op_id,
+                    stage="api_server",
+                    role="api_server",
+                    action=action,
+                    success=False,
+                    message=f"{action} timed out while running API process cache step",
+                    data={
+                        "prefix_cache": "not_applicable",
+                        "timed_out": True,
+                        "process_cache_owner": "api_server",
+                    },
+                    error="API process cache operation timed out in flight",
+                )
+            )
+        else:
+            timeout_msg = (
+                f"{action} timed out during API process cache pre-check"
+                if was_started
+                else f"{action} expired before starting API process cache step"
+            )
+            timeout_error = (
+                "API process cache pre-check timed out"
+                if was_started
+                else "API process cache operation expired"
+            )
+            timeout_results.append(
+                self.build_api_skipped_result(
+                    op_id=op_id,
+                    action=action,
+                    message=timeout_msg,
+                    error=timeout_error,
+                    timed_out=True,
+                )
+            )
+        raise AdminTimeoutError(
+            self.aggregate_admin_results(
+                op_id=op_id, action=action, results=timeout_results
+            )
+        )
+
+    async def run_cache_admin(
+        self,
+        *,
+        action: str,
+        payload: dict[str, object],
+        target_stages: list[str],
+        deadline: float,
+        include_api_process_caches: bool,
+    ) -> AdminResponse:
+        op_id = str(uuid.uuid4())
+        if action == ADMIN_FLUSH_CACHE:
+            busy_reasons = self.busy_flush_reasons()
+            if busy_reasons:
+                message = f"coordinator busy ({', '.join(busy_reasons)})"
+                refused = [
+                    AdminResult(
+                        op_id=op_id,
+                        stage="coordinator",
+                        action=action,
+                        success=False,
+                        message=message,
+                        data={"busy_reasons": busy_reasons},
+                        error=message,
+                        role="coordinator",
+                    )
+                ]
+                if include_api_process_caches:
+                    refused.append(
+                        self.build_api_skipped_result(
+                            op_id=op_id,
+                            action=action,
+                            message="skipped API process cache clear while coordinator is busy",
+                            error=message,
+                        )
+                    )
+                else:
+                    pass
+                return self.aggregate_admin_results(
+                    op_id=op_id, action=action, results=refused
+                )
+            else:
+                pass
+            if include_api_process_caches:
+                api_busy = await self.run_api_cache_step(
+                    PROCESS_STAGE_CACHES.busy_cache_ids,
+                    deadline=deadline,
+                    op_id=op_id,
+                    action=action,
+                    results=[],
+                    skipped_if_started=True,
+                )
+                if api_busy:
+                    message = f"cached values still in use: {', '.join(api_busy)}"
+                    return self.aggregate_admin_results(
+                        op_id=op_id,
+                        action=action,
+                        results=[
+                            self.build_api_skipped_result(
+                                op_id=op_id,
+                                action=action,
+                                message=message,
+                                error=message,
+                                busy_process_caches=api_busy,
+                            )
+                        ],
+                    )
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
+
+        dispatch_payload = dict(payload)
+        dispatch_payload["_deadline"] = deadline
+        if include_api_process_caches:
+            dispatch_payload["api_process_pid"] = os.getpid()
+        else:
+            pass
+
+        results = await self.dispatch_cache_admin_round(
+            op_id=op_id,
+            action=action,
+            payload=dispatch_payload,
+            target_stages=target_stages,
+            deadline=deadline,
+            include_api_process_caches=include_api_process_caches,
+        )
+        if any(self.admin_result_timed_out_or_expired(item) for item in results):
+            if include_api_process_caches:
+                results.append(
+                    self.build_api_skipped_result(
+                        op_id=op_id,
+                        action=action,
+                        message="skipped API process caches after stage timeout or expiration",
+                        error="stage operation expired or timed out",
+                        timed_out=True,
+                    )
+                )
+            else:
+                pass
+            raise AdminTimeoutError(
+                self.aggregate_admin_results(
+                    op_id=op_id, action=action, results=results
+                )
+            )
+        else:
+            pass
+
+        if include_api_process_caches:
+            if action == ADMIN_CACHE_STATS:
+                api_stats = await self.run_api_cache_step(
+                    PROCESS_STAGE_CACHES.cache_stats,
+                    deadline=deadline,
+                    op_id=op_id,
+                    action=action,
+                    results=results,
+                )
+                results.append(
+                    AdminResult(
+                        op_id=op_id,
+                        stage="api_server",
+                        action=action,
+                        success=True,
+                        message="ok",
+                        data={
+                            "prefix_cache": None,
+                            "stage_caches": {},
+                            "process_caches": api_stats,
+                            "process_cache_owner": "api_server",
+                        },
+                        role="api_server",
+                    )
+                )
+            elif all(item.success for item in results):
+                cleared_api, busy_api = await self.run_api_cache_step(
+                    PROCESS_STAGE_CACHES.clear,
+                    deadline=deadline,
+                    op_id=op_id,
+                    action=action,
+                    results=results,
+                )
+                api_ok = not busy_api
+                api_msg = (
+                    "ok"
+                    if api_ok
+                    else f"cached values still in use: {', '.join(busy_api)}"
+                )
+                results.append(
+                    AdminResult(
+                        op_id=op_id,
+                        stage="api_server",
+                        action=action,
+                        success=api_ok,
+                        message=api_msg,
+                        data={
+                            "prefix_cache": "not_applicable",
+                            "cleared_process_caches": cleared_api,
+                            "busy_stage_caches": [],
+                            "busy_process_caches": busy_api,
+                            "process_cache_owner": "api_server",
+                        },
+                        error=None if api_ok else api_msg,
+                        role="api_server",
+                    )
+                )
+            else:
+                results.append(
+                    self.build_api_skipped_result(
+                        op_id=op_id,
+                        action=action,
+                        message="skipped API process cache clear after stage refusal or error",
+                        error="stage flush failed",
+                    )
+                )
+        else:
+            pass
+
+        return self.aggregate_admin_results(op_id=op_id, action=action, results=results)
+
     async def admin(
         self,
         action: str,
@@ -217,6 +752,7 @@ class Coordinator(CoordinatorSessions):
         *,
         stages: Sequence[str] | None = None,
         timeout_s: float = 60.0,
+        include_api_process_caches: bool = False,
     ) -> AdminResponse:
         """Run an administrative operation against one or more stages."""
         if not self.running:
@@ -227,6 +763,56 @@ class Coordinator(CoordinatorSessions):
         target_stages = self.resolve_admin_stages(stages)
         if not target_stages:
             raise ValueError("No stages registered for admin operation")
+        else:
+            pass
+
+        if action in (ADMIN_FLUSH_CACHE, ADMIN_CACHE_STATS):
+            deadline = time.monotonic() + float(timeout_s)
+            try:
+                async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                    await self.admin_lock.acquire()
+            except TimeoutError as exc:
+                op_id = str(uuid.uuid4())
+                message = "cache operation expired before acquiring the coordinator admin lock"
+                timeout_results = [
+                    AdminResult(
+                        op_id=op_id,
+                        stage="coordinator",
+                        action=action,
+                        success=False,
+                        message=message,
+                        data={"timed_out": True},
+                        error=message,
+                        role="coordinator",
+                    )
+                ]
+                if include_api_process_caches:
+                    timeout_results.append(
+                        self.build_api_skipped_result(
+                            op_id=op_id,
+                            action=action,
+                            message=message,
+                            error=message,
+                            timed_out=True,
+                        )
+                    )
+                else:
+                    pass
+                raise AdminTimeoutError(
+                    self.aggregate_admin_results(
+                        op_id=op_id, action=action, results=timeout_results
+                    )
+                ) from exc
+            try:
+                return await self.run_cache_admin(
+                    action=action,
+                    payload=dict(payload or {}),
+                    target_stages=target_stages,
+                    deadline=deadline,
+                    include_api_process_caches=include_api_process_caches,
+                )
+            finally:
+                self.admin_lock.release()
         else:
             pass
 
@@ -279,6 +865,13 @@ class Coordinator(CoordinatorSessions):
             timeout_s=timeout_s,
         )
 
+    async def freeze_gc(self) -> None:
+        """Ask every stage process to freeze its heap; nothing waits for them."""
+        for stage_name, stage_info in self.stages.items():
+            await self.control_plane.submit_to_stage(
+                stage_name, stage_info.control_endpoint, FreezeGCMessage()
+            )
+
     async def pause_generation(
         self,
         payload: dict[str, object] | None = None,
@@ -286,12 +879,23 @@ class Coordinator(CoordinatorSessions):
         stages: Sequence[str] | None = None,
         timeout_s: float = 60.0,
     ) -> AdminResponse:
-        return await self.admin(
-            "pause_generation",
-            payload,
-            stages=stages,
-            timeout_s=timeout_s,
-        )
+        # note (Richard Wang): a pause of every stage in abort mode ends every
+        # request in flight, as SGLang does, even when a stage fails or the call
+        # times out. Requests a stage drops end through their own output path.
+        mode = str((payload or {}).get("mode") or "abort")
+        in_flight = list(self.requests) if mode == "abort" and stages is None else []
+        try:
+            return await self.admin(
+                "pause_generation",
+                payload,
+                stages=stages,
+                timeout_s=timeout_s,
+            )
+        finally:
+            await asyncio.gather(
+                *(self.abort(request_id) for request_id in in_flight),
+                return_exceptions=True,
+            )
 
     async def continue_generation(
         self,
@@ -403,12 +1007,17 @@ class Coordinator(CoordinatorSessions):
             completed_stages: set[str] = set()
             while True:
                 msg = await queue.get()
+                if isinstance(msg, CompleteMessage) and not msg.success:
+                    raise QueueFullError.from_message(msg.error)
+                else:
+                    pass
+                backlog = self.stream_backlogs[request_id]
+                payload_bytes = stream_message_payload_bytes(msg)
+                backlog.undelivered_bytes -= payload_bytes
+                backlog.reader_idle_since_s = time.monotonic()
+                self.stream_backlog_bytes -= payload_bytes
+                yield msg
                 if isinstance(msg, CompleteMessage):
-                    if not msg.success:
-                        raise QueueFullError.from_message(msg.error)
-                    else:
-                        pass
-                    yield msg
                     completed_stages.add(
                         self.replica_topology.logical_name(msg.from_stage)
                     )
@@ -420,14 +1029,14 @@ class Coordinator(CoordinatorSessions):
                     else:
                         pass
                 else:
-                    yield msg
+                    pass
         finally:
             if self.stream_queues.get(request_id) is queue:
                 try:
                     if request_id in self.requests:
                         try:
                             await self.abort(request_id)
-                        except Exception:
+                        except Exception:  # noqa: S110  # abort logs failure
                             # The coordinator-owned abort task logs its own failure.
                             # Do not replace the exception already leaving the stream.
                             pass
@@ -437,6 +1046,11 @@ class Coordinator(CoordinatorSessions):
                     if self.stream_queues.get(request_id) is queue:
                         self.stream_queues.pop(request_id, None)
                         self.completion_futures.pop(request_id, None)
+                        backlog = self.stream_backlogs.pop(request_id, None)
+                        if backlog is not None:
+                            self.stream_backlog_bytes -= backlog.undelivered_bytes
+                        else:
+                            pass
                     else:
                         pass
             else:
@@ -474,7 +1088,8 @@ class Coordinator(CoordinatorSessions):
         if (
             not should_bypass_admission
             and self.max_in_flight is not None
-            and len(self.requests) >= self.max_in_flight
+            and sum(info.counts_toward_admission for info in self.requests.values())
+            >= self.max_in_flight
         ):
             logger.warning(
                 "Rejecting request %s before pipeline submit: in-flight cap "
@@ -492,7 +1107,7 @@ class Coordinator(CoordinatorSessions):
             pass
 
         if replica_bindings is None:
-            replica_bindings = assign_replica_bindings(
+            replica_bindings = request.replica_bindings or assign_replica_bindings(
                 self.logical_process_plan, self.binding_policy, request_id
             )
         else:
@@ -519,6 +1134,7 @@ class Coordinator(CoordinatorSessions):
                 if terminal_stages is None
                 else terminal_stages
             ),
+            counts_toward_admission=not should_bypass_admission,
         )
 
         # Create future for completion
@@ -527,6 +1143,9 @@ class Coordinator(CoordinatorSessions):
         self.completion_futures[request_id] = future
         if stream_queue is not None:
             self.stream_queues[request_id] = stream_queue
+            self.stream_backlogs[request_id] = StreamBacklog(
+                undelivered_bytes=0, reader_idle_since_s=time.monotonic()
+            )
         else:
             pass
 
@@ -536,6 +1155,15 @@ class Coordinator(CoordinatorSessions):
             data={"raw_inputs": request.inputs},
         )
 
+        event_recorder = _get_event_recorder()
+        if event_recorder.is_runtime_active():
+            event_recorder.record_request_admission(
+                request_id,
+                request.metadata,
+                stage_name="coordinator",
+            )
+        else:
+            pass
         _emit_event(
             request_id=request_id,
             stage="coordinator",
@@ -543,6 +1171,8 @@ class Coordinator(CoordinatorSessions):
             metadata={"entry_stage": self.entry_stage},
         )
 
+        self.next_request_generation += 1
+        generation = self.next_request_generation
         try:
             await self.control_plane.submit_to_stage(
                 entry_instance,
@@ -551,6 +1181,7 @@ class Coordinator(CoordinatorSessions):
                     request_id=request_id,
                     data=payload,
                     replica_bindings=replica_bindings,
+                    generation=generation,
                 ),
             )
         except Exception:
@@ -558,10 +1189,12 @@ class Coordinator(CoordinatorSessions):
             # queues the whole message or raises. No stage holds this request,
             # so it is dropped without an abort that would retire its ID there.
             self.requests.pop(request_id, None)
+            self.clear_request_sampling(request_id)
             await self.release_submission(request_id, future)
             raise
         except BaseException:
             # A cancelled send may already be queued for the entry stage.
+            self.clear_request_sampling(request_id)
             await self.release_submission(request_id, future)
             raise
 
@@ -594,7 +1227,7 @@ class Coordinator(CoordinatorSessions):
             pass
         try:
             await self.abort(request_id)
-        except Exception:
+        except Exception:  # noqa: S110  # abort task logs its own failure
             # The coordinator-owned abort task logs its own failure and the
             # request stays owned until a later abort or stop releases it.
             pass
@@ -602,6 +1235,11 @@ class Coordinator(CoordinatorSessions):
             if self.completion_futures.get(request_id) is future:
                 self.completion_futures.pop(request_id, None)
                 self.stream_queues.pop(request_id, None)
+                backlog = self.stream_backlogs.pop(request_id, None)
+                if backlog is not None:
+                    self.stream_backlog_bytes -= backlog.undelivered_bytes
+                else:
+                    pass
             else:
                 pass
 
@@ -613,6 +1251,16 @@ class Coordinator(CoordinatorSessions):
             or request_id in self.stream_queues
             or request_id in self.abort_tasks
         )
+
+    def clear_request_sampling(self, request_id: str) -> None:
+        event_recorder = _get_event_recorder()
+        if event_recorder.is_runtime_active():
+            event_recorder.clear_request_sampling(
+                request_id,
+                stage_name="coordinator",
+            )
+        else:
+            pass
 
     def reject_completion_future(
         self,
@@ -705,6 +1353,7 @@ class Coordinator(CoordinatorSessions):
 
         self.requests.pop(request_id, None)
         self.partial_results.pop(request_id, None)
+        self.clear_request_sampling(request_id)
 
         logger.info("Coordinator aborted req=%s", request_id)
         return True
@@ -779,15 +1428,36 @@ class Coordinator(CoordinatorSessions):
                 request_id,
                 msg.from_stage,
             )
+            discard_saved_media(msg.result)
             return
         else:
             pass
 
-        # Note (wenyao): the client reads ``from_stage`` off the completion.
+        # Note (wenyao): the client reads from_stage off the completion.
         # Observability emits above keep the instance name.
         from_stage = self.replica_topology.logical_name(msg.from_stage)
         if from_stage != msg.from_stage:
             msg = replace(msg, from_stage=from_stage)
+        else:
+            pass
+
+        if not msg.success and AdminDroppedRequestError.matches(msg.error):
+            # A stage dropped this request in an admin action, so it ends as an
+            # abort, the same as a client or pause abort.
+            try:
+                await self.abort(request_id)
+            except Exception:
+                # note (Richard Wang): an abort whose broadcast fails falls back
+                # to the failure path below, which keeps the request owned for a
+                # later abort and still ends it for its caller, so one request
+                # never stops this completion loop.
+                logger.warning(
+                    "Abort of admin-dropped request %s failed, ending it as failed",
+                    request_id,
+                    exc_info=True,
+                )
+            else:
+                return
         else:
             pass
 
@@ -809,6 +1479,7 @@ class Coordinator(CoordinatorSessions):
                 )
             else:
                 self.requests.pop(request_id, None)
+                self.clear_request_sampling(request_id)
             self.partial_results.pop(request_id, None)
             self.reject_completion_future(
                 request_id, QueueFullError.from_message(msg.error)
@@ -847,11 +1518,12 @@ class Coordinator(CoordinatorSessions):
                     pass
             else:
                 pass
+            self.requests.pop(request_id, None)
+            self.clear_request_sampling(request_id)
             if request_id in self.stream_queues:
-                await self.stream_queues[request_id].put(msg)
+                await self.queue_stream_message(request_id, msg)
             else:
                 pass
-            self.requests.pop(request_id, None)
             return
         else:
             pass
@@ -860,32 +1532,30 @@ class Coordinator(CoordinatorSessions):
         partials = self.partial_results.setdefault(request_id, {})
         partials[from_stage] = msg.result
 
-        # Forward stream completion per-stage
-        if request_id in self.stream_queues:
-            await self.stream_queues[request_id].put(msg)
-        else:
-            pass
-
-        if set(partials) < expected_terminal_stages:
-            return  # still waiting
-        else:
-            pass
-
-        # All terminal stages done -> merge and resolve
-        merged = dict(partials)
-        self.partial_results.pop(request_id)
-        info.state = RequestState.COMPLETED
-        info.result = merged
-
-        if request_id in self.completion_futures:
-            future = self.completion_futures[request_id]
-            if not future.done():
-                future.set_result(merged)
+        if set(partials) >= expected_terminal_stages:
+            # All terminal stages done -> merge and resolve
+            merged = dict(partials)
+            self.partial_results.pop(request_id)
+            info.state = RequestState.COMPLETED
+            info.result = merged
+            if request_id in self.completion_futures:
+                future = self.completion_futures[request_id]
+                if not future.done():
+                    future.set_result(merged)
+                else:
+                    pass
             else:
                 pass
+            self.requests.pop(request_id, None)
+            self.clear_request_sampling(request_id)
         else:
             pass
-        self.requests.pop(request_id, None)
+
+        # note (Haoling Pu): queued last; it can trip the cap and fail this request.
+        if request_id in self.stream_queues:
+            await self.queue_stream_message(request_id, msg)
+        else:
+            pass
 
     async def handle_stream(self, msg: StreamMessage) -> None:
         """Handle a stream chunk from a stage."""
@@ -896,7 +1566,7 @@ class Coordinator(CoordinatorSessions):
             return
         else:
             pass
-        if request_id not in self.stream_queues:
+        if request_id not in self.stream_backlogs:
             return
         else:
             pass
@@ -921,7 +1591,7 @@ class Coordinator(CoordinatorSessions):
             },
         )
         # Note (wenyao): normalize both fields -- the client falls back to
-        # ``stage_name or from_stage``. Observability emits above keep the
+        # stage_name or from_stage. Observability emits above keep the
         # instance name.
         logical = self.replica_topology.logical_name(msg.from_stage)
         stage_name = (
@@ -933,7 +1603,72 @@ class Coordinator(CoordinatorSessions):
             msg = replace(msg, from_stage=logical, stage_name=stage_name)
         else:
             pass
+        await self.queue_stream_message(request_id, msg)
+
+    async def queue_stream_message(
+        self, request_id: str, msg: CompleteMessage | StreamMessage
+    ) -> None:
+        """Queue msg for its stream reader and enforce max_total_backlog_bytes.
+
+        Over the cap, the streams whose readers have been idle longest fail first.
+        """
+        backlog = self.stream_backlogs[request_id]
+        payload_bytes = stream_message_payload_bytes(msg)
+        if backlog.undelivered_bytes == 0:
+            backlog.reader_idle_since_s = time.monotonic()
+        else:
+            pass
+        backlog.undelivered_bytes += payload_bytes
+        self.stream_backlog_bytes += payload_bytes
         await self.stream_queues[request_id].put(msg)
+
+        # note (Haoling Pu): fail whole streams; dropping chunks corrupts the audio.
+        streams_to_fail: list[
+            tuple[str, asyncio.Queue[CompleteMessage | StreamMessage]]
+        ] = []
+        while (
+            self.max_total_backlog_bytes is not None
+            and self.stream_backlog_bytes > self.max_total_backlog_bytes
+        ):
+            failed_request_id = min(
+                (
+                    stream_request_id
+                    for stream_request_id, stream_backlog in self.stream_backlogs.items()
+                    if stream_backlog.undelivered_bytes > 0
+                ),
+                key=lambda stream_request_id: self.stream_backlogs[
+                    stream_request_id
+                ].reader_idle_since_s,
+            )
+            failed_backlog = self.stream_backlogs.pop(failed_request_id)
+            self.stream_backlog_bytes -= failed_backlog.undelivered_bytes
+            # note (Haoling Pu): no reader awaits this future; it holds the result.
+            self.completion_futures.pop(failed_request_id)
+            self.failed_stream_count += 1
+            failed_queue = self.stream_queues[failed_request_id]
+            while not failed_queue.empty():
+                failed_queue.get_nowait()
+            reader_idle_s = time.monotonic() - failed_backlog.reader_idle_since_s
+            logger.warning(
+                f"Failing stream {failed_request_id} over max_total_backlog_bytes: "
+                f"undelivered_bytes={failed_backlog.undelivered_bytes} "
+                f"reader_idle_s={reader_idle_s:.1f} "
+                f"remaining_backlog_bytes={self.stream_backlog_bytes}"
+            )
+            streams_to_fail.append((failed_request_id, failed_queue))
+        for failed_request_id, failed_queue in streams_to_fail:
+            failure = CompleteMessage(
+                request_id=failed_request_id,
+                from_stage="coordinator",
+                success=False,
+                error=QueueFullError.MESSAGE,
+            )
+            # note (Haoling Pu): handle_completion ignores a still-owned FAILED request.
+            failed_request = self.requests.get(failed_request_id)
+            if failed_request is None or failed_request.state == RequestState.FAILED:
+                failed_queue.put_nowait(failure)
+            else:
+                await self.handle_completion(failure)
 
     def handle_admin_result(self, result: AdminResult) -> None:
         pending = self.admin_ops.get(result.op_id)
@@ -1071,6 +1806,25 @@ class Coordinator(CoordinatorSessions):
         for info in self.requests.values():
             state = info.state.value
             state_counts[state] = state_counts.get(state, 0) + 1
+        now_s = time.monotonic()
+        stream_delivery: StreamDeliveryHealth = {
+            "stream_backlog_bytes": self.stream_backlog_bytes,
+            "open_stream_count": len(self.stream_queues),
+            "generation_finished_stream_count": sum(
+                1
+                for request_id in self.stream_queues
+                if request_id not in self.requests
+            ),
+            "longest_reader_idle_s": max(
+                (
+                    now_s - backlog.reader_idle_since_s
+                    for backlog in self.stream_backlogs.values()
+                    if backlog.undelivered_bytes > 0
+                ),
+                default=0.0,
+            ),
+            "failed_stream_count": self.failed_stream_count,
+        }
 
         return {
             "running": self.running,
@@ -1079,4 +1833,5 @@ class Coordinator(CoordinatorSessions):
             "total_requests": len(self.requests),
             "pending_completions": len(self.completion_futures),
             "request_states": state_counts,
+            "stream_delivery": stream_delivery,
         }

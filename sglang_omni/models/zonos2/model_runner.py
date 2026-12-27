@@ -26,7 +26,6 @@ from sglang_omni.models.zonos2.streaming_contract import (
 from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
-    from sglang.srt.hardware_backend.mlx.tp_worker import MlxTpModelWorker
 
     from sglang_omni.scheduling.sglang_backend.output_processor import (
         SGLangOutputProcessor,
@@ -39,7 +38,7 @@ else:
 class Zonos2ModelRunner(ModelRunner):
     def __init__(
         self,
-        tp_worker: "ModelWorker | MlxTpModelWorker",
+        tp_worker: "ModelWorker",
         output_processor: SGLangOutputProcessor,
         *,
         compile_sampler: bool = False,
@@ -112,8 +111,8 @@ class Zonos2ModelRunner(ModelRunner):
         for sr in requests:
             data = sr.data
             req = data.req
-            prefix_len = len(req.prefix_indices)
-            req_len = int(req.extend_range.length)
+            prefix_len = req.prefix_len
+            req_len = req.extend_len
             rows = data.prompt_rows[prefix_len : prefix_len + req_len].to(model.device)
             emb = model.embed_frames(rows)
             if data.speaker_emb is not None:
@@ -337,15 +336,18 @@ class Zonos2ModelRunner(ModelRunner):
         # as codes(N) is ready (event recorded before the next forward was queued)
         # and runs on a separate stream, so this no longer whole-stream-syncs on
         # forward(N+1). One D2H of the packed [B, n+2] snapshot.
-        device_module = torch.get_device_module(packed.device)
-        if self.copy_stream is None:
-            self.copy_stream = device_module.Stream(device=packed.device)
+        if packed.device.type == "cpu":
+            packed_cpu = packed
         else:
-            pass
-        self.copy_stream.wait_event(codes_ready_event)
-        with device_module.stream(self.copy_stream):
-            packed_cpu = packed.to("cpu", non_blocking=True)
-        self.copy_stream.synchronize()
+            device_module = torch.get_device_module(packed.device)
+            if self.copy_stream is None:
+                self.copy_stream = device_module.Stream(device=packed.device)
+            else:
+                pass
+            self.copy_stream.wait_event(codes_ready_event)
+            with device_module.stream(self.copy_stream):
+                packed_cpu = packed.to("cpu", non_blocking=True)
+            self.copy_stream.synchronize()
         codes_cpu = packed_cpu[:, :n]
         eos_set_cpu = packed_cpu[:, n]
         eos_val_cpu = packed_cpu[:, n + 1]
@@ -373,7 +375,7 @@ class Zonos2ModelRunner(ModelRunner):
     def break_frame_loops(self, logits, row_t, run: int = 8):
         # Loop-collapse guard (vectorized over the on-device history ring): mask
         # the primary-codebook token where a request's full 9-codebook frame has
-        # repeated identically for `run` steps -- a degenerate loop the windowed
+        # repeated identically for run steps -- a degenerate loop the windowed
         # rep-penalty misses (validated WER/CER-neutral). Byte-exact to the scalar.
         pool = self.model.decode_state_pool
         ring = pool.rep_hist[row_t]  # [B, ring, n]

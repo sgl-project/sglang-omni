@@ -92,6 +92,51 @@ stages:
 A value the factory does not accept is an error at stage construction, not a
 silent no-op.
 
+`engine.disable_speculative_decoding: true` never reaches SGLang. It drops
+every `speculative_*` key from the stage's `engine.*` block, whether the
+model's defaults, a config file or the CLI set it, so one setting turns off
+the stage's draft.
+
+The switch relies on one rule: a stage's draft is set only through its
+`engine.speculative_*` keys, and its engine builder reads the draft from the
+overrides, as every current draft does. A draft set under `factory.*`, or
+turned on by an engine builder's own defaults, would stay on. A new drafter
+follows the same rule, including one that is the model's own code rather than
+an SGLang draft worker.
+
+Every published draft a stage serves has one entry in
+`sglang_omni/speculative/draft_registry.py`: the draft repo, its full
+revision, the algorithm and its other `speculative_*` settings, the license
+and whether the model turns it on by default. A draft whose model card states
+no license stays off by default. No two entries share a draft repo. A stage
+can have several drafts of one algorithm, and at most one of them is on by
+default on each platform. A stage that names a registry draft without a `speculative_draft_model_revision` key
+loads the entry's revision. A revision the stage sets wins, and `none` loads
+the repo's default branch. A cookbook command, an example config or a model's
+defaults that serve the draft give that entry's algorithm, draft repo and
+settings. They leave the revision out, and a revision they do give must match
+the entry. `sgl-omni serve` adds a default-on entry's draft after every
+source is merged, so the model path and TP size that launch decide it. An
+entry is default-on through `is_default_on` on CUDA and through
+`is_default_on_xpu` on Intel XPU, and on no other platform. Its draft goes
+only to that entry's model path, with or without an `@<revision>` pin, or a
+Hugging Face cache snapshot of it, and only to a stage not placed on `cpu` with
+`tp_size` 1, or at most the entry's `max_default_on_tp_size`, that sets neither `disable_speculative_decoding`,
+`enable_mixed_chunk` nor a `speculative_algorithm` other than the entry's. An entry with
+`max_default_on_running_requests` goes only to a stage whose
+`max_running_requests` is set and at most that. An entry with
+`min_default_on_gpu_memory_gib` goes only to a stage whose every GPU reports at
+least that much total memory, reading the GPUs from its process's
+`replica_devices` when those are set; a GPU whose memory cannot be read counts
+as too small. Like the TP derivation, it
+fills only the `speculative_*` keys no source set.
+`sgl-omni config resolve` shows these keys and the engine block as written,
+and the pinned revision is added when the stage's server args are built.
+`tests/unit_test/speculative/test_draft_registry.py` checks these rules, so a
+new draft adds its entry in the same change.
+
+A model measured on one GPU model has an entry in `sglang_omni/mps/replica_profiles.py`: the model path, the GPU's NVML name and total memory, the replica count, the processes it replicates and the per-replica settings. `sgl-omni serve` applies the entry after every source is merged and before the default-on draft, for that entry's model path, with or without an `@<revision>` pin or as a Hugging Face cache snapshot, on a GPU whose NVML name matches and whose total memory is within 2%, where native MPS can start and no earlier run left MPS state a new launch cannot join, when every replicated process has a stage on that GPU and the replicas' reserved memory, fractions and byte reserves alike, is free. It writes the entry's settings, `processes.<name>.num_replicas` and `replica_devices` on the pipeline's GPU, and `mps: on` unless a source set `mps`. A source that writes anything under `processes`, `mps: off`, a stage's `process`, `tp_size`, `gpu_memory_fraction` or `total_reserve_bytes`, an engine's `mem_fraction_static`, `max_total_tokens` or `kv_cache_bytes`, or any setting of the entry keeps its own config, and the launch logs why. `sgl-omni config resolve` makes the same decision on the host it runs on, and `config explain` names the profile as the source of what it wrote. `tests/unit_test/mps/test_mps_replica_profiles.py` checks that every config in `examples/mps_dp/<gpu>/` is its model's entry at the file's replica count, so a new entry adds its measured configs in the same change.
+
 ## Setting Values: YAML and CLI
 
 There are exactly two user-facing spellings of one path language.
@@ -157,6 +202,63 @@ with the same arguments would use (`--show config|diff|provenance`), and
 `sgl-omni config explain PATH` names the source that set a value and what it
 overrode. Both run the same merge as `serve`.
 
+## Metrics
+
+`engine.enable_metrics: true` on an SGLang engine stage makes `sgl-omni serve`
+export that stage's scheduler metrics in Prometheus format at `/metrics`. To
+turn it on for every engine stage:
+
+```yaml
+shared:
+  - select:
+      engine: true
+    engine:
+      enable_metrics: true
+```
+
+or per stage, `--thinker.engine.enable_metrics true`. Each series carries a
+`stage` label with the stage name, besides SGLang's `model_name` and rank
+labels, so two stages of one model stay apart. The launch adds it whether it
+starts from `sgl-omni serve` or `launch_server`, other `extra_metric_labels`
+are kept but cannot replace `stage`, and `sgl-omni config resolve` shows it.
+
+For process replicas, the runtime sets `stage_replica` to the zero-based replica index. Filter by `stage` to select the logical stage and by `stage_replica` to select an individual replica.
+
+With a speculative draft, `sglang:spec_accept_length` is the mean number of
+tokens each verify step keeps and `sglang:spec_accept_rate` the share of
+proposed draft tokens accepted. SGLang updates these gauges each time it logs
+decode stats (every 40 decode steps by default), so a falling acceptance
+length shows a draft that has stopped paying off on the traffic it serves.
+
+To enable SGLang Diffusion metrics for a native generation stage, add the switch to its factory settings. Replace `generation` with the name of the stage in your pipeline.
+
+```yaml
+stages:
+  generation:
+    factory:
+      server_args_overrides:
+        enable_metrics: true
+```
+
+Scrape the same `/metrics` endpoint for the worker's `sglang:diffusion_*` series. For example, `sglang:diffusion_requests_total{status="success",is_warmup="false"}` counts one successful request even when it produces multiple images. The worker supplies the original labels and histogram buckets. The `sglang:diffusion_stage_host_latency_seconds` histogram measures elapsed wall time on the host around each Diffusion pipeline stage, with the Diffusion stage name in its `stage` label.
+
+Without `enable_metrics` on any stage, `/metrics` is not served.
+
+The same stage switch also enables Omni HTTP-process speech playback metrics on that `/metrics` scrape for `POST /v1/audio/speech`.
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `sglang_omni:audio_ttfp_seconds` | Histogram | Request arrival to the first successful streamed audio payload send, in seconds. |
+| `sglang_omni:audio_rtf` | Histogram | Request arrival to final successful response send, divided by output audio duration after speed conversion and resampling. |
+| `sglang_omni:audio_e2e_latency_seconds` | Histogram | Request arrival to the final successful audio response send, excluding subsequent cleanup, in seconds. |
+| `sglang_omni:audio_duration_seconds` | Histogram | Generated audio duration after speed conversion and resampling, for responses the server finishes sending. |
+| `sglang_omni:audio_chunk_interval_seconds` | Histogram | Wall-clock interval between successful streamed audio payload sends, in seconds. |
+| `sglang_omni:audio_playback_underrun_seconds` | Histogram | Largest estimated playback-buffer underrun per completed stream with at least two non-empty audio chunks, in seconds. |
+| `sglang_omni:audio_continuity_ok_total{threshold_ms}` | Counter | Completed streams with at least two non-empty audio chunks and a maximum underrun no larger than 50, 100, or 200 milliseconds. |
+
+The RTF and E2E latency histograms carry a `stream="true|false"` label to separate streaming and non-streaming requests. RTF buckets include 0.02 and 0.05. Continuity counters export zero for all thresholds before any stream passes.
+
+
 ## `StageConfig` Reference
 
 | Field | Type | Default | Description |
@@ -180,6 +282,7 @@ overrode. Both run the same merge as `serve`.
 | `stream_done_to_fn` | `str` or `None` | `None` | Dotted function path for request-aware stream-completion targets. |
 | `project_payload` | `dict[str, str]` | `{}` | Optional target-stage to dotted projection function mapping used before writing a downstream payload. |
 | `comm` | `CommConfig` or `None` | `None` | Per-stage communication pool and Mooncake options. |
+| `http_routes` | `list[str]` | `[]` | Path prefixes of HTTP routes this stage serves from its own process. The Omni server relays every request under them to the stage, so the routes start with the stage and the HTTP process never imports the runtime behind them. The stage's scheduler provides the ASGI app through `http_app()`, and the stage must run as one instance. |
 
 Routing rule: set exactly one of `next` or `terminal=True`. `route_fn` is an
 optional request-aware override for stages that already declare `next`.
@@ -201,6 +304,7 @@ as the static superset because runtime prep derives stream receivers from it.
 | `mps` | `off`, `on`, or `auto` | `off` | Native CUDA MPS policy for eligible same-GPU worker processes. |
 | `endpoints` | `EndpointsConfig` | IPC defaults | Endpoint allocation settings. |
 | `placement` | `PlacementConfig` | defaults | Placement planning limits, e.g. `max_total_gpu_memory_fraction_per_gpu`. |
+| `stream_delivery` | `StreamDeliveryConfig` | 1 GiB | `max_total_backlog_bytes`: undelivered stream bytes the coordinator may hold for all readers together; over it, the longest-idle streams fail. `none` turns it off. |
 | `terminal_stages_fn` | `str` or `None` | `None` | Dotted function path for request-aware terminal-stage resolution. |
 | `config_cls` | `str` | class name | Stored automatically and used when loading a saved config file. |
 
@@ -215,6 +319,17 @@ Class-level hooks a model config may declare:
 - `tensor_parallel_server_args_overrides(stage_name, tp_size)` /
   `topology_gated_custom_all_reduce_stages()` — engine overrides derived from
   the resolved TP topology at launch.
+- `entry_stage_admission_limit()` returns how many requests one entry stage
+  replica admits at once when that stage owns admission, such as a UMM
+  controller. The coordinator caps in-flight requests at this value times the
+  entry process replicas, or at the running+queued capacity of an engine stage
+  when that is lower, since the entry stage may send any request to any engine
+  stage. `None` (the default) derives the cap from the generation engine.
+- `StageConfig.check_launch_inputs()` — a `StageConfig` subclass from
+  `stage_config_types` overrides it to raise `ValueError` for a file the
+  stage's factory would refuse, as the `speech_video` stage does for its
+  avatar. `sgl-omni serve` calls it on every stage before it starts the
+  services and the stage processes. The base method does nothing.
 
 Derived values are computed from stages, not manually maintained:
 `resolved_entry_stage`, `terminal_stages`, `gpu_placement`.
@@ -226,6 +341,23 @@ logical stage as a normal `Stage`; it does not create a synthetic scheduler.
 At runtime prep, each fused group adds a process-colocation constraint, and
 ordinary Stage routing can then use process-local dispatch for eligible hops.
 A group must be adjacent, linear, non-TP, and fit on at most one GPU.
+
+### Deployment-Level Cache Environment
+
+Setting `SGLANG_CACHE_DIR` in the launching process environment is an opt-in,
+deployment-level cache configuration. When `sgl-omni` starts with
+`SGLANG_CACHE_DIR` set and `SGLANG_JIT_CACHE_DIR` unset or empty,
+`sglang_omni.cli` populates `SGLANG_JIT_CACHE_DIR=<SGLANG_CACHE_DIR>/jit` in
+`os.environ` before CLI submodule and `sglang` imports. Because stage-level
+YAML `env_defaults` and `stages[].env` only fill keys absent from `os.environ`,
+that deployment-level `SGLANG_CACHE_DIR` and its derived `SGLANG_JIT_CACHE_DIR`
+take precedence over stage-level YAML cache settings. External
+`services[].env` entries in `launch.yaml` still override `os.environ`; when a
+service sets a different `SGLANG_CACHE_DIR`, `ServiceProcesses` recomputes
+`SGLANG_JIT_CACHE_DIR` only if the parent value was Omni's derived default,
+preserving explicit parent `SGLANG_JIT_CACHE_DIR` overrides. When
+`SGLANG_CACHE_DIR` is unset at launch, `sglang_omni.cli` does not set
+`SGLANG_JIT_CACHE_DIR`, and stage-level YAML cache settings apply normally.
 
 ## How Values Reach a Factory
 
@@ -248,13 +380,15 @@ rejected from the author channel.
 ### Device and GPU placement contract
 
 A stage's card is placement's decision, made in the parent process from
-`stage.gpu` (or `processes.<name>.replica_devices` for a replicated process)
+`stage.gpu` (or `processes.<name>.replica_devices` when configured, including a single replica)
 and handed to the factory as `gpu_id`. The factory's `device` argument is
 only ever a device type: `cpu` to keep a stage on the host, or a platform
 type such as `cuda`/`npu` that must match the host. It never carries an
 index. `cuda:1` in a config is refused, and so are `factory.gpu_id` and the
 two memory-fraction kwargs listed in `PLACEMENT_OWNED_FACTORY_KWARGS`
 (`sglang_omni/config/schema.py`), because those are injected by placement.
+
+Replica devices take precedence over stage GPU IDs regardless of YAML/CLI precedence. Expansion logs the overridden stage GPU and effective replica assignments; CPU stages are unchanged. No special GPU sentinel is needed.
 
 Inside a factory the two values meet in one helper:
 

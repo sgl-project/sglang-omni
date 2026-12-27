@@ -4,63 +4,65 @@ streaming UX.
 
 Metric semantics:
 
-``throughput_qps``
+throughput_qps
     Completed requests divided by measured benchmark wall-clock seconds.
-``output_tokens_total``
+output_tokens_total
     Sum of completion tokens across successful requests with completion tokens.
-``output_tokens_mean``
+output_tokens_mean
     Mean completion tokens per successful request with completion tokens.
-``output_throughput``
+output_throughput
     Completion tokens divided by measured benchmark wall-clock seconds.
-``output_tok_per_req_s``
+output_tok_per_req_s
     Completion tokens divided by summed per-request engine/request-time seconds.
-``output_token_rate``
+output_token_rate
     Per-request completion tokens divided by that request's engine/request time.
-``rtf_mean``
+rtf_mean
     Mean request elapsed seconds divided by generated output audio duration seconds.
-``rtf_p95`` / ``rtf_p99``
+rtf_p95 / rtf_p99
     Tail percentiles of per-request RTF.
-``audio_throughput_s_per_s``
+audio_throughput_s_per_s
     Total seconds of generated audio divided by benchmark wall-clock seconds.
     Independent of per-request audio duration; comparable across engines that
     emit different audio lengths for the same input.
-``audio_ttfp_mean_s`` (TTFC)
+audio_ttfp_mean_s (TTFC)
     Mean time-to-first-audio-chunk: client-side wall time from request send
     to first decoded audio chunk arrival. Streaming only.
-``audio_ttfp_median_s`` / ``audio_ttfp_p95_s`` / ``audio_ttfp_p99_s``
+audio_ttfp_median_s / audio_ttfp_p95_s / audio_ttfp_p99_s
     Median / tail percentiles of TTFC.
-``audio_ttfp_from_arrival_median_s`` / ``_p95_s`` / ``_p99_s``
+audio_ttfp_from_arrival_median_s / _p95_s / _p99_s
     TTFC measured from each request's planned open-loop arrival instead of
     its send, so a client that sends late cannot hide that delay. Open-loop
     streaming runs only.
-``dispatch_lateness_p50_s`` / ``dispatch_lateness_p99_s`` / ``dispatch_lateness_max_s``
+dispatch_lateness_p50_s / dispatch_lateness_p99_s / dispatch_lateness_max_s
     How long after its planned arrival each request was actually sent,
     client-side slot waits included. Open-loop runs only.
-``text_ttft_mean_s`` (TTFT)
+text_ttft_mean_s (TTFT)
     Mean time-to-first-text-token: client-side wall time from request send to
     first non-empty content delta. Streaming only; populated when the model
     emits text deltas (dual-modality text+audio output).
-``text_ttft_median_s`` / ``text_ttft_p95_s`` / ``text_ttft_p99_s``
+text_ttft_median_s / text_ttft_p95_s / text_ttft_p99_s
     Median / tail percentiles of TTFT.
-``inter_chunk_mean_s`` (ITL)
+inter_chunk_mean_s (ITL)
     Mean inter-arrival latency between successive audio chunks within a
     request. Streaming smoothness metric.
-``inter_chunk_p95_s`` / ``inter_chunk_p99_s``
+inter_chunk_p95_s / inter_chunk_p99_s
     Tail percentiles of inter-chunk latency (streaming jitter).
-``max_playback_underrun_mean_s`` / ``max_playback_underrun_p95_s`` /
-``max_playback_underrun_p99_s``
+max_playback_underrun_mean_s / max_playback_underrun_p95_s /
+max_playback_underrun_p99_s
     Maximum client-side playback starvation for streaming audio requests.
-``c50`` / ``c100`` / ``c200``
+max_playback_underrun_max_s
+    The largest of those per stream values, so one long stall that p99 hides still shows.
+c50 / c100 / c200
     Percent of multi-chunk streams whose maximum playback underrun is at most
     50 / 100 / 200 ms. Single-chunk streams are reported as N/A.
-``playback_continuity_requests`` / ``playback_continuity_na_requests``
-    Scored versus N/A requests behind the ``c*`` gates. All the fields above are
+playback_continuity_requests / playback_continuity_na_requests
+    Scored versus N/A requests behind the c* gates. All the fields above are
     emitted only for workloads that stream audio chunks.
-``audio_chunks_mean``
+audio_chunks_mean
     Mean number of audio chunks observed per successful streaming request.
     For raw PCM streaming, HTTP chunk boundaries are preserved when available
     rather than counting arbitrary client read frames.
-``first_audio_payload_bytes_mean``
+first_audio_payload_bytes_mean
     Mean size of the first audio payload. For raw PCM streaming this is the
     first HTTP body chunk; for SSE this is the first decoded PCM payload
     extracted from an audio event.
@@ -73,7 +75,12 @@ import os
 
 import numpy as np
 
-from benchmarks.benchmarker.data import FinishReason, RequestResult
+from benchmarks.benchmarker.data import (
+    FinishReason,
+    MixtureWindow,
+    RequestClass,
+    RequestResult,
+)
 from benchmarks.metrics._format import (
     SPEED_LABEL_WIDTH,
     SPEED_LINE_WIDTH,
@@ -324,6 +331,9 @@ def print_speed_summary(
     print_speed_metric_line(
         lw, "Max underrun p99 (s):", metrics, "max_playback_underrun_p99_s"
     )
+    print_speed_metric_line(
+        lw, "Max underrun max (s):", metrics, "max_playback_underrun_max_s"
+    )
     print_speed_metric_line(lw, "C50 (%):", metrics, "c50")
     print_speed_metric_line(lw, "C100 (%):", metrics, "c100")
     print_speed_metric_line(lw, "C200 (%):", metrics, "c200")
@@ -357,7 +367,7 @@ def print_speed_summary(
 
 
 def load_tts_speed_results(output_dir: str) -> dict | None:
-    """Load ``speed_results.json`` when present."""
+    """Load speed_results.json when present."""
     results_path = os.path.join(output_dir, "speed_results.json")
     if not os.path.isfile(results_path):
         return None
@@ -367,7 +377,7 @@ def load_tts_speed_results(output_dir: str) -> dict | None:
 
 
 def load_tts_speed_summary(output_dir: str) -> dict | None:
-    """Load the ``summary`` block from ``speed_results.json`` when present."""
+    """Load the summary block from speed_results.json when present."""
     speed_results = load_tts_speed_results(output_dir)
     if speed_results is None:
         return None
@@ -386,7 +396,7 @@ def print_saved_tts_speed_summary(
     generation_mode: str | None = None,
     dataset: str | None = None,
 ) -> bool:
-    """Print TTS speed metrics from ``speed_results.json`` when present."""
+    """Print TTS speed metrics from speed_results.json when present."""
     speed_results = load_tts_speed_results(output_dir)
     if speed_results is None:
         return False
@@ -426,12 +436,24 @@ def build_speed_results(
     outputs: list[RequestResult],
     metrics: dict,
     config: dict,
+    *,
+    summary_by_class: dict[RequestClass, dict[str, float | int | None]] | None = None,
+    mixture: MixtureWindow | None = None,
 ) -> dict:
-    return {
+    speed_results = {
         "summary": metrics,
         "config": config,
         "per_request": [_request_result_to_dict(output) for output in outputs],
     }
+    if summary_by_class is not None:
+        speed_results["summary_by_class"] = summary_by_class
+    else:
+        pass
+    if mixture is not None:
+        speed_results["mixture"] = mixture
+    else:
+        pass
+    return speed_results
 
 
 def _request_result_to_dict(output: RequestResult) -> dict:
@@ -472,4 +494,7 @@ def _request_result_to_dict(output: RequestResult) -> dict:
             if output.dispatch_lateness_s is not None
             else None
         ),
+        "request_class": output.request_class,
+        "sent_at_s": output.sent_at_s,
+        "finished_at_s": output.finished_at_s,
     }

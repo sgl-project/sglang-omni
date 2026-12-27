@@ -24,7 +24,7 @@ S2 uses a 3-stage pipeline:
 
 ```
 Text input ──► Preprocessing ──► SGLang AR Engine ──► DAC Vocoder ──► Audio output
-                 (CPU)              (GPU)               (GPU)
+                 (GPU)              (GPU)               (GPU)
 ```
 
 **Stage 1 — Preprocessing:** Tokenizes the input text into a Qwen3-style chat prompt. For voice cloning, it encodes the reference audio into VQ codes via the DAC codec and prepends them to the prompt as a system message.
@@ -87,10 +87,8 @@ The full 1,088-utterance SeedTTS English set was measured at concurrency 16
 after one warmup request:
 
 ```bash
-python -m benchmarks.eval.benchmark_tts_seedtts \
-  --use-existing-server --generate-only \
-  --meta zhaochenyang20/seed-tts-eval-arrow \
-  --max-concurrency 16 --model fishaudio/s2-pro --port 8000 \
+python -m benchmarks run tts/seedtts-en \
+  --concurrency 16 --model fishaudio/s2-pro \
   --output-dir results/s2pro_npu_en
 ```
 

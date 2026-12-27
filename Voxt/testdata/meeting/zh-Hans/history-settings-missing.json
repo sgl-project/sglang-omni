@@ -1,0 +1,37 @@
+{
+  "name": "history-settings-missing",
+  "kind": "history-settings",
+  "history_settings": {
+    "open": true,
+    "directory": "~/Custom Recordings",
+    "missing_notice": "~/Custom Recordings 现在不可用，恢复之前新录音先存到 ~/Default Recordings",
+    "can_use_default": true,
+    "usage_text": "2 段录音，2 KB",
+    "can_delete": true,
+    "can_export": true,
+    "recording_scopes": [
+      "全部录音",
+      "仅转录"
+    ],
+    "recording_scope": "全部录音",
+    "text_scopes": [
+      "全部记录",
+      "仅转录"
+    ],
+    "text_scope": "全部记录",
+    "text_formats": [
+      "Markdown",
+      "JSONL"
+    ],
+    "text_format": "Markdown",
+    "text_busy": false,
+    "busy": false,
+    "busy_label": "",
+    "progress": 0,
+    "can_cancel": false,
+    "prune_ask": false,
+    "prune_prompt": "",
+    "prune_detail": "",
+    "delete_audio_ask": false
+  }
+}

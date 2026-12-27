@@ -11,6 +11,8 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketState
 from typing_extensions import Unpack
 
+from sglang_omni.audio.semantic_vad import SemanticEOUModel, SemanticVADConfig
+from sglang_omni.audio.vad import Emit, StreamingVAD, VADConfig, VADEvent, offsets_to_ms
 from sglang_omni.client import Client, GenerateRequest, Message, SamplingParams
 from sglang_omni.serve.realtime.audio_buffer import RealtimeAudioBuffer
 from sglang_omni.serve.realtime.events import (
@@ -28,15 +30,8 @@ from sglang_omni.serve.realtime.events import (
     make_event,
     parse_conversation_client_event,
 )
-from sglang_omni.serve.realtime.semantic_vad import SemanticEOUModel, SemanticVADConfig
+from sglang_omni.serve.realtime.task_cleanup import close_websocket
 from sglang_omni.serve.realtime.turn_detector import TurnDetector, build_turn_detector
-from sglang_omni.serve.realtime.vad import (
-    Emit,
-    StreamingVAD,
-    VADConfig,
-    VADEvent,
-    offsets_to_ms,
-)
 
 DEFAULT_INSTRUCTIONS = (
     "You are a helpful realtime voice assistant. Respond conversationally."
@@ -60,6 +55,9 @@ INTERIM_DECODE_INTERVAL_S = 2.0
 INTERIM_MIN_NEW_BYTES = 32_000 // 5  # 0.2s of new audio at 16 kHz PCM16
 
 _MAX_CANCELLED_ASSISTANT_ITEM_IDS = 64
+
+# note (Tianyao Wu): 10 tokens a second over the 60 s audio buffer cap; speech is 3-5.
+TRANSCRIPTION_MAX_NEW_TOKENS = 600
 
 HANDLERS: dict[type[ClientEvent], str] = {
     SessionUpdate: "handle_session_update",
@@ -103,14 +101,14 @@ class ResponseOutput:
 class RealtimeSession:
     """Owns one WebSocket and one OpenAI-Realtime audio-in session.
 
-    Per turn (VAD ``speech_stopped`` → auto-commit):
-      1. ``run_response`` consumes the audio + prior conversation, streams
-         ``response.*`` events to the client. User sees their reply fast.
-      2. ``run_transcription`` re-consumes the audio with a verbatim-transcribe
-         prompt, streams ``conversation.item.input_audio_transcription.*`` for
+    Per turn (VAD speech_stopped → auto-commit):
+      1. run_response consumes the audio + prior conversation, streams
+         response.* events to the client. User sees their reply fast.
+      2. run_transcription re-consumes the audio with a verbatim-transcribe
+         prompt, streams conversation.item.input_audio_transcription.* for
          history/UI/log.
       3. The transcript and completed assistant response are appended to
-         ``self.conversation``. Cancelled assistant output is omitted, and a
+         self.conversation. Cancelled assistant output is omitted, and a
          client truncate event removes completed output interrupted in playback.
     """
 
@@ -188,7 +186,7 @@ class RealtimeSession:
         self.interim_interval_s: float = INTERIM_DECODE_INTERVAL_S
 
     async def run(self) -> None:
-        """Drive the WebSocket loop; ``websocket.disconnect`` arrives in-band."""
+        """Drive the WebSocket loop; websocket.disconnect arrives in-band."""
         await self.send(
             make_event(
                 "session.created",
@@ -1301,7 +1299,9 @@ class RealtimeSession:
                 Message(role="system", content=_TRANSCRIPTION_PROMPT),
                 Message(role="user", content="Transcribe the spoken audio."),
             ],
-            sampling=self.sampling(),
+            sampling=dataclasses.replace(
+                self.sampling(), max_new_tokens=TRANSCRIPTION_MAX_NEW_TOKENS
+            ),
             stream=True,
             output_modalities=["text"],
             metadata={"audios": [audio_payload]},
@@ -1332,8 +1332,8 @@ class RealtimeSession:
     ) -> None:
         """Cancel the owning turn, abort its engine request, absorb the result.
 
-        ``asyncio.gather(..., return_exceptions=True)`` is used instead of
-        ``.exception()`` because the latter re-raises ``CancelledError`` on a
+        asyncio.gather(..., return_exceptions=True) is used instead of
+        .exception() because the latter re-raises CancelledError on a
         cancelled task, turning a normal disconnect into a handler exception.
         """
         if task is None or task.done():
@@ -1368,7 +1368,4 @@ class RealtimeSession:
         else:
             pass
         await self.cancel_and_abort(self.queue_drainer, None)
-        if self.websocket.client_state == WebSocketState.CONNECTED:
-            await self.websocket.close()
-        else:
-            pass
+        await close_websocket(self.websocket)

@@ -32,7 +32,7 @@ def autocast_context(tensor: torch.Tensor):
     return torch.autocast(
         device_type=device_type,
         dtype=torch.bfloat16,
-        enabled=device_type in {"cuda", "npu"},
+        enabled=device_type in {"cuda", "npu", "xpu"},
     )
 
 
@@ -119,11 +119,11 @@ class MingAudioEncoder(nn.Module):
                 n_layer=whisper_cfg.n_layer,
             )
             return encoder
-        except ImportError:
+        except ImportError as exc:
             raise ImportError(
                 "whisper package is required for Ming-Omni. "
                 "Install with: pip install openai-whisper"
-            )
+            ) from exc
 
     def load_weights(self) -> None:
         """Load audio tower and projection weights from checkpoint."""

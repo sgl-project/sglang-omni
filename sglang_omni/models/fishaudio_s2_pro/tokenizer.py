@@ -4,7 +4,7 @@
 S2-Pro uses Qwen3 chat-format prompts:
 - System message: reference text + VQ codes (voice cloning)
 - User message: target text to synthesize
-- Assistant message: ``<|voice|>`` modality marker (generation starts here)
+- Assistant message: <|voice|> modality marker (generation starts here)
 """
 
 from __future__ import annotations
@@ -57,11 +57,9 @@ class InferencePromptEncoder:
 
     def append_vq(self, codes: torch.Tensor) -> None:
         codes = codes.clone().to(torch.int)
-        tokens = torch.tensor(
-            self.tokenizer.convert_tokens_to_ids(
-                [SEMANTIC_TOKEN_TEMPLATE.format(i=code) for code in codes[0].int()]
-            ),
-            dtype=torch.int,
+        # Semantic ids are contiguous, as the engine's semantic logit bias assumes.
+        tokens = codes[0] + self.tokenizer.convert_tokens_to_ids(
+            SEMANTIC_TOKEN_TEMPLATE.format(i=0)
         )
         self.token_segments.append(tokens)
         self.vq_mask_segments.append(torch.ones_like(tokens, dtype=torch.bool))

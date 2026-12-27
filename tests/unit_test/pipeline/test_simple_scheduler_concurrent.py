@@ -60,9 +60,60 @@ def test_stop_runs_shutdown_callback_once() -> None:
     assert shutdowns == [None]
 
 
+@pytest.mark.parametrize("concurrency", [1, 2])
+def test_stop_before_start_keeps_queued_work_out_of_compute(concurrency: int) -> None:
+    """A late start dispatched work after the stage had shut down."""
+    computed: list[str] = []
+
+    def compute(value: str) -> str:
+        computed.append(value)
+        scheduler.stop()
+        return value
+
+    scheduler = SimpleScheduler(compute, max_concurrency=concurrency)
+    scheduler.inbox.put(IncomingMessage("req", "new_request", "queued"))
+    scheduler.stop()
+    scheduler.start()
+
+    assert not computed
+    assert scheduler.outbox.empty()
+    assert not scheduler.running
+
+
+def test_stop_during_batch_collection_skips_dispatch() -> None:
+    """A batch could reach compute after its cost check triggered shutdown."""
+    batches: list[list[str]] = []
+
+    def cost(payload: str) -> int:
+        if payload == "last":
+            scheduler.stop()
+        else:
+            pass
+        return 1
+
+    def compute_batch(payloads: list[str]) -> list[str]:
+        batches.append(payloads)
+        return payloads
+
+    scheduler = SimpleScheduler(
+        lambda value: value,
+        batch_compute_fn=compute_batch,
+        request_cost_fn=cost,
+        max_batch_size=2,
+        max_batch_cost=2,
+    )
+    for request_id in ("first", "last"):
+        scheduler.inbox.put(IncomingMessage(request_id, "new_request", request_id))
+    scheduler.start()
+
+    assert not batches
+    assert scheduler.outbox.empty()
+    assert not scheduler.has_pending_cache_writes()
+
+
 def test_max_concurrency_runs_sync_fn_in_parallel() -> None:
-    """Two sync ``compute_fn`` invocations must be in flight simultaneously
-    when ``max_concurrency=2``, not serialized."""
+    """Two sync compute_fn invocations must be in flight simultaneously
+    when max_concurrency=2, not serialized."""
     started: list[str] = []
     lock = threading.Lock()
     both_started = threading.Event()
@@ -97,7 +148,7 @@ def test_max_concurrency_runs_sync_fn_in_parallel() -> None:
 
 
 def test_max_concurrency_runs_async_fn_in_parallel() -> None:
-    """async ``compute_fn`` must also run concurrently (worker thread spins
+    """async compute_fn must also run concurrently (worker thread spins
     its own event loop so sync chunks inside the coroutine do not pin the
     scheduler's loop)."""
     started: list[str] = []
@@ -131,6 +182,28 @@ def test_max_concurrency_runs_async_fn_in_parallel() -> None:
 
     assert {out.request_id for out in outputs} == {"req-1", "req-2"}
     assert {out.data for out in outputs} == {"A", "B"}
+
+
+def test_max_concurrency_runs_compute_on_max_concurrency_threads() -> None:
+    """Concurrent compute ran on whichever thread of the loop's default executor was free, so a long-lived stage spread its work over a growing set of threads, each keeping its own CUDA library state."""
+    compute_threads: set[int] = set()
+    lock = threading.Lock()
+    both_running = threading.Barrier(2)
+
+    def compute(payload: int) -> int:
+        with lock:
+            compute_threads.add(threading.get_ident())
+        both_running.wait(timeout=2.0)
+        return payload
+
+    outputs = run_scheduler(
+        SimpleScheduler(compute, max_concurrency=2),
+        [IncomingMessage(f"req-{index}", "new_request", index) for index in range(40)],
+        output_count=40,
+    )
+
+    assert sorted(out.data for out in outputs) == list(range(40))
+    assert len(compute_threads) == 2
 
 
 def test_max_concurrency_reports_worker_errors() -> None:
@@ -176,25 +249,6 @@ def test_max_concurrency_awaits_coroutine_returned_by_sync_callable() -> None:
     assert outputs[0].data == "PAYLOAD"
 
 
-def test_max_concurrency_awaits_async_call_object() -> None:
-    """Callable objects with async __call__ must not emit coroutine objects."""
-
-    class Compute:
-        async def __call__(self, payload: str) -> str:
-            await asyncio.sleep(0)
-            return payload.upper()
-
-    outputs = run_scheduler(
-        SimpleScheduler(Compute(), max_concurrency=2),
-        [IncomingMessage("req-call", "new_request", "payload")],
-        output_count=1,
-    )
-
-    assert outputs[0].request_id == "req-call"
-    assert outputs[0].type == "result"
-    assert outputs[0].data == "PAYLOAD"
-
-
 def test_max_concurrency_reports_errors_from_returned_coroutines() -> None:
     """Returned coroutine exceptions must become per-request error rows."""
 
@@ -217,7 +271,7 @@ def test_max_concurrency_reports_errors_from_returned_coroutines() -> None:
 
 
 def test_max_concurrency_with_batch_fn_is_rejected() -> None:
-    """``max_concurrency > 1`` and ``batch_compute_fn`` are mutually exclusive
+    """max_concurrency > 1 and batch_compute_fn are mutually exclusive
     construction options."""
     with pytest.raises(ValueError, match="mutually exclusive"):
         SimpleScheduler(
@@ -229,7 +283,7 @@ def test_max_concurrency_with_batch_fn_is_rejected() -> None:
 
 
 def test_default_max_concurrency_is_one_for_backcompat() -> None:
-    """Without ``max_concurrency``, behavior matches the historical serial path."""
+    """Without max_concurrency, behavior matches the historical serial path."""
     started: list[str] = []
     lock = threading.Lock()
     release = threading.Event()

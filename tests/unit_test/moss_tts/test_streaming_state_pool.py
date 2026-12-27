@@ -6,55 +6,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from sglang_omni.models.moss_tts.audio_tokenizer import MossAudioTokenizerVocoder
-
-
-def tiny_repository_vocoder(
-    *, positional_embedding: str = "rope", context_duration: float = 4.0
-) -> MossAudioTokenizerVocoder:
-    config = {
-        "sampling_rate": 8,
-        "downsample_rate": 1,
-        "number_channels": 1,
-        "enable_channel_interleave": False,
-        "quantizer_kwargs": {
-            "input_dim": 4,
-            "rvq_dim": 4,
-            "output_dim": 4,
-            "num_quantizers": 1,
-            "codebook_size": 8,
-            "codebook_dim": 4,
-            "quantizer_type": "rlfq",
-        },
-        "decoder_kwargs": [
-            {
-                "module_type": "Transformer",
-                "input_dimension": 4,
-                "output_dimension": 4,
-                "d_model": 4,
-                "num_heads": 2,
-                "num_layers": 1,
-                "dim_feedforward": 8,
-                "causal": True,
-                "positional_embedding": positional_embedding,
-                "max_period": 10_000,
-                "positional_scale": 1.0,
-                "norm": "layer_norm",
-                "gating": "none",
-                "context_duration": context_duration,
-            }
-        ],
-    }
-    torch.manual_seed(7)
-    model = MossAudioTokenizerVocoder(
-        config,
-        parameter_device="cpu",
-        decoder_dtype=torch.float32,
-        compute_dtype=torch.float32,
-        attention_backend="sdpa",
-    )
-    model.eval()
-    return model
+from tests.unit_test.fixtures.moss_tts_codec import tiny_repository_vocoder
 
 
 @pytest.mark.parametrize(
@@ -82,7 +34,7 @@ def test_native_decoder_rejects_padded_or_aliased_rows(slots, lengths, valid, er
 
 
 def test_repository_codec_native_pool_keeps_compact_slots_isolated() -> None:
-    from sglang_omni.models.moss_tts_local.streaming_vocoder import CodecStreamSession
+    from sglang_omni.models.moss_tts.codec_session import CodecStreamSession
 
     session = CodecStreamSession(tiny_repository_vocoder(), stream_slots=4, n_vq=1)
     first, second, third = [session.acquire() for _ in range(3)]

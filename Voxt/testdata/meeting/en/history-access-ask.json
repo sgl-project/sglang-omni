@@ -1,0 +1,9 @@
+{
+  "name": "history-access-ask",
+  "kind": "history-access",
+  "history_access": {
+    "on": false,
+    "ask": true,
+    "last_read": "Jan 2 15:03, 1 entry, daily-editor (fixture-shell)"
+  }
+}

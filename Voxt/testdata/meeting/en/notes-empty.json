@@ -1,0 +1,24 @@
+{
+  "name": "notes-empty",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "",
+    "rows": [],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "Press Right ⌘ in any app and say a thought. Voxt keeps it here as a note",
+      "keys": "RightCommand",
+      "problems": null,
+      "problem_codes": null,
+      "system_codes": null,
+      "empty_hint": "Press Right ⌘ to start one."
+    }
+  }
+}

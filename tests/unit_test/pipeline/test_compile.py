@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -14,13 +15,123 @@ from sglang_omni.pipeline.mp_runner import (
     apply_cpu_thread_plan,
     build_stage_groups,
     resolve_same_process_targets,
+    resolve_torch_profiler_ownership,
 )
 from sglang_omni.pipeline.runtime_config import prepare_pipeline_runtime
+from sglang_omni.pipeline.stage_workers import (
+    StageGroup,
+    StageLaunchConfig,
+    StageWorkerProcessSpec,
+    patched_spawn_env,
+)
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
 from tests.unit_test.fixtures.pipeline_fakes import FakeMpContext, fake_factory_path
 from tests.unit_test.pipeline.helpers import stage
 
 
+@pytest.fixture
+def generic_thread_plan_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    platform = Mock(spec=OmniPlatform)
+    platform.get_process_thread_budget.return_value = None
+    platform.get_process_reserved_threads.return_value = None
+    monkeypatch.setattr("sglang_omni.pipeline.mp_runner.current_platform", platform)
+
+
+@pytest.mark.usefixtures("generic_thread_plan_platform")
+@pytest.mark.parametrize(("process_count", "threads"), [(1, 72), (8, 18)])
+def test_cpu_thread_plan_caps_threads_at_the_bound_cpus(
+    monkeypatch: pytest.MonkeyPatch, process_count: int, threads: int
+) -> None:
+    near = frozenset(range(72))
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.mp_runner.effective_cpu_count", Mock(return_value=144)
+    )
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.mp_runner.gpu_local_affinity", lambda _ids: near
+    )
+    specs = [
+        StageWorkerProcessSpec(f"p{i}", [StageLaunchConfig(f"s{i}", gpu_id=0)])
+        for i in range(process_count)
+    ]
+
+    apply_cpu_thread_plan([Mock(process_specs=specs)])
+
+    assert {(spec.cpu_threads, spec.cpu_affinity) for spec in specs} == {
+        (threads, near)
+    }
+
+
+@pytest.mark.usefixtures("generic_thread_plan_platform")
+def test_cpu_thread_plan_binds_cpu_only_processes_near_the_pipeline_gpus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    near = frozenset(range(72))
+    asked = []
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.mp_runner.gpu_local_affinity",
+        lambda ids: asked.append(list(ids)) or near,
+    )
+    cpu_only = StageWorkerProcessSpec("pre", [StageLaunchConfig("pre")])
+    gpu = StageWorkerProcessSpec("thinker", [StageLaunchConfig("thinker", gpu_id=1)])
+    no_gpu = StageWorkerProcessSpec("decode", [StageLaunchConfig("decode")])
+
+    apply_cpu_thread_plan([Mock(process_specs=[cpu_only, gpu])])
+    apply_cpu_thread_plan([Mock(process_specs=[no_gpu])])
+
+    assert asked == [[1], [1]]
+    assert (cpu_only.cpu_affinity, no_gpu.cpu_affinity) == (near, None)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [("derived", "72"), ("pipeline", "144"), ("stage", "144"), ("process", "144")],
+)
+def test_bound_process_caps_only_a_derived_thread_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, expected: str
+) -> None:
+    written = {"OMP_NUM_THREADS": "144"}
+
+    class DerivingConfig(PipelineConfig):
+        def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+            return {**written, **super().resolved_stage_env_defaults(stage_name)}
+
+    config = DerivingConfig(
+        model_path="model",
+        endpoints=EndpointsConfig(base_path=str(tmp_path)),
+        env_defaults=written if source == "pipeline" else {},
+        stages=[
+            stage(
+                "preprocessing",
+                terminal=True,
+                env=written if source == "stage" else {},
+            )
+        ],
+    )
+    prep = prepare_pipeline_runtime(config)
+    try:
+        groups = build_stage_groups(
+            config,
+            ctx=FakeMpContext(),
+            stages_cfg=prep.stages_cfg,
+            endpoints=prep.endpoints,
+            placement_plan=prep.placement_plan,
+            process_plan=prep.process_plan,
+        )
+    finally:
+        prep.runtime_dir.close()
+    spec = groups[0].process_specs[0]
+    spec.cpu_affinity = frozenset(range(72))
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.stage_workers.current_platform", CUDAOmniPlatform()
+    )
+
+    with patched_spawn_env(spec, extra_env=written if source == "process" else None):
+        assert os.environ["OMP_NUM_THREADS"] == expected
+
+
+@pytest.mark.usefixtures("generic_thread_plan_platform")
 def test_cpu_thread_plan_counts_final_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,50 +498,13 @@ def test_runner_specs_expose_process_total_in_construction_order(
     ] == pytest.approx(expected_fractions)
 
 
-def test_same_process_stages_compile_to_local_edges() -> None:
-    config = PipelineConfig(
-        model_path="model",
-        stages=[
-            stage("preprocess", next="encoder", process="frontend"),
-            stage("encoder", next="decode", gpu=0, process="frontend"),
-            stage("decode", terminal=True, process="decode"),
-        ],
-    )
-    prep = prepare_pipeline_runtime(config)
-
-    assert [stage_cfg.name for stage_cfg in prep.stages_cfg] == [
-        "preprocess",
-        "encoder",
-        "decode",
-    ]
-    assert prep.entry_stage == "preprocess"
-    assert prep.process_plan.stage_to_process["preprocess"] == (
-        prep.process_plan.stage_to_process["encoder"]
-    )
-    assert prep.process_plan.stage_to_process["decode"] != (
-        prep.process_plan.stage_to_process["encoder"]
-    )
-
-    groups = build_stage_groups(
-        config,
-        ctx=FakeMpContext(),
-        stages_cfg=prep.stages_cfg,
-        endpoints=prep.endpoints,
-        placement_plan=prep.placement_plan,
-        process_plan=prep.process_plan,
-    )
-    specs = {spec.stage_name: spec for group in groups for spec in group.specs}
-
-    assert specs["preprocess"].same_process_targets == {"encoder"}
-    assert specs["encoder"].same_process_targets == set()
-
-
 def test_runner_specs_wire_same_process_stream_targets() -> None:
     config = PipelineConfig(
         model_path="model",
         stages=[
-            stage("thinker", next="decode", stream_to=["decode"]),
+            stage("thinker", next="decode", stream_to=["decode", "monitor"]),
             stage("decode", terminal=True, can_accept_stream_before_payload=True),
+            stage("monitor", terminal=True, can_accept_stream_before_payload=True),
         ],
     )
     prep = prepare_pipeline_runtime(config)
@@ -444,7 +518,7 @@ def test_runner_specs_wire_same_process_stream_targets() -> None:
     )
     specs = {spec.stage_name: spec for group in groups for spec in group.specs}
 
-    assert specs["thinker"].same_process_targets == {"decode"}
+    assert specs["thinker"].same_process_targets == {"decode", "monitor"}
 
 
 def test_runner_specs_wire_direct_cuda_ipc_payload_disable_flag() -> None:
@@ -609,3 +683,91 @@ def test_stage_processes_inherit_the_launcher_root_log_level(tmp_path) -> None:
 
     levels = {spec.log_level for group in groups for spec in group.process_specs}
     assert levels == {logging.DEBUG}
+
+
+SCHEDULER_THREAD_PROFILER_ENV = "SGLANG_TORCH_PROFILER_SCHEDULER_THREAD"
+
+
+def profiler_process_spec(
+    process_name: str, owner_by_stage: dict[str, bool]
+) -> StageWorkerProcessSpec:
+    return StageWorkerProcessSpec(
+        process_name=process_name,
+        stage_specs=[
+            StageLaunchConfig(stage_name=stage_name, torch_profiler_owner=is_owner)
+            for stage_name, is_owner in owner_by_stage.items()
+        ],
+    )
+
+
+def test_torch_profiler_owner_is_unique_per_process() -> None:
+    process = profiler_process_spec("shared", {"a": True, "b": True})
+
+    with pytest.raises(ValueError, match="multiple Torch profiler owners"):
+        resolve_torch_profiler_ownership([StageGroup("test", [process])])
+
+
+def test_torch_profiler_ownership_is_stamped_per_process() -> None:
+    """Colocated siblings learn that their process has an owner, while an ownerless process keeps the direct path."""
+    pipeline = profiler_process_spec(
+        "pipeline", {"preprocessing": False, "tts_engine": True}
+    )
+    vocoder = profiler_process_spec("vocoder", {"vocoder": False})
+
+    resolve_torch_profiler_ownership(
+        [StageGroup("pipeline", [pipeline]), StageGroup("vocoder", [vocoder])]
+    )
+
+    stamped = {
+        spec.stage_name: (
+            spec.torch_profiler_owner,
+            spec.torch_profiler_process_has_owner,
+        )
+        for spec in (*pipeline.stage_specs, *vocoder.stage_specs)
+    }
+    assert stamped == {
+        "preprocessing": (False, True),
+        "tts_engine": (True, True),
+        "vocoder": (False, False),
+    }
+
+
+@pytest.mark.parametrize(
+    ("launcher_value", "stage_value", "is_rejected"),
+    [
+        ("1", None, True),
+        (None, "1", True),
+        ("0", "1", False),
+    ],
+)
+def test_scheduler_thread_flag_without_an_owner(
+    monkeypatch: pytest.MonkeyPatch,
+    launcher_value: str | None,
+    stage_value: str | None,
+    is_rejected: bool,
+) -> None:
+    """The flag also comes from stage env config, injected only at spawn; an explicit launcher off wins over it."""
+    if launcher_value is None:
+        monkeypatch.delenv(SCHEDULER_THREAD_PROFILER_ENV, raising=False)
+    else:
+        monkeypatch.setenv(SCHEDULER_THREAD_PROFILER_ENV, launcher_value)
+    env_defaults = (
+        {} if stage_value is None else {SCHEDULER_THREAD_PROFILER_ENV: stage_value}
+    )
+    group = StageGroup(
+        "test",
+        [
+            StageWorkerProcessSpec(
+                process_name="pipeline",
+                stage_specs=[
+                    StageLaunchConfig(stage_name="decode", env_defaults=env_defaults)
+                ],
+            )
+        ],
+    )
+
+    if is_rejected:
+        with pytest.raises(ValueError, match="requires at least one stage"):
+            resolve_torch_profiler_ownership([group])
+    else:
+        resolve_torch_profiler_ownership([group])

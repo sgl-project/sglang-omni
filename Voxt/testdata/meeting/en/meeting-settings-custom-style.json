@@ -1,0 +1,152 @@
+{
+  "name": "meeting-settings-custom-style",
+  "kind": "meeting-settings",
+  "meeting_settings": {
+    "detect_meetings": true,
+    "auto_start": false,
+    "offer_captions": true,
+    "hide_from_sharing": true,
+    "asr_options": [
+      {
+        "code": "",
+        "label": "Automatic (now: Fixture Speech One)"
+      },
+      {
+        "code": "fixture-speech-one",
+        "label": "Fixture Speech One"
+      },
+      {
+        "code": "fixture-speech-two",
+        "label": "Fixture Speech Two"
+      }
+    ],
+    "asr_selected": "Fixture Speech Two",
+    "asr_disabled": false,
+    "llm_options": [
+      {
+        "code": "",
+        "label": "Automatic"
+      },
+      {
+        "code": "fixture-language-one",
+        "label": "Fixture Language One"
+      },
+      {
+        "code": "fixture-language-two",
+        "label": "Fixture Language Two"
+      }
+    ],
+    "llm_selected": "Fixture Language Two",
+    "no_llm": false,
+    "correction_style": "Keep the conversation's tone. 保留英文产品名。",
+    "correction_style_reset_disabled": false,
+    "speakers": {
+      "value": "Off",
+      "options": [
+        {
+          "label": "Off",
+          "value": "off",
+          "custom": false
+        },
+        {
+          "label": "As they speak",
+          "value": "live",
+          "custom": false
+        },
+        {
+          "label": "After",
+          "value": "after",
+          "custom": false
+        }
+      ],
+      "disabled": false
+    },
+    "spoken": {
+      "value": "English",
+      "options": [
+        {
+          "label": "Same as you mostly speak (English)",
+          "value": "",
+          "custom": false
+        },
+        {
+          "label": "Chinese (中文)",
+          "value": "zh",
+          "custom": false
+        },
+        {
+          "label": "English",
+          "value": "en",
+          "custom": false
+        },
+        {
+          "label": "Japanese (日本語)",
+          "value": "ja",
+          "custom": false
+        },
+        {
+          "label": "Korean (한국어)",
+          "value": "ko",
+          "custom": false
+        },
+        {
+          "label": "Cantonese (粵語)",
+          "value": "yue",
+          "custom": false
+        },
+        {
+          "label": "French (Français)",
+          "value": "fr",
+          "custom": false
+        },
+        {
+          "label": "German (Deutsch)",
+          "value": "de",
+          "custom": false
+        },
+        {
+          "label": "Spanish (Español)",
+          "value": "es",
+          "custom": false
+        },
+        {
+          "label": "Portuguese (Português)",
+          "value": "pt",
+          "custom": false
+        },
+        {
+          "label": "Russian (Русский)",
+          "value": "ru",
+          "custom": false
+        },
+        {
+          "label": "Italian (Italiano)",
+          "value": "it",
+          "custom": false
+        },
+        {
+          "label": "Vietnamese (Tiếng Việt)",
+          "value": "vi",
+          "custom": false
+        },
+        {
+          "label": "Thai (ไทย)",
+          "value": "th",
+          "custom": false
+        },
+        {
+          "label": "Indonesian (Indonesia)",
+          "value": "id",
+          "custom": false
+        },
+        {
+          "label": "Arabic (العربية)",
+          "value": "ar",
+          "custom": false
+        }
+      ],
+      "disabled": false,
+      "note": "Pick one when the whole meeting is in it"
+    }
+  }
+}

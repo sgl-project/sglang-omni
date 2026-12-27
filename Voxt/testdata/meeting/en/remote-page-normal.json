@@ -1,0 +1,77 @@
+{
+  "name": "remote-page-normal",
+  "kind": "remote",
+  "remote": {
+    "cards": {
+      "kind": "llm",
+      "groups": [
+        {
+          "key": "remote-mine",
+          "title": "Set up",
+          "cards": [
+            {
+              "kind": "llm",
+              "id": "fixture",
+              "account": "llm.fixture",
+              "name": "Fixture service",
+              "model": "fixture-model",
+              "used": "Used by Rewrite",
+              "where": "Remote",
+              "configured": true,
+              "status": "success",
+              "status_text": "Ready",
+              "key_text": "••••",
+              "key_status": "neutral",
+              "test": {
+                "state": "success",
+                "text": "Replied in 0.4 s",
+                "long_text": "Connected, replied in 0.4 s",
+                "tooltip": "Replied in 0.4 s",
+                "long_tooltip": "Connected, replied in 0.4 s"
+              }
+            }
+          ]
+        },
+        {
+          "key": "remote-here",
+          "title": "On this Mac",
+          "caption": "Free, and the text stays on this Mac.",
+          "cards": [
+            {
+              "kind": "llm",
+              "id": "local-fixture",
+              "account": "llm.local-fixture",
+              "name": "Local fixture",
+              "model": "fixture-model",
+              "where": "",
+              "configured": false,
+              "status": "neutral",
+              "status_text": "Not set up",
+              "key_text": "…",
+              "key_status": "neutral"
+            }
+          ]
+        },
+        {
+          "key": "remote-online",
+          "title": "Online services",
+          "cards": [
+            {
+              "kind": "llm",
+              "id": "online-fixture",
+              "account": "llm.online-fixture",
+              "name": "Online fixture",
+              "model": "fixture-model",
+              "where": "",
+              "configured": false,
+              "status": "neutral",
+              "status_text": "Not set up",
+              "key_text": "…",
+              "key_status": "neutral"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

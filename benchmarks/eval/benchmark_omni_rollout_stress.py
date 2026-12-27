@@ -8,7 +8,7 @@ many-concurrent-session) traffic scales: per-level requests/s, output tokens/s,
 prompt-token counts, and p50/p95/p99 latency, plus any profiler events the
 server emits. This is a serving pressure / diagnostics tool (e.g. issue #760).
 
-Run from the repo root as a module so the ``benchmarks.`` imports resolve::
+Run from the repo root as a module so the benchmarks. imports resolve::
 
     python -m benchmarks.eval.benchmark_omni_rollout_stress \\
         --base-url http://localhost:8000 \\
@@ -16,10 +16,10 @@ Run from the repo root as a module so the ``benchmarks.`` imports resolve::
         --max-tokens 256 \\
         --output-dir results/rollout_stress
 
-By default it drives a multimodal MMMU sample (``--repo-id`` / ``--sample-index``)
-with audio output enabled; pass ``--text-only`` for a text-only prompt or
-``--prompt-override`` to supply the text. Results are written to
-``<output-dir>/rollout_stress_results.json``; pass ``--no-profile`` to skip the
+By default it drives a multimodal MMMU sample (--repo-id / --sample-index)
+with audio output enabled; pass --text-only for a text-only prompt or
+--prompt-override to supply the text. Results are written to
+<output-dir>/rollout_stress_results.json; pass --no-profile to skip the
 server-side event profiler.
 """
 
@@ -49,6 +49,7 @@ from benchmarks.benchmarker.utils import save_json_results, wait_for_service
 from benchmarks.dataset.mmmu import MMMUSample, load_mmmu_samples
 from benchmarks.metrics.performance import compute_speed_metrics, print_speed_summary
 from benchmarks.tasks.tts import TalkerSamplingParams, talker_sampling_params
+from sglang_omni.http.admin_auth import admin_auth_headers
 from sglang_omni.utils.logging import configure_dependency_loggers
 
 logger = logging.getLogger(__name__)
@@ -169,8 +170,9 @@ async def _post_json(
     session: aiohttp.ClientSession,
     url: str,
     payload: dict[str, Any],
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    async with session.post(url, json=payload) as response:
+    async with session.post(url, json=payload, headers=headers) as response:
         body = await response.json()
         response.raise_for_status()
         return body
@@ -187,6 +189,7 @@ async def _start_request_profile(
         session,
         f"{base_url}/start_request_profile",
         {"run_id": run_id, "event_dir": event_dir},
+        headers=admin_auth_headers(),
     )
 
 
@@ -200,6 +203,7 @@ async def _stop_request_profile(
         session,
         f"{base_url}/stop_request_profile",
         {"run_id": run_id},
+        headers=admin_auth_headers(),
     )
 
 

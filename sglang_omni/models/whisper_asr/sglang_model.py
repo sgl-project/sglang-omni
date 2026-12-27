@@ -20,9 +20,10 @@ from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorO
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.memory_pool import KVWriteLoc
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.forward_context import get_attn_backend
 from sglang.srt.model_loader.weight_utils import default_weight_loader
+from sglang.srt.utils import async_h2d, is_flashinfer_available
 from torch import nn
 from transformers import WhisperConfig
 from transformers.activations import ACT2FN
@@ -30,11 +31,29 @@ from transformers.activations import ACT2FN
 from sglang_omni.models.whisper_asr.encoder_cuda_graph import (
     WhisperEncoderCudaGraphRunner,
 )
+from sglang_omni.models.whisper_asr.shared_cross_attention import (
+    WhisperSharedCrossAttentionController,
+)
+from sglang_omni.models.whisper_asr.start_of_transcript import WhisperStartOfTranscript
+from sglang_omni.platforms import current_platform
+
+if is_flashinfer_available():
+    from sglang_omni.model_runner.decode_attention_metadata import (
+        DecodeAttentionMetadata,
+    )
+else:
+    pass
 
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import MultimodalDataItem
 else:
     pass
+
+# note (ratish): the FA4 kernels load cutlass at import, which only the CUDA build installs.
+if current_platform.is_cuda():
+    from sglang.kernels.ops.attention.flash_attn.cute.interface import flash_attn_func
+else:
+    flash_attn_func = None
 
 try:
     from flashinfer.norm import layernorm as flashinfer_layer_norm
@@ -50,7 +69,8 @@ _KV_SHARDS = {"k_proj": 0, "v_proj": 1}
 class WhisperDecoderLayerNorm(nn.LayerNorm):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         if (
-            flashinfer_layer_norm is not None
+            not torch.compiler.is_compiling()
+            and flashinfer_layer_norm is not None
             and os.environ.get("FLASHINFER_USE_CUDA_NORM") != "1"
             and hidden_states.is_cuda
             and hidden_states.dtype == torch.float16
@@ -63,8 +83,19 @@ class WhisperDecoderLayerNorm(nn.LayerNorm):
                 hidden_states, self.weight, self.bias, self.eps
             )
         else:
-            pass
-        return super().forward(hidden_states)
+            return super().forward(hidden_states)
+
+
+def admits_audio(forward_batch: ForwardBatch) -> bool:
+    """Whether this forward brings encoder states to cache for cross-attention.
+
+    Decode and speculative verify read the K/V their request's prefill cached.
+    """
+    return not (
+        forward_batch.forward_mode.is_decode()
+        or forward_batch.forward_mode.is_target_verify()
+        or all(forward_batch.encoder_cached)
+    )
 
 
 def load_projection_shard(
@@ -78,12 +109,54 @@ def load_projection_shard(
     default_weight_loader(target, loaded_weight)
 
 
+@torch.library.custom_op("sglang_omni::whisper_encoder_attention", mutates_args=())
+def whisper_encoder_attention(
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, backend: str
+) -> torch.Tensor:
+    """Non-causal attention over [batch, frames, heads, head_dim] encoder states."""
+    if backend not in ("auto", "sdpa", "fa4"):
+        raise ValueError(f"Unknown Whisper encoder attention backend: {backend}")
+    else:
+        pass
+    can_use_fa4 = (
+        flash_attn_func is not None
+        and query.device.type == "cuda"
+        and query.dtype in (torch.float16, torch.bfloat16)
+        and query.shape[-1] == 64
+        and torch.cuda.get_device_capability(query.device)[0] >= 9
+    )
+    if backend == "fa4" and not can_use_fa4:
+        raise RuntimeError("FA4 requires an installed backend and eligible CUDA inputs")
+    elif backend != "sdpa" and can_use_fa4:
+        attention_output = flash_attn_func(query, key, value, causal=False)
+        if isinstance(attention_output, tuple):
+            return attention_output[0].contiguous()
+        else:
+            return attention_output.contiguous()
+    else:
+        return (
+            F.scaled_dot_product_attention(
+                query.transpose(1, 2), key.transpose(1, 2), value.transpose(1, 2)
+            )
+            .transpose(1, 2)
+            .contiguous()
+        )
+
+
+@whisper_encoder_attention.register_fake
+def whisper_encoder_attention_shape(
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, backend: str
+) -> torch.Tensor:
+    return torch.empty_like(query, memory_format=torch.contiguous_format)
+
+
 class WhisperEncoderAttention(nn.Module):
     def __init__(self, config: WhisperConfig) -> None:
         super().__init__()
         self.embed_dim = config.d_model
         self.num_heads = config.encoder_attention_heads
         self.head_dim = self.embed_dim // self.num_heads
+        self.backend = config.to_dict().get("encoder_attention_backend", "auto")
         self.qkv_proj = nn.Linear(self.embed_dim, 3 * self.embed_dim)
         # Whisper K projections have no bias. The zero K shard preserves that
         # checkpoint structure while issuing one GEMM for all three projections.
@@ -93,23 +166,14 @@ class WhisperEncoderAttention(nn.Module):
 
     def shape(self, states: torch.Tensor) -> torch.Tensor:
         batch_size, seq_len, _ = states.shape
-        return states.view(
-            batch_size, seq_len, self.num_heads, self.head_dim
-        ).transpose(1, 2)
+        return states.reshape(batch_size, seq_len, self.num_heads, self.head_dim)
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         query, key, value = self.qkv_proj(hidden_states).chunk(3, dim=-1)
-        query = self.shape(query)
-        key = self.shape(key)
-        value = self.shape(value)
-        attn_output = F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
-            dropout_p=0.0,
-            is_causal=False,
+        attn_output = whisper_encoder_attention(
+            self.shape(query), self.shape(key), self.shape(value), self.backend
         )
-        attn_output = attn_output.transpose(1, 2).reshape(
+        attn_output = attn_output.reshape(
             hidden_states.shape[0],
             hidden_states.shape[1],
             self.embed_dim,
@@ -170,7 +234,10 @@ class WhisperEncoder(nn.Module):
         )
         hidden_states = F.gelu(self.conv1(hidden_states))
         hidden_states = F.gelu(self.conv2(hidden_states))
-        hidden_states = hidden_states.permute(0, 2, 1)
+        # note (ericligit05): elementwise ops keep their first input's strides, so a
+        # permuted view here would leave every residual add and LayerNorm input of all
+        # encoder layers in the conv's [B, C, T] layout.
+        hidden_states = hidden_states.permute(0, 2, 1).contiguous()
 
         embed_pos = self.embed_positions.weight[: hidden_states.shape[1]]
         hidden_states = hidden_states + embed_pos.to(hidden_states.device)
@@ -247,6 +314,7 @@ class WhisperSGLangCrossAttention(nn.Module):
             layer_id=layer_id,
             is_cross_attention=True,
         )
+        self.shared_cross_attention: WhisperSharedCrossAttentionController | None = None
 
     def cache_encoder_states(
         self,
@@ -269,7 +337,16 @@ class WhisperSGLangCrossAttention(nn.Module):
         forward_batch: ForwardBatch,
     ) -> torch.Tensor:
         query = self.q_proj(hidden_states).view(-1, self.num_heads, self.head_dim)
-        attn_output = self.attn(query, None, None, forward_batch)
+        if self.shared_cross_attention is not None:
+            shared_output = self.shared_cross_attention.forward_layer(
+                query, self.attn, forward_batch
+            )
+        else:
+            shared_output = None
+        if shared_output is not None:
+            attn_output = shared_output
+        else:
+            attn_output = self.attn(query, None, None, forward_batch)
         attn_output = attn_output.reshape(hidden_states.shape[:-1] + (self.embed_dim,))
         return self.out_proj(attn_output)
 
@@ -366,14 +443,15 @@ class WhisperDecoder(nn.Module):
         return hidden_states + self.embed_positions(positions).to(hidden_states.device)
 
 
-class WhisperModel(nn.Module):
+class WhisperDecoderModel(nn.Module):
+    """The decoder side of WhisperModel, for a draft that reads another model's encoder."""
+
     def __init__(
         self,
         config: WhisperConfig,
         quant_config: QuantizationConfig | None = None,
     ) -> None:
         super().__init__()
-        self.encoder = WhisperEncoder(config)
         self.decoder = WhisperDecoder(config, quant_config=quant_config)
 
     @property
@@ -403,7 +481,25 @@ class WhisperModel(nn.Module):
         )
 
 
+class WhisperModel(WhisperDecoderModel):
+    def __init__(
+        self,
+        config: WhisperConfig,
+        quant_config: QuantizationConfig | None = None,
+    ) -> None:
+        super().__init__(config, quant_config=quant_config)
+        self.encoder = WhisperEncoder(config)
+
+
 class WhisperForConditionalGeneration(nn.Module):
+    decode_attention_metadata: DecodeAttentionMetadata | None = None
+
+    def prepare_for_forward(self, forward_batch: ForwardBatch) -> None:
+        if self.decode_attention_metadata is not None:
+            self.decode_attention_metadata.observe_forward(forward_batch)
+        else:
+            pass
+
     def __init__(
         self,
         config: WhisperConfig,
@@ -420,6 +516,15 @@ class WhisperForConditionalGeneration(nn.Module):
         self.start_layer = 0
         self.end_layer = int(config.decoder_layers) * 2
         self.encoder_graph_runner: WhisperEncoderCudaGraphRunner | None = None
+        self.start_of_transcript: WhisperStartOfTranscript | None = None
+
+    def set_shared_cross_attention(
+        self,
+        controller: WhisperSharedCrossAttentionController,
+    ) -> None:
+        """Attach the shared beam cross-attention controller on all decoder layers."""
+        for layer in self.model.decoder.layers:
+            layer.encoder_attn.shared_cross_attention = controller
 
     def init_encoder_graphs(
         self,
@@ -480,7 +585,7 @@ class WhisperForConditionalGeneration(nn.Module):
         self,
         forward_batch: ForwardBatch,
     ) -> tuple[torch.Tensor | None, list[int] | None]:
-        if forward_batch.forward_mode.is_decode() or all(forward_batch.encoder_cached):
+        if not admits_audio(forward_batch):
             return None, None
         else:
             pass
@@ -500,7 +605,7 @@ class WhisperForConditionalGeneration(nn.Module):
             else:
                 pass
             features.append(torch.cat(item_features, dim=0))
-            encoder_lens.append(int(forward_batch.encoder_lens[index].item()))
+            encoder_lens.append(int(forward_batch.encoder_lens_cpu[index]))
 
         if not features:
             return None, None
@@ -513,7 +618,7 @@ class WhisperForConditionalGeneration(nn.Module):
         forward_batch: ForwardBatch,
     ) -> torch.Tensor | None:
         """Collect pre-LM encoder hiddens into a flat cross-attn tensor."""
-        if forward_batch.forward_mode.is_decode() or all(forward_batch.encoder_cached):
+        if not admits_audio(forward_batch):
             return None
         else:
             pass
@@ -524,7 +629,7 @@ class WhisperForConditionalGeneration(nn.Module):
                 continue
             else:
                 pass
-            encoder_len = int(forward_batch.encoder_lens[index].item())
+            encoder_len = int(forward_batch.encoder_lens_cpu[index])
             for item in mm_input.mm_items:
                 embedding = item.precomputed_embeddings
                 if embedding is None:
@@ -608,6 +713,26 @@ class WhisperForConditionalGeneration(nn.Module):
             forward_batch,
             input_embeds=input_embeds,
         )
+        if self.start_of_transcript is not None and forward_batch.forward_mode in (
+            ForwardMode.EXTEND,
+            ForwardMode.MIXED,
+        ):
+            rows = self.start_of_transcript.extend_rows(forward_batch)
+            if rows.prompt_keys:
+                hidden_rows = async_h2d(
+                    rows.hidden_rows, dtype=torch.int64, device=hidden_states.device
+                )
+                self.start_of_transcript.record(
+                    rows.prompt_keys,
+                    self.start_of_transcript.score(
+                        hidden_states.index_select(0, hidden_rows),
+                        self.lm_head.weight,
+                    ),
+                )
+            else:
+                pass
+        else:
+            pass
         return self.logits_processor(
             input_ids, hidden_states, self.lm_head, forward_batch
         )

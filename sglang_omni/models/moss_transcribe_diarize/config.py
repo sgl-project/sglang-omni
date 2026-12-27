@@ -17,6 +17,7 @@ from sglang_omni.config import (
 from sglang_omni.models.moss_transcribe_diarize import (  # noqa: F401
     hf_config as _hf_config,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.cpu import bounded_intraop_threads
 
 _PKG = "sglang_omni.models.moss_transcribe_diarize"
@@ -24,6 +25,7 @@ _REQUEST_BUILD_MAX_WORKERS = 8
 _ENCODER_MAX_BATCH_SIZE = 2
 _ENCODER_CACHE_SIZE_BYTES = 4 * 1024**3
 _MAX_PIPELINE_INTRAOP_THREADS = 8
+CPU_MAX_RUNNING_REQUESTS = 4  # measured on Xeon 6980P: 56 GiB of host RAM at 131072 tokens each; 4 requests at once finish 2.5x sooner than back to back
 
 
 class MossTDFactoryArgs(FactoryArgs):
@@ -31,6 +33,7 @@ class MossTDFactoryArgs(FactoryArgs):
 
     encoder_cache_size_bytes: int | None = Field(default=None, ge=0)
     encoder_max_batch_size: int | None = Field(default=None, ge=1)
+    enable_trimmed_fbank: bool = True
 
 
 class MossTDStageConfig(EngineStageConfig):
@@ -42,6 +45,9 @@ class MossTranscribeDiarizePipelineConfig(PipelineConfig):
 
     architecture: ClassVar[str] = "MossTranscribeDiarizeForConditionalGeneration"
     requires_model_capabilities: ClassVar[bool] = True
+    server_warmup_request_factory: ClassVar[str] = (
+        "sglang_omni.serve.server_warmup.build_transcription_warmup_request"
+    )
 
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         "asr": MossTDStageConfig,
@@ -63,10 +69,11 @@ class MossTranscribeDiarizePipelineConfig(PipelineConfig):
                 prefill_coalesce_wait_ms=12,
                 prefill_coalesce_when_idle=True,
                 prefill_coalesce_requires_pending_builds=True,
-                prefill_coalesce_after_builds_during_decode=True,
             ),
             engine=EngineArgs(
-                max_running_requests=16,
+                # Note (Jiaxin Deng): 16 left half of a C32 load queued behind
+                # idle GPU time; 64 matches the other ASR stages.
+                max_running_requests=64,
                 enable_torch_compile=True,
                 torch_compile_max_bs=4,
             ),
@@ -81,6 +88,16 @@ class MossTranscribeDiarizePipelineConfig(PipelineConfig):
         else:
             pass
         return {}
+
+    def model_post_init(self, __context: object = None) -> None:
+        """On CPU, default to fewer running requests, each of which the engine builder sizes the KV pool to hold at full context; written stages keep their own value."""
+        super().model_post_init(__context)
+        if current_platform.is_cpu() and "stages" not in self.model_fields_set:
+            self.stage_named("asr").engine.max_running_requests = (
+                CPU_MAX_RUNNING_REQUESTS
+            )
+        else:
+            pass
 
     def resolved_env_defaults(self) -> dict[str, str]:
         asr_stage = next(stage for stage in self.stages if stage.name == "asr")
@@ -109,6 +126,17 @@ class MossTranscribeDiarizePipelineConfig(PipelineConfig):
                 )
             )
         }
+        if current_platform.is_npu():
+            # torch_npu reads its host task-queue mode once when the stage
+            # process starts. The shared queue lets a decode-graph replay
+            # overlap the graph update that rebinds the KV lengths, which
+            # deadlocks the scheduler until the request times out.
+            derived["PER_STREAM_QUEUE"] = "1"
+        elif current_platform.is_cuda():
+            # note (ratish): a graph load whose batch and token count are not padded skips the reset pass over its input slots, and its dense integer inputs copy in one launch.
+            derived["SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"] = "1"
+        else:
+            pass
         return {**derived, **self.env_defaults}
 
 

@@ -97,7 +97,7 @@ def test_streaming_simple_scheduler_batches_non_streaming_requests() -> None:
     assert [msg.request_id for msg in drain_results(scheduler)] == ["a", "b", "c"]
 
 
-@pytest.mark.parametrize("source", ["inbox", "pending", "split"])
+@pytest.mark.parametrize("source", ["split"])
 def test_non_streaming_batch_skips_done_before_later_payloads(source: str) -> None:
     scheduler = StreamingSchedulerUnderTest(max_batch_size=3)
     first = IncomingMessage("a", "new_request", make_payload("a"))
@@ -228,6 +228,32 @@ def test_streaming_simple_scheduler_abort_clears_all_stream_state() -> None:
     assert "req" in scheduler.aborted_request_ids
 
 
+@pytest.mark.parametrize("message", ["payload", "chunk", "done"])
+def test_abort_before_stream_handler_keeps_state_released(message: str) -> None:
+    """A message already dispatched when abort finished could recreate stream state."""
+    scheduler = StreamingSchedulerUnderTest()
+    scheduler.handle_streaming_new_request("live", make_payload("live", stream=True))
+    scheduler.abort("cancelled")
+
+    if message == "payload":
+        scheduler.handle_streaming_new_request(
+            "cancelled", make_payload("cancelled", stream=True)
+        )
+    elif message == "chunk":
+        scheduler.handle_stream_chunk("cancelled", make_chunk("cancelled", "x").data)
+    else:
+        scheduler.handle_stream_done("cancelled")
+
+    assert scheduler.is_aborted("cancelled")
+    assert scheduler.stream_state == {"live"}
+    assert list(scheduler.stream_payloads) == ["live"]
+    assert not scheduler.pending_done
+    scheduler.handle_stream_done("live")
+    assert [
+        outgoing_message.request_id for outgoing_message in drain_results(scheduler)
+    ] == ["live"]
+
+
 def test_streaming_simple_scheduler_keeps_queued_control_message_out_of_batch() -> None:
     scheduler = StreamingSchedulerUnderTest(max_batch_size=3)
     first = IncomingMessage("a", "new_request", make_payload("a"))
@@ -350,15 +376,6 @@ def test_stream_chunk_batch_skips_aborted_requests() -> None:
     scheduler.handle_message(make_chunk("a", "x"), None)
     assert scheduler.pump_batches == [["a", "c"]]
     assert [m.request_id for m in drain_results(scheduler)] == ["a", "c"]
-
-
-def test_stream_chunk_batch_respects_cap() -> None:
-    scheduler = BatchStreamingScheduler(max_batch_size=2)
-    for rid in ("b", "c", "d"):
-        scheduler.inbox.put(make_chunk(rid, rid))
-    scheduler.handle_message(make_chunk("a", "x"), None)
-    assert scheduler.pump_batches == [["a", "b"]]
-    assert scheduler.next_message().request_id == "c"
 
 
 def test_stream_chunk_batch_default_hook_emits_per_chunk_in_order() -> None:

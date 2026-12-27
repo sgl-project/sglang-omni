@@ -26,12 +26,10 @@ class RequestInfo:
     state: RequestState = RequestState.PENDING
     current_stage: str | None = None
     terminal_stages: set[str] | None = None
+    # Note (Junnan Li): A session's close and its persistent read bypass admission and hold no in-flight slot.
+    counts_toward_admission: bool = True
     result: object = None
     error: str | None = None
-
-
-EXPLICIT_GENERATION_PARAMS_KEY = "explicit_generation_params"
-EXPLICIT_STAGE_SAMPLING_PARAMS_KEY = "explicit_stage_sampling_params"
 
 
 @dataclass
@@ -41,6 +39,8 @@ class OmniRequest:
     inputs: object
     params: dict[str, object] = field(default_factory=dict)
     metadata: dict[str, object] = field(default_factory=dict)
+    # Replicas chosen before submit, for requests that must share them; None lets the coordinator choose.
+    replica_bindings: dict[str, int] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -48,6 +48,7 @@ class OmniRequest:
             "inputs": self.inputs,
             "params": self.params,
             "metadata": self.metadata,
+            "replica_bindings": self.replica_bindings,
         }
 
     @classmethod
@@ -56,6 +57,7 @@ class OmniRequest:
             inputs=data.get("inputs"),
             params=data.get("params", {}),
             metadata=data.get("metadata", {}),
+            replica_bindings=data.get("replica_bindings"),
         )
 
 
@@ -96,3 +98,15 @@ class StagePayload:
             request=request_obj,
             data=data.get("data"),
         )
+
+
+@dataclass(frozen=True)
+class RoutedPayloads:
+    """A stage result whose route sends each named stage its own payload.
+
+    keep_request_state keeps the request live at the routing stage, whose
+    other work for it may already be queued there.
+    """
+
+    payloads: dict[str, StagePayload]
+    keep_request_state: bool = False

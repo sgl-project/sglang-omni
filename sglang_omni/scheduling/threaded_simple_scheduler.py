@@ -8,12 +8,12 @@ import inspect
 import logging
 import queue as _queue_mod
 import threading
-import time
 from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import Callable, Generic, TypeVar
+from typing import Callable, Generic, Protocol, TypeVar
 
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.utils.process import name_native_thread
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ _ABORTED_REQUEST_ID_RETAINED = 5000
 
 
 class CountingInbox(_queue_mod.Queue[IncomingMessage]):
-    """Track queued and claimed ``new_request`` ids."""
+    """Track queued and claimed new_request ids."""
 
     def _init(self, maxsize: int) -> None:
         super()._init(maxsize)
@@ -72,52 +72,108 @@ ComputeInput = TypeVar("ComputeInput")
 ComputeResult = TypeVar("ComputeResult")
 
 
+class ThreadInitializer(Protocol):
+    """Prepare a new pool thread before it runs any compute."""
+
+    def __call__(self) -> None: ...
+
+
 class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
     """Run per-request work concurrently while preserving scheduler IO shape.
 
     This is meant for CPU-bound or blocking simple stages that previously used
-    async workers plus ``asyncio.to_thread``. GPU stages should usually prefer
-    true tensor batching through ``SimpleScheduler(batch_compute_fn=...)``.
+    async workers plus asyncio.to_thread. GPU stages should usually prefer
+    true tensor batching through SimpleScheduler(batch_compute_fn=...).
+
+    A stage that wraps an asynchronous engine passes dispatch_fn instead of
+    running compute_fn on a worker thread. The dispatcher returns a
+    concurrent.futures.Future for the request (for example from
+    asyncio.run_coroutine_threadsafe), so no thread is held per request and
+    max_concurrency=None lets the engine own admission through its own
+    running and queue limits.
 
     Request ids cannot be reused while an earlier lifecycle remains in the pipeline.
     """
 
     def __init__(
         self,
-        compute_fn: Callable[
-            [ComputeInput], ComputeResult | Coroutine[None, None, ComputeResult]
-        ],
+        compute_fn: (
+            Callable[
+                [ComputeInput], ComputeResult | Coroutine[None, None, ComputeResult]
+            ]
+            | None
+        ),
         *,
-        max_concurrency: int = 8,
+        max_concurrency: int | None = 8,
         abort_callback: Callable[[str], None] | None = None,
+        dispatch_fn: Callable[[ComputeInput], Future[ComputeResult]] | None = None,
+        thread_initializer: ThreadInitializer | None = None,
     ):
         self.lock = threading.Lock()
+        self.capacity_freed = threading.Condition(self.lock)
         self.inbox: CountingInbox = CountingInbox()
         self.outbox: _queue_mod.Queue[OutgoingMessage] = _queue_mod.Queue()
         self.requires_tp_work_fanout: bool = True
         self.fn = compute_fn
-        self.max_concurrency = max(int(max_concurrency), 1)
-        self.executor = ThreadPoolExecutor(max_workers=self.max_concurrency)
+        self.dispatch_fn = dispatch_fn
+        self.thread_initializer = thread_initializer
+        if dispatch_fn is None:
+            if compute_fn is None:
+                raise ValueError(
+                    "ThreadedSimpleScheduler requires compute_fn or dispatch_fn"
+                )
+            else:
+                pass
+            if max_concurrency is None:
+                raise ValueError("Threaded compute requires a positive max_concurrency")
+            else:
+                pass
+        else:
+            pass
+        self.max_concurrency = (
+            None if max_concurrency is None else max(int(max_concurrency), 1)
+        )
+        self.executor = (
+            None
+            if dispatch_fn is not None
+            else ThreadPoolExecutor(
+                max_workers=self.max_concurrency,
+                initializer=self.initialize_worker,
+                thread_name_prefix="compute-pool",
+            )
+        )
         self.pending: dict[str, Future] = {}
         self.queued_aborts: set[str] = set()
         self.speculative_aborts: dict[str, None] = {}
         self.aborted_futures: set[Future] = set()
         self.running = False
+        self.stopped = False
         self.abort_callback = abort_callback
 
+    def initialize_worker(self) -> None:
+        name_native_thread()
+        if self.thread_initializer is not None:
+            self.thread_initializer()
+        else:
+            pass
+
+    def warm_up_serving_thread(self) -> None:
+        pass
+
     def start(self) -> None:
-        self.running = True
         try:
+            with self.capacity_freed:
+                if self.stopped:
+                    return
+                else:
+                    self.running = True
             while self.running:
                 self.wait_for_capacity()
                 if not self.running:
                     break
                 else:
                     pass
-                try:
-                    msg = self.inbox.get(timeout=0.1)
-                except _queue_mod.Empty:
-                    continue
+                msg = self.inbox.get()
                 if msg.type != "new_request":
                     continue
                 else:
@@ -125,11 +181,16 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 request_id = msg.request_id
                 with self.lock:
                     try:
-                        if self.consume_reachable_tombstone(request_id):
+                        if not self.running:
+                            break
+                        elif self.consume_reachable_tombstone(request_id):
                             continue
                         else:
                             pass
-                        future = self.executor.submit(self.run_one, msg.data)
+                        if self.dispatch_fn is not None:
+                            future = self.dispatch_fn(msg.data)
+                        else:
+                            future = self.executor.submit(self.run_one, msg.data)
                         self.pending[request_id] = future
                     finally:
                         self.inbox.release_claim(request_id)
@@ -137,10 +198,20 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                     lambda fut, request_id=request_id: self.finish(request_id, fut)
                 )
         finally:
-            self.executor.shutdown(wait=False, cancel_futures=True)
+            with self.capacity_freed:
+                self.running = False
+                self.capacity_freed.notify_all()
+            if self.executor is not None:
+                self.executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                pass
 
     def stop(self) -> None:
-        self.running = False
+        with self.capacity_freed:
+            self.stopped = True
+            self.running = False
+            self.capacity_freed.notify_all()
+        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
 
     def enqueue(self, msg: IncomingMessage) -> None:
         """Promote speculative aborts atomically with enqueue (scheduler lock first)."""
@@ -163,6 +234,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
             future = self.pending.pop(request_id, None)
             if future is not None:
                 self.aborted_futures.add(future)
+                self.capacity_freed.notify()
             elif self.inbox.is_reachable(request_id):
                 self.queued_aborts.add(request_id)
             else:
@@ -172,6 +244,11 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         else:
             pass
         self.run_abort_callback(request_id)
+
+    def has_pending_cache_writes(self) -> bool:
+        """Report in-flight compute that can still write a cache."""
+        with self.lock:
+            return bool(self.pending or self.aborted_futures)
 
     def run_abort_callback(self, request_id: str) -> None:
         if self.abort_callback is None:
@@ -215,13 +292,14 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         return request_id in self.queued_aborts or request_id in self.speculative_aborts
 
     def wait_for_capacity(self) -> None:
-        while self.running:
-            with self.lock:
-                if len(self.pending) < self.max_concurrency:
-                    return
-                else:
-                    pass
-            time.sleep(0.001)
+        if self.max_concurrency is None:
+            return
+        else:
+            pass
+        with self.capacity_freed:
+            self.capacity_freed.wait_for(
+                lambda: not self.running or len(self.pending) < self.max_concurrency
+            )
 
     def run_one(self, payload: ComputeInput) -> ComputeResult:
         result = self.fn(payload)
@@ -231,22 +309,30 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
             pass
         return result
 
+    def log_failure(self, request_id: str, exc: BaseException) -> None:
+        """Log a failed request from inside the handler of exc."""
+        del exc
+        logger.exception(
+            "ThreadedSimpleScheduler: compute_fn failed for %s", request_id
+        )
+
     def finish(self, request_id: str, future: Future) -> None:
         with self.lock:
             if self.pending.get(request_id) is future:
                 self.pending.pop(request_id, None)
+                self.capacity_freed.notify()
             else:
                 pass
             aborted = future in self.aborted_futures
-            if aborted:
-                self.aborted_futures.discard(future)
-            else:
-                pass
         if aborted or future.cancelled():
             # Note: (Jiaxin Deng) a compute that finished after the abort may
             # have registered side effects the abort-time callback ran too
             # early to see.
-            self.run_abort_callback(request_id)
+            try:
+                self.run_abort_callback(request_id)
+            finally:
+                with self.lock:
+                    self.aborted_futures.discard(future)
             return
         else:
             pass
@@ -254,9 +340,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         try:
             result = future.result()
         except BaseException as exc:
-            logger.exception(
-                "ThreadedSimpleScheduler: compute_fn failed for %s", request_id
-            )
+            self.log_failure(request_id, exc)
             self.outbox.put(
                 OutgoingMessage(request_id=request_id, type="error", data=exc)
             )

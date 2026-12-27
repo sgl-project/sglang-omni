@@ -3,13 +3,28 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable
 
 if TYPE_CHECKING:
     from sglang_omni.pipeline.stage import Stage
     from sglang_omni.proto.request import StagePayload
+    from sglang_omni.proto.session import SessionIdentityDict
 else:
     pass
+
+
+@dataclass(frozen=True, kw_only=True)
+class LocalStreamChunk:
+    """One stream chunk passed by reference to a stage in the same process."""
+
+    request_id: str
+    chunk_id: int
+    data: object
+    metadata: dict[str, object] | None
+    replica_bindings: dict[str, int] | None
+    generation: int = 0
+    session_sampling_identity: SessionIdentityDict | None = None
 
 
 class LocalStageDispatcher:
@@ -49,32 +64,22 @@ class LocalStageDispatcher:
         request_id: str,
         payload: "StagePayload",
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> None:
         target = self.get_stage(from_stage, to_stage)
         await target.receive_local_payload(
-            request_id, from_stage, payload, replica_bindings
+            request_id, from_stage, payload, replica_bindings, generation=generation
         )
 
-    async def send_stream_chunk(
+    async def send_stream_chunks(
         self,
         *,
         from_stage: str,
         to_stage: str,
-        request_id: str,
-        chunk_id: int,
-        data: object,
-        metadata: dict[str, object] | None = None,
-        replica_bindings: dict[str, int] | None = None,
+        chunks: list[LocalStreamChunk],
     ) -> None:
         target = self.get_stage(from_stage, to_stage)
-        await target.receive_local_stream_chunk(
-            request_id,
-            from_stage,
-            chunk_id,
-            data,
-            metadata,
-            replica_bindings,
-        )
+        await target.receive_local_stream_chunks(from_stage, chunks)
 
     async def send_stream_signal(
         self,
@@ -85,6 +90,7 @@ class LocalStageDispatcher:
         is_done: bool = False,
         error: str | None = None,
         replica_bindings: dict[str, int] | None = None,
+        generation: int = 0,
     ) -> None:
         target = self.get_stage(from_stage, to_stage)
         await target.receive_local_stream_signal(
@@ -93,4 +99,5 @@ class LocalStageDispatcher:
             is_done=is_done,
             error=error,
             replica_bindings=replica_bindings,
+            generation=generation,
         )

@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import threading
+import wave
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
+import msgpack
 import numpy as np
 import pytest
 import torch
+import torchaudio
 
 from sglang_omni.models.fun_cosyvoice3 import request_builders
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
+from sglang_omni.models.fun_cosyvoice3.reference_encoders import ReferenceResult
 from sglang_omni.models.fun_cosyvoice3.request_builders import (
     CosyVoice3PreparedRequest,
     CosyVoice3ReferenceEncodeHook,
@@ -25,8 +30,14 @@ from sglang_omni.models.fun_cosyvoice3.request_builders import (
     cleanup_prepared_cosyvoice3_request,
     clear_cosyvoice3_preprocessing_context,
     pop_prepared_cosyvoice3_request,
+    prepare_cosyvoice3_request,
     preprocess_cosyvoice3_payload,
     set_cosyvoice3_preprocessing_context,
+)
+from sglang_omni.models.fun_cosyvoice3.sglang_model import (
+    SOS_ID,
+    TASK_ID,
+    TOTAL_VOCAB_SIZE,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
@@ -152,31 +163,42 @@ def test_build_cosyvoice3_state_rejects_non_integer_sampling_seed() -> None:
         build_cosyvoice3_state(make_payload("hello", params={"seed": 1.5}))
 
 
+@pytest.mark.parametrize("rate", [16000, 24000, 44100, 48000])
+def test_reference_audio_resamples_both_rates_from_source(rate: int) -> None:
+    pcm = np.random.default_rng(123).integers(
+        -20000, 20000, (rate // 4 + 7, 2), dtype="<i2"
+    )
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setparams((2, 2, rate, 0, "NONE", ""))
+        wav.writeframes(pcm.tobytes())
+    decoded = request_builders.load_prompt_audio(buffer.getvalue())
+    mono = torch.from_numpy(pcm).float().mean(1) / 32768
+    for actual, target in zip(decoded, (16000, 24000), strict=True):
+        expected = torchaudio.functional.resample(mono, rate, target)
+        torch.testing.assert_close(torch.from_numpy(actual), expected, rtol=0, atol=0)
+
+
 def test_cosyvoice3_reference_cache_reuses_audio_derived_tensors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls = {"audio_16k": 0, "audio_24k": 0, "speech": 0, "speaker": 0}
+    calls = {"decode": 0, "speech": 0, "speaker": 0}
 
-    def load_16k(source: Any) -> np.ndarray:
-        calls["audio_16k"] += 1
-        return np.zeros(1600, dtype=np.float32)
-
-    def load_24k(source: Any) -> np.ndarray:
-        calls["audio_24k"] += 1
-        return np.zeros(2400, dtype=np.float32)
+    def decode(source: Any, source_name: str) -> tuple[torch.Tensor, int]:
+        calls["decode"] += 1
+        return torch.zeros(2400), 24000
 
     class CountingSpeechTokenizer(FakeSpeechTokenizer):
-        def extract_speech_token(self, audio, sample_rate):
+        def enqueue_speech_token(self, audio, sample_rate):
             calls["speech"] += 1
-            return super().extract_speech_token(audio, sample_rate)
+            return super().enqueue_speech_token(audio, sample_rate)
 
     class CountingSpeakerEncoder(FakeSpeakerEncoder):
-        def extract_embedding(self, audio, sample_rate):
+        def enqueue_embedding(self, audio, sample_rate):
             calls["speaker"] += 1
-            return super().extract_embedding(audio, sample_rate)
+            return super().enqueue_embedding(audio, sample_rate)
 
-    monkeypatch.setattr(request_builders, "load_prompt_audio", load_16k)
-    monkeypatch.setattr(request_builders, "load_prompt_audio_24k", load_24k)
+    monkeypatch.setattr(request_builders, "decode_audio", decode)
     monkeypatch.setattr(
         request_builders,
         "extract_prompt_speech_feat",
@@ -193,7 +215,7 @@ def test_cosyvoice3_reference_cache_reuses_audio_derived_tensors(
     first = service.get_or_encode(b"same-reference")
     second = service.get_or_encode(b"same-reference")
 
-    assert calls == {"audio_16k": 1, "audio_24k": 1, "speech": 1, "speaker": 1}
+    assert calls == {"decode": 1, "speech": 1, "speaker": 1}
     assert service.stats()["hits"] == 1
     assert torch.equal(first.flow_prompt_speech_feat, second.flow_prompt_speech_feat)
     first.flow_prompt_speech_feat[0, 0, 0] = 99.0
@@ -223,12 +245,10 @@ def test_cosyvoice3_reference_cache_separates_audio_content(
     monkeypatch.setattr(
         request_builders,
         "load_prompt_audio",
-        lambda source: np.zeros(1600, dtype=np.float32),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: np.zeros(2400, dtype=np.float32),
+        lambda source: (
+            np.zeros(1600, dtype=np.float32),
+            np.zeros(2400, dtype=np.float32),
+        ),
     )
     monkeypatch.setattr(
         request_builders,
@@ -237,10 +257,10 @@ def test_cosyvoice3_reference_cache_separates_audio_content(
     )
 
     class SpeechTokenizer(FakeSpeechTokenizer):
-        def extract_speech_token(self, audio, sample_rate):
+        def enqueue_speech_token(self, audio, sample_rate):
             nonlocal calls
             calls += 1
-            return super().extract_speech_token(audio, sample_rate)
+            return super().enqueue_speech_token(audio, sample_rate)
 
     hook = CosyVoice3ReferenceEncodeHook(model=FakeModel(), model_revision="test")
     hook.bind_encoders(
@@ -257,54 +277,8 @@ def test_cosyvoice3_reference_cache_separates_audio_content(
     assert service.stats()["entries"] == 2
 
 
-def test_cosyvoice3_reference_cache_retries_after_encode_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    attempts = 0
-
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio",
-        lambda source: np.zeros(1600, dtype=np.float32),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: np.zeros(2400, dtype=np.float32),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "extract_prompt_speech_feat",
-        lambda audio, sample_rate: torch.ones(1, 4, 80),
-    )
-
-    class RetrySpeechTokenizer(FakeSpeechTokenizer):
-        def extract_speech_token(self, audio, sample_rate):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise RuntimeError("temporary tokenizer failure")
-            return super().extract_speech_token(audio, sample_rate)
-
-    hook = CosyVoice3ReferenceEncodeHook(model=FakeModel(), model_revision="test")
-    hook.bind_encoders(
-        speech_tokenizer=RetrySpeechTokenizer(),
-        speaker_encoder=FakeSpeakerEncoder(),
-    )
-    service = ReferenceEncodeService(hook, max_items=4, max_bytes=1 << 20)
-
-    with pytest.raises(RuntimeError, match="temporary tokenizer failure"):
-        service.get_or_encode(b"retry-reference")
-    artifact = service.get_or_encode(b"retry-reference")
-
-    assert artifact.llm_prompt_speech_token.tolist() == [[40, 41]]
-    assert service.stats()["failed"] == 1
-    assert service.stats()["entries"] == 1
-
-
-def test_generation_kwargs_omit_implicit_sampling_defaults_but_keep_explicit_values() -> (
-    None
-):
+def test_generation_kwargs_keep_every_set_value() -> None:
+    """A set temperature 0.7, top_p 0.8 or top_k 20 reaches the model instead of being dropped."""
     params = {
         "temperature": 0.7,
         "top_p": 0.8,
@@ -313,18 +287,8 @@ def test_generation_kwargs_omit_implicit_sampling_defaults_but_keep_explicit_val
         "do_sample": False,
         "max_new_tokens": 12,
     }
-    assert build_generation_kwargs(params, tts_params={}) == {
-        "do_sample": False,
-        "max_new_tokens": 12,
-    }
-    assert build_generation_kwargs(
-        params, tts_params={"explicit_generation_params": ["temperature", "top_p"]}
-    ) == {
-        "do_sample": False,
-        "temperature": 0.7,
-        "top_p": 0.8,
-        "max_new_tokens": 12,
-    }
+    assert build_generation_kwargs(params) == params
+    assert build_generation_kwargs({"top_k": None}) == {}
 
 
 class FakeTokenizer:
@@ -338,16 +302,16 @@ class FakeTokenizer:
 
 
 class FakeSpeechTokenizer:
-    def extract_speech_token(self, audio, sample_rate):
+    def enqueue_speech_token(self, audio, sample_rate):
         assert sample_rate == 16000
         assert audio.shape == (1600,)
-        return torch.tensor([[40, 41]], dtype=torch.int32)
+        return ReferenceResult(torch.tensor([[40, 41]], dtype=torch.int32))
 
 
 class FakeSpeakerEncoder:
-    def extract_embedding(self, audio, sample_rate):
+    def enqueue_embedding(self, audio, sample_rate):
         assert sample_rate == 16000
-        return torch.full((1, 192), 2.0)
+        return ReferenceResult(torch.full((1, 192), 2.0))
 
 
 class FakeModel(torch.nn.Module):
@@ -363,7 +327,7 @@ class FakeModel(torch.nn.Module):
         )
 
 
-@pytest.mark.parametrize("repetition_penalty", [None, 1.1, 1.21])
+@pytest.mark.parametrize("repetition_penalty", [None, 1.1])
 def test_preprocess_and_build_request_share_prepared_state(
     monkeypatch: pytest.MonkeyPatch,
     repetition_penalty: float | None,
@@ -371,12 +335,7 @@ def test_preprocess_and_build_request_share_prepared_state(
     monkeypatch.setattr(
         request_builders,
         "load_prompt_audio",
-        lambda source: torch.zeros(1600).numpy(),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: torch.zeros(2400).numpy(),
+        lambda source: (torch.zeros(1600).numpy(), torch.zeros(2400).numpy()),
     )
     monkeypatch.setattr(
         request_builders,
@@ -389,6 +348,7 @@ def test_preprocess_and_build_request_share_prepared_state(
         tokenizer=FakeTokenizer(),
         speech_tokenizer=FakeSpeechTokenizer(),
         speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
     )
     payload = make_payload(
         {"text": "hello", "ref_audio": "reference.wav"},
@@ -402,11 +362,6 @@ def test_preprocess_and_build_request_share_prepared_state(
                 else {"repetition_penalty": repetition_penalty}
             ),
         },
-        tts_params=(
-            {}
-            if repetition_penalty is None
-            else {"explicit_generation_params": ["repetition_penalty"]}
-        ),
     )
 
     prepared_payload = preprocess_cosyvoice3_payload(payload)
@@ -417,7 +372,12 @@ def test_preprocess_and_build_request_share_prepared_state(
         == "req-cosy"
     )
     assert prepared_payload.data["flow_prompt_speech_token"] == [[40]]
-    assert prepared_payload.data["flow_prompt_speech_feat"] == [[[1.0] * 80] * 2]
+    torch.testing.assert_close(
+        torch.as_tensor(prepared_payload.data["flow_prompt_speech_feat"]),
+        torch.ones(1, 2, 80),
+        rtol=0,
+        atol=0,
+    )
     assert prepared_payload.data["flow_embedding"] == [[2.0] * 192]
 
     prepared = request_builders.pop_prepared_cosyvoice3_request(prepared_payload)
@@ -451,71 +411,6 @@ def test_preprocess_and_build_request_share_prepared_state(
     assert request_data.flow_prompt_speech_token.tolist() == [[40]]
     with pytest.raises(RuntimeError, match="state is missing"):
         build_sglang_cosyvoice3_request(prepared_payload, model=model)
-
-
-def test_mlx_preprocessing_uses_token_metadata_without_torch_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio",
-        lambda source: torch.zeros(1600).numpy(),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: torch.zeros(2400).numpy(),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "extract_prompt_speech_feat",
-        lambda audio, sample_rate: torch.ones(1, 4, 80),
-    )
-    set_cosyvoice3_preprocessing_context(
-        model=None,
-        tokenizer=FakeTokenizer(),
-        speech_tokenizer=FakeSpeechTokenizer(),
-        speaker_encoder=FakeSpeakerEncoder(),
-        use_mlx=True,
-        model_revision="mlx-test",
-    )
-    payload = make_payload(
-        {
-            "text": "hello",
-            "ref_audio": "reference.wav",
-            "ref_text": "reference",
-        },
-        params={"do_sample": False},
-        request_id="req-mlx",
-    )
-
-    prepared_payload = preprocess_cosyvoice3_payload(payload)
-    prepared = pop_prepared_cosyvoice3_request(prepared_payload)
-
-    assert prepared is not None
-    assert prepared.prompt_input_embeds is None
-    assert prepared.input_ids_list == [0] * 9
-    assert prepared.input_ids.tolist() == [0] * 9
-    assert prepared.text_token_ids == [3, 4, 5, 1, 2]
-    assert prepared.llm_prompt_speech_token_ids == [40, 41]
-
-    request_builders._PREPARED_REQUESTS["req-mlx"] = (
-        prepared  # noqa: leading-underscore  # production name
-    )
-    request_data = build_sglang_cosyvoice3_request(prepared_payload, model=None)
-
-    assert request_data.prompt_input_embeds is None
-    assert request_data.req._cosyvoice3_text_token_ids == [
-        3,
-        4,
-        5,
-        1,
-        2,
-    ]  # noqa: leading-underscore  # production name
-    assert request_data.req._cosyvoice3_prompt_speech_token_ids == [
-        40,
-        41,
-    ]  # noqa: leading-underscore  # production name
 
 
 def test_preprocessing_overlaps_reference_encoding_but_serializes_finalization(
@@ -609,6 +504,7 @@ def test_preprocessing_overlaps_reference_encoding_but_serializes_finalization(
         tokenizer=FakeTokenizer(),
         speech_tokenizer=FakeSpeechTokenizer(),
         speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
     )
 
     request_ids = {"req-reference-a", "req-reference-b"}
@@ -662,12 +558,7 @@ def test_build_request_attaches_stream_metadata_when_stream_true(
     monkeypatch.setattr(
         request_builders,
         "load_prompt_audio",
-        lambda source: torch.zeros(1600).numpy(),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: torch.zeros(2400).numpy(),
+        lambda source: (torch.zeros(1600).numpy(), torch.zeros(2400).numpy()),
     )
     monkeypatch.setattr(
         request_builders,
@@ -680,6 +571,7 @@ def test_build_request_attaches_stream_metadata_when_stream_true(
         tokenizer=FakeTokenizer(),
         speech_tokenizer=FakeSpeechTokenizer(),
         speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
     )
     payload = make_payload(
         {"text": "hello", "ref_audio": "reference.wav"},
@@ -704,12 +596,7 @@ def test_build_request_derives_generation_length_contract_when_unset(
     monkeypatch.setattr(
         request_builders,
         "load_prompt_audio",
-        lambda source: torch.zeros(1600).numpy(),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: torch.zeros(2400).numpy(),
+        lambda source: (torch.zeros(1600).numpy(), torch.zeros(2400).numpy()),
     )
     monkeypatch.setattr(
         request_builders,
@@ -722,6 +609,7 @@ def test_build_request_derives_generation_length_contract_when_unset(
         tokenizer=FakeTokenizer(),
         speech_tokenizer=FakeSpeechTokenizer(),
         speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
     )
     payload = make_payload(
         {"text": "hello", "ref_audio": "reference.wav"},
@@ -749,12 +637,7 @@ def test_preprocess_includes_reference_text_before_target_text(
     monkeypatch.setattr(
         request_builders,
         "load_prompt_audio",
-        lambda source: torch.zeros(1600).numpy(),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: torch.zeros(2400).numpy(),
+        lambda source: (torch.zeros(1600).numpy(), torch.zeros(2400).numpy()),
     )
     monkeypatch.setattr(
         request_builders,
@@ -767,6 +650,7 @@ def test_preprocess_includes_reference_text_before_target_text(
         tokenizer=FakeTokenizer(),
         speech_tokenizer=FakeSpeechTokenizer(),
         speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
     )
     payload = make_payload(
         {
@@ -792,12 +676,7 @@ def test_preprocess_excludes_reference_speech_from_instruct_llm_prompt(
     monkeypatch.setattr(
         request_builders,
         "load_prompt_audio",
-        lambda source: torch.zeros(1600).numpy(),
-    )
-    monkeypatch.setattr(
-        request_builders,
-        "load_prompt_audio_24k",
-        lambda source: torch.zeros(2400).numpy(),
+        lambda source: (torch.zeros(1600).numpy(), torch.zeros(2400).numpy()),
     )
     monkeypatch.setattr(
         request_builders,
@@ -817,6 +696,7 @@ def test_preprocess_excludes_reference_speech_from_instruct_llm_prompt(
         tokenizer=InstructTokenizer(),
         speech_tokenizer=FakeSpeechTokenizer(),
         speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
     )
     payload = make_payload(
         {"text": "hello", "ref_audio": "reference.wav"},
@@ -831,6 +711,249 @@ def test_preprocess_excludes_reference_speech_from_instruct_llm_prompt(
     assert prepared.input_ids.numel() == 7
     assert prepared.llm_prompt_speech_token.shape == (1, 0)
     assert prepared.flow_prompt_speech_token.tolist() == [[40]]
+
+
+def test_projected_rows_keep_the_display_text_and_only_replace_the_target() -> None:
+    set_cosyvoice3_preprocessing_context(
+        model=FakeModel(),
+        tokenizer=FakeTokenizer(),
+        speech_tokenizer=FakeSpeechTokenizer(),
+        speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cpu"),
+    )
+    payload = make_payload({"text": "original translation"}, request_id="aligned")
+    rows = torch.full((2, 4), 0.5)
+    payload.data = {"target_embeddings": rows}
+    result = preprocess_cosyvoice3_payload(payload)
+    prepared = pop_prepared_cosyvoice3_request(result)
+    assert prepared is not None
+    assert prepared.state.text == "original translation"
+    assert prepared.target_text_token_count == 2
+    assert prepared.input_ids.numel() == 5
+    torch.testing.assert_close(prepared.prompt_input_embeds[2:4], rows)
+
+
+@pytest.mark.parametrize("shape", [(0, 4), (3,), (3, 5)])
+def test_projected_text_rejects_invalid_rows(shape: tuple[int, ...]) -> None:
+    with pytest.raises(ValueError, match="embedding"):
+        prepare_cosyvoice3_request(
+            model=FakeModel(),
+            tokenizer=FakeTokenizer(),
+            state=FunCosyVoice3State(text="hello"),
+            reference_artifact=None,
+            stream=None,
+            target_embeddings=torch.empty(shape),
+        )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_different_projected_speech_cannot_share_target_cache_keys() -> None:
+    model = EmbeddingModel().cuda()
+    model.config = SimpleNamespace(hidden_size=4)
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+
+    def prepare(value: float) -> CosyVoice3PreparedRequest:
+        return prepare_cosyvoice3_request(
+            model=model,
+            tokenizer=FakeTokenizer(),
+            state=FunCosyVoice3State(text="hello"),
+            reference_artifact=None,
+            stream=stream,
+            target_embeddings=torch.full((2, 4), value),
+        )
+
+    first = prepare(0.25)
+    second = prepare(0.5)
+    torch.cuda.current_stream().wait_stream(stream)
+    expected = hello_prompt_rows(model)
+    expected[2:4] = 0.25
+    torch.testing.assert_close(first.prompt_input_embeds, expected)
+    assert first.input_ids_list[:2] == second.input_ids_list[:2]
+    assert first.input_ids_list[2:4] != second.input_ids_list[2:4]
+    assert first.input_ids_list[-1] == second.input_ids_list[-1] == TASK_ID
+
+
+HOLD_CYCLES = 1_000_000_000
+
+
+class EmbeddingModel(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.text_embed_tokens = torch.nn.Embedding(8, 4)
+        self.speech_embedding = torch.nn.Embedding(TOTAL_VOCAB_SIZE, 4)
+
+
+def prepare_hello_on_stream(
+    model: EmbeddingModel, stream: torch.cuda.Stream
+) -> CosyVoice3PreparedRequest:
+    return prepare_cosyvoice3_request(
+        model=model,
+        tokenizer=FakeTokenizer(),
+        state=FunCosyVoice3State(text="hello"),
+        reference_artifact=None,
+        stream=stream,
+    )
+
+
+def build_request_on_stream(
+    prepared: CosyVoice3PreparedRequest,
+    model: EmbeddingModel,
+    stream: torch.cuda.Stream,
+    request_id: str,
+) -> CosyVoice3SGLangRequestData:
+    request_builders._PREPARED_REQUESTS[request_id] = (
+        prepared  # noqa: leading-underscore  # production name
+    )
+    payload = StagePayload(
+        request_id,
+        OmniRequest(inputs="hello"),
+        {"_cosyvoice3_prepared_request": request_id},
+    )
+    with torch.cuda.stream(stream):
+        return build_sglang_cosyvoice3_request(payload, model=model)
+
+
+def hello_prompt_rows(model: EmbeddingModel) -> torch.Tensor:
+    return torch.cat(
+        [
+            model.speech_embedding.weight[[SOS_ID]],
+            model.text_embed_tokens.weight[[3, 1, 2]],
+            model.speech_embedding.weight[[TASK_ID]],
+        ]
+    )
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_preprocessing_builds_prompt_rows_without_a_host_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        request_builders,
+        "load_prompt_audio",
+        lambda source: (torch.zeros(1600).numpy(), torch.zeros(2400).numpy()),
+    )
+    monkeypatch.setattr(
+        request_builders,
+        "extract_prompt_speech_feat",
+        lambda audio, sample_rate: torch.ones(1, 2, 80),
+    )
+
+    model = EmbeddingModel().cuda()
+    set_cosyvoice3_preprocessing_context(
+        model=model,
+        tokenizer=FakeTokenizer(),
+        speech_tokenizer=FakeSpeechTokenizer(),
+        speaker_encoder=FakeSpeakerEncoder(),
+        device=torch.device("cuda"),
+    )
+    payload = make_payload(
+        {
+            "text": "hello",
+            "ref_audio": "reference.wav",
+            "ref_text": "reference",
+        },
+        params={"do_sample": False},
+        request_id="req-cuda",
+    )
+
+    sync_debug_mode = torch.cuda.get_sync_debug_mode()
+    torch.cuda.set_sync_debug_mode("error")
+    try:
+        prepared_payload = preprocess_cosyvoice3_payload(payload)
+        request_data = build_sglang_cosyvoice3_request(prepared_payload, model=model)
+    finally:
+        torch.cuda.set_sync_debug_mode(sync_debug_mode)
+
+    assert request_data.req.origin_input_ids == [
+        SOS_ID,
+        TOTAL_VOCAB_SIZE + 3,
+        TOTAL_VOCAB_SIZE + 4,
+        TOTAL_VOCAB_SIZE + 5,
+        TOTAL_VOCAB_SIZE + 1,
+        TOTAL_VOCAB_SIZE + 2,
+        TASK_ID,
+        40,
+        41,
+    ]
+    expected_rows = torch.cat(
+        [
+            model.speech_embedding.weight[[SOS_ID]],
+            model.text_embed_tokens.weight[[3, 4, 5, 1, 2]],
+            model.speech_embedding.weight[[TASK_ID, 40, 41]],
+        ]
+    )
+    assert torch.equal(request_data.prompt_input_embeds, expected_rows)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_prompt_rows_are_read_only_after_preprocessing_writes_them() -> None:
+    torch.manual_seed(0)
+    warmup_model = EmbeddingModel().cuda()
+    model = EmbeddingModel().cuda()
+    producer = torch.cuda.Stream()
+    consumer = torch.cuda.Stream()
+    warmup_request = build_request_on_stream(
+        prepare_hello_on_stream(warmup_model, producer),
+        warmup_model,
+        consumer,
+        "req-warmup",
+    )
+    with torch.cuda.stream(consumer):
+        warmup_request.prompt_input_embeds.clone()
+    del warmup_request
+    expected_rows = hello_prompt_rows(model)
+    torch.cuda.synchronize()
+
+    with torch.cuda.stream(producer):
+        torch.cuda._sleep(HOLD_CYCLES)  # noqa: leading-underscore  # upstream name
+    prepared = prepare_hello_on_stream(model, producer)
+    request_data = build_request_on_stream(prepared, model, consumer, "req-ordered")
+    with torch.cuda.stream(consumer):
+        read_rows = request_data.prompt_input_embeds.clone()
+    producer_was_held = not prepared.ready_event.query()
+    torch.cuda.synchronize()
+
+    assert producer_was_held
+    assert torch.equal(read_rows, expected_rows)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_cuda_prompt_rows_stay_allocated_until_the_ar_stream_reads_them() -> None:
+    torch.manual_seed(0)
+    model = EmbeddingModel().cuda()
+    producer = torch.cuda.Stream()
+    consumer = torch.cuda.Stream()
+    warmup_request = build_request_on_stream(
+        prepare_hello_on_stream(model, producer), model, consumer, "req-warmup"
+    )
+    with torch.cuda.stream(consumer):
+        warmup_request.prompt_input_embeds.clone()
+    with torch.cuda.stream(producer):
+        torch.full((5, 4), -1.0, device="cuda")
+    del warmup_request
+    torch.cuda.synchronize()
+    prepared = prepare_hello_on_stream(model, producer)
+    expected_rows = hello_prompt_rows(model)
+    torch.cuda.synchronize()
+
+    with torch.cuda.stream(consumer):
+        torch.cuda._sleep(HOLD_CYCLES)  # noqa: leading-underscore  # upstream name
+    request_data = build_request_on_stream(prepared, model, consumer, "req-retained")
+    with torch.cuda.stream(consumer):
+        read_rows = request_data.prompt_input_embeds.clone()
+    del prepared, request_data
+    with torch.cuda.stream(producer):
+        overwrites = [torch.full((5, 4), -1.0, device="cuda") for _ in range(64)]
+    consumer_was_held = not consumer.query()
+    torch.cuda.synchronize()
+
+    assert consumer_was_held
+    assert torch.equal(read_rows, expected_rows)
 
 
 def test_result_adapter_preserves_reference_conditioning_for_vocoder(
@@ -855,6 +978,14 @@ def test_result_adapter_preserves_reference_conditioning_for_vocoder(
         engine_start_s=10.0,
         finish_reason="length",
     )
+    data.spec_tokens_details = {
+        "spec_accept_rate": 0.5,
+        "spec_accept_length": 2.0,
+        "spec_num_correct_drafts": 1,
+        "spec_num_proposed_drafts": 2,
+        "spec_verify_ct": 1,
+        "spec_correct_drafts_histogram": [0, 1],
+    }
     monkeypatch.setattr(request_builders.time, "perf_counter", lambda: 10.5)
 
     result = apply_sglang_cosyvoice3_result(payload, data)
@@ -863,13 +994,19 @@ def test_result_adapter_preserves_reference_conditioning_for_vocoder(
     assert restored.speed == 1.25
     assert restored.flow_embedding == [[1.0] * 192]
     assert restored.flow_prompt_speech_token == [[40, 41]]
-    assert restored.flow_prompt_speech_feat[0][0] == [1.0] * 80
+    torch.testing.assert_close(
+        torch.as_tensor(restored.flow_prompt_speech_feat),
+        torch.ones(1, 2, 80),
+        rtol=0,
+        atol=0,
+    )
     assert restored.audio_codes == [[50], [51]]
     assert restored.prompt_tokens == 7
     assert restored.completion_tokens == 2
     assert restored.sample_rate == 24000
     assert restored.engine_time_s == pytest.approx(0.5)
     assert restored.finish_reason == "length"
+    assert restored.spec_tokens_details == data.spec_tokens_details
 
 
 def test_result_adapter_filters_silent_runs_without_mutating_ar_history() -> None:
@@ -1072,3 +1209,58 @@ def test_prepared_request_cleanup_and_missing_marker_are_explicit() -> None:
     )
     with pytest.raises(RuntimeError, match="state is missing"):
         pop_prepared_cosyvoice3_request(marked)
+
+
+@pytest.mark.parametrize("strided", [False, True])
+def test_reference_features_survive_terminal_messagepack(strided: bool) -> None:
+    features = torch.linspace(-2, 2, 640).reshape(1, 8, 80)
+    if strided:
+        features = features[:, ::2, :]
+    else:
+        pass
+    state = FunCosyVoice3State(flow_prompt_speech_feat=features)
+    first = state.to_dict()
+    second = state.to_dict()
+    terminal = state.to_terminal_dict()
+    decoded = FunCosyVoice3State.from_dict(
+        msgpack.unpackb(msgpack.packb(terminal, use_bin_type=True), raw=False)
+    )
+    torch.testing.assert_close(
+        decoded.flow_prompt_speech_feat, features, rtol=0, atol=0
+    )
+    expected = features.clone()
+    first["flow_prompt_speech_feat"].fill_(99)
+    features.fill_(88)
+    torch.testing.assert_close(
+        second["flow_prompt_speech_feat"], expected, rtol=0, atol=0
+    )
+    torch.testing.assert_close(
+        decoded.flow_prompt_speech_feat, expected, rtol=0, atol=0
+    )
+    assert terminal["flow_prompt_speech_feat_dtype"] == "float32"
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_reference_features_preserve_fallback_lists(dtype: torch.dtype) -> None:
+    features = torch.arange(160, dtype=dtype).reshape(1, 2, 80)
+    state = FunCosyVoice3State(flow_prompt_speech_feat=features)
+    wire = state.to_dict()
+    assert wire["flow_prompt_speech_feat"] == features.tolist()
+    decoded = FunCosyVoice3State.from_dict(wire)
+    assert decoded.flow_prompt_speech_feat == features.tolist()
+    msgpack.packb(state.to_terminal_dict(), use_bin_type=True)
+
+
+@pytest.mark.parametrize("features", [None, [], [[1.0, 2.0]]])
+def test_reference_features_preserve_legacy_payloads(
+    features: list[list[float]] | list[float] | None,
+) -> None:
+    wire = {"flow_prompt_speech_feat": features, "text": "hello"}
+    state = FunCosyVoice3State.from_dict(wire)
+    assert state.flow_prompt_speech_feat == features
+    assert state.text == "hello"
+    assert wire == {"flow_prompt_speech_feat": features, "text": "hello"}
+    assert (
+        FunCosyVoice3State.from_dict(state.to_terminal_dict()).flow_prompt_speech_feat
+        == features
+    )

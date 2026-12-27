@@ -30,9 +30,9 @@ def render_router_config(
 ) -> str:
     """Render one current-schema router config for a homogeneous CI worker pool.
 
-    ``named_voice`` describes a TTS pool whose checkpoint serves preset voices
-    from the text alone; the speech profiles then advertise ``text_to_speech``
-    without a reference instead of ``voice_clone``.
+    named_voice describes a TTS pool whose checkpoint serves preset voices
+    from the text alone; the speech profiles then advertise text_to_speech
+    without a reference instead of voice_clone.
     """
     preamble = router_preamble(topology, router_port)
     worker_blocks = [
@@ -198,34 +198,21 @@ def service_profiles(
             tasks = ["voice_clone"]
             reference_forms = ["direct", "list"]
             voice_name_policy = "uploaded"
-        return "\n\n".join(
-            [
-                speech_profile(
-                    service="speech_http",
-                    model_ids=model_ids,
-                    response_formats=["wav"],
-                    stream_modes=["non_streaming"],
-                    tasks=tasks,
-                    reference_forms=reference_forms,
-                    voice_name_policy=voice_name_policy,
-                ),
-                speech_profile(
-                    service="speech_http",
-                    model_ids=model_ids,
-                    response_formats=["pcm"],
-                    stream_modes=["non_streaming", "streaming"],
-                    tasks=tasks,
-                    reference_forms=reference_forms,
-                    voice_name_policy=voice_name_policy,
-                ),
-            ]
+        return speech_profile(
+            service="speech_http",
+            model_ids=model_ids,
+            response_formats=["pcm", "wav"],
+            stream_modes=["non_streaming", "streaming"],
+            tasks=tasks,
+            reference_forms=reference_forms,
+            voice_name_policy=voice_name_policy,
         )
     if topology is CiRouterTopology.TTS_SERVING:
         profiles = [
             speech_profile(
                 service="speech_http",
                 model_ids=model_ids,
-                response_formats=["mp3", "opus", "aac", "flac", "wav"],
+                response_formats=["mp3", "opus", "aac", "flac"],
                 stream_modes=["non_streaming"],
                 tasks=["text_to_speech", "voice_clone", "voice_design"],
                 reference_forms=["none", "direct", "list"],
@@ -234,7 +221,7 @@ def service_profiles(
             speech_profile(
                 service="speech_http",
                 model_ids=model_ids,
-                response_formats=["pcm"],
+                response_formats=["pcm", "wav"],
                 stream_modes=["non_streaming", "streaming"],
                 tasks=["text_to_speech", "voice_clone", "voice_design"],
                 reference_forms=["none", "direct", "list"],

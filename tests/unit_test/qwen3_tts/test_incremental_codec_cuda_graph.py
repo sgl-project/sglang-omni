@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import gc
 import threading
+import weakref
+from asyncio import CancelledError
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Protocol
+from unittest.mock import Mock
 
 import pytest
 import torch
 
-from sglang_omni.models.qwen3_tts import incremental_codec_cuda_graph
+from sglang_omni.models.qwen3_tts import incremental_codec_cuda_graph, streaming_vocoder
 from sglang_omni.models.qwen3_tts.incremental_codec import Qwen3TTSIncrementalCodecState
 from sglang_omni.models.qwen3_tts.incremental_codec_cuda_graph import (
     CaptureResourceSet,
     IncrementalCodecGraphKey,
+    IncrementalCodecGraphPool,
     Qwen3TTSIncrementalCodecCudaGraphRunner,
     split_frames_by_width,
 )
@@ -20,6 +26,7 @@ from sglang_omni.models.qwen3_tts.streaming_vocoder import (
     IncrementalDecodePlan,
     Qwen3TTSStreamingVocoderScheduler,
 )
+from sglang_omni.platforms.device_graph import DeviceGraphPool, batch_capture
 from tests.unit_test.fixtures.accelerator import require_device_streams
 
 
@@ -44,14 +51,6 @@ class FailingGraph:
 
     def reset(self) -> None:
         self.resets += 1
-
-
-class DeviceContext:
-    def __enter__(self):
-        return None
-
-    def __exit__(self, exc_type, exc, traceback):
-        return False
 
 
 def make_state(
@@ -117,7 +116,9 @@ def async_incremental_scheduler(
 
 
 def test_incremental_codec_graph_rejects_unknown_mode() -> None:
-    with pytest.raises(ValueError, match="mode must be 'cold', 'warm' or 'window'"):
+    with pytest.raises(
+        ValueError, match="mode must be 'cold', 'warm', 'window' or 'tail'"
+    ):
         Qwen3TTSIncrementalCodecCudaGraphRunner(
             SimpleNamespace(),
             device=torch.device("cpu"),
@@ -127,6 +128,7 @@ def test_incremental_codec_graph_rejects_unknown_mode() -> None:
             fresh_frames=(8,),
             enabled=False,
             arena=SimpleNamespace(scratch_slot=0),
+            graph_pool=IncrementalCodecGraphPool(stream_priority=0),
         )
 
 
@@ -137,7 +139,9 @@ class FakeArena:
         return torch.tensor(list(slots), dtype=torch.long)
 
 
-def make_runner(**kwargs) -> Qwen3TTSIncrementalCodecCudaGraphRunner:
+def make_runner(
+    graph_pool: IncrementalCodecGraphPool | None = None, **kwargs
+) -> Qwen3TTSIncrementalCodecCudaGraphRunner:
     runner = Qwen3TTSIncrementalCodecCudaGraphRunner(
         SimpleNamespace(),
         device=torch.device("cpu"),
@@ -147,6 +151,7 @@ def make_runner(**kwargs) -> Qwen3TTSIncrementalCodecCudaGraphRunner:
         fresh_frames=(8,),
         enabled=False,
         arena=FakeArena(),
+        graph_pool=graph_pool or IncrementalCodecGraphPool(stream_priority=0),
         **kwargs,
     )
     runner.enabled = True
@@ -162,24 +167,38 @@ def no_op_synchronize(device: torch.device) -> None:
     It takes the device the contract passes and has nothing to wait for."""
 
 
+def fail_synchronize(device: torch.device) -> None:
+    raise RuntimeError("injected synchronize failure")
+
+
 def stub_device_runtime(
     monkeypatch: pytest.MonkeyPatch,
     runner: Qwen3TTSIncrementalCodecCudaGraphRunner,
     *,
     synchronize: DeviceSynchronizer = no_op_synchronize,
 ) -> None:
-    """Give a CPU runner the teardown path of a device that has streams."""
+    """Give a CPU runner the capture and teardown paths of a device that has streams."""
     monkeypatch.setattr(
         runner,
         "device_module",
-        SimpleNamespace(synchronize=synchronize, empty_cache=lambda: None),
+        SimpleNamespace(
+            synchronize=synchronize,
+            empty_cache=lambda: None,
+            mem_get_info=lambda device: (1 << 40, 1 << 40),
+            memory_allocated=lambda device: 0,
+            memory_reserved=lambda device: 0,
+            Stream=lambda device, priority: SimpleNamespace(),
+        ),
     )
     monkeypatch.setattr(
-        incremental_codec_cuda_graph, "supports_device_streams", lambda device: True
+        runner, "graph_backend", SimpleNamespace(graph_pool_handle=SimpleNamespace)
     )
     monkeypatch.setattr(
-        incremental_codec_cuda_graph, "device_guard", lambda device: DeviceContext()
+        incremental_codec_cuda_graph,
+        "has_device_streams",
+        lambda device: True,
     )
+    monkeypatch.setattr(incremental_codec_cuda_graph, "device_guard", nullcontext)
 
 
 def make_entry(bucket: int, graph=None) -> SimpleNamespace:
@@ -188,6 +207,7 @@ def make_entry(bucket: int, graph=None) -> SimpleNamespace:
         static_codes=torch.full((bucket, 2, 8), -1, dtype=torch.long),
         static_index=torch.full((bucket,), -1, dtype=torch.long),
         waveform=torch.arange(bucket * 32, dtype=torch.float32).view(bucket, 1, 32),
+        static_valid_frames=None,
     )
 
 
@@ -256,22 +276,6 @@ def test_split_frames_by_width_takes_the_largest_width_first(
     assert split_frames_by_width(total, widths) == expected
 
 
-def test_incremental_codec_graph_accepts_the_window_mode() -> None:
-    runner = Qwen3TTSIncrementalCodecCudaGraphRunner(
-        SimpleNamespace(),
-        device=torch.device("cpu"),
-        dtype=torch.float32,
-        num_quantizers=2,
-        mode="window",
-        fresh_frames=(8, 2, 4),
-        enabled=False,
-        arena=FakeArena(),
-    )
-
-    assert runner.stats()["binding"]["mode"] == "window"
-    assert runner.stats()["graph_contract"]["fresh_frames"] == [2, 4, 8]
-
-
 def test_incremental_codec_graph_splits_frames_by_captured_widths_only() -> None:
     runner = make_runner(batch_sizes=(1, 4))
     runner.graphs = {
@@ -312,35 +316,241 @@ def test_incremental_codec_graph_replay_failure_disables_runner(
     assert key not in runner.graphs
 
 
+@pytest.mark.parametrize(
+    ("synchronize", "expected_resets"),
+    [(no_op_synchronize, 1), (fail_synchronize, 0)],
+)
+def test_incremental_codec_replay_failure_stops_every_runner_on_its_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    synchronize: DeviceSynchronizer,
+    expected_resets: int,
+) -> None:
+    """A failed replay freed the capture stream's cuBLAS workspace while the runners
+    sharing that stream kept replaying, and their next replay hit an illegal address."""
+    graph_pool = IncrementalCodecGraphPool(stream_priority=0)
+    key = IncrementalCodecGraphKey(8, 1)
+    failing_runner = make_runner(graph_pool, batch_sizes=(1,))
+    failing_graph = FailingGraph()
+    failing_runner.graphs[key] = make_entry(1, graph=failing_graph)
+    sibling_runner = make_runner(graph_pool, batch_sizes=(1,))
+    sibling_graph = FakeGraph()
+    sibling_runner.graphs[key] = make_entry(1, graph=sibling_graph)
+    other_pool_runner = make_runner(batch_sizes=(1,))
+    other_pool_runner.graphs[key] = make_entry(1)
+    stub_device_runtime(monkeypatch, failing_runner, synchronize=synchronize)
+    codes = torch.zeros(1, 2, 8, dtype=torch.long)
+
+    with pytest.raises(RuntimeError, match="injected replay failure"):
+        failing_runner.decode_slots(codes, [0])
+
+    assert sibling_runner.decode_slots(codes, [0]) is None
+    assert sibling_graph.replays == 0
+    assert sibling_runner.stats()["disable_reason"].startswith("runtime_replay_failed")
+    assert failing_graph.resets == expected_resets
+    assert sibling_graph.resets == expected_resets
+    assert other_pool_runner.decode_slots(codes, [0]) is not None
+
+
+def make_capture_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    captures: list[tuple[bool, bool]],
+    batch_sizes: tuple[int, ...] = (1,),
+    graph_pool: IncrementalCodecGraphPool | None = None,
+) -> Qwen3TTSIncrementalCodecCudaGraphRunner:
+    runner = make_runner(graph_pool, batch_sizes=batch_sizes)
+    runner.configured = True
+    runner.enabled = False
+    stub_device_runtime(monkeypatch, runner)
+    runner.device_module.Stream = Mock()
+    runner.device_module.current_stream = Mock()
+    runner.device_module.device = nullcontext
+    runner.device_module.stream = nullcontext
+    runner.arena = Mock(scratch_slot=64)
+    runner.decoder.decode = Mock(return_value=torch.zeros(1))
+
+    def capture(
+        *,
+        pool: DeviceGraphPool,
+        stream: torch.Stream,
+        thread_local_errors: bool,
+        reclaim_memory: bool = True,
+    ) -> nullcontext[FakeGraph]:
+        assert thread_local_errors
+        assert pool is runner.graph_pool.handle
+        assert stream is runner.graph_pool.capture_stream
+        captures.append((gc.isenabled(), reclaim_memory))
+        return nullcontext(FakeGraph())
+
+    runner.graph_backend.capture = capture
+    return runner
+
+
+def make_device_capture_runner(
+    monkeypatch: pytest.MonkeyPatch, captures: list[tuple[bool, bool]], *, cuda: bool
+) -> Qwen3TTSIncrementalCodecCudaGraphRunner:
+    """Exercise the accelerator stream path without allocating device memory."""
+    runner = make_capture_runner(monkeypatch, captures, batch_sizes=(1, 2))
+    runner.device = torch.device("meta")
+    monkeypatch.setattr(torch, "get_device_module", lambda device: runner.device_module)
+    monkeypatch.setattr(
+        incremental_codec_cuda_graph,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: cuda),
+    )
+    return runner
+
+
+def assert_capture_stream_handoff(
+    runner: Qwen3TTSIncrementalCodecCudaGraphRunner,
+) -> None:
+    caller_stream = runner.device_module.current_stream.return_value
+    capture_stream = runner.device_module.Stream.return_value
+    capture_stream.wait_stream.assert_called_once_with(caller_stream)
+    caller_stream.wait_stream.assert_called_once_with(capture_stream)
+
+
+def test_incremental_codec_warmup_releases_states_between_sync_and_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keeping warmup states through the allocator flush leaves their blocks unavailable to capture."""
+    runner = make_device_capture_runner(monkeypatch, [], cuda=True)
+    runner.WARMUP_ITERATIONS = 2
+    states: list[weakref.ReferenceType[torch.Tensor]] = []
+    live_counts: list[int] = []
+
+    def gather(index: torch.Tensor) -> torch.Tensor:
+        state = index.clone()
+        states.append(weakref.ref(state))
+        return state
+
+    def record_live_states() -> None:
+        live_counts.append(sum(state() is not None for state in states))
+
+    runner.arena.gather_by_index = gather
+    runner.decoder.decode = lambda codes, state, compiled: codes
+    runner.device_module.Stream.return_value.synchronize = record_live_states
+    runner.device_module.empty_cache = record_live_states
+    runner.capture()
+
+    assert runner.enabled
+    assert live_counts[:2] == [2, 0]
+
+
+@pytest.mark.parametrize("cuda", [True, False])
+def test_incremental_codec_capture_flushes_before_each_headroom_check(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool
+) -> None:
+    captures: list[tuple[bool, bool]] = []
+    runner = make_device_capture_runner(monkeypatch, captures, cuda=cuda)
+    events = Mock()
+    runner.device_module.Stream.return_value.synchronize = events.synchronize
+    runner.device_module.empty_cache = events.empty_cache
+    events.capture.side_effect = runner.graph_backend.capture
+    runner.graph_backend.capture = events.capture
+    events.collect.side_effect = gc.collect
+    monkeypatch.setattr(gc, "collect", events.collect)
+    events.mem_get_info.side_effect = runner.device_module.mem_get_info
+    runner.device_module.mem_get_info = events.mem_get_info
+
+    was_enabled = gc.isenabled()
+    runner.capture()
+
+    assert gc.isenabled() == was_enabled
+    expected = (False, False) if cuda else (was_enabled, True)
+    assert captures == [expected, expected]
+    assert set(runner.available_batch_sizes(8)) == {1, 2}
+    assert_capture_stream_handoff(runner)
+
+    operations = [event[0] for event in events.mock_calls]
+    entry = ["collect", "mem_get_info"] if was_enabled or not cuda else ["mem_get_info"]
+    assert operations[: len(entry)] == entry
+    expected_collections = (2 if was_enabled else 0) if cuda else 1
+    assert events.collect.call_count == expected_collections
+    warmup = ["synchronize", "empty_cache"] if cuda else ["synchronize"]
+    after_capture = ["synchronize", "empty_cache", "mem_get_info"]
+    for index in (i for i, name in enumerate(operations) if name == "capture"):
+        assert operations[index - len(warmup) : index] == warmup
+        assert operations[index + 1 : index + 1 + len(after_capture)] == after_capture
+
+
+@pytest.mark.parametrize("fail_before_capture", [True, False])
+def test_incremental_codec_headroom_failure_restores_gc_and_publishes_no_graphs(
+    monkeypatch: pytest.MonkeyPatch, fail_before_capture: bool
+) -> None:
+    captures: list[tuple[bool, bool]] = []
+    runner = make_device_capture_runner(monkeypatch, captures, cuda=True)
+    low_memory = (2 << 30, 8 << 30)
+    runner.device_module.mem_get_info = Mock(
+        side_effect=(
+            [low_memory] if fail_before_capture else [(4 << 30, 8 << 30), low_memory]
+        )
+    )
+    was_enabled = gc.isenabled()
+    runner.capture()
+
+    assert gc.isenabled() == was_enabled
+    assert not runner.enabled
+    assert "headroom" in runner.disable_reason
+    assert not runner.graphs
+    if fail_before_capture:
+        runner.device_module.Stream.assert_not_called()
+        assert runner.graph_pool.handle is None
+        assert not captures
+    else:
+        assert captures == [(False, False)]
+        assert_capture_stream_handoff(runner)
+
+
+def test_incremental_codec_capture_failure_stops_every_runner_on_its_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed capture freed the cuBLAS workspace the runners already captured on its
+    stream read, and left them replaying with it while later runners captured there."""
+    graph_pool = IncrementalCodecGraphPool(stream_priority=-1)
+    captures: list[tuple[bool, bool]] = []
+    captured_runner, failing_runner, later_runner = (
+        make_capture_runner(monkeypatch, captures, graph_pool=graph_pool)
+        for _ in range(3)
+    )
+    failing_runner.graph_backend.capture = Mock(
+        side_effect=RuntimeError("injected capture failure")
+    )
+
+    captured_runner.capture()
+    assert captured_runner.enabled is True
+    captured_graph = captured_runner.graphs[IncrementalCodecGraphKey(8, 1)].graph
+    first_stream = graph_pool.capture_stream
+    first_pool = graph_pool.handle
+    failing_runner.capture()
+    later_runner.capture()
+
+    captured_runner.device_module.Stream.assert_called_once_with(
+        device=captured_runner.device, priority=-1
+    )
+    failed_capture = failing_runner.graph_backend.capture.call_args.kwargs
+    assert failed_capture["stream"] is first_stream
+    assert failed_capture["pool"] is first_pool
+    assert captured_graph.resets == 1
+    for runner in (captured_runner, failing_runner, later_runner):
+        assert runner.enabled is False
+        assert runner.graphs == {}
+        assert runner.stats()["disable_reason"].startswith("capture_failed")
+
+
 def test_incremental_codec_capture_rollback_retains_unsynchronized_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = Qwen3TTSIncrementalCodecCudaGraphRunner(
-        SimpleNamespace(),
-        device=torch.device("cpu"),
-        dtype=torch.float32,
-        num_quantizers=2,
-        mode="warm",
-        fresh_frames=(8,),
-        enabled=False,
-        arena=FakeArena(),
-    )
+    runner = make_runner()
     key = IncrementalCodecGraphKey(8, 1)
     temporary = {key: SimpleNamespace()}
-    pool = object()
-    capture_stream = object()
-
-    def fail_synchronize(device: torch.device) -> None:
-        raise RuntimeError("injected synchronize failure")
+    pool = (1, 2)
+    capture_stream = Mock()
+    runner.graph_pool.handle = pool
+    runner.graph_pool.capture_stream = capture_stream
 
     stub_device_runtime(monkeypatch, runner, synchronize=fail_synchronize)
 
-    runner.rollback_capture(
-        temporary,
-        pool=pool,
-        capture_stream=capture_stream,
-        reason="injected failure",
-    )
+    runner.rollback_capture(temporary, reason="injected failure")
 
     assert temporary
     assert runner.stats()["retained_capture_resource_sets"] == 1
@@ -353,48 +563,97 @@ def test_incremental_codec_capture_rollback_retains_unsynchronized_resources(
 def test_incremental_codec_capture_rollback_resets_temporary_graphs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runner = Qwen3TTSIncrementalCodecCudaGraphRunner(
-        SimpleNamespace(),
-        device=torch.device("cpu"),
-        dtype=torch.float32,
-        num_quantizers=2,
-        mode="warm",
-        fresh_frames=(8,),
-        enabled=False,
-        arena=FakeArena(),
-    )
+    runner = make_runner()
     graph = FakeGraph()
     key = IncrementalCodecGraphKey(8, 1)
     temporary = {key: SimpleNamespace(graph=graph)}
 
     stub_device_runtime(monkeypatch, runner)
 
-    runner.rollback_capture(
-        temporary,
-        pool=object(),
-        capture_stream=object(),
-        reason="injected failure",
-    )
+    runner.rollback_capture(temporary, reason="injected failure")
 
     assert graph.resets == 1
     assert temporary == {}
 
 
-def test_incremental_codec_graphs_capture_during_vocoder_warmup() -> None:
-    captures: list[str] = []
-
-    def graph_holder(name: str):
-        return SimpleNamespace(capture=lambda: captures.append(name))
+@pytest.mark.parametrize("cancel_last", [False, True])
+def test_incremental_codec_warmup_shares_one_gc_guard(
+    monkeypatch: pytest.MonkeyPatch, cancel_last: bool
+) -> None:
+    """Warmup shares one GC guard across runners, restores GC on cancellation and skips completed captures."""
+    captures: list[tuple[bool, bool]] = []
+    runners = [make_capture_runner(monkeypatch, captures) for _ in range(5)]
+    guard = Mock(wraps=streaming_vocoder.freeze_gc_for_capture)
+    monkeypatch.setattr(streaming_vocoder, "freeze_gc_for_capture", guard)
+    collect = Mock(wraps=gc.collect)
+    monkeypatch.setattr(gc, "collect", collect)
+    platform = SimpleNamespace(is_cuda=lambda: True)
+    for module in (streaming_vocoder, incremental_codec_cuda_graph):
+        monkeypatch.setattr(module, "current_platform", platform)
 
     scheduler = Qwen3TTSStreamingVocoderScheduler.__new__(
         Qwen3TTSStreamingVocoderScheduler
     )
     scheduler.async_decode = True
+    scheduler.initial_decode_graphs = Mock()
+    scheduler.followup_graph_holders = ()
+    scheduler.decodes_whole_requests = False
+    scheduler.full_decode_graphs = Mock()
+    scheduler.followup_incremental_graph_holders = tuple(runners[:2])
+    scheduler.initial_incremental_decode_graphs = runners[2]
+    scheduler.initial_window_decode_graphs = runners[3]
+    scheduler.initial_tail_decode_graphs = runners[4]
+
+    was_enabled = gc.isenabled()
+    if cancel_last:
+        # note (swsqy): ordinary capture errors trigger rollback. Cancellation must also unwind the shared GC guard.
+        runners[-1].device_module.mem_get_info = Mock(
+            side_effect=[(4 << 30, 8 << 30), CancelledError]
+        )
+        with pytest.raises(CancelledError):
+            scheduler.warmup_now()
+    else:
+        scheduler.warmup_now()
+        assert all(runner.enabled for runner in runners)
+        assert gc.isenabled() == was_enabled
+        scheduler.warmup_now()
+    assert gc.isenabled() == was_enabled
+    guard.assert_called_once_with()
+    assert collect.call_count == (2 if was_enabled else 0)
+    assert captures == [(False, False)] * len(runners)
+
+
+@pytest.mark.parametrize(
+    ("decodes_whole_requests", "windows_captured", "serves_whole_requests"),
+    [(False, True, False), (True, True, True), (True, False, False)],
+)
+def test_incremental_codec_graphs_capture_during_vocoder_warmup(
+    decodes_whole_requests: bool, windows_captured: bool, serves_whole_requests: bool
+) -> None:
+    """A server whose window graphs failed to capture decodes whole requests on its whole-utterance graphs and batch wait."""
+    captures: list[str] = []
+
+    def graph_holder(name: str, enabled: bool = True) -> SimpleNamespace:
+        return SimpleNamespace(
+            capture=lambda: captures.append(name),
+            configured=True,
+            capture_complete=False,
+            enabled=enabled,
+        )
+
+    scheduler = Qwen3TTSStreamingVocoderScheduler.__new__(
+        Qwen3TTSStreamingVocoderScheduler
+    )
+    scheduler.async_decode = True
+    scheduler.decodes_whole_requests = decodes_whole_requests
+    scheduler.max_batch_wait_s = 0.002
     scheduler.initial_decode_graphs = graph_holder("whole-sequence-initial")
     scheduler.followup_graph_holders = (graph_holder("whole-sequence-followup"),)
     scheduler.initial_incremental_decode_graphs = graph_holder("cold")
-    scheduler.initial_window_decode_graphs = graph_holder("window")
+    scheduler.initial_window_decode_graphs = graph_holder("window", windows_captured)
+    scheduler.initial_tail_decode_graphs = graph_holder("tail")
     scheduler.followup_incremental_graph_holders = (graph_holder("warm"),)
+    scheduler.full_decode_graphs = graph_holder("full-decode")
 
     scheduler.warmup_now()
 
@@ -404,7 +663,11 @@ def test_incremental_codec_graphs_capture_during_vocoder_warmup() -> None:
         "warm",
         "cold",
         "window",
+        "tail",
+        *([] if serves_whole_requests else ["full-decode"]),
     ]
+    assert scheduler.decodes_whole_requests is serves_whole_requests
+    assert scheduler.max_batch_wait_s == (0.0 if serves_whole_requests else 0.002)
 
 
 @pytest.mark.accelerator
@@ -448,35 +711,47 @@ def test_incremental_codec_warmup_traces_a_compiled_shape_on_its_own_tensors() -
             batch_sizes=(1,),
             compile_fresh_frames=compile_fresh_frames,
             arena=Arena(),
+            graph_pool=IncrementalCodecGraphPool(stream_priority=0),
             enabled=False,
         )
 
     static_codes = torch.zeros(1, 2, 4, dtype=torch.long, device=device)
-    key = IncrementalCodecGraphKey(fresh_frames=4, batch_bucket=1)
-    resources = CaptureResourceSet(
-        pool=None,
-        stream=torch.get_device_module(device).Stream(device=device),
-        keepalives=[static_codes],
-    )
+    static_index = torch.full((1,), Arena.scratch_slot, dtype=torch.long, device=device)
 
-    runner((4,)).warmup_capture_shape(key, static_codes, resources)
+    def warmup(codec_runner: Qwen3TTSIncrementalCodecCudaGraphRunner) -> None:
+        with batch_capture(codec_runner.graph_backend, device=device) as capture_batch:
+            resources = CaptureResourceSet(
+                pool=capture_batch.pool,
+                stream=capture_batch.stream,
+                keepalives=[static_codes],
+            )
+            codec_runner.warmup_capture_shape(
+                static_codes,
+                None,
+                static_index,
+                resources,
+                compiled=4 in codec_runner.compile_fresh_frames,
+            )
+            assert resources.keepalives == [static_codes]
 
+    warmup(runner((4,)))
     assert len(traces) == 1
     codes, state, inference, grad = traces[0]
     assert codes is static_codes
     assert state.frame_positions.is_inference()
-    assert state.index.tolist() == [Arena.scratch_slot]
+    assert state.index is static_index
     assert inference is True and grad is False
-    assert [entry[2] for entry in decodes] == [True, True, True]
-    assert all(entry[0] is static_codes for entry in decodes)
-    assert resources.keepalives == [static_codes]
+    assert decodes and all(entry[2] for entry in decodes)
+    assert all(
+        entry[0] is static_codes and entry[1].index is static_index for entry in decodes
+    )
 
     traces.clear()
     decodes.clear()
-    runner(()).warmup_capture_shape(key, static_codes, resources)
+    warmup(runner(()))
 
     assert traces == []
-    assert [entry[2] for entry in decodes] == [False, False, False]
+    assert decodes and not any(entry[2] for entry in decodes)
 
 
 @pytest.mark.accelerator
@@ -527,6 +802,10 @@ def test_incremental_codec_launch_uses_graph_state_and_waveform() -> None:
     )
     batch = IncrementalDecodeBatch(decoder=eager_decoder, arena=arena, slots=[0])
 
+    # note (0xtoward): Make followup_decode_stream wait on default-stream H2D copy of decoder_input before reading codes.
+    scheduler.followup_decode_stream.wait_stream(
+        torch.get_device_module(device).current_stream(device)
+    )
     handle = scheduler.launch_decode_plans(
         [plan],
         stream=scheduler.followup_decode_stream,
@@ -592,6 +871,10 @@ def test_incremental_codec_launch_falls_back_to_eager_on_graph_miss() -> None:
     )
     batch = IncrementalDecodeBatch(decoder=eager_decoder, arena=arena, slots=[0])
 
+    # note (0xtoward): Make followup_decode_stream wait on default-stream H2D copy of decoder_input before reading codes.
+    scheduler.followup_decode_stream.wait_stream(
+        torch.get_device_module(device).current_stream(device)
+    )
     handle = scheduler.launch_decode_plans(
         [plan],
         stream=scheduler.followup_decode_stream,

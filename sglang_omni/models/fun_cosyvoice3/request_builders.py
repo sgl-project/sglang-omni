@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import Literal, TypedDict
 from urllib.parse import unquote, urlparse
 
 import numpy as np
@@ -32,8 +32,9 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
 )
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
+from sglang_omni.utils.audio import decode_audio
 from sglang_omni.utils.audio import decode_audio_data_uri as _decode_audio_data_uri
-from sglang_omni.utils.audio import load_audio as _shared_load_audio
+from sglang_omni.utils.audio import resample_audio
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
 
 from .sglang_model import (
@@ -51,13 +52,6 @@ from .utils import (
     build_llm_prompt_embeddings,
     extract_prompt_speech_feat,
 )
-
-if TYPE_CHECKING:
-    from sglang.srt.hardware_backend.mlx.model_runner_stub import (
-        _DummyModel as MlxStubModel,
-    )
-else:
-    pass
 
 _SAMPLE_RATE = 24000
 _PROMPT_AUDIO_SR = 16000
@@ -79,13 +73,6 @@ _GENERATION_FIELDS = (
     "repetition_penalty",
     "max_new_tokens",
 )
-
-_IMPLICIT_SAMPLING_DEFAULTS = {
-    "temperature": {1.0, 0.8, 0.7},
-    "top_p": {1.0, 0.8},
-    "top_k": {-1, 20, 25, 30},
-    "repetition_penalty": {1.0, 1.05, 1.1, 1.21},
-}
 
 _COSYVOICE3_PREPARED_MARKER = "_cosyvoice3_prepared_request"
 
@@ -250,10 +237,7 @@ class CosyVoice3PreparedRequest:
     # upstream generation-length contract is defined in terms of this count,
     # not the full prompt length.
     target_text_token_count: int = 0
-    # Note (yexiaodong): MLX builds prompt embeddings natively, so retaining
-    # token ids avoids loading a duplicate Torch Qwen2 model.
-    text_token_ids: list[int] = field(default_factory=list)
-    llm_prompt_speech_token_ids: list[int] = field(default_factory=list)
+    ready_event: torch.cuda.Event | None = None
 
 
 @dataclass(frozen=True)
@@ -328,7 +312,7 @@ class CosyVoice3ReferenceEncodeHook(
         speech_tokenizer: SpeechTokenizerV3,
         speaker_encoder: SpeakerEncoder,
     ) -> None:
-        """Attach the process-local ONNX encoders after hook construction."""
+        """Attach the process-local reference encoders after hook construction."""
         self.speech_tokenizer = speech_tokenizer
         self.speaker_encoder = speaker_encoder
 
@@ -352,15 +336,17 @@ class CosyVoice3ReferenceEncodeHook(
         else:
             pass
 
-        prompt_audio_16k = load_prompt_audio(item.ref_audio)
-        prompt_audio_24k = load_prompt_audio_24k(item.ref_audio)
-        speaker_embedding = self.speaker_encoder.extract_embedding(
+        prompt_audio_16k, prompt_audio_24k = load_prompt_audio(item.ref_audio)
+        speaker = self.speaker_encoder.enqueue_embedding(
             prompt_audio_16k, _PROMPT_AUDIO_SR
         )
-        prompt_speech_token = self.speech_tokenizer.extract_speech_token(
+        speech = self.speech_tokenizer.enqueue_speech_token(
             prompt_audio_16k, _PROMPT_AUDIO_SR
         )
+        # Both encoders can run while the CPU prepares the Flow prompt.
         prompt_speech_feat = extract_prompt_speech_feat(prompt_audio_24k, _SAMPLE_RATE)
+        prompt_speech_token = speech.wait()
+        speaker_embedding = speaker.wait()
         flow_prompt_speech_token, flow_prompt_speech_feat = align_flow_prompt(
             prompt_speech_token, prompt_speech_feat
         )
@@ -413,7 +399,6 @@ class CosyVoice3ReferenceEncodeHook(
 @dataclass
 class CosyVoice3PreprocessingContext:
     model: FunCosyVoice3SGLangModel | None
-    use_mlx: bool
     tokenizer: CosyVoice3Tokenizer
     speech_tokenizer: SpeechTokenizerV3
     speaker_encoder: SpeakerEncoder
@@ -422,6 +407,7 @@ class CosyVoice3PreprocessingContext:
         CosyVoice3ReferenceArtifact,
         CosyVoice3StoredReference,
     ]
+    stream: torch.cuda.Stream | None
 
 
 _PREPROCESSING_CONTEXT: CosyVoice3PreprocessingContext | None = None
@@ -436,7 +422,7 @@ def set_cosyvoice3_preprocessing_context(
     tokenizer: CosyVoice3Tokenizer,
     speech_tokenizer: SpeechTokenizerV3,
     speaker_encoder: SpeakerEncoder,
-    use_mlx: bool = False,
+    device: torch.device,
     model_revision: str | None = None,
 ) -> None:
     """Register model objects used by the preprocessing stage."""
@@ -449,10 +435,10 @@ def set_cosyvoice3_preprocessing_context(
         speech_tokenizer=speech_tokenizer,
         speaker_encoder=speaker_encoder,
     )
+    stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
     with _PREPARED_REQUESTS_LOCK:
         _PREPROCESSING_CONTEXT = CosyVoice3PreprocessingContext(
             model=model,
-            use_mlx=use_mlx,
             tokenizer=tokenizer,
             speech_tokenizer=speech_tokenizer,
             speaker_encoder=speaker_encoder,
@@ -463,6 +449,7 @@ def set_cosyvoice3_preprocessing_context(
                 timeout_s=130.0,
                 log_prefix="Fun-CosyVoice3",
             ),
+            stream=stream,
         )
         _PREPARED_REQUESTS.clear()
 
@@ -509,20 +496,13 @@ def pop_prepared_cosyvoice3_request(
     return prepared
 
 
-def load_prompt_audio(source: object) -> NDArray[np.float32]:
-    return _shared_load_audio(
-        source,
-        source_name="Fun-CosyVoice3",
-        target_sample_rate=_PROMPT_AUDIO_SR,
-    )
-
-
-def load_prompt_audio_24k(source: object) -> NDArray[np.float32]:
-    """Load the same reference audio at the Flow mel sample rate."""
-    return _shared_load_audio(
-        source,
-        source_name="Fun-CosyVoice3",
-        target_sample_rate=_SAMPLE_RATE,
+def load_prompt_audio(
+    source: object,
+) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    audio, rate = decode_audio(source, source_name="Fun-CosyVoice3")
+    return (
+        resample_audio(audio, rate, _PROMPT_AUDIO_SR),
+        resample_audio(audio, rate, _SAMPLE_RATE),
     )
 
 
@@ -578,7 +558,7 @@ def build_cosyvoice3_state(payload: StagePayload) -> FunCosyVoice3State:
         stream=stream,
         speed=speed,
         seed=seed,
-        generation_kwargs=build_generation_kwargs(params, tts_params=tts_params),
+        generation_kwargs=build_generation_kwargs(params),
     )
 
 
@@ -702,33 +682,7 @@ def align_flow_prompt(
     )
 
 
-def build_generation_kwargs(
-    params: Mapping[str, object],
-    *,
-    tts_params: Mapping[str, object],
-) -> dict[str, object]:
-    explicit_generation_params = tts_params.get("explicit_generation_params")
-    if isinstance(explicit_generation_params, (list, tuple, set)):
-        explicit_fields = {str(field) for field in explicit_generation_params}
-    else:
-        explicit_fields = set()
-
-    selected_fields = set()
-    for field in _GENERATION_FIELDS:
-        value = params.get(field)
-        if value is None:
-            continue
-        else:
-            pass
-        if field in _IMPLICIT_SAMPLING_DEFAULTS and field not in explicit_fields:
-            if value in _IMPLICIT_SAMPLING_DEFAULTS[field]:
-                continue
-            else:
-                pass
-        else:
-            pass
-        selected_fields.add(field)
-
+def build_generation_kwargs(params: Mapping[str, object]) -> dict[str, object]:
     # note: max_new_tokens is intentionally left out of generation_kwargs
     # unless the caller explicitly passed one. CosyVoice3's own generation
     # contract derives max_new_tokens (and the minimum length before stop
@@ -746,7 +700,7 @@ def build_generation_kwargs(
             continue
         else:
             pass
-        if field in selected_fields and params.get(field) is not None:
+        if params.get(field) is not None:
             generation_kwargs[field] = params[field]
         else:
             pass
@@ -768,12 +722,20 @@ def prepare_cosyvoice3_request(
     tokenizer: CosyVoice3Tokenizer,
     state: FunCosyVoice3State,
     reference_artifact: CosyVoice3ReferenceArtifact | None,
-    use_mlx: bool = False,
+    stream: torch.cuda.Stream | None,
+    target_embeddings: torch.Tensor | None = None,
 ) -> CosyVoice3PreparedRequest:
     gen_kwargs = state.generation_kwargs
 
-    text_token = tokenizer(state.text)
-    target_text_token_count = int(text_token.shape[1])
+    if target_embeddings is None:
+        text_token = tokenizer(state.text)
+        target_text_token_count = int(text_token.shape[1])
+    elif target_embeddings.ndim != 2 or not len(target_embeddings):
+        raise ValueError("CosyVoice3 projected text must contain target embedding rows")
+    else:
+        # A speech translator has already tokenized and projected the spoken form.
+        text_token = torch.empty((1, 0), dtype=torch.int32)
+        target_text_token_count = len(target_embeddings)
     prompt_text = build_cosyvoice3_prompt_text(state)
     if prompt_text is not None:
         prompt_text_token = tokenizer(prompt_text)
@@ -810,21 +772,64 @@ def prepare_cosyvoice3_request(
     llm_prompt_speech_token_ids = [
         int(token_id) for token_id in llm_prompt_speech_token[0].tolist()
     ]
-    if use_mlx:
-        # Note (yexiaodong): MLX constructs the actual prompt embeddings; the
-        # scheduler needs only a length-matched placeholder with radix cache off.
-        prompt_length = 2 + len(text_token_ids) + len(llm_prompt_speech_token_ids)
-        input_ids_list = [0] * prompt_length
-        prompt_input_embeds = None
+    ready_event = None
+    if model is None:
+        raise RuntimeError("Torch CosyVoice3 preprocessing model is missing")
     else:
-        if model is None:
-            raise RuntimeError("Torch CosyVoice3 preprocessing model is missing")
-        else:
-            pass
-        device = next(model.parameters()).device
+        pass
+    device = next(model.parameters()).device
+    if (
+        target_embeddings is not None
+        and target_embeddings.shape[1] != model.config.hidden_size
+    ):
+        raise ValueError(
+            "CosyVoice3 target embedding width does not match the language model"
+        )
+    else:
+        pass
+    if stream is not None:
+        text_token_count = len(text_token_ids)
+        with torch.cuda.stream(stream), torch.no_grad():
+            prompt_token_ids = torch.tensor(
+                text_token_ids + [SOS_ID, TASK_ID] + llm_prompt_speech_token_ids,
+                dtype=torch.long,
+                pin_memory=True,
+            ).to(device=device, non_blocking=True)
+            text_rows = model.text_embed_tokens(prompt_token_ids[:text_token_count])
+            if target_embeddings is not None:
+                text_rows = torch.cat([text_rows, target_embeddings.to(text_rows)])
+            else:
+                pass
+            speech_rows = model.speech_embedding(prompt_token_ids[text_token_count:])
+            prompt_input_embeds = torch.cat(
+                [speech_rows[:1], text_rows, speech_rows[1:]]
+            )
+            ready_event = torch.cuda.Event()
+            ready_event.record(stream)
+        # Lookup rows use disjoint speech and text ids. Projected rows also
+        # depend on the source speech, even when the visible translations match.
+        target_keys = (
+            build_embedding_cache_key_ids(target_embeddings)
+            if target_embeddings is not None
+            else []
+        )
+        input_ids_list = (
+            [SOS_ID]
+            + [TOTAL_VOCAB_SIZE + token_id for token_id in text_token_ids]
+            + target_keys
+            + [TASK_ID]
+            + llm_prompt_speech_token_ids
+        )
+    else:
         dtype = next(model.parameters()).dtype
         with torch.no_grad():
             text_embed = model.text_embed_tokens(text_token.to(device=device))
+            if target_embeddings is not None:
+                text_embed = torch.cat(
+                    [text_embed, target_embeddings.to(text_embed).unsqueeze(0)], dim=1
+                )
+            else:
+                pass
 
         prompt_input_embeds = build_llm_prompt_embeddings(
             text_token=text_token.to(device=device),
@@ -850,14 +855,13 @@ def prepare_cosyvoice3_request(
         input_ids_list=input_ids_list,
         input_ids=input_ids,
         prompt_input_embeds=prompt_input_embeds,
-        text_token_ids=text_token_ids,
-        llm_prompt_speech_token_ids=llm_prompt_speech_token_ids,
         llm_prompt_speech_token=llm_prompt_speech_token,
         flow_prompt_speech_token=flow_prompt_speech_token,
         flow_prompt_speech_feat=flow_prompt_speech_feat,
         flow_embedding=flow_embedding,
         gen_kwargs=gen_kwargs,
         target_text_token_count=target_text_token_count,
+        ready_event=ready_event,
     )
 
 
@@ -879,13 +883,19 @@ def preprocess_cosyvoice3_payload(payload: StagePayload) -> StagePayload:
     else:
         pass
 
+    target = (
+        payload.data.get("target_embeddings")
+        if isinstance(payload.data, dict)
+        else None
+    )
     with _PREPROCESSING_FINALIZE_LOCK:
         prepared = prepare_cosyvoice3_request(
             model=context.model,
             tokenizer=context.tokenizer,
             state=state,
             reference_artifact=reference_artifact,
-            use_mlx=context.use_mlx,
+            stream=context.stream,
+            target_embeddings=target if isinstance(target, torch.Tensor) else None,
         )
 
     prepared.state.flow_embedding = prepared.flow_embedding
@@ -907,7 +917,7 @@ def preprocess_cosyvoice3_payload(payload: StagePayload) -> StagePayload:
 def build_sglang_cosyvoice3_request(
     payload: StagePayload,
     *,
-    model: torch.nn.Module | MlxStubModel | None,
+    model: torch.nn.Module | None,
 ) -> CosyVoice3SGLangRequestData:
     prepared = pop_prepared_cosyvoice3_request(payload)
     if prepared is None:
@@ -915,6 +925,12 @@ def build_sglang_cosyvoice3_request(
             "CosyVoice3 AR request builder requires a payload prepared by "
             "preprocess_cosyvoice3_payload"
         )
+    else:
+        pass
+    if prepared.ready_event is not None:
+        stream = torch.cuda.current_stream(prepared.prompt_input_embeds.device)
+        stream.wait_event(prepared.ready_event)
+        prepared.prompt_input_embeds.record_stream(stream)
     else:
         pass
 
@@ -965,12 +981,6 @@ def build_sglang_cosyvoice3_request(
     req.tokenizer = _COSYVOICE3_NULL_TOKENIZER
     req._input_embeds_are_projected = True  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
     req._codec_suppress_tokens = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-    req._cosyvoice3_text_token_ids = list(
-        prepared.text_token_ids
-    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
-    req._cosyvoice3_prompt_speech_token_ids = list(
-        prepared.llm_prompt_speech_token_ids
-    )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
 
     data = CosyVoice3SGLangRequestData(
         input_ids=prepared.input_ids,
@@ -1009,6 +1019,7 @@ def apply_sglang_cosyvoice3_result(
     state.completion_tokens = len(data.output_codes)
     state.engine_time_s = time.perf_counter() - data.engine_start_s
     state.finish_reason = data.finish_reason or ""
+    state.spec_tokens_details = data.spec_tokens_details
     state.sample_rate = _SAMPLE_RATE
 
     return StagePayload(
@@ -1059,9 +1070,7 @@ def accept_cosyvoice3_stream_token(
     return True
 
 
-def make_cosyvoice3_scheduler_adapters(
-    *, model: torch.nn.Module | MlxStubModel
-) -> tuple[
+def make_cosyvoice3_scheduler_adapters(*, model: torch.nn.Module) -> tuple[
     Callable[[StagePayload], CosyVoice3SGLangRequestData],
     Callable[[CosyVoice3SGLangRequestData], StagePayload],
 ]:

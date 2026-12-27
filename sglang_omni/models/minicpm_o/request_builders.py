@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -59,12 +60,17 @@ def build_encoder_request(
     else:
         pass
     cache_key = inputs.get("cache_key")
+    cached_result = inputs.get("cached_result")
     model_inputs = {
-        k: v for k, v in inputs.items() if k not in ("cache_key", "_active")
+        k: v
+        for k, v in inputs.items()
+        if k not in ("cache_key", "_active", "cached_result")
     }
     return EncoderRequestData(
         model_inputs=model_inputs,
         cache_key=str(cache_key) if cache_key is not None else None,
+        # A result resolved during preprocessing bypasses the forward the same way.
+        skip_result=cached_result if isinstance(cached_result, dict) else None,
     )
 
 
@@ -124,11 +130,11 @@ def build_sglang_thinker_request(
     request_id: str | None = None,
 ) -> SGLangARRequestData:
     """Build a thinker request with sampling parameters and media embeddings."""
-    from sglang.srt.managers.schedule_batch import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     from sglang_omni.scheduling.sglang_backend.request_data import (
         SGLangARRequestData,
+        ThinkerRequest,
         validate_prompt_token_ids,
     )
 
@@ -146,8 +152,17 @@ def build_sglang_thinker_request(
     else:
         model_inputs = dict(model_inputs)
 
-    max_new_tokens = params.get("max_new_tokens", 2048)
-    temperature = params.get("temperature", 0.0)
+    known_tts_output_ids = prompt.get("known_tts_output_ids")
+    max_new_tokens = (
+        1 if known_tts_output_ids is not None else params.get("max_new_tokens", 2048)
+    )
+    temperature = params.get("temperature", 1.0)
+    thinker_params = (params.get("stage_params") or {}).get(THINKER_STAGE) or {}
+    length_penalty = thinker_params.get("length_penalty", 1.0)
+    if not 0.0 < length_penalty:
+        raise ValueError(f"length_penalty must be positive, got {length_penalty}.")
+    else:
+        pass
 
     sampling_params = SamplingParams(
         max_new_tokens=max_new_tokens,
@@ -156,6 +171,7 @@ def build_sglang_thinker_request(
         top_k=params.get("top_k", -1),
         min_p=params.get("min_p", 0.0),
         repetition_penalty=params.get("repetition_penalty", 1.0),
+        presence_penalty=params.get("presence_penalty", 0.0),
         stop=params.get("stop") or [],
         stop_token_ids=params.get("stop_token_ids") or [],
         sampling_seed=resolve_sampling_seed(params),
@@ -174,13 +190,18 @@ def build_sglang_thinker_request(
         )
     else:
         pass
-    req = Req(
+    req = ThinkerRequest(
         rid=request_id or "req-0",
         origin_input_text="",
         origin_input_ids=input_ids.tolist(),
         sampling_params=sampling_params,
         vocab_size=vocab_size,
     )
+    if known_tts_output_ids is not None:
+        # Avoid prefix hits: the talker needs the hidden state of every text row.
+        req.extra_key = f"minicpmo-known-tts:{uuid.uuid4().hex}"
+    else:
+        pass
     req.tokenizer = tokenizer
 
     req.omni_model_inputs = model_inputs if model_inputs else None
@@ -209,7 +230,13 @@ def apply_thinker_result(
     stage_name: str,
     result: SGLangARRequestData,
 ) -> ThinkerOutput:
-    output_ids = list(result.output_ids)
+    prompt = state.prompt or {}
+    known_tts_output_ids = prompt.get("known_tts_output_ids")
+    output_ids = (
+        list(known_tts_output_ids)
+        if known_tts_output_ids is not None
+        else list(result.output_ids)
+    )
     thinker_out: ThinkerOutput = {
         "output_ids": output_ids,
         "step": len(output_ids),
@@ -223,6 +250,10 @@ def apply_thinker_result(
         pass
     if result.weight_version is not None:
         thinker_out["weight_version"] = result.weight_version
+    else:
+        pass
+    if result.spec_tokens_details is not None:
+        thinker_out["spec_tokens_details"] = result.spec_tokens_details
     else:
         pass
     if result.output_token_logprobs is not None:
@@ -271,7 +302,7 @@ def build_thinker_stream_output(
     request_id: str, req_data: SGLangARRequestData, req_output: RequestOutput
 ) -> list[OutgoingMessage]:
     """Emit one token for streaming requests after a complete prefill or decode."""
-    if req_data.req.inflight_middle_chunks > 0 or req_output.data is None:
+    if req_output.data is None:
         return []
     else:
         pass

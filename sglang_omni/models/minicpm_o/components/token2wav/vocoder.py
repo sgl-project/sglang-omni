@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
-import io
+from bisect import bisect_left
+from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 import onnxruntime
@@ -27,16 +29,38 @@ from sglang_omni.models.minicpm_o.components.token2wav.flow import (
     CausalConditionalCFM,
     CausalMaskedDiffWithXvec,
 )
+from sglang_omni.models.minicpm_o.components.token2wav.flow_cuda_graph import (
+    FlowCudaGraphRunner,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.hift import HiFTGenerator
+from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph import (
+    PackedDiTCudaGraphRunner,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
+from sglang_omni.platforms.device_graph import freeze_gc_for_capture
+from sglang_omni.preprocessing.cache_key import hash_bytes
+from sglang_omni.scheduling.reference_encoder import (
+    ReferenceEncodeHook,
+    ReferenceEncodeKey,
+)
+from sglang_omni.utils.audio import load_with_torchaudio
 
 # note (Junnan Li): stepaudio2 Token2wav keeps the prompt plus this many frames so positions stay in range.
 FLOW_CACHE_TAIL_FRAMES = 100
 SILENCE_TOKEN_ID = 4218
 MEL_CACHE_FRAMES = 8
 SAMPLES_PER_MEL_FRAME = 480
+# note (Junnan Li): cuDNN builds a convolution plan per input shape, so HiFT batches are padded to a few repeating sizes.
+HIFT_BATCH_GRANULE = 8
+
+
+def hift_batch_rows(rows: int) -> int:
+    if rows <= HIFT_BATCH_GRANULE:
+        return 1 << (rows - 1).bit_length()
+    else:
+        return -(-rows // HIFT_BATCH_GRANULE) * HIFT_BATCH_GRANULE
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -50,6 +74,16 @@ class SpeakerPrompt:
 
 
 StreamCaches = tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]
+HiftBatchKey = tuple[int, bool, int, int, int]
+
+
+@dataclass(kw_only=True, frozen=True)
+class StreamChunk:
+    token_ids: list[int]
+    prompt: SpeakerPrompt
+    caches: StreamCaches
+    is_last_chunk: bool
+
 
 FLOW_TYPES = {
     "!new:cosyvoice2.flow.flow.CausalMaskedDiffWithXvec": CausalMaskedDiffWithXvec,
@@ -115,6 +149,96 @@ def prompt_mel_spectrogram(audio: torch.Tensor) -> torch.Tensor:
     )
 
 
+class SpeakerReferenceFeatures(TypedDict):
+    tokenizer_mel: torch.Tensor
+    speaker_embedding: torch.Tensor
+    prompt_mel: torch.Tensor
+
+
+class SpeakerReferenceEncoder(
+    ReferenceEncodeHook[
+        bytes, SpeakerReferenceFeatures, SpeakerReferenceFeatures, bytes
+    ]
+):
+    """Prepare speaker conditioning on CPU before codec tokens are available."""
+
+    def __init__(self, model_path: Path) -> None:
+        self.model_path = str(model_path)
+        options = onnxruntime.SessionOptions()
+        options.graph_optimization_level = (
+            onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
+        )
+        options.intra_op_num_threads = 1
+        self.speaker_model = onnxruntime.InferenceSession(
+            str(model_path / "campplus.onnx"),
+            sess_options=options,
+            providers=["CPUExecutionProvider"],
+        )
+
+    @torch.inference_mode()
+    def __call__(self, source: str | bytes) -> SpeakerReferenceFeatures:
+        audio, sample_rate = load_with_torchaudio(
+            source, source_name="speaker reference"
+        )
+        if sample_rate != 16000:
+            speech = torchaudio.transforms.Resample(sample_rate, 16000)(audio)
+        else:
+            speech = audio
+        # note (MayDomine): tokenizer/voice embedding use channel zero; mel uses mono.
+        speech = speech[0]
+        tokenizer_mel = whisper.log_mel_spectrogram(speech, n_mels=128).unsqueeze(0)
+        fbank_features = kaldi.fbank(
+            speech.unsqueeze(0), num_mel_bins=80, dither=0, sample_frequency=16000
+        )
+        fbank_features = fbank_features - fbank_features.mean(dim=0, keepdim=True)
+        speaker_embedding = torch.from_numpy(
+            self.speaker_model.run(
+                None,
+                {
+                    self.speaker_model.get_inputs()[0]
+                    .name: fbank_features.unsqueeze(0)
+                    .numpy()
+                },
+            )[0]
+        )
+        audio = audio.mean(dim=0, keepdim=True)
+        if sample_rate != 24000:
+            audio = torchaudio.transforms.Resample(sample_rate, 24000)(audio)
+        else:
+            pass
+        return SpeakerReferenceFeatures(
+            tokenizer_mel=tokenizer_mel,
+            speaker_embedding=speaker_embedding,
+            prompt_mel=prompt_mel_spectrogram(audio).transpose(1, 2),
+        )
+
+    def normalize_input(self, raw_input: bytes) -> bytes:
+        return raw_input
+
+    def cache_key(self, reference: bytes) -> ReferenceEncodeKey:
+        return ReferenceEncodeKey(
+            model_id=self.model_path,
+            model_revision="",
+            encoder_id="campplus-mel",
+            encoder_config_hash="tokenizer-16khz-128bins-prompt-24khz-80bins",
+            artifact_kind="speaker_reference_features",
+            input_key=hash_bytes(reference),
+        )
+
+    def encode_one(self, reference: bytes) -> SpeakerReferenceFeatures:
+        return self(reference)
+
+    def store_artifact(
+        self, features: SpeakerReferenceFeatures
+    ) -> SpeakerReferenceFeatures:
+        return features
+
+    def load_artifact(
+        self, features: SpeakerReferenceFeatures
+    ) -> SpeakerReferenceFeatures:
+        return features
+
+
 class Token2Wav(torch.nn.Module):
     def __init__(
         self,
@@ -137,16 +261,7 @@ class Token2Wav(torch.nn.Module):
             .to(device)
             .eval()
         )
-        options = onnxruntime.SessionOptions()
-        options.graph_optimization_level = (
-            onnxruntime.GraphOptimizationLevel.ORT_ENABLE_ALL
-        )
-        options.intra_op_num_threads = 1
-        self.speaker_model = onnxruntime.InferenceSession(
-            str(model_path / "campplus.onnx"),
-            sess_options=options,
-            providers=["CPUExecutionProvider"],
-        )
+        self.reference_encoder = SpeakerReferenceEncoder(model_path)
         self.flow = load_flow(model_path / "flow.yaml")
         if dtype != torch.float32:
             self.flow.to(dtype)
@@ -188,42 +303,53 @@ class Token2Wav(torch.nn.Module):
         )
 
     @torch.inference_mode()
-    def prepare_prompt(self, source: str | io.BytesIO) -> SpeakerPrompt:
-        audio, sample_rate = torchaudio.load(source)
-        if sample_rate != 16000:
-            speech = torchaudio.transforms.Resample(sample_rate, 16000)(audio)
-        else:
-            speech = audio
-        # note (MayDomine): tokenizer/voice embedding use channel zero; mel uses mono.
-        speech = speech[0]
-        mel = whisper.log_mel_spectrogram(speech, n_mels=128).unsqueeze(0)
+    def capture_flow_graphs(
+        self,
+        flow_capture_shapes: tuple[tuple[int, int], ...],
+        packed_capture_shapes: tuple[tuple[int, int], ...],
+    ) -> None:
+        """Capture dense steps or compose Flow boundaries around eager packed DiT."""
+        decoder = self.flow.decoder
+        estimator = decoder.estimator
+        with freeze_gc_for_capture():
+            if estimator.enable_variable_length and packed_capture_shapes:
+                packed_runner = PackedDiTCudaGraphRunner(
+                    estimator.run_packed_blocks,
+                    device=self.device,
+                    hidden_size=estimator.in_proj.out_features,
+                    output_channels=estimator.out_channels,
+                    convolution_guard_frames=estimator.blocks[0].conv.kernel_size - 1,
+                )
+                packed_runner.capture(packed_capture_shapes)
+                estimator.packed_graph_runner = packed_runner
+            else:
+                pass
+            runner = FlowCudaGraphRunner(
+                decoder.euler_step,
+                decoder.rand_noise,
+                estimator=estimator,
+                inference_cfg_rate=decoder.inference_cfg_rate,
+            )
+            runner.capture(flow_capture_shapes)
+            decoder.graph_runner = runner
+
+    @torch.inference_mode()
+    def prepare_prompt(self, source: str | bytes) -> SpeakerPrompt:
+        return self.prepare_prompt_from_features(self.reference_encoder(source))
+
+    @torch.inference_mode()
+    def prepare_prompt_from_features(
+        self, features: SpeakerReferenceFeatures
+    ) -> SpeakerPrompt:
+        mel = features["tokenizer_mel"]
         mel_lengths = torch.tensor(
             [mel.shape[2]], dtype=torch.int32, device=self.device
         )
         prompt_tokens, prompt_token_lengths = self.audio_tokenizer(
             mel.to(self.device), mel_lengths
         )
-        fbank_features = kaldi.fbank(
-            speech.unsqueeze(0), num_mel_bins=80, dither=0, sample_frequency=16000
-        )
-        fbank_features = fbank_features - fbank_features.mean(dim=0, keepdim=True)
-        speaker_embedding = torch.tensor(
-            self.speaker_model.run(
-                None,
-                {
-                    self.speaker_model.get_inputs()[0]
-                    .name: fbank_features.unsqueeze(0)
-                    .numpy()
-                },
-            )[0],
-            device=self.device,
-        )
-        audio = audio.mean(dim=0, keepdim=True)
-        if sample_rate != 24000:
-            audio = torchaudio.transforms.Resample(sample_rate, 24000)(audio)
-        else:
-            pass
-        prompt_mel = prompt_mel_spectrogram(audio).transpose(1, 2).to(self.device)
+        speaker_embedding = features["speaker_embedding"].to(self.device)
+        prompt_mel = features["prompt_mel"].to(self.device)
         prompt_mel = torch.nn.functional.pad(
             prompt_mel,
             (
@@ -270,99 +396,225 @@ class Token2Wav(torch.nn.Module):
         return flow_cache, hift_cache
 
     @torch.inference_mode()
-    def stream(
+    def capture_chunk_graphs(
         self,
-        generated_speech_tokens: list[int],
         prompt: SpeakerPrompt,
         caches: StreamCaches,
-        is_last_chunk: bool = False,
-    ) -> tuple[bytes, StreamCaches]:
-        """Decode one token chunk; the caller owns the caches and receives new ones."""
-        speaker_embedding = prompt.speaker_embedding
-        prompt_mels = prompt.prompt_mel
-        flow_cache, hift_cache = caches
-        tokens = torch.tensor(
-            [generated_speech_tokens], dtype=torch.int32, device=self.device
+        *,
+        stream_counts: tuple[int, ...],
+        frame_counts: tuple[int, ...],
+    ) -> None:
+        """Capture the flow's chunk loop for streams that continue this voice, or any voice with a prompt no longer.
+
+        A stream's history never exceeds the prompt plus FLOW_CACHE_TAIL_FRAMES; longer histories run eagerly.
+        """
+        flow_cache, _ = caches
+        if self.device.type in {"cuda", "npu"}:
+            with torch.amp.autocast(
+                self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
+            ):
+                self.flow.decoder.capture_chunk_graphs(
+                    stream_counts=stream_counts,
+                    frame_counts=frame_counts,
+                    history_capacity=prompt.prompt_mel.shape[1]
+                    + FLOW_CACHE_TAIL_FRAMES,
+                    convolution_cache=flow_cache["estimator_convolution_cache"],
+                    attention_cache=flow_cache["estimator_attention_cache"],
+                )
+        else:
+            pass
+
+    @torch.inference_mode()
+    def warm_up_vocoder(self, max_rows: int, max_chunk_frames: int) -> None:
+        for rows in sorted({hift_batch_rows(rows) for rows in range(1, max_rows + 1)}):
+            for frames in range(
+                self.flow.up_rate,
+                self.mel_cache_len + max_chunk_frames + 1,
+                self.flow.up_rate,
+            ):
+                self.hift(
+                    torch.zeros(
+                        rows, self.flow.output_size, frames, device=self.device
+                    ),
+                    torch.zeros(rows, 1, 0, device=self.device),
+                )
+
+    def trim_attention_history(
+        self,
+        chunk: StreamChunk,
+        new_frame_count: int,
+        flow_cache: dict[str, torch.Tensor],
+    ) -> None:
+        prompt_mel_frames = chunk.prompt.prompt_mel.shape[1]
+        estimator = flow_cache["estimator_attention_cache"]
+        prompt_start_frame = estimator.shape[4] - prompt_mel_frames
+        # note (goldenfox2025): the estimator prepends windows but keeps rows within each window chronological, so a partial window must keep its suffix.
+        window_end_frames = [new_frame_count]
+        previous_end_frames = chunk.caches[0].get("estimator_window_ends")
+        if previous_end_frames is not None:
+            window_end_frames.extend(
+                new_frame_count + end_frame
+                for end_frame in previous_end_frames.tolist()
+            )
+        else:
+            assert prompt_start_frame == new_frame_count, (
+                prompt_start_frame,
+                new_frame_count,
+            )
+        if prompt_start_frame > FLOW_CACHE_TAIL_FRAMES:
+            boundary_window_index = bisect_left(
+                window_end_frames, FLOW_CACHE_TAIL_FRAMES
+            )
+            window_start_frame = (
+                window_end_frames[boundary_window_index - 1]
+                if boundary_window_index
+                else 0
+            )
+            window_end_frame = window_end_frames[boundary_window_index]
+            skipped_frame_count = window_end_frame - FLOW_CACHE_TAIL_FRAMES
+            flow_cache["estimator_attention_cache"] = torch.cat(
+                (
+                    estimator[..., :window_start_frame, :],
+                    estimator[
+                        ...,
+                        window_start_frame + skipped_frame_count : window_end_frame,
+                        :,
+                    ],
+                    estimator[..., prompt_start_frame:, :],
+                ),
+                dim=4,
+            )
+            window_end_frames = window_end_frames[:boundary_window_index] + [
+                FLOW_CACHE_TAIL_FRAMES
+            ]
+        else:
+            pass
+        flow_cache["estimator_window_ends"] = torch.tensor(
+            window_end_frames, device="cpu"
         )
+        conformer = flow_cache["conformer_attention_cache"]
+        if conformer.shape[3] > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES:
+            # note (goldenfox2025): lower-rate layers pack repeated whole histories, so trim in token units before repeating.
+            stride = self.flow.up_rate
+            lower_layers = len(self.flow.encoder.encoders)
+            prompt_tokens = prompt_mel_frames // stride
+            history_tokens = FLOW_CACHE_TAIL_FRAMES // stride
+            lower_history = torch.cat(
+                (
+                    conformer[:lower_layers, :, :, :prompt_tokens],
+                    conformer[:lower_layers, :, :, -history_tokens:],
+                ),
+                dim=3,
+            )
+            upper_history = torch.cat(
+                (
+                    conformer[lower_layers:, :, :, :prompt_mel_frames],
+                    conformer[lower_layers:, :, :, -FLOW_CACHE_TAIL_FRAMES:],
+                ),
+                dim=3,
+            )
+            flow_cache["conformer_attention_cache"] = torch.cat(
+                (lower_history.repeat(1, 1, 1, stride, 1), upper_history)
+            )
+        else:
+            pass
+
+    @torch.inference_mode()
+    def stream_batch(
+        self, chunks: list[StreamChunk]
+    ) -> list[tuple[bytes, StreamCaches]]:
+        """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
         with torch.amp.autocast(
             "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
-            predicted_mel, flow_cache = self.flow.inference_chunk(
-                token_ids=tokens,
-                speaker_embeddings=speaker_embedding,
-                cache=flow_cache,
-                is_last_chunk=is_last_chunk,
+            decoded = self.flow.inference_chunks(
+                token_ids=[
+                    torch.tensor(
+                        [chunk.token_ids], dtype=torch.int32, device=self.device
+                    )
+                    for chunk in chunks
+                ],
+                speaker_embeddings=torch.cat(
+                    [chunk.prompt.speaker_embedding for chunk in chunks]
+                ),
+                caches=[chunk.caches[0] for chunk in chunks],
+                is_last_chunk=[chunk.is_last_chunk for chunk in chunks],
                 n_timesteps=self.n_timesteps,
             )
-        prompt_mel_frames = prompt_mels.shape[1]
-        if (
-            flow_cache["estimator_attention_cache"].shape[4]
-            > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
+        groups: dict[HiftBatchKey, list[int]] = defaultdict(list)
+        for index, (chunk, (predicted_mel, flow_cache)) in enumerate(
+            zip(chunks, decoded, strict=True)
         ):
-            flow_cache["estimator_attention_cache"] = torch.cat(
-                [
-                    flow_cache["estimator_attention_cache"][
-                        :, :, :, :, :prompt_mel_frames
-                    ],
-                    flow_cache["estimator_attention_cache"][
-                        :, :, :, :, -FLOW_CACHE_TAIL_FRAMES:
-                    ],
-                ],
-                dim=4,
-            )
-        else:
-            pass
-        if (
-            flow_cache["conformer_attention_cache"].shape[3]
-            > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
-        ):
-            flow_cache["conformer_attention_cache"] = torch.cat(
-                [
-                    flow_cache["conformer_attention_cache"][
-                        :, :, :, :prompt_mel_frames, :
-                    ],
-                    flow_cache["conformer_attention_cache"][
-                        :, :, :, -FLOW_CACHE_TAIL_FRAMES:, :
-                    ],
-                ],
-                dim=3,
-            )
-        else:
-            pass
-        hift_cache_speech = hift_cache["speech"]
-        mel = torch.concat([hift_cache["mel"], predicted_mel], dim=2)
-        speech, source = self.hift(mel.float(), hift_cache["source"])
-        if hift_cache_speech.shape[-1] > 0:
-            overlap = min(
-                self.source_cache_len, speech.shape[-1], hift_cache_speech.shape[-1]
-            )
-            speech = speech.clone()
-            speech[..., :overlap] = (
-                speech[..., :overlap] * self.speech_window[:overlap]
-                + hift_cache_speech[..., -overlap:]
-                * self.speech_window[
-                    self.source_cache_len : self.source_cache_len + overlap
-                ]
-            )
-        else:
-            pass
-        is_first_chunk = hift_cache_speech.shape[-1] == 0
-        hift_cache = dict(
-            mel=mel[..., -self.mel_cache_len :].clone(),
-            source=source[:, :, -self.source_cache_len :].clone(),
-            speech=speech[:, -self.source_cache_len :].clone(),
-        )
-        if not is_last_chunk:
-            if is_first_chunk:
-                silence_padding = torch.zeros(
-                    1, self.source_cache_len, device=speech.device
+            self.trim_attention_history(chunk, predicted_mel.shape[2], flow_cache)
+            hift_cache = chunk.caches[1]
+            groups[
+                (
+                    predicted_mel.shape[2],
+                    chunk.is_last_chunk,
+                    hift_cache["mel"].shape[2],
+                    hift_cache["source"].shape[2],
+                    hift_cache["speech"].shape[1],
                 )
-                speech = torch.cat(
-                    [silence_padding, speech[:, : -self.source_cache_len]], dim=1
+            ].append(index)
+        results: dict[int, tuple[bytes, StreamCaches]] = {}
+        for indices in groups.values():
+            is_last_chunk = chunks[indices[0]].is_last_chunk
+            hift_cache = {
+                name: torch.cat([chunks[index].caches[1][name] for index in indices])
+                for name in ("mel", "source", "speech")
+            }
+            predicted_mel = torch.cat([decoded[index][0] for index in indices])
+            hift_cache_speech = hift_cache["speech"]
+            mel = torch.concat([hift_cache["mel"], predicted_mel], dim=2)
+            padding_rows = hift_batch_rows(len(indices)) - len(indices)
+            if padding_rows:
+                # note (Junnan Li): Padding rows repeat the last row; HiFT treats rows independently and their output is dropped.
+                speech, source = self.hift(
+                    torch.cat((mel, mel[-1:].expand(padding_rows, -1, -1))).float(),
+                    torch.cat(
+                        (
+                            hift_cache["source"],
+                            hift_cache["source"][-1:].expand(padding_rows, -1, -1),
+                        )
+                    ),
+                )
+                speech, source = speech[: len(indices)], source[: len(indices)]
+            else:
+                speech, source = self.hift(mel.float(), hift_cache["source"])
+            if hift_cache_speech.shape[-1] > 0:
+                overlap = min(
+                    self.source_cache_len, speech.shape[-1], hift_cache_speech.shape[-1]
+                )
+                speech = speech.clone()
+                speech[..., :overlap] = (
+                    speech[..., :overlap] * self.speech_window[:overlap]
+                    + hift_cache_speech[..., -overlap:]
+                    * self.speech_window[
+                        self.source_cache_len : self.source_cache_len + overlap
+                    ]
                 )
             else:
+                pass
+            next_hift_cache = dict(
+                mel=mel[..., -self.mel_cache_len :],
+                source=source[:, :, -self.source_cache_len :],
+                speech=speech[:, -self.source_cache_len :],
+            )
+            if not is_last_chunk:
                 speech = speech[:, : -self.source_cache_len]
-        else:
-            pass
-        waveform = np.clip(speech.cpu().numpy(), -1.0, 1.0)
-        return (waveform * 32767.0).astype("<i2").tobytes(), (flow_cache, hift_cache)
+            else:
+                pass
+            waveform = np.clip(speech.cpu().numpy(), -1.0, 1.0)
+            pcm = (waveform * 32767.0).astype("<i2")
+            for position, index in enumerate(indices):
+                results[index] = (
+                    pcm[position].tobytes(),
+                    (
+                        decoded[index][1],
+                        {
+                            name: value[position : position + 1].clone()
+                            for name, value in next_hift_cache.items()
+                        },
+                    ),
+                )
+        return [results[index] for index in range(len(chunks))]

@@ -181,7 +181,7 @@ class CommRouter:
         healthy in every other counter, so record the change itself.
 
         Takes a plain string because the same-GPU direct path names a transport
-        (``torch_cuda_ipc``) that TransportKind does not carry.
+        (torch_cuda_ipc) that TransportKind does not carry.
         """
         if not _comm_trace_enabled():
             return
@@ -438,7 +438,8 @@ def tensor_devices(obj: object, seen: set[int] | None = None) -> set[str]:
         pass
     seen.add(obj_id)
     if isinstance(obj, torch.Tensor):
-        if obj.device.type in ("cpu", "musa"):
+        if obj.device.type in ("cpu", "musa", "npu"):
+            # note (guomangmang): NPU reports is_cuda=True; match the type first.
             return {obj.device.type}
         else:
             pass

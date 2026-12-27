@@ -3,14 +3,14 @@
 
 Bridges incremental text deltas from the thinker (via the stream channel)
 into speakable segments routed to the streaming talker. Uses the pure-logic
-``SegmenterState`` from ``streaming_text``.
+SegmenterState from streaming_text.
 
 Wire-up:
-- Thinker emits per-token uint8-text-deltas to this stage via ``stream_to``.
-- Thinker also fans out its final payload to this stage via ``next`` (so we
+- Thinker emits per-token uint8-text-deltas to this stage via stream_to.
+- Thinker also fans out its final payload to this stage via next (so we
   know when generation is done and to attach the per-request handle).
-- This stage emits per-segment uint8 tensors to ``talker_stream`` via
-  ``stream_to``, then emits a result payload when both the upstream stream
+- This stage emits per-segment uint8 tensors to talker_stream via
+  stream_to, then emits a result payload when both the upstream stream
   is done AND the main payload has arrived.
 """
 
@@ -58,8 +58,8 @@ class MingStreamingSegmenterScheduler:
     """Stream-aware scheduler for the Ming streaming TTS segmenter stage.
 
     Same inbox/outbox contract as SimpleScheduler so the stage runtime can
-    drive it without branching. Single-threaded: ``start()`` blocks on the
-    inbox loop until ``stop()``.
+    drive it without branching. Single-threaded: start() blocks on the
+    inbox loop until stop().
     """
 
     def __init__(
@@ -79,6 +79,9 @@ class MingStreamingSegmenterScheduler:
         self.states: dict[str, RequestState] = {}
 
     # ------------------------------------------------------------------ lifecycle
+    def warm_up_serving_thread(self) -> None:
+        pass
+
     def start(self) -> None:
         self.running = True
         while self.running:

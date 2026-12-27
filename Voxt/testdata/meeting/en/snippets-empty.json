@@ -1,0 +1,25 @@
+{
+  "name": "snippets-empty",
+  "kind": "snippets",
+  "snippets": {
+    "ready": true,
+    "rows": [],
+    "examples": [
+      {
+        "trigger": "my work email",
+        "text": "name@company.com"
+      },
+      {
+        "trigger": "my office address",
+        "text": "1 Market St, San Francisco"
+      },
+      {
+        "trigger": "my meeting link",
+        "text": "zoom.us/j/1234567890"
+      }
+    ],
+    "total": 0,
+    "order": 0
+  },
+  "snippets_ui": {}
+}

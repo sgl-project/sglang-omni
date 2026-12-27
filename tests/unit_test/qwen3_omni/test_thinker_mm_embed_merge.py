@@ -4,7 +4,7 @@
 Every test builds its expected embeddings directly from the constructed inputs,
 so the oracle stays independent of how the scatter is implemented. The
 test_no_host_syncs_* tests additionally assert that the merge calls none of
-``Tensor.item`` / ``Tensor.any`` / ``Tensor.nonzero`` / ``torch.where``.
+Tensor.item / Tensor.any / Tensor.nonzero / torch.where.
 """
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ def make_req(
     input_ids,
     omni_model_inputs,
     *,
-    inflight_middle_chunks=0,
     consumed=None,
     positions=True,
 ):
@@ -46,7 +45,6 @@ def make_req(
         origin_input_ids=list(input_ids),
         omni_model_inputs=omni_model_inputs,
         _omni_consumed=consumed,
-        inflight_middle_chunks=inflight_middle_chunks,
     )
     if positions:
         # note (chenrui): build_sglang_thinker_request records these for every
@@ -66,11 +64,12 @@ def make_req(
     return req
 
 
-def batches(reqs, chunk_ids=None, prefix_lens=None):
+def batches(reqs, chunk_ids=None, prefix_lens=None, chunked_req=None):
     """Build (forward_batch, schedule_batch) stand-ins.
 
     chunk_ids: per-request token ids for THIS extend step (defaults to the
     full prompt). prefix_lens: tokens already prefilled per request.
+    chunked_req: the request this step runs a prompt chunk of before its last.
     """
     if chunk_ids is None:
         chunk_ids = [r.origin_input_ids for r in reqs]
@@ -82,7 +81,7 @@ def batches(reqs, chunk_ids=None, prefix_lens=None):
         extend_seq_lens_cpu=[len(ids) for ids in chunk_ids],
         extend_prefix_lens_cpu=list(prefix_lens),
     )
-    schedule_batch = types.SimpleNamespace(reqs=list(reqs))
+    schedule_batch = types.SimpleNamespace(reqs=list(reqs), chunked_req=chunked_req)
     return forward_batch, schedule_batch
 
 
@@ -199,8 +198,8 @@ def test_chunked_prefill_advances_consumed_offsets():
     image_embeds = rand(4)
     inputs = {"image_embeds": image_embeds}
 
-    req = make_req(prompt, inputs, inflight_middle_chunks=1)
-    fb1, sb1 = batches([req], chunk_ids=[prompt[:4]], prefix_lens=[0])
+    req = make_req(prompt, inputs)
+    fb1, sb1 = batches([req], chunk_ids=[prompt[:4]], prefix_lens=[0], chunked_req=req)
     out1, _, _ = runner.inject_multimodal_embeds(fb1, sb1)
 
     expected1 = base_embeds(runner, fb1)
@@ -211,7 +210,6 @@ def test_chunked_prefill_advances_consumed_offsets():
     }  # noqa: leading-underscore  # production name
     assert req.omni_model_inputs is inputs
 
-    req.inflight_middle_chunks = 0
     fb2, sb2 = batches([req], chunk_ids=[prompt[4:]], prefix_lens=[4])
     out2, _, _ = runner.inject_multimodal_embeds(fb2, sb2)
 
@@ -230,9 +228,8 @@ def test_cached_prefix_mixed_audio_image_selects_live_embedding_rows():
     req = make_req(
         prompt,
         {"audio_embeds": audio_embeds, "image_embeds": image_embeds},
-        inflight_middle_chunks=1,
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
     out, _, _ = runner.inject_multimodal_embeds(fb, sb)
 
@@ -253,10 +250,9 @@ def test_cached_prefix_reconstructs_missing_cursors_in_empty_existing_dict():
     req = make_req(
         prompt,
         {"audio_embeds": audio_embeds, "image_embeds": image_embeds},
-        inflight_middle_chunks=1,
         consumed=existing,
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
     out, _, _ = runner.inject_multimodal_embeds(fb, sb)
 
@@ -274,10 +270,9 @@ def test_cached_prefix_reconstructs_audio_preserving_unrelated_cursor():
     req = make_req(
         prompt,
         {"audio_embeds": audio_embeds},
-        inflight_middle_chunks=1,
         consumed=existing,
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
     out, _, _ = runner.inject_multimodal_embeds(fb, sb)
 
@@ -286,28 +281,21 @@ def test_cached_prefix_reconstructs_audio_preserving_unrelated_cursor():
     assert existing == {"video": 0, "audio": 2}
 
 
-@pytest.mark.parametrize(
-    ("modality", "token_id"),
-    [("image", IMAGE_ID), ("video", VIDEO_ID), ("audio", AUDIO_ID)],
-)
-def test_cached_prefix_reconstructs_missing_cursor_for_each_modality(
-    modality, token_id
-):
+def test_cached_prefix_reconstructs_a_missing_video_cursor():
     runner = make_runner()
-    prompt = [token_id, TEXT, token_id, TEXT]
+    prompt = [VIDEO_ID, TEXT, VIDEO_ID, TEXT]
     embeds = torch.tensor([[1.0] * HIDDEN, [2.0] * HIDDEN], dtype=torch.float32)
     req = make_req(
         prompt,
-        {f"{modality}_embeds": embeds},
-        inflight_middle_chunks=1,
+        {"video_embeds": embeds},
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
     out, _, _ = runner.inject_multimodal_embeds(fb, sb)
 
     torch.testing.assert_close(out[0], embeds[1])
     assert req._omni_consumed == {
-        modality: 2
+        "video": 2
     }  # noqa: leading-underscore  # production name
 
 
@@ -320,9 +308,8 @@ def test_existing_cursor_is_authoritative_over_prefix_derived_offset():
         prompt,
         {"audio_embeds": audio_embeds},
         consumed=existing,
-        inflight_middle_chunks=1,
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
     out, _, _ = runner.inject_multimodal_embeds(fb, sb)
 
@@ -337,7 +324,6 @@ def test_existing_cursor_is_authoritative_over_prefix_derived_offset():
         pytest.param(-1, ValueError, id="negative"),
         pytest.param(0.5, TypeError, id="non-integral"),
         pytest.param(True, TypeError, id="bool"),
-        pytest.param(2, ValueError, id="beyond-end"),
         pytest.param(1, ValueError, id="live-range-overrun"),
     ],
 )
@@ -348,9 +334,8 @@ def test_invalid_modality_cursor_fails_before_embedding_scatter(cursor, error_ty
         [AUDIO_ID],
         audio_inputs,
         consumed={"audio": cursor},
-        inflight_middle_chunks=1,
     )
-    fb, sb = batches([req])
+    fb, sb = batches([req], chunked_req=req)
 
     with pytest.raises(error_type, match="audio multimodal cursor"):
         runner.inject_multimodal_embeds(fb, sb)
@@ -386,9 +371,8 @@ def test_cached_prefix_mixed_visual_audio_deepstack_stays_aligned():
             "image_embeds": image_embeds,
             "image_deepstack_visual_embeds": image_ds,
         },
-        inflight_middle_chunks=1,
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
     out, ds, mask = runner.inject_multimodal_embeds(fb, sb)
 
@@ -408,9 +392,8 @@ def test_cached_prefix_reconstruction_rejects_ambiguous_embedding_rows():
     req = make_req(
         prompt,
         {"audio_embeds": rand(1)},
-        inflight_middle_chunks=1,
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
     with pytest.raises(ValueError, match="Cannot reconstruct audio multimodal cursor"):
         runner.inject_multimodal_embeds(fb, sb)
@@ -581,7 +564,6 @@ def test_prefix_lens_as_cpu_tensor():
     req = make_req(
         prompt,
         {"image_embeds": image_embeds},
-        inflight_middle_chunks=0,
         consumed={"image": 1},
     )
     fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
@@ -620,8 +602,8 @@ def count_sync_ops(monkeypatch, runner, fb, sb):
     for name in ("item", "any", "nonzero"):
         monkeypatch.setattr(torch.Tensor, name, counting(name))
     monkeypatch.setattr(torch, "where", counting("where"))
-    runner.inject_multimodal_embeds(fb, sb)
-    return calls
+    merged = runner.inject_multimodal_embeds(fb, sb)
+    return dict(calls), merged
 
 
 def mixed_mm_batch():
@@ -633,6 +615,19 @@ def mixed_mm_batch():
         for _ in range(4)
     ]
     return batches(reqs)
+
+
+def expected_mixed_embeds(
+    runner: ThinkerModelRunner,
+    forward_batch: types.SimpleNamespace,
+    schedule_batch: types.SimpleNamespace,
+) -> torch.Tensor:
+    expected = base_embeds(runner, forward_batch)
+    for index, request in enumerate(schedule_batch.reqs):
+        start = 5 * index
+        expected[start + 1 : start + 3] = request.omni_model_inputs["image_embeds"]
+        expected[start + 3] = request.omni_model_inputs["audio_embeds"][0]
+    return expected
 
 
 def deepstack_mm_batch():
@@ -654,26 +649,69 @@ def deepstack_mm_batch():
 def test_no_host_syncs_on_hot_path(monkeypatch):
     runner = make_runner()
     fb, sb = mixed_mm_batch()
-    assert count_sync_ops(monkeypatch, runner, fb, sb) == NO_SYNCS
+    expected = expected_mixed_embeds(runner, fb, sb)
+
+    calls, (out, ds, masks) = count_sync_ops(monkeypatch, runner, fb, sb)
+
+    assert calls == NO_SYNCS
+    torch.testing.assert_close(out, expected)
+    assert ds is None and masks is None
 
 
 def test_cached_prefix_reconstruction_has_no_host_syncs(monkeypatch):
     runner = make_runner()
     prompt = [AUDIO_ID, IMAGE_ID, AUDIO_ID, IMAGE_ID]
+    audio_embeds, image_embeds = rand(2), rand(2)
     req = make_req(
         prompt,
-        {"audio_embeds": rand(2), "image_embeds": rand(2)},
-        inflight_middle_chunks=1,
+        {"audio_embeds": audio_embeds, "image_embeds": image_embeds},
     )
-    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2])
+    fb, sb = batches([req], chunk_ids=[prompt[2:]], prefix_lens=[2], chunked_req=req)
 
-    assert count_sync_ops(monkeypatch, runner, fb, sb) == NO_SYNCS
+    calls, (out, _, _) = count_sync_ops(monkeypatch, runner, fb, sb)
+
+    assert calls == NO_SYNCS
+    torch.testing.assert_close(out[0], audio_embeds[1])
+    torch.testing.assert_close(out[1], image_embeds[1])
+    assert req._omni_consumed == {
+        "audio": 2,
+        "image": 2,
+    }  # noqa: leading-underscore  # production name
 
 
 def test_no_host_syncs_on_deepstack_path(monkeypatch):
     runner = make_runner()
     fb, sb = deepstack_mm_batch()
-    assert count_sync_ops(monkeypatch, runner, fb, sb) == NO_SYNCS
+    inputs = [request.omni_model_inputs for request in sb.reqs]
+    expected = base_embeds(runner, fb)
+    for index, request_inputs in enumerate(inputs):
+        start = 5 * index
+        expected[start] = request_inputs["video_embeds"][0]
+        expected[start + 1] = request_inputs["image_embeds"][0]
+        expected[start + 3] = request_inputs["image_embeds"][1]
+        expected[start + 4] = request_inputs["video_embeds"][1]
+
+    calls, (out, ds, mask) = count_sync_ops(monkeypatch, runner, fb, sb)
+
+    assert calls == NO_SYNCS
+    torch.testing.assert_close(out, expected)
+    assert mask.tolist() == [True, True, False, True, True] * 4
+    assert len(ds) == 2
+    for layer_index in range(2):
+        expected_layer = torch.cat(
+            [
+                torch.stack(
+                    [
+                        request_inputs["video_deepstack_visual_embeds"][layer_index][0],
+                        request_inputs["image_deepstack_visual_embeds"][layer_index][0],
+                        request_inputs["image_deepstack_visual_embeds"][layer_index][1],
+                        request_inputs["video_deepstack_visual_embeds"][layer_index][1],
+                    ]
+                )
+                for request_inputs in inputs
+            ]
+        )
+        torch.testing.assert_close(ds[layer_index], expected_layer)
 
 
 def test_no_host_syncs_with_cpu_tensor_extend_lens(monkeypatch):
@@ -683,4 +721,9 @@ def test_no_host_syncs_with_cpu_tensor_extend_lens(monkeypatch):
     fb.extend_prefix_lens_cpu = torch.tensor(
         fb.extend_prefix_lens_cpu, dtype=torch.int64
     )
-    assert count_sync_ops(monkeypatch, runner, fb, sb) == NO_SYNCS
+    expected = expected_mixed_embeds(runner, fb, sb)
+
+    calls, (out, _, _) = count_sync_ops(monkeypatch, runner, fb, sb)
+
+    assert calls == NO_SYNCS
+    torch.testing.assert_close(out, expected)

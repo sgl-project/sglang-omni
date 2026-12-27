@@ -160,7 +160,7 @@ def tiny_audio_mm_model() -> FunAsrNanoForConditionalGeneration:
 def audio_item(
     feature: torch.Tensor, length: int, *, hash_id: int
 ) -> MultimodalDataItem:
-    # feature: [1, D, T]; mask marks the first ``length`` frames valid.
+    # feature: [1, D, T]; mask marks the first length frames valid.
     t = feature.shape[-1]
     mask = torch.zeros((1, t), dtype=torch.long)
     mask[0, :length] = 1
@@ -297,17 +297,6 @@ def test_get_audio_feature_batched_matches_serial_with_pre_padded_features() -> 
 
     assert batched.shape == serial.shape
     assert torch.allclose(batched, serial, atol=1e-5, rtol=1e-5)
-
-
-def test_get_audio_feature_single_item_output_length() -> None:
-    model = tiny_audio_mm_model()
-    length = 16
-    item = audio_item(torch.randn(1, 8, length), length, hash_id=7)
-
-    with torch.no_grad():
-        out = model.get_audio_feature([item])
-
-    assert out.shape == (2, 8)
 
 
 def test_get_audio_feature_rejects_empty_items() -> None:

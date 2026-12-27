@@ -1,4 +1,4 @@
-// Protocol state for one native full-duplex realtime session; no DOM, no audio.
+// Protocol state for one realtime session (native full duplex or turn based); no DOM, no audio.
 // app.js wires it to the page; the Node tests drive it with a fake socket.
 
 // The server grants the input rate in session.updated; this is only the fallback.
@@ -16,8 +16,7 @@ export const IMAGE = {
   TIME_FIELD: "t_ms",
   ACK_EVENT: "sglang.input_image.accepted",
 };
-// The model rescales frames to about 448x448, so a smaller short side would only be upscaled.
-export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1, max_short_side: 448 };
+export const IMAGE_DEFAULTS = { types: ["image/jpeg"], max_bytes: 512 * 1024, max_frames_per_unit: 1 };
 
 export function bytesToBase64(bytes) {
   let binary = "";
@@ -26,6 +25,13 @@ export function bytesToBase64(bytes) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + stride));
   }
   return btoa(binary);
+}
+
+// Renderers of plugin formats, the sglang.output_chunk events, by format: the page registers the formats it draws; an unknown format is logged once and dropped.
+const pluginRenderers = new Map();
+const unknownPluginFormats = new Set();
+export function registerPluginRenderer(format, render) {
+  pluginRenderers.set(format, render);
 }
 
 export function base64ToBytes(encoded) {
@@ -37,17 +43,22 @@ export function base64ToBytes(encoded) {
 
 export class DuplexSession {
   // transport(event) sends one JSON-serialisable client event; now() returns ms.
-  // extension is sent as session.sglang (sampling, reference_audio, max_slice_nums, ...).
-  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, listeners = {} }) {
+  // extension is sent as session.sglang (sampling, reference_audio, max_slice_nums, ...);
+  // turnDetection as session.audio.input.turn_detection.
+  constructor({ transport, now, outputModalities = ["audio"], instructions = "", extension = null, turnDetection = undefined, tentativePlayback = false, listeners = {} }) {
     this.transport = transport;
     this.now = now;
     this.outputModalities = outputModalities;
     this.instructions = instructions;
     this.extension = extension;
+    this.turnDetection = turnDetection;
+    this.tentativePlayback = tentativePlayback;
     this.listeners = listeners;
     this.state = "connecting";
     this.sessionId = null;
     this.granted = null;
+    this.updateEventId = null;
+    this.controlledPlayback = false;
     this.eventSequence = 0;
     this.trace = [];
     this.packets = [];
@@ -59,22 +70,25 @@ export class DuplexSession {
     this.units = [];
     this.unitAudio = new Map();
     this.responseOpen = false;
+    this.responseId = null;
+    // A response.cancel was sent for the open reply and its response.done has not arrived.
+    this.stopPending = false;
+    // Turn-based servers report the user's speech from their VAD.
+    this.userSpeaking = false;
+    this.lastSpeechStartedAt = -Infinity;
     this.transcript = "";
     this.lastLatencyMs = null;
     this.errors = [];
     this.drained = null;
     this.closeReason = null;
-    // Camera frames: one per native unit, stamped on the audio media clock.
+    // Camera frames: framesPerUnit per native unit, stamped on the audio media clock.
     this.image = null;
-    this.frameSource = null;
-    this.frameBusy = false;
-    this.frameGeneration = 0;
-    this.lastFrameUnit = -1;
+    this.frameFeed = null;
     this.frames = [];
     this.framesSkipped = 0;
   }
 
-  // Granted image parameters ({format, maxBytes, maxShortSide}) or null.
+  // Granted image parameters ({format, maxBytes, framesPerUnit}) or null.
   get imageGranted() {
     return this.image !== null;
   }
@@ -92,6 +106,22 @@ export class DuplexSession {
       else if (frame.status === "rejected") rejected += 1;
     }
     return { sent: this.frames.length, accepted, rejected, skipped: this.framesSkipped };
+  }
+
+  get turnBased() {
+    return Boolean(this.granted) && this.granted.interaction === "turn_based";
+  }
+
+  // Whether the server stops its open reply on response.cancel; otherwise a page can only mute its playback.
+  get cancellable() {
+    return Boolean(this.granted) && this.granted.supports_cancel === true;
+  }
+
+  // Asks the server to stop the open reply, once; its response.done then says whether it was cancelled.
+  cancelReply() {
+    if (this.state !== "ready" || !this.cancellable || !this.responseOpen || this.stopPending) return;
+    this.stopPending = true;
+    this.send("response.cancel");
   }
 
   get unitMs() {
@@ -115,7 +145,7 @@ export class DuplexSession {
 
   emit(name, payload) {
     const listener = this.listeners[name];
-    if (listener) listener(payload);
+    if (listener) return listener(payload);
   }
 
   record(direction, event, extra = null) {
@@ -151,43 +181,9 @@ export class DuplexSession {
     return sent;
   }
 
-  // source() resolves to {base64, bytes} or null (no frame ready); null turns frames off.
-  setFrameSource(source) {
-    this.frameSource = source;
-    this.stopFrames();
-  }
-
-  // Drops any capture in flight; called when the microphone stops.
-  stopFrames() {
-    this.frameGeneration += 1;
-    this.frameBusy = false;
-  }
-
-  // One frame per native unit: capture on the first input push at or past
-  // k x unit on the media clock. A capture still running when the next
-  // boundary passes makes that unit skip its frame; nothing is queued.
   maybeCaptureFrame() {
-    if (!this.image || !this.frameSource || this.frameBusy || this.inputPaused || this.state !== "ready") return;
-    const clockMs = this.inputClockMs;
-    const unit = Math.floor(clockMs / this.unitMs);
-    if (unit <= this.lastFrameUnit) return;
-    this.lastFrameUnit = unit;
-    this.frameBusy = true;
-    const generation = this.frameGeneration;
-    const tMs = Math.round(clockMs);
-    Promise.resolve()
-      .then(() => this.frameSource())
-      .then((frame) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        if (frame) this.sendFrame(frame, tMs);
-        else this.skipFrame(unit);
-      })
-      .catch((error) => {
-        if (generation !== this.frameGeneration) return;
-        this.frameBusy = false;
-        this.emit("warning", `camera frame: ${error.message}`);
-      });
+    if (!this.image || !this.frameFeed || this.inputPaused || this.state !== "ready") return;
+    this.frameFeed.tick(this.inputClockMs, this.unitMs, (frame, tMs, unit) => (frame ? this.sendFrame(frame, tMs) : this.skipFrame(unit)), (error) => this.emit("warning", `camera frame: ${error.message}`), this.image.framesPerUnit);
   }
 
   // The server binds a frame to unit floor(t_ms / unit) and rejects it once the
@@ -257,7 +253,7 @@ export class DuplexSession {
     if (["closing", "closed"].includes(this.state)) return;
     this.send("session.close");
     this.state = "closing";
-    this.emit("state", this.state);
+    return this.emit("state", this.state);
   }
 
   // Everything this session sent and received, audio included, for replaying a report offline.
@@ -279,7 +275,7 @@ export class DuplexSession {
     return found;
   }
 
-  handle(event) {
+  async handle(event, receivedAtMs = this.now()) {
     this.record("receive", event);
     const extension = event.sglang || {};
     switch (event.type) {
@@ -288,12 +284,29 @@ export class DuplexSession {
         this.state = "negotiating";
         const session = { output_modalities: this.outputModalities };
         if (this.instructions) session.instructions = this.instructions;
-        if (this.extension && Object.keys(this.extension).length) session.sglang = this.extension;
-        this.send("session.update", { session });
+        if (this.turnDetection !== undefined) session.audio = { input: { turn_detection: this.turnDetection } };
+        const extension = { ...(this.extension || {}) };
+        const sglang = (event.session && event.session.sglang) || {};
+        if (
+          this.tentativePlayback &&
+          this.outputModalities.includes("audio") &&
+          this.turnDetection !== null &&
+          sglang.supports_priority_output_control === true &&
+          sglang.supports_tentative_barge_in === true
+        ) {
+          extension.priority_output_control = true;
+          extension.tentative_barge_in = true;
+        }
+        if (Object.keys(extension).length) session.sglang = extension;
+        this.updateEventId = this.send("session.update", { session }).event_id;
         break;
       }
       case "session.updated": {
-        this.granted = event.session.sglang.granted;
+        const sessionExtension = event.session.sglang || {};
+        this.granted = sessionExtension.granted;
+        this.controlledPlayback =
+          this.granted.supports_priority_output_control === true &&
+          sessionExtension.priority_output_control === true;
         for (const rejection of this.granted.rejections || []) {
           this.emit("warning", `setting ${rejection.field} not applied: ${rejection.reason}`);
         }
@@ -307,12 +320,14 @@ export class DuplexSession {
         if (Array.isArray(modalities) && modalities.includes(IMAGE.MODALITY)) {
           const format = { ...IMAGE_DEFAULTS, ...(this.granted[IMAGE.FORMAT_FIELD] || {}) };
           const types = Array.isArray(format.types) && format.types.length ? format.types : IMAGE_DEFAULTS.types;
-          this.image = { format: types[0], maxBytes: format.max_bytes, maxShortSide: IMAGE_DEFAULTS.max_short_side };
+          // A high-refresh session (sglang.stack_frames N) sends N frames per unit; the server stacks all but the first.
+          const framesPerUnit = event.session.sglang.stack_frames || 1;
+          this.image = { format: types[0], maxBytes: format.max_bytes, framesPerUnit };
         } else {
           this.image = null;
-          this.stopFrames();
+          if (this.frameFeed) this.frameFeed.stop();
         }
-        this.emit("granted", this.granted);
+        await this.emit("granted", this.granted);
         this.emit("image", this.image);
         break;
       }
@@ -336,15 +351,21 @@ export class DuplexSession {
         }
         break;
       }
+      case "input_audio_buffer.speech_started":
+      case "input_audio_buffer.speech_stopped":
+        this.userSpeaking = event.type === "input_audio_buffer.speech_started";
+        if (this.userSpeaking) this.lastSpeechStartedAt = this.now();
+        break;
       case "response.created":
         this.responseOpen = true;
-        this.emit("response", { open: true, id: event.response && event.response.id });
+        this.responseId = (event.response && event.response.id) || null;
+        this.emit("response", { open: true, id: this.responseId });
         break;
       case "response.output_audio.delta": {
         const bytes = base64ToBytes(event.delta || "");
         const unitId = extension.unit_id || "unknown";
         this.unitAudio.set(unitId, (this.unitAudio.get(unitId) || 0) + bytes.byteLength / 2);
-        this.emit("audio", bytes);
+        this.emit("audio", { bytes, responseId: event.response_id || this.responseId });
         break;
       }
       case "response.output_text.delta":
@@ -352,11 +373,47 @@ export class DuplexSession {
         this.transcript += event.delta || "";
         this.emit("text", event.delta || "");
         break;
-      case "response.done":
+      case "response.done": {
+        const responseId = event.response && event.response.id;
+        const status = event.response && event.response.status;
+        const reason = event.response && event.response.status_details && event.response.status_details.reason;
+        if (this.controlledPlayback && responseId !== this.responseId) break;
+        const stopConfirmed = this.stopPending && status === "cancelled";
+        this.stopPending = false;
         this.responseOpen = false;
+        this.responseId = null;
         if (this.transcript && !this.transcript.endsWith("\n")) this.transcript += "\n";
-        this.emit("response", { open: false, id: event.response && event.response.id, status: event.response && event.response.status });
+        this.emit("response", { open: false, id: responseId, status, reason, stopConfirmed });
         break;
+      }
+      case "sglang.output.pause":
+      case "sglang.output.resume":
+      case "sglang.output.stop": {
+        const responseId = event.response_id;
+        if (this.controlledPlayback && typeof responseId === "string") {
+          const command = {
+            "sglang.output.pause": "pause",
+            "sglang.output.resume": "resume",
+            "sglang.output.stop": "stop",
+          }[event.type];
+          this.emit("playbackControl", {
+            command,
+            responseId,
+            eventId: event.event_id || null,
+            receivedAtMs,
+          });
+        }
+        break;
+      }
+      case "sglang.output_chunk": {
+        const render = pluginRenderers.get(event.format);
+        if (render) render(event, this);
+        else if (!unknownPluginFormats.has(event.format)) {
+          unknownPluginFormats.add(event.format);
+          console.info(`no renderer for plugin format ${event.modality}/${event.format}; registerPluginRenderer(format, render) adds one`);
+        }
+        break;
+      }
       case "sglang.unit.done":
         this.completeUnit(event);
         break;
@@ -421,6 +478,11 @@ export class DuplexSession {
     const error = event.error || {};
     const extension = event.sglang || {};
     if (!extension.fatal && error.event_id && this.abandoned.has(error.event_id)) return;
+    if (!extension.fatal && this.state === "negotiating" && error.event_id === this.updateEventId) {
+      // The server keeps waiting for a session.update it can accept, but this page sends only one, so the call cannot start.
+      this.fail(`The server rejected these settings: ${error.message || error.code || "unknown error"}${error.param ? ` (${error.param})` : ""}`);
+      return;
+    }
     const frame = this.frameFor(error.event_id);
     if (!extension.fatal && frame) {
       // invalid_state (late, second frame, after input end), buffer_overflow (too far
@@ -458,7 +520,7 @@ export class DuplexSession {
 
   fail(message) {
     this.errors.push({ code: "client", message });
-    this.emit("warning", message);
+    this.emit("failed", message);
     this.close();
   }
 

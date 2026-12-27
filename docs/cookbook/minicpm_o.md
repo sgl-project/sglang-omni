@@ -1,251 +1,186 @@
 # MiniCPM-o
 
-[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) understands text, images, audio and video, and answers in text and speech. SGLang-Omni serves it in two ways:
+[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) accepts text, images, audio, and video, and can respond with text or speech. It also supports live full-duplex conversations:
 
 | Mode | Endpoint | Use it for |
 |---|---|---|
 | Chat | `/v1/chat/completions` | One request, one reply, in text or speech |
+| Text to speech | `/v1/audio/speech` | Generate speech from text |
 | Full duplex | `/v1/realtime` (WebSocket) | A live voice or video call where the model listens and speaks at the same time |
 
-## Prerequisites
+## Quick start
 
-Follow [Installation](../get_started/installation.md), then run from the repository root.
+### Installation requirements
 
-Chat with speech output:
+Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend, see [Ascend NPU](#ascend-npu).
+
+### Start the server and check readiness
 
 ```bash
-python -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
 ```
 
-Chat with text output only:
+This serves chat with speech output. Add `--text-only` to serve text output only.
+
+Code2Wav runs in its own process, and CUDA MPS (`mps: auto`) lets the stage processes on one GPU run their kernels at the same time. For one request at a time, `--mps off` is faster.
+
+In another terminal, check readiness:
 
 ```bash
-python -m sglang_omni.cli serve --model-path openbmb/MiniCPM-o-4_5 --text-only --port 8000
+curl -fS http://localhost:8000/health
 ```
 
-Full duplex:
+The server is ready when this returns HTTP 200 with `"status": "healthy"`. During startup, the endpoint may return HTTP 503 or refuse the connection.
+
+### Ascend NPU
+
+Follow the [NPU installation guide](../other_platforms/installation_npu.md) and start the speech server from the repository root.
 
 ```bash
-hf download openbmb/MiniCPM-o-4_5 --local-dir models/MiniCPM-o-4_5
-
 python -m sglang_omni.cli serve \
-  --config examples/full_duplex/minicpmo.yaml \
-  --model-path models/MiniCPM-o-4_5 \
-  --enable-realtime --port 8000
+  --model-path openbmb/MiniCPM-o-4_5 \
+  --config examples/configs/minicpm_o_npu.yaml \
+  --port 8000
 ```
 
-The full-duplex server is ready when this returns JSON containing `"native_full_duplex":true`:
+The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
+
+For single-rank, non-speculative full-duplex Talker decode on Ascend, add `--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS 0` to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires `paged_mtp_attention_decode` from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.
+
+For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured `speech.n_timesteps`. The example uses the default of five steps to match the performance measurements.
 
 ```bash
-curl --fail http://localhost:8000/v1/realtime/capabilities
+env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
+  sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 \
+    --variant session --enable-realtime --port 8000 \
+    --speech.dtype float32 --speech.n_timesteps 5 \
+    --speech.enable_chunk_npu_graph true \
+    --speech.env.PER_STREAM_QUEUE 1 --speech.env.TASK_QUEUE_ENABLE 1 \
+    --speech.env.ASCEND_LAUNCH_BLOCKING 0
 ```
 
-Full duplex has been tested on one H200. For a browser page with microphone and camera, see [playground/realtime](../../playground/realtime/README.md).
+By default this records graphs for one stream. To replay batched Flow on Ascend, add `--speech.chunk_npu_graph_max_streams 4` and set `--max_sessions 4`. The limit accepts 1 through 4 and is capped by the session count. At four streams the worker captures widths 1, 2 and 4, padding a three-stream batch to four rows. Batches over the limit and histories longer than the default prompt plus the bounded streaming tail run eagerly.
 
-## Chat with a cloned voice
+The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.
 
-Pass a reference recording in `audio.ref_audio` and the reply is spoken in that voice:
+The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set `--speech.enable_chunk_npu_graph false` and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
 
-```python
-import base64
-from pathlib import Path
+### Send a chat request
 
-from openai import OpenAI
-
-client = OpenAI(base_url="http://localhost:8000/v1", api_key="unused")
-reference = base64.b64encode(Path("reference.wav").read_bytes()).decode("ascii")
-response = client.chat.completions.create(
-    model="MiniCPM-o-4_5",
-    messages=[{"role": "user", "content": "Please say hello."}],
-    modalities=["text", "audio"],
-    audio={
-        "format": "wav",
-        "ref_audio": f"data:audio/wav;base64,{reference}",
-    },
-)
+```bash
+curl -fS http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "messages": [{"role": "user", "content": "Please say hello."}],
+    "modalities": ["text"]
+  }'
 ```
 
-The reference must be sent as a base64 audio data URI; paths and HTTP URLs are not fetched. Without a reference, the model speaks in the checkpoint's default voice. Audio inside `messages` is something for the model to listen to and does not change its voice.
+The answer is in `choices[0].message.content`.
 
-## Full-duplex conversation
-
-Open a WebSocket to `/v1/realtime`, send microphone audio as it is captured, and play the audio that comes back. The model works in units of one second: after each second of audio it decides whether to keep listening or to speak, and a spoken unit carries up to one second of reply.
-
-| | Format |
-|---|---|
-| Input audio | mono PCM16, 16 kHz, base64 in `input_audio_buffer.append` |
-| Output audio | mono PCM16, 24 kHz, base64 in `response.output_audio.delta` |
-| Output text | `response.output_audio_transcript.delta` |
-
-A session goes through these steps:
-
-1. The server sends `session.created`.
-2. Send `session.update` with the prompt and any settings from the sections below. The server answers `session.updated`.
-3. Send audio with `input_audio_buffer.append` at the pace it is captured. Replies arrive while you send.
-4. Send `sglang.input_audio.end` when there is no more audio, and wait for `sglang.input_audio.drained`.
-5. Send `session.close`.
-
-This client plays a 16 kHz mono WAV file to the model and saves what it says:
-
-```python
-import asyncio
-import base64
-import json
-import wave
-
-import websockets
-
-PACKET_SAMPLES = 1280  # 80 ms at 16 kHz
-
-
-async def main() -> None:
-    with wave.open("question.wav", "rb") as source:
-        pcm = source.readframes(source.getnframes())
-    pcm += b"\x00\x00" * 16000 * 5  # five seconds of silence so the model can answer
-    reply = bytearray()
-    async with websockets.connect(
-        "ws://localhost:8000/v1/realtime", max_size=16 * 1024 * 1024
-    ) as websocket:
-        async for message in websocket:
-            event = json.loads(message)
-            if event["type"] == "session.created":
-                await websocket.send(
-                    json.dumps(
-                        {
-                            "type": "session.update",
-                            "event_id": "config",
-                            "session": {
-                                "instructions": "You are a helpful voice assistant.",
-                                "output_modalities": ["audio"],
-                            },
-                        }
-                    )
-                )
-            elif event["type"] == "session.updated":
-                packet_bytes = PACKET_SAMPLES * 2
-                for sequence, offset in enumerate(range(0, len(pcm), packet_bytes)):
-                    await websocket.send(
-                        json.dumps(
-                            {
-                                "type": "input_audio_buffer.append",
-                                "event_id": f"audio-{sequence}",
-                                "audio": base64.b64encode(
-                                    pcm[offset : offset + packet_bytes]
-                                ).decode(),
-                                "sglang": {"seq": sequence},
-                            }
-                        )
-                    )
-                    await asyncio.sleep(PACKET_SAMPLES / 16000)
-                await websocket.send(
-                    json.dumps({"type": "sglang.input_audio.end", "event_id": "end"})
-                )
-            elif event["type"] == "response.output_audio_transcript.delta":
-                print(event["delta"], end="", flush=True)
-            elif event["type"] == "response.output_audio.delta":
-                reply += base64.b64decode(event["delta"])
-            elif event["type"] == "sglang.input_audio.drained":
-                await websocket.send(
-                    json.dumps({"type": "session.close", "event_id": "close"})
-                )
-            elif event["type"] == "session.closed":
-                break
-            elif event["type"] == "error":
-                raise RuntimeError(event["error"])
-    with wave.open("reply.wav", "wb") as output:
-        output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
-        output.writeframes(bytes(reply))
-
-
-asyncio.run(main())
-```
-
-All settings below go in `session.update` before the first audio packet and stay fixed for the session. Start a new session to change them.
-
-### Voice
-
-Send a reference recording to choose the voice for one session:
-
-```python
-reference = base64.b64encode(Path("reference.wav").read_bytes()).decode("ascii")
-update = {
-    "type": "session.update",
-    "event_id": "voice",
-    "session": {
-        "sglang": {
-            "reference_audio": {"media_type": "audio/wav", "data": reference}
-        }
-    },
-}
-```
-
-The reference must be a PCM16 WAV file, mono or stereo, 8 to 48 kHz, at most 30 seconds and 1 MiB. Without one, the session uses the server's `reference_audio` from the config file, or the checkpoint's default voice. An optional `tts_reference_audio` with the same structure changes only the output voice.
-
-### Sampling
+For a spoken reply, set `modalities` and `audio` in the same request:
 
 ```json
 {
-  "type": "session.update",
-  "event_id": "sampling",
-  "session": {"sglang": {"sampling": {"temperature": 0.7, "top_p": 0.8}}}
+  "messages": [{"role": "user", "content": "Please say hello."}],
+  "modalities": ["text", "audio"],
+  "audio": {"format": "wav"}
 }
 ```
 
-| Field | Default | Range | Effect |
-|---|---|---|---|
-| `greedy` | `false` | | Always pick the most likely token |
-| `temperature` | 0.7 | 0 to 2 | Randomness of the reply text; 0 picks the most likely token |
-| `top_k` | 20 | -1 or more | Sample from the k most likely tokens; -1 or 0 turns it off |
-| `top_p` | 0.8 | above 0, up to 1 | Nucleus sampling |
-| `repetition_penalty` | 1.05 | 1 or more | Discourage repeated text |
-| `repetition_window_size` | 512 | 1 or more | How many recent tokens the penalty looks at |
-| `listen_prob_scale` | 1.0 | 0 or more | Above 1 makes the model listen more and speak less |
-| `force_listen_count` | 3 | 0 or more | Units (3 = the first 3 s) in which the model only listens at the start of a session |
-| `max_new_tokens_per_unit` | 20 | 1 or more | Most text tokens produced in one unit (1 s) |
-| `talker_temperature` | 0.8 | 0 to 2 | Randomness of the voice |
-| `talker_repetition_penalty` | 1.05 | 1 or more | Discourage repeated sounds in the voice |
+The reply contains base64-encoded WAV audio in `message.audio.data` and a transcript in `message.audio.transcript`. To clone a voice, add `audio.ref_audio` as a base64 audio data URI, using a clip such as `docs/_static/audio/male-voice.wav`.
 
-Fields you leave out keep the server defaults, which come from the `sampling` section of `examples/full_duplex/minicpmo.yaml`. Unknown fields are rejected.
+For video input, use inline `video_url` content parts or the top-level `videos` field. To include the video's audio, set `use_audio` (inline) or `use_audio_in_video` (top-level). See [Video and Audio Input](../basic_usage/omni.md#video-and-audio-input) for an example and `video_max_frames` for frame limits.
 
-### Camera frames
+## Text to speech
 
-Send JPEG or PNG frames while audio is flowing, and the model sees them together with the audio of the same unit:
+Use `/v1/audio/speech` to generate speech from text. In the shared [cURL example](../basic_usage/tts.md#use-curl), omit the Qwen3-TTS-specific `model` and `voice` fields; MiniCPM-o uses the served model and default voice. Set `language` to `Chinese` for Chinese text, or provide a base64 audio data URI as `ref_audio` for voice cloning. Output is non-streaming, and sampling fields such as `temperature`, `top_p`, and `max_new_tokens` apply to the Talker.
+
+## Full duplex
+
+MiniCPM-o 4.5 serves live voice and video calls on `/v1/realtime` with its `session` variant:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant session --enable-realtime --port 8000
+```
+
+The server is ready when `curl --fail http://localhost:8000/v1/realtime/capabilities` returns JSON containing `"native_full_duplex":true`. Then start the browser demo:
+
+```bash
+python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
+```
+
+Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**; the camera can be turned on during the call. Open the page through `localhost`, or the browser will not grant microphone access. Settings, the protocol, and benchmarking are in the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-minicpm-o).
+
+### Partial audio delivery
+
+Set `--speech.stream_decode_chunks true --speech.deliver_partial_audio true` with the session variant to let realtime clients receive synthesized audio before the input unit finishes. Both options default to false. Early audio may already have reached the client if the rest of the unit fails. With chunk decoding enabled but partial delivery disabled, audio and reply state are buffered until the unit completes; cancelling an unfinished unit does not keep its buffered fragments in conversation history.
+
+### Realtime-Venus checkpoints
+
+[Realtime-Venus](https://huggingface.co/inclusionAI/Realtime-Venus) provides two MiniCPM-o 4.5 fine-tuned checkpoints: Realtime-Venus-Omni for audio-video calls and Realtime-Venus-Audio for audio-only conversations. Both keep the MiniCPM-o weight layout and serve with the commands on this page.
+
+Download them with the repository's script, which keeps the shared `config.yaml` beside the model directories. `--model audio` downloads Realtime-Venus-Audio instead.
+
+```bash
+hf download inclusionAI/Realtime-Venus download_models.py --local-dir .
+python download_models.py --model omni --local-dir Realtime-Venus
+```
+
+Pass the model directory, not the repository id:
+
+```bash
+sgl-omni serve --model-path Realtime-Venus/Realtime-Venus-Omni --variant session --enable-realtime --port 8000
+```
+
+### Realtime-Venus delegated tasks
+
+Realtime-Venus hands off what it cannot answer by itself, such as today's weather, as a task: it says a short holding line, keeps listening, and speaks the result once it arrives. Each task leaves the model as a `delegate` function call.
+
+The client runs the task. The session sends `response.function_call_arguments.done` with the name `delegate` and the arguments `{"task": "..."}`, and the client answers with the result:
 
 ```json
-{
-  "type": "sglang.input_image.append",
-  "event_id": "frame-1",
-  "image": "<base64 JPEG or PNG>",
-  "sglang": {"t_ms": 1500}
-}
+{"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": "<call_id>", "output": "It is sunny and 15 degrees in Shanghai."}}
 ```
 
-`t_ms` is the frame's time on the audio timeline, counted from the first audio sample. A frame is at most 512 KiB and 4096 × 4096 pixels. By default a session accepts up to 4 frames per unit (1 s of audio); a frame whose unit has already been processed is rejected.
+The output must not be blank and holds at most 3000 characters. The model reads it once it is idle, so a reply it is speaking goes on, then speaks it.
 
-For more detail in each frame, ask for HD slicing before the first audio packet:
+A client may declare the function in `session.tools` along with its other settings, as OpenAI Realtime clients do: `{"type": "function", "name": "delegate", "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}`. The session calls `delegate` whether the client declares it or not, and refuses any other function and any `tool_choice` but `auto`, since the model alone decides when it hands off a task.
 
-```json
-{
-  "type": "session.update",
-  "event_id": "vision",
-  "session": {"sglang": {"max_slice_nums": 4}}
-}
+## Speculative decoding
+
+On one CUDA GPU, the Thinker serves with its multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins, in the text and speech variants launched from `openbmb/MiniCPM-o-4_5`. The full-duplex session variant serves no draft. To serve without it:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000 \
+  --thinker.engine.disable_speculative_decoding true
 ```
 
-A higher slice count lowers the number of frames accepted per unit. The reply to `session.update` reports the limit in `sglang.granted.input_image_format.max_frames_per_unit`.
+On one H100, the draft raised speech throughput 1.26–1.46x at 1 to 32 concurrent requests on Seed-TTS English voice cloning, and text throughput 1.13–1.21x at 1 to 4 concurrent requests on MMSU.
 
-### Server limits
+Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
 
-These are set in `examples/full_duplex/minicpmo.yaml`:
+## Talker speculative decoding
 
-| Setting | Default | Meaning |
-|---|---|---|
-| `max_sessions` | 2 | Conversations served at the same time |
-| `reference_audio` | checkpoint default | Voice used when a session sends no reference |
-| `speech_state_bytes_per_session` | 2 GiB | Memory the speech stage may hold per conversation; a conversation that needs more is closed and the others keep running |
-| `vision.max_frames_per_unit` | 4 | Frames accepted per unit (1 s of audio) |
-| `vision.max_slice_nums_limit` | 9 | Highest slice count a session may request |
+Use a DSpark draft to propose several codec tokens per Talker step:
 
-One conversation can hold 8192 tokens of history, which is the model's limit. When a conversation fills it, the server sends a `context_exhausted` error and closes the session. Start a new session to continue.
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --variant speech \
+  --talker.engine.speculative_algorithm DSPARK \
+  --talker.engine.speculative_draft_model_path Qun1023/MiniCPM-o-4_5-talker-DSpark
+```
 
-For repeatable output, start the server from `examples/full_duplex/minicpmo-parity.yaml`, which uses greedy sampling.
+Talker DSpark requires the PyTorch sampling backend and static verification. The verifier preserves the Talker's codec mask, sliding repetition penalty, minimum output length, temperature, top-k and top-p. Drafts use a filtered proposal distribution, and rejection sampling corrects them against the target distribution. The block size comes from the draft checkpoint. Async decode is enabled by default. Set `--talker.factory.enable_async_decode false` to run the Talker synchronously. Native full-duplex sessions use the ordinary Talker.
+
+On non-streaming speech requests, `seed` controls the Talker's codec proposal, acceptance and residual or bonus draws. Each speculative round keys these draws by the number of committed codec tokens. Single-request checkpoint tests reproduced the codec sequence with the same seed. The codec sequence can differ when the request decodes in a mixed batch. Code2Wav uses a separate noise stream, so the final WAV can differ even when the codec tokens match.
+
+## Known limitations
+
+- `/v1/audio/speech` output is non-streaming.
+- With a draft, requests with `frequency_penalty` are rejected, and so are logprobs except under DFlash. On CUDA, DSpark and DFlash apply `presence_penalty` exactly to every verified position, over the output so far and the drafted tokens before it, and over the retained output when a prefill follows a retraction; EAGLE3 and a draft off CUDA reject a non-zero value. With speculative decoding enabled, sampled requests can use `seed` and `min_p` only with DSpark at TP=1 with static verification; other drafts reject a sampled `min_p`. On CUDA, DSpark and DFlash support `repetition_penalty`. Single-token requests (`max_tokens=1`) are exempt.
+- DSpark uses static verification by default; `SGLANG_RAGGED_VERIFY_MODE=compact` (with `--thinker.engine.speculative_dspark_sps_table_path`) also rejects `length_penalty`, `presence_penalty` and `repetition_penalty`.
+- The limits shared by all omni models are in [Known Limitations](../basic_usage/omni.md#known-limitations).
+
+## Next steps
+
+For more request examples, see [Omni Model Usage](../basic_usage/omni.md). Its examples use `qwen3-omni` on port 8008; use port 8000 for MiniCPM-o. You can omit `model` in raw HTTP requests, while the OpenAI Python SDK requires the served model ID from `/v1/models`.

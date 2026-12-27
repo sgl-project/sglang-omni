@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 import msgpack
 import zmq
@@ -14,6 +15,7 @@ from sglang_omni.proto import (
     CompleteMessage,
     DataAckMessage,
     DataReadyMessage,
+    FreezeGCMessage,
     KVTransferPrepareMessage,
     KVTransferReadyMessage,
     ProfilerStartMessage,
@@ -23,6 +25,7 @@ from sglang_omni.proto import (
     SubmitMessage,
     parse_message,
 )
+from sglang_omni.proto.messages import StreamChunkBatchMessage
 
 logger = logging.getLogger(__name__)
 ControlMessage = (
@@ -30,12 +33,14 @@ ControlMessage = (
     | AdminResultMessage
     | DataAckMessage
     | DataReadyMessage
+    | StreamChunkBatchMessage
     | KVTransferPrepareMessage
     | KVTransferReadyMessage
     | AbortMessage
     | CompleteMessage
     | StreamMessage
     | ShutdownMessage
+    | FreezeGCMessage
     | SubmitMessage
     | ProfilerStartMessage
     | ProfilerStopMessage
@@ -47,10 +52,34 @@ def serialize_message(msg: ControlMessage) -> bytes:
     return msgpack.packb(msg.to_dict(), use_bin_type=True)
 
 
-def deserialize_message(data: bytes) -> ControlMessage:
+def deserialize_message(data: bytes | memoryview) -> ControlMessage:
     """Deserialize bytes to a message."""
     d = msgpack.unpackb(data, raw=False)
     return parse_message(d)
+
+
+def decode_frames(frames: list[zmq.Frame]) -> ControlMessage:
+    """Restore an optional PCM attachment from the same atomic ZeroMQ message."""
+    message = deserialize_message(frames[0].buffer)
+    if len(frames) == 1:
+        return message
+    elif len(frames) != 2:
+        raise ValueError("Expected one control frame and one audio frame")
+    elif isinstance(message, CompleteMessage):
+        payload = message.result
+    elif isinstance(message, StreamMessage):
+        payload = message.chunk
+    else:
+        raise ValueError("Unexpected audio frame for a control message")
+    if (
+        not isinstance(payload, dict)
+        or "audio_data" not in payload
+        or payload["audio_data"] is not None
+    ):
+        raise ValueError("Missing audio frame placeholder")
+    else:
+        payload["audio_data"] = frames[1].bytes
+        return message
 
 
 class ControlPlaneContext:
@@ -92,14 +121,51 @@ class PushSocket:
         self.socket.connect(self.endpoint)
         logger.debug("PUSH socket connected to %s", self.endpoint)
 
-    async def send(self, msg: ControlMessage) -> None:
-        """Send a message."""
+    async def send(
+        self,
+        msg: ControlMessage,
+        *,
+        on_submitted: Callable[[], None] | None = None,
+    ) -> None:
+        """Send a message and optionally report transport acceptance."""
         if self.socket is None:
             raise RuntimeError("Socket not connected")
         else:
             pass
-        data = serialize_message(msg)
-        await self.socket.send(data)
+        if isinstance(msg, CompleteMessage):
+            payload = msg.result
+        elif isinstance(msg, StreamMessage):
+            payload = msg.chunk
+        else:
+            payload = None
+        audio = payload.get("audio_data") if isinstance(payload, dict) else None
+        if (
+            isinstance(audio, (bytes, memoryview))
+            and len(audio) >= zmq.COPY_THRESHOLD
+            and (isinstance(audio, bytes) or (audio.readonly and audio.c_contiguous))
+        ):
+            # note (XXXXRT666): the original PCM buffer stays alive through the send. Only the small envelope goes through MessagePack.
+            envelope = msg.to_dict()
+            field = "result" if isinstance(msg, CompleteMessage) else "chunk"
+            envelope[field] = dict(payload, audio_data=None)
+            header = msgpack.packb(envelope, use_bin_type=True)
+            pending = self.socket.send_multipart((header, audio), copy=False)
+        else:
+            pending = self.socket.send(serialize_message(msg))
+        try:
+            await pending
+        finally:
+            # Cancellation can reach this task after ZMQ accepted the message.
+            # Report the exact send outcome before the caller releases resources.
+            if (
+                on_submitted is not None
+                and pending.done()
+                and not pending.cancelled()
+                and pending.exception() is None
+            ):
+                on_submitted()
+            else:
+                pass
         logger.debug("PUSH sent %s to %s", type(msg).__name__, self.endpoint)
 
     def close(self) -> None:
@@ -149,8 +215,7 @@ class PullSocket:
             raise RuntimeError("Socket not started")
         else:
             pass
-        data = await self.socket.recv()
-        msg = deserialize_message(data)
+        msg = decode_frames(await self.socket.recv_multipart(copy=False))
         logger.debug("PULL received %s", type(msg).__name__)
         return msg
 
@@ -161,9 +226,9 @@ class PullSocket:
         else:
             pass
         try:
-            data = await asyncio.wait_for(self.socket.recv(), timeout=0)
-            return deserialize_message(data)
-        except asyncio.TimeoutError:
+            frames = await self.socket.recv_multipart(flags=zmq.DONTWAIT, copy=False)
+            return decode_frames(frames)
+        except zmq.Again:
             return None
 
     def close(self) -> None:
@@ -298,8 +363,10 @@ class StageControlPlane:
         AdminMessage
         | DataAckMessage
         | DataReadyMessage
+        | StreamChunkBatchMessage
         | SubmitMessage
         | ShutdownMessage
+        | FreezeGCMessage
         | ProfilerStartMessage
         | ProfilerStopMessage
     ):
@@ -313,9 +380,11 @@ class StageControlPlane:
             msg,
             (
                 DataReadyMessage,
+                StreamChunkBatchMessage,
                 DataAckMessage,
                 SubmitMessage,
                 ShutdownMessage,
+                FreezeGCMessage,
                 ProfilerStartMessage,
                 ProfilerStopMessage,
                 AdminMessage,
@@ -330,18 +399,23 @@ class StageControlPlane:
         self,
         next_stage: str,
         next_stage_endpoint: str,
-        msg: DataReadyMessage | DataAckMessage,
+        msg: DataReadyMessage | StreamChunkBatchMessage | DataAckMessage,
     ) -> None:
         """Send a stage-to-stage control message."""
         await send_to_endpoint(self.next_stage_sockets, next_stage_endpoint, msg)
 
-    async def send_complete(self, msg: CompleteMessage) -> None:
-        """Send completion notification to coordinator."""
+    async def send_complete(
+        self,
+        msg: CompleteMessage,
+        *,
+        on_submitted: Callable[[], None] | None = None,
+    ) -> None:
+        """Send completion, with an optional nonthrowing acceptance callback."""
         if self.coordinator_socket is None:
             raise RuntimeError("Control plane not started")
         else:
             pass
-        await self.coordinator_socket.send(msg)
+        await self.coordinator_socket.send(msg, on_submitted=on_submitted)
 
     async def send_stream(self, msg: StreamMessage) -> None:
         """Send a stream chunk to coordinator."""
@@ -417,7 +491,7 @@ class CoordinatorControlPlane:
         self,
         stage_name: str,
         stage_endpoint: str,
-        msg: SubmitMessage | AdminMessage | ShutdownMessage,
+        msg: SubmitMessage | AdminMessage | ShutdownMessage | FreezeGCMessage,
     ) -> None:
         """Submit a request to a stage."""
         if stage_name not in self.stage_sockets:

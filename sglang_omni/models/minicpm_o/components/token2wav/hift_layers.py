@@ -17,6 +17,11 @@ def get_padding(kernel_size: int, dilation: int = 1) -> int:
     return int((kernel_size * dilation - dilation) / 2)
 
 
+def masked(x: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
+    """Keep padded positions from feeding back into valid convolution outputs."""
+    return x if mask is None else x.masked_fill(~mask, 0)
+
+
 def init_weights(m: nn.Module, mean: float = 0.0, std: float = 0.01) -> None:
     classname = m.__class__.__name__
     if classname.find("Conv") != -1:
@@ -99,12 +104,14 @@ class ResBlock(torch.nn.Module):
             [Snake(channels, alpha_logscale=False) for _ in range(len(self.convs2))]
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, mask: torch.Tensor | None = None
+    ) -> torch.Tensor:
         for idx in range(len(self.convs1)):
             xt = self.activations1[idx](x)
-            xt = self.convs1[idx](xt)
+            xt = masked(self.convs1[idx](xt), mask)
             xt = self.activations2[idx](xt)
-            xt = self.convs2[idx](xt)
+            xt = masked(self.convs2[idx](xt), mask)
             x = xt + x
         return x
 
@@ -128,6 +135,11 @@ class SineGen2(torch.nn.Module):
         self.sampling_rate = samp_rate
         self.voiced_threshold = voiced_threshold
         self.upsample_scale = upsample_scale
+        self.register_buffer(
+            "harmonic_multipliers",
+            torch.arange(1, self.harmonic_num + 2, dtype=torch.float32)[None, None, :],
+            persistent=False,
+        )
 
     def f02uv(self, f0: torch.Tensor) -> torch.Tensor:
         voiced_mask = (f0 > self.voiced_threshold).type(torch.float32)
@@ -161,9 +173,7 @@ class SineGen2(torch.nn.Module):
     def forward(
         self, f0: torch.Tensor, noise_generator: torch.Generator
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        harmonic_frequencies = torch.multiply(
-            f0, torch.FloatTensor([[range(1, self.harmonic_num + 2)]]).to(f0.device)
-        )
+        harmonic_frequencies = torch.multiply(f0, self.harmonic_multipliers)
         sine_waves = self.f02sine(harmonic_frequencies, noise_generator) * self.sine_amp
         voiced = self.f02uv(f0)
         noise_amplitude = voiced * self.noise_std + (1 - voiced) * self.sine_amp / 3

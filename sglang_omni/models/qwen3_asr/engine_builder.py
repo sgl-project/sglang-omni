@@ -4,10 +4,16 @@
 from __future__ import annotations
 
 import logging
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Callable
 
-from sglang.srt.managers.mm_utils import init_mm_embedding_cache
+import torch
+from sglang.srt.environ import envs
+from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
+from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import get_hip_version, is_gfx95_supported
 from transformers import (
     AutoFeatureExtractor,
@@ -18,7 +24,11 @@ from transformers import (
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.qwen3_asr import mrope_fast_path, request_builders
+from sglang_omni.models.qwen3_asr import (
+    metadata_glue,
+    mrope_fast_path,
+    request_builders,
+)
 from sglang_omni.models.qwen3_asr.audio_lengths import (
     qwen3_asr_max_audio_tokens,
     qwen3_asr_max_output_tokens,
@@ -29,7 +39,9 @@ from sglang_omni.models.qwen3_asr.encoder_service import (
 )
 from sglang_omni.models.qwen3_asr.request_builders import Qwen3ASRRequestData
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
     GenerationDefaults,
@@ -45,9 +57,6 @@ from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 from sglang_omni.utils.gpu_memory import format_bytes_gib, get_process_gpu_memory_bytes
 
 if TYPE_CHECKING:
-    from sglang.srt.hardware_backend.mlx.model_runner_stub import _DummyModel
-    from sglang.srt.hardware_backend.mlx.tp_worker import MlxTpModelWorker
-
     from sglang_omni.models.qwen3_asr.sglang_model import (
         Qwen3ASRForConditionalGeneration,
     )
@@ -61,10 +70,23 @@ else:
 logger = logging.getLogger(__name__)
 
 
+QWEN3_ASR_FULL_PREFILL_MAX_REQUESTS = 32
+
+
+class Qwen3ASRModelRunner(ModelRunner[Qwen3ASRRequestData]):
+    """The shared AR runner, opted into speculative overlap.
+
+    Audio embeddings enter only at prefill, so a decode round reads nothing but the tokens the previous round left on the device.
+    """
+
+    supports_speculative_async_decode: bool = True
+
+
 class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
     model_name = "Qwen3-ASR"
     model_arch_override = "Qwen3ASRForConditionalGeneration"
     supports_breakable_prefill_cuda_graph = True
+    supports_full_prefill_cuda_graph = True
 
     def __init__(
         self,
@@ -72,7 +94,8 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         max_running_requests: int,
         max_new_tokens: int,
         enable_async_decode: bool,
-        async_decode_min_batch_size: int,
+        enable_plain_fallback: bool,
+        async_decode_min_batch_size: int | None,
         mem_fraction_static: float | None,
         mm_embedding_cache_size_bytes: int,
         enable_torch_compile: bool | None,
@@ -84,7 +107,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         prefill_coalesce_wait_ms: float,
         prefill_coalesce_when_idle: bool,
         prefill_coalesce_requires_pending_builds: bool,
-        prefill_coalesce_after_builds_during_decode: bool,
+        prefill_coalesce_after_builds_during_decode: bool | None,
         stream_emit_interval_s: float,
         enable_pre_lm_encoder: bool = True,
         pre_lm_cache_max_entries: int = 4096,
@@ -111,8 +134,11 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         else:
             pass
         self.max_running_requests = max_running_requests
+        self.draft_checkpoint: TemporaryDirectory[str] | None = None
+        self.speculative_worker_class: type[BaseSpecWorker] | None = None
         self.max_new_tokens = max_new_tokens
         self.enable_async_decode = enable_async_decode
+        self.enable_plain_fallback = enable_plain_fallback
         self.async_decode_min_batch_size = async_decode_min_batch_size
         self.mem_fraction_static = mem_fraction_static
         self.mm_embedding_cache_size_bytes = mm_embedding_cache_size_bytes
@@ -141,6 +167,9 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         self.tokenizer: PreTrainedTokenizerBase | None = None
         self.feature_extractor: WhisperFeatureExtractor | None = None
         self.context_length = 0
+        self.speculative_reserve_tokens = 0
+        self.engine_context_padding = 0
+        self.server_args_overrides = {}
         self.device: str | None = None
         self.model_path: str | None = None
         self.audio_encoder_service: Qwen3ASRPreLMEncoderService | None = None
@@ -167,38 +196,10 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         self.context_length = max_prompt_tokens + max_output_budget + 8
 
     def uses_torch_mps(self) -> bool:
-        import torch
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        return (
-            not use_mlx()
-            and self.device is not None
-            and torch.device(self.device).type == "mps"
-        )
+        return self.device is not None and torch.device(self.device).type == "mps"
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
 
-        if use_mlx():
-            if not current_platform.is_mps():
-                raise RuntimeError("SGLANG_USE_MLX=1 requires the Apple Metal platform")
-            else:
-                pass
-            # Note (yexiaodong): Audio embeddings exist only inside the native
-            # MLX prefill, so token-only radix reuse and split prefill are unsafe.
-            return {
-                "max_running_requests": self.max_running_requests,
-                "disable_cuda_graph": True,
-                "disable_overlap_schedule": True,
-                "disable_radix_cache": True,
-                "enable_torch_compile": False,
-                "max_prefill_tokens": self.context_length,
-                "chunked_prefill_size": -1,
-                "mem_fraction_static": self.mem_fraction_static,
-                "dtype": dtype,
-            }
-        else:
-            pass
         if self.uses_torch_mps():
             # Note (yexiaodong): MPS has no CUDA graph or Triton lifecycle, and
             # the audio embedding sidecar makes split prefill unsafe initially.
@@ -234,6 +235,17 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             "dtype": dtype,
             "cuda_graph_backend_prefill": CudaGraphBackend.BREAKABLE,
         }
+        if current_platform.is_cuda():
+            # note (Zhuofeng Li): full capture removes per-layer attention dispatch.
+            defaults["cuda_graph_backend_prefill"] = CudaGraphBackend.FULL
+            defaults["cuda_graph_config"] = {
+                "prefill": {"full_prefill_max_req": QWEN3_ASR_FULL_PREFILL_MAX_REQUESTS}
+            }
+        elif current_platform.is_xpu() and not self.uses_cpu():
+            # note (jagdish): on B60 the intel_xpu flash-decode kernel takes 6-12 us per layer against 21-35 us for triton; SGLang raises page_size to 128 for it.
+            defaults["attention_backend"] = "intel_xpu"
+        else:
+            pass
         # ROCm 7.2's AITER batch-prefill specialization is inaccurate for the
         # Qwen3-ASR attention shape on gfx950. Keep decode on the selected
         # backend, but use Triton for prefill until the affected stack is fixed.
@@ -245,8 +257,12 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             defaults["prefill_attention_backend"] = "triton"
         else:
             pass
+        self.apply_platform_attention_defaults(defaults)
         if self.mm_attention_backend is not None:
             defaults["mm_attention_backend"] = self.mm_attention_backend
+        elif current_platform.is_xpu() and not self.uses_cpu():
+            # note (siju-samuel): xpu_attn reads max_seqlen back to the host, which fails every encoder graph capture and leaves the audio tower eager.
+            defaults["mm_attention_backend"] = "triton_attn"
         else:
             sm_version = get_visible_gpu_sm_version(self.gpu_id)
             if sm_version is not None and sm_version >= 100:
@@ -257,19 +273,9 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
 
     def make_model_runner(
         self,
-        model_worker: ModelWorker | MlxTpModelWorker,
+        model_worker: ModelWorker,
         output_proc: SGLangOutputProcessor,
     ) -> ModelRunner[Qwen3ASRRequestData]:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        if use_mlx():
-            from sglang_omni.model_runner.mlx_model_worker import (
-                MlxSchedulerModelRunner,
-            )
-
-            return MlxSchedulerModelRunner(model_worker, output_proc)
-        else:
-            pass
         if self.uses_torch_mps():
             from sglang_omni.models.qwen3_asr.torch_mps_runner import (
                 Qwen3ASRTorchMpsModelRunner,
@@ -282,18 +288,43 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             return self.torch_mps_model_runner
         else:
             pass
-        return super().make_model_runner(model_worker, output_proc)
+        model_runner = Qwen3ASRModelRunner(model_worker, output_proc)
+        # note (wilsonzheng0327, siju-samuel): the verify penalty is validated on CUDA and Intel XPU only, so other platforms keep refusing repetition_penalty under the draft.
+        model_runner.speculative_repetition_penalty_owner = (
+            "verify_logits"
+            if current_platform.is_cuda() or current_platform.is_xpu()
+            else None
+        )
+        return model_runner
 
     def setup_model(
         self,
         *,
-        model_worker: ModelWorker | MlxTpModelWorker,
+        model_worker: ModelWorker,
         checkpoint_dir: str,
         device: str,
         gpu_id: int,
         server_args: ServerArgs,
     ) -> None:
         del device, gpu_id, server_args
+        if current_platform.is_cuda():
+            # note (Zhuofeng Li): host-fed FlashInfer plans cannot be replayed as metadata graphs.
+            runner = model_worker.model_runner
+            if (
+                runner.prefill_attention_backend_str
+                == runner.decode_attention_backend_str
+                == "fa3"
+            ):
+                if envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.get():
+                    metadata_glue.apply_thread_local_glue_capture()
+                else:
+                    pass
+            else:
+                envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.set(False)
+        elif current_platform.is_xpu():
+            envs.SGLANG_ENABLE_METADATA_GLUE_GRAPH.set(False)
+        else:
+            pass
         if self.uses_torch_mps():
             from sglang_omni.models.qwen3_asr.torch_mps_runner import (
                 install_torch_mps_language_model,
@@ -315,14 +346,21 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         )
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        """Reject incompatible runtime settings before allocating engine resources."""
         from sglang.srt.arg_groups.model_override_base import resolved_view
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
 
         cfg = resolved_view(server_args)
-        if use_mlx() and cfg.mlx_enable_sampling:
-            raise ValueError(
-                "Qwen3-ASR MLX currently requires mlx_enable_sampling=False"
+        # note (wangyao-i): NPU pre-LM graphs need independent Host queues so a blocked stream does not stall submission on another stream. See docs/other_platforms/installation_npu.md for further details.
+        if (
+            current_platform.is_npu()
+            and self.enable_pre_lm_encoder
+            and (
+                self.enable_encoder_cuda_graph
+                or cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+                or cfg.cuda_graph_config.prefill.backend != CudaGraphBackend.DISABLED
             )
+        ):
+            validate_npu_graph_environment(self.model_name)
         else:
             pass
         if self.uses_torch_mps() and cfg.max_running_requests != 1:
@@ -332,8 +370,8 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         else:
             pass
         super().validate_before_infrastructure(server_args)
-        # Replace the per-request decode mrope-position loop with a vectorized
-        # equivalent before any forward runs.
+        # Replace sglang's per-request decode and speculative mrope positions
+        # with text-only equivalents before any forward runs.
         mrope_fast_path.apply_asr_mrope_fast_path()
         from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
@@ -363,39 +401,122 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
     ) -> None:
         del model, server_args
         self.log_memory_checkpoint("post_static_allocation")
+        # note (wilsonzheng0327): the reserve was sized before the server args resolved.
+        if self.draft_checkpoint is None:
+            pass
+        elif get_decode_reserve() != self.speculative_reserve_tokens:
+            raise RuntimeError(
+                f"Qwen3-ASR sized its context for a {self.speculative_reserve_tokens}-token "
+                f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
+            )
+        else:
+            pass
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
+        algorithm = SpeculativeAlgorithm.from_string(
+            overrides.get("speculative_algorithm")
+        )
+        if algorithm.is_none():
+            pass
+        elif not algorithm.is_dflash():
+            raise ValueError(
+                "Qwen3-ASR speculative decoding currently supports DFLASH only"
+            )
+        elif (
+            not (
+                current_platform.is_cuda()
+                or current_platform.is_npu()
+                or current_platform.is_xpu()
+            )
+            or overrides.get("tp_size", 1) != 1
+        ):
+            raise ValueError(
+                "Qwen3-ASR DFlash currently requires one CUDA GPU, Ascend NPU "
+                "or Intel XPU"
+            )
+        else:
+            # note (WilsonZheng0327): Draft modules import Triton kernels unavailable on Torch MPS hosts.
+            from sglang_omni.speculative.dflash_draft import (
+                dflash_speculative_reserve_tokens,
+                prepare_dflash_draft,
+            )
 
+            self.draft_checkpoint, self.speculative_worker_class = prepare_dflash_draft(
+                overrides, allow_non_causal=True
+            )
+            # note (wilsonzheng0327): async decode under a draft is speculative overlap, which SGLang turns on through its overlap scheduler.
+            overrides["disable_overlap_schedule"] = not self.enable_async_decode
+            overrides["enable_mixed_chunk"] = False
+            # note (wilsonzheng0327): a request that fits the context without a draft must still fit with the draft's reserve.
+            self.speculative_reserve_tokens = dflash_speculative_reserve_tokens(
+                overrides, self.draft_checkpoint.name
+            )
+            self.engine_context_padding = self.speculative_reserve_tokens
         if "context_length" in overrides:
             self.context_length = int(overrides.pop("context_length"))
         else:
             pass
-        if use_mlx() or self.uses_torch_mps():
+        self.context_length += self.engine_context_padding
+        # note (wilsonzheng0327): a capped KV pool holds the same reserve, so a request that fits the cap without a draft still fits with one.
+        if self.engine_context_padding and "max_total_tokens" in overrides:
+            overrides["max_total_tokens"] = (
+                int(overrides["max_total_tokens"]) + self.engine_context_padding
+            )
+        else:
+            pass
+        if self.uses_torch_mps():
             # Note (yexiaodong): Typed pipeline engine defaults are merged after
             # the backend profile and otherwise re-enable Torch compilation.
             overrides["enable_torch_compile"] = False
         else:
             pass
 
+        if current_platform.is_cuda():
+            graph_config = overrides.get("cuda_graph_config", {})
+            prefill_config = graph_config.get("prefill", {})
+            overrides["cuda_graph_config"] = {
+                **graph_config,
+                "prefill": {
+                    "full_prefill_max_req": QWEN3_ASR_FULL_PREFILL_MAX_REQUESTS,
+                    **prefill_config,
+                },
+            }
+        else:
+            pass
+
+        if current_platform.is_cuda() and not overrides.get(
+            "disable_cuda_graph", False
+        ):
+            max_decode_rows = int(overrides["cuda_graph_max_bs"])
+            if "cuda_graph_bs" not in self.server_args_overrides:
+                # note (Zhuofeng Li): exact-size replay avoids resetting padded slots.
+                overrides["cuda_graph_bs"] = list(range(1, max_decode_rows + 1))
+            else:
+                pass
+        else:
+            pass
+
     def customize_server_args(self, server_args: ServerArgs) -> None:
         self.context_length = int(server_args.context_length)
 
+    def infra_kwargs(self) -> InfrastructureOptions:
+        if self.speculative_worker_class is None:
+            return {}
+        else:
+            # note (wilsonzheng0327): the worker is built for overlap or for the synchronous verify loop, so the choice must reach it at construction.
+            return {
+                "supports_speculative_decoding": True,
+                "speculative_worker_class": self.speculative_worker_class,
+                "enable_async_decode": self.enable_async_decode,
+            }
+
     def setup_model_resources(
         self,
-        model: Qwen3ASRForConditionalGeneration | _DummyModel,
+        model: Qwen3ASRForConditionalGeneration,
         server_args: ServerArgs,
         *,
         generation_cuda_graph_enabled: bool,
     ) -> None:
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
-        if use_mlx():
-            # Note (yexiaodong): Native MLX prefill owns audio encoding, so the
-            # Torch pre-LM service and its CUDA graphs must remain uninitialized.
-            return
-        else:
-            pass
         if self.uses_torch_mps():
             # Note (yexiaodong): Torch MPS encodes audio inside model prefill,
             # while the pre-LM service owns CUDA-only streams and graphs. The
@@ -463,16 +584,19 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         Callable[[Qwen3ASRRequestData], StagePayload],
     ]:
         del model
-        from sglang.srt.hardware_backend.mlx.runtime import use_mlx
-
         return request_builders.make_qwen3_asr_scheduler_adapters(
             tokenizer=self.tokenizer,
             feature_extractor=self.feature_extractor,
             max_new_tokens=self.max_new_tokens,
-            context_length=self.context_length,
+            # note (wilsonzheng0327): requests keep the limit they have without a draft; only the engine holds the reserve.
+            context_length=self.context_length - self.engine_context_padding,
             audio_encoder_service=self.audio_encoder_service,
             should_wait_for_encode=self.should_wait_for_encode,
-            greedy_only=use_mlx() or self.uses_torch_mps(),
+            # NPU DFlash verification uses argmax and cannot preserve sampling.
+            greedy_only=self.uses_torch_mps()
+            or (current_platform.is_npu() and self.draft_checkpoint is not None),
+            # The Torch MPS runner takes one audio item per request.
+            split_refresh_windows=not self.uses_torch_mps(),
         )
 
     def make_abort_callback(self) -> Callable[[str], None] | None:
@@ -494,8 +618,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         if self.audio_encoder_service is None:
             return {}
         else:
-            pass
-        return {"shutdown_callback": self.audio_encoder_service.close}
+            return {"shutdown_callback": self.audio_encoder_service.close}
 
     def cleanup_build_failure(self) -> None:
         if self.audio_encoder_service is not None:
@@ -507,6 +630,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
     def extra_scheduler_kwargs(self) -> SchedulerExtras[Qwen3ASRRequestData]:
         use_torch_mps = self.uses_torch_mps()
         return {
+            "enable_plain_fallback": self.enable_plain_fallback,
             "stream_output_builder": request_builders.make_qwen3_asr_stream_output_builder(
                 tokenizer=self.tokenizer,
                 min_emit_interval_s=self.stream_emit_interval_s,
@@ -514,7 +638,18 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             "enable_async_decode": (
                 False if use_torch_mps else self.enable_async_decode
             ),
-            "async_decode_min_batch_size": self.async_decode_min_batch_size,
+            # note (wilsonzheng0327): with a draft a lone request decodes synchronously, because overlap made its first streamed text about 20% (2 ms) later than without a draft, while larger batches keep overlap.
+            "async_decode_min_batch_size": (
+                (1 if self.draft_checkpoint is None else 2)
+                if self.async_decode_min_batch_size is None
+                else self.async_decode_min_batch_size
+            ),
+            # note (siju-samuel): on XPU, disabling async decode keeps request-build admission FIFO.
+            "async_prefill": (
+                current_platform.is_cuda()
+                or (current_platform.is_xpu() and self.enable_async_decode)
+            )
+            and self.draft_checkpoint is None,
             "request_build_max_workers": (
                 1 if use_torch_mps else self.request_build_max_workers
             ),
@@ -527,7 +662,10 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             "prefill_coalesce_requires_pending_builds": (
                 self.prefill_coalesce_requires_pending_builds
             ),
+            # note (ychu824): with a draft this defaults to off, because holding prefills during decode delayed the first text and did not raise throughput.
             "prefill_coalesce_after_builds_during_decode": (
-                self.prefill_coalesce_after_builds_during_decode
+                self.draft_checkpoint is None
+                if self.prefill_coalesce_after_builds_during_decode is None
+                else self.prefill_coalesce_after_builds_during_decode
             ),
         }

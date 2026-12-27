@@ -3,16 +3,26 @@
 
 from __future__ import annotations
 
+import copy
+import gc
 import math
+import weakref
+from unittest.mock import Mock
 
 import pytest
 import torch
 
+from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
+    AttentionState,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.dit import (
+    Attention,
     CausalConvBlock,
+    ConvBlockState,
     DiT,
     TimestepEmbedder,
 )
+from tests.unit_test.fixtures.accelerator import require_cuda
 
 TIMESTEP_MAX_PERIOD = 10000
 TIMESTEP_SCALE = 1000
@@ -64,6 +74,87 @@ def test_timestep_embedding_autocast_keeps_fp32_frequencies(
         torch.testing.assert_close(embedder(timesteps), expected, rtol=0, atol=0)
 
 
+class RecordedFrequencies:
+    """Delegate frequency conversions to the real tensor while recording weak references."""
+
+    def __init__(self, frequencies: torch.Tensor) -> None:
+        self.frequencies = frequencies
+        self.conversions: list[
+            tuple[torch.dtype, weakref.ReferenceType[torch.Tensor]]
+        ] = []
+
+    def to(self, target: torch.Tensor) -> torch.Tensor:
+        converted = self.frequencies.to(target)
+        self.conversions.append((target.dtype, weakref.ref(converted)))
+        return converted
+
+
+def test_timestep_embedding_frequency_cache_preserves_per_dtype_tensors() -> None:
+    """Mixed-dtype calls keep each converted frequency tensor alive instead of overwriting one slot."""
+    embedder = TimestepEmbedder(16).to(torch.bfloat16).eval()
+    recorded = RecordedFrequencies(embedder.frequencies)
+    embedder.frequencies = recorded
+    timesteps_bf16 = torch.linspace(0, 1, 11, dtype=torch.bfloat16)
+    timesteps_fp32 = torch.linspace(0, 1, 11, dtype=torch.float32)
+
+    out_bf16 = embedder(timesteps_bf16)
+    assert len(recorded.conversions) == 1
+    bf16_dtype, bf16_ref = recorded.conversions[0]
+    assert bf16_dtype == torch.bfloat16
+    assert bf16_ref() is not None
+
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        out_fp32 = embedder(timesteps_fp32)
+    gc.collect()
+
+    assert bf16_ref() is not None
+    torch.testing.assert_close(embedder(timesteps_bf16), out_bf16, rtol=0, atol=0)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        torch.testing.assert_close(embedder(timesteps_fp32), out_fp32, rtol=0, atol=0)
+    assert len(recorded.conversions) == 2
+
+
+@pytest.mark.accelerator
+def test_timestep_embedding_cuda_graph_survives_mixed_dtype_call() -> None:
+    """A mixed-dtype call must not evict a frequency tensor captured inside a CUDA graph."""
+    require_cuda()
+    embedder = TimestepEmbedder(16).to(device="cuda", dtype=torch.float16).eval()
+    eager_reference = copy.deepcopy(embedder)
+    recorded = RecordedFrequencies(embedder.frequencies)
+    embedder.frequencies = recorded
+    static_t = torch.linspace(0, 1, 11, device="cuda", dtype=torch.float32)
+    stream_t = static_t.to(torch.float16)
+    capture_stream = torch.cuda.Stream()
+
+    with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16):
+        expected_stream = eager_reference(stream_t).clone()
+        capture_stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(capture_stream):
+            expected = embedder(static_t).clone()
+        capture_stream.synchronize()
+        assert len(recorded.conversions) == 1
+        fp32_dtype, fp32_ref = recorded.conversions[0]
+        assert fp32_dtype == torch.float32
+        assert fp32_ref() is not None
+
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=capture_stream):
+            graph_out = embedder(static_t)
+        capture_stream.synchronize()
+
+        stream_out = embedder(stream_t).clone()
+        gc.collect()
+        assert fp32_ref() is not None
+        assert len(recorded.conversions) == 2
+
+        with torch.cuda.stream(capture_stream):
+            graph.replay()
+        capture_stream.synchronize()
+
+    torch.testing.assert_close(graph_out, expected, rtol=0, atol=0)
+    torch.testing.assert_close(stream_out, expected_stream, rtol=0, atol=0)
+
+
 def test_packed_causal_conv_preserves_sequence_boundaries() -> None:
     torch.manual_seed(0)
     block = CausalConvBlock(4, 4).eval()
@@ -84,6 +175,50 @@ def test_packed_causal_conv_preserves_sequence_boundaries() -> None:
         torch.cat(rows), real_frame_positions, real_frame_mask
     )
     torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("frame_count", [9, 16, 33])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_channels_last_causal_conv_matches_channel_first(
+    frame_count: int, dtype: torch.dtype
+) -> None:
+    torch.manual_seed(0)
+    channel_first = CausalConvBlock(64, 64).to("cuda", dtype).eval()
+    channels_last = copy.deepcopy(channel_first)
+    channels_last.use_channels_last()
+    frames = torch.randn(frame_count, 64, device="cuda", dtype=dtype)
+    causal_padding_frames = channel_first.kernel_size - 1
+    real_frame_positions = (
+        torch.arange(frame_count, device="cuda") + causal_padding_frames
+    )
+    real_frame_mask = torch.zeros(
+        frame_count + causal_padding_frames, dtype=torch.bool, device="cuda"
+    )
+    real_frame_mask[real_frame_positions] = True
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            channels_last(frames.unsqueeze(0))[0],
+            channel_first(frames.unsqueeze(0))[0],
+        )
+        torch.testing.assert_close(
+            channels_last.forward_packed(frames, real_frame_positions, real_frame_mask),
+            channel_first.forward_packed(frames, real_frame_positions, real_frame_mask),
+        )
+        # The streaming path carries a two-frame history between chunks.
+        state_first, state_last = ConvBlockState(), ConvBlockState()
+        for chunk in frames.unsqueeze(0).split(4, dim=1):
+            expected, state_first = channel_first(chunk, state=state_first)
+            actual, state_last = channels_last(chunk, state=state_last)
+            torch.testing.assert_close(actual, expected)
+        # The history also keeps the channel-first path's contiguous layout.
+        torch.testing.assert_close(
+            state_last.first.history, state_first.first.history, check_stride=True
+        )
+        torch.testing.assert_close(
+            state_last.second.history, state_first.second.history, check_stride=True
+        )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
@@ -168,3 +303,131 @@ def test_variable_length_stays_padded_off_cuda(
         model.enable_variable_length = False
         padded = model(noisy_mel, mask, mu, timesteps, speaker_embeddings, cond)
     torch.testing.assert_close(variable_length, padded)
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_streaming_attention_keeps_its_key_value_history_in_the_flow_dtype(
+    dtype: torch.dtype,
+) -> None:
+    torch.manual_seed(0)
+    attention = Attention(dim=64, num_heads=2, head_dim=32, qk_norm=True)
+    attention = attention.to("cuda", dtype).eval()
+    first_chunk, second_chunk = torch.randn(1, 6, 64, device="cuda", dtype=dtype).split(
+        3, dim=1
+    )
+
+    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+        _, state = attention(first_chunk, None, state=AttentionState())
+        _, state = attention(second_chunk, None, state=state)
+
+    assert state.history.dtype == dtype, "the streaming history keeps the flow dtype"
+    assert state.history.shape[2] == 6, "the history holds both chunks"
+
+
+@pytest.mark.parametrize("batch_rows", [1, 4])
+@pytest.mark.parametrize("qkv_bias", [False, True])
+def test_fused_streaming_qkv_preserves_attention_and_cache(
+    batch_rows: int, qkv_bias: bool
+) -> None:
+    torch.manual_seed(0)
+    separate = Attention(
+        dim=64, num_heads=2, head_dim=32, qkv_bias=qkv_bias, qk_norm=True
+    )
+    separate.eval()
+    fused = copy.deepcopy(separate)
+    fused.enable_fused_qkv()
+    fused.to_q.forward = Mock(wraps=fused.to_q.forward)
+    assert fused.state_dict().keys() == separate.state_dict().keys()
+    prompt = torch.randn(batch_rows, 7, 64)
+    chunk = torch.randn(batch_rows, 5, 64)
+
+    with torch.inference_mode():
+        expected_prompt, separate_state = separate(prompt, None, state=AttentionState())
+        actual_prompt, fused_state = fused(prompt, None, state=AttentionState())
+        fused.to_q.forward.assert_not_called()
+        torch.testing.assert_close(actual_prompt, expected_prompt)
+        assert separate_state is not None and fused_state is not None
+        assert separate_state.history is not None and fused_state.history is not None
+        torch.testing.assert_close(fused_state.history, separate_state.history)
+
+        separate_window = torch.cat(
+            (
+                separate_state.history.new_zeros(batch_rows, 2, 5, 64),
+                separate_state.history,
+            ),
+            dim=2,
+        )
+        fused_window = separate_window.clone()
+        mask = torch.ones(batch_rows, 5, 12, dtype=torch.bool)
+        mask[0, :, -2:] = False
+        expected, _ = separate(chunk, mask, window=separate_window)
+        actual, _ = fused(chunk, mask, window=fused_window)
+        fused.to_q.forward.assert_not_called()
+
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(fused_window, separate_window)
+
+
+@pytest.mark.parametrize("qkv_bias", [False, True])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_fused_streaming_qkv_shares_storage_and_reload(
+    qkv_bias: bool, dtype: torch.dtype
+) -> None:
+    attention = Attention(dim=64, num_heads=2, head_dim=32, qkv_bias=qkv_bias)
+    attention = attention.to(dtype=dtype).eval()
+    checkpoint_keys = attention.state_dict().keys()
+    with torch.inference_mode():
+        attention.enable_fused_qkv()
+    packed_weight = attention.fused_qkv_weight
+    packed_bias = attention.fused_qkv_bias
+    assert packed_weight is not None
+    projections = (attention.to_q, attention.to_k, attention.to_v)
+    for index, projection in enumerate(projections):
+        assert projection.weight.untyped_storage().data_ptr() == (
+            packed_weight.untyped_storage().data_ptr()
+        )
+        assert projection.weight.storage_offset() == index * projection.weight.numel()
+        if qkv_bias:
+            assert packed_bias is not None and projection.bias is not None
+            assert projection.bias.untyped_storage().data_ptr() == (
+                packed_bias.untyped_storage().data_ptr()
+            )
+            assert projection.bias.storage_offset() == index * projection.bias.numel()
+        else:
+            assert packed_bias is None and projection.bias is None
+    assert attention.state_dict().keys() == checkpoint_keys
+
+    replacement = Attention(dim=64, num_heads=2, head_dim=32, qkv_bias=qkv_bias)
+    replacement = replacement.to(dtype=dtype).eval()
+    attention.load_state_dict(replacement.state_dict(), strict=True)
+    expected_weight = torch.cat(
+        [
+            projection.weight
+            for projection in (replacement.to_q, replacement.to_k, replacement.to_v)
+        ]
+    )
+    torch.testing.assert_close(packed_weight, expected_weight, rtol=0, atol=0)
+    if qkv_bias:
+        expected_bias = torch.cat(
+            [
+                projection.bias
+                for projection in (replacement.to_q, replacement.to_k, replacement.to_v)
+            ]
+        )
+        torch.testing.assert_close(packed_bias, expected_bias, rtol=0, atol=0)
+    else:
+        pass
+
+    attention.enable_fused_qkv()
+    assert attention.fused_qkv_weight is packed_weight
+    assert attention.fused_qkv_bias is packed_bias
+    assert attention.state_dict().keys() == replacement.state_dict().keys()
+    prompt = torch.randn(1, 5, 64, dtype=dtype)
+    with torch.inference_mode():
+        expected, expected_state = replacement(prompt, None, state=AttentionState())
+        actual, actual_state = attention(prompt, None, state=AttentionState())
+    assert actual_state is not None and expected_state is not None
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(actual_state.history, expected_state.history)

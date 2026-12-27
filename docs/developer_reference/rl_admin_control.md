@@ -5,7 +5,7 @@ The contract follows the SGLang and Miles control surface while preserving the
 Omni pipeline boundary:
 
 ```text
-HTTP / router -> Client -> Coordinator -> Stage -> Scheduler -> ModelWorker
+Worker HTTP API -> Client -> Coordinator -> Stage -> Scheduler -> ModelWorker
 ```
 
 The control plane carries only metadata and small result summaries. Tensor
@@ -17,12 +17,10 @@ group, or another data plane.
 Admin endpoints are unauthenticated by default for backward compatibility. They
 require `Authorization: Bearer <key>` when either of these is set:
 
-- `admin_api_key` passed to the worker/router `create_app(...)`
+- `admin_api_key` passed to the worker `create_app(...)`
 - `SGLANG_OMNI_ADMIN_KEY` in the environment
 
-The external router also accepts `--admin-api-key`. The router forwards the
-`Authorization` header to workers, so a deployment can use the same key at both
-layers.
+Send administrative requests directly to the worker endpoints. The Omni Router does not expose these APIs or broadcast administrative requests.
 
 ## Worker Endpoints
 
@@ -37,6 +35,8 @@ The worker server supports:
 - `POST /destroy_weights_update_group`
 - `POST /update_weights_from_distributed`
 - `GET|POST /weights_checker`
+- `POST /flush_cache`
+- `GET /cache_stats`
 
 `/update_weights_from_disk` is the primary implemented update path. It pauses
 the target scheduler, optionally aborts active requests, calls the underlying
@@ -58,7 +58,7 @@ updated the model weights; recover by reloading or otherwise repairing the
 worker before calling `continue_generation`.
 
 `/update_weights_from_tensor` is still reserved for a future tensor data-plane
-integration and returns HTTP 501 from the worker and router HTTP APIs. Once
+integration and returns HTTP 501 from the worker HTTP API. Once
 enabled, a failed tensor update leaves the scheduler paused because tensor
 loading is non-transactional; repair the worker before calling
 `continue_generation`.
@@ -74,20 +74,6 @@ Stages without an admin-capable scheduler return a successful skipped result so
 mixed pipelines can broadcast model info or pause commands without failing on
 pre/post-processing stages.
 
-## Router Behavior
-
-The external router broadcasts admin requests to every non-dead worker. Update
-and pause routes temporarily disable target workers from normal request routing
-while the broadcast is in flight, then restore each worker's previous disabled
-state.
-
-The router serializes pause, distributed group lifecycle, and weight-update
-broadcasts with an admin update lock. If another update holds the lock for too
-long, the router returns HTTP 503 instead of blocking subsequent admin callers
-indefinitely. If distributed group initialization fails or times out, the target
-worker remains disabled until an operator explicitly re-enables it after
-recovery.
-
 ## Weight Checker
 
 `/weights_checker` supports `snapshot`, `reset_tensors`, `compare`, and
@@ -95,3 +81,21 @@ recovery.
 name, dtype, shape, and raw bytes, then derives a per-rank checksum from the
 sorted tensor digests. Full-model SHA256 checks block inference on that worker
 until the digest completes.
+
+## Cache Administration
+
+The worker API exposes `POST /flush_cache` and `GET /cache_stats` on every app built with `create_app(...)` via `register_admin`.
+
+> **Security recommendation:** Set `SGLANG_OMNI_ADMIN_KEY` (or pass `admin_api_key` to `create_app(...)`) in any shared or production deployment. `/flush_cache` is cheap to call and costly to absorb because it drops cached KV prefixes, encoder outputs, reference prompts, and speaker artifacts across the server. When configured, both endpoints require `Authorization: Bearer <key>`.
+
+### `POST /flush_cache`
+
+`/flush_cache` clears the Omni scheduler prefix cache and reusable caches registered with stages or the API server, including uploaded-voice artifacts, between idle runs (such as benchmark iterations). Native engine KV caches such as Cosmos3 Reasoner's and unregistered model caches such as Nemotron Transcribe's multimodal embedding cache are outside this interface. A stage reports `prefix_cache: "not_applicable"` when it does not expose a prefix-cache flush.
+
+- **Up-front refusal and single-round commit (`HTTP 400`):** The coordinator first rejects the request before messaging stages if it tracks in-flight requests, pending completions, abort tasks, open sessions, session graphs, or busy API-process caches. Otherwise it dispatches one `flush_cache` round without holding an admission gate. Each stage checks its active requests, receive tasks, in-flight aborted scheduler work (including `OmniScheduler` request-build threads, `SimpleScheduler`, and `ThreadedSimpleScheduler`), and cache busy state; a busy stage refuses without clearing its own caches, and the response carries per-stage receipts (`prefix_cache`, `cleared_stage_caches`, `busy_stage_caches`, and `cleared_process_caches` / `busy_process_caches` on cache owners) showing what each stage cleared or skipped. API-process caches are cleared only when all stages succeed. New traffic can refill evicted caches immediately.
+- **Deadline enforcement and partial timeout receipts (`HTTP 504`):** One monotonic `_deadline` spans the coordinator admin-lock wait and IPC dispatch and is checked when a stage or queued scheduler action picks up the request. On TP stages, ranks agree on expiry and readiness over the TP CPU process group; uniform errors across every rank return `HTTP 400` like TP1, while only diverged TP reset outcomes (or an unavailable outcome collective) terminate the worker. Timeouts or expired actions return `HTTP 504` carrying `{"detail": <AdminResponse>}` with every stage receipt received before the deadline and timeout rows for missing stages.
+- **Busy cache IDs:** Any cache that refuses a clear is reported by its stable registry ID (`<name>:<id>`), matching the keys returned by `/cache_stats`.
+
+### `GET /cache_stats`
+
+`/cache_stats` returns lifetime counters and current occupancy (`entries`, `bytes`, `evictions`, and wrapper `hits`/`misses`/`merged` where tracked; unavailable counters are `null`) for each stage's `stage_caches`, each worker process's shared `process_caches` (reported once by its `process_cache_owner`), and the API server process (`stage="api_server"`, `role="api_server"`). A null `prefix_cache` means that the stage does not report prefix-cache statistics. Prefix-cache counters (`new_tokens`, `cached_tokens`, `cached_share`) persist across `/flush_cache`; benchmark clients should take deltas around their measurement window.

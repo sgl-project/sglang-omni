@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Process-level replicas.
 
-A logical Process with ``num_replicas = N`` is copied whole: every member stage
+A logical Process with num_replicas = N is copied whole: every member stage
 gets N instances, and instances with the same index form one complete Process
 replica. Expansion runs after the logical Process plan is compiled, so it never
 changes Process membership.
 
 Model code, route hooks, and placement policies keep referring to the logical
-stage name; the runtime resolves ``(logical name, request binding) -> instance``
+stage name; the runtime resolves (logical name, request binding) -> instance
 at every send site. Bindings are chosen once per replicated Process at
 admission, projected onto that Process's member stages, and propagated on the
 message envelope.
@@ -37,6 +37,7 @@ __all__ = [
     "parse_replica_instance_name",
     "ReplicaTopology",
     "expand_replica_stages",
+    "warn_replica_device_overrides",
     "BindingPolicy",
     "RoundRobinBindingPolicy",
     "assign_replica_bindings",
@@ -121,6 +122,34 @@ class ReplicaTopology:
         )
 
 
+def warn_replica_device_overrides(
+    stages_cfg: list[StageConfig],
+    plan: LogicalProcessPlan,
+) -> None:
+    """Warn when process devices move a GPU stage off its declared placement."""
+    stage_by_name = {stage.name: stage for stage in stages_cfg}
+    for process in plan.processes:
+        if process.replica_devices is not None:
+            for stage_name in process.stage_names:
+                stage = stage_by_name[stage_name]
+                assignments = [
+                    replica_stage_gpu(stage, devices)
+                    for devices in process.replica_devices
+                ]
+                if stage.gpu is not None and any(
+                    assignment != stage.gpu for assignment in assignments
+                ):
+                    logger.warning(
+                        f"Stage {stage.name!r}: processes.{process.name}.replica_devices "
+                        f"overrides gpu={stage.gpu!r}; replica GPU assignments: "
+                        f"{assignments}"
+                    )
+                else:
+                    pass
+        else:
+            pass
+
+
 def expand_replica_stages(
     stages_cfg: list[StageConfig],
     plan: LogicalProcessPlan,
@@ -128,9 +157,9 @@ def expand_replica_stages(
     """Expand replicated logical Processes into per-replica instance stages.
 
     Every member stage of a Process with N replicas is copied N times, and
-    copies sharing an index form one complete Process replica ``P@rN``. Instance
-    stages keep logical names in their wiring (``next``, ``stream_to``,
-    ``wait_for``, ``project_payload``); resolution to a concrete instance
+    copies sharing an index form one complete Process replica P@rN. Instance
+    stages keep logical names in their wiring (next, stream_to,
+    wait_for, project_payload); resolution to a concrete instance
     happens at send time from the request's bindings.
     """
     replicas: dict[str, tuple[str, ...]] = {}
@@ -148,6 +177,18 @@ def expand_replica_stages(
             )
 
     stage_by_name = {stage.name: stage for stage in stages_cfg}
+    for stage_name, instances in replicas.items():
+        if stage_by_name[stage_name].http_routes:
+            # The relay sends every request under a prefix to one socket, and
+            # a route's state (such as a job a later request polls) lives in
+            # the instance that served it.
+            raise ValueError(
+                f"Stage {stage_name!r} serves http_routes, so it must run as one "
+                f"instance, but its process has {len(instances)} replicas"
+            )
+        else:
+            pass
+    warn_replica_device_overrides(stages_cfg, plan)
     for process in plan.processes:
         if not process.is_replicated:
             # Note (kaige): replica_devices covers index 0 too, so a single
@@ -213,7 +254,7 @@ def replica_stage_gpu(
 ) -> int | list[int] | None:
     """Return the device placement one replica of *stage_cfg* runs on.
 
-    ``replica_devices`` only covers GPU stages; a CPU stage in a mixed process
+    replica_devices only covers GPU stages; a CPU stage in a mixed process
     stays on the host.
     """
     if devices is None or stage_cfg.gpu is None:
@@ -235,7 +276,7 @@ def validate_device_assignment(
     """Fail fast on GPU ids outside this host's visible devices.
 
     Ids are indices into the launcher's visible devices, so the caller must
-    pass ``device_count`` from the launcher process. ``None`` skips the check
+    pass device_count from the launcher process. None skips the check
     when CUDA is unavailable or the device count is unknown.
     """
     if device_count is None:
@@ -249,7 +290,7 @@ def validate_device_assignment(
             continue
         else:
             pass
-        ids = [gpu] if isinstance(gpu, int) else gpu
+        ids = stage_cfg.runtime_gpu_ids or ([gpu] if isinstance(gpu, int) else gpu)
         for gpu_id in ids:
             if gpu_id >= device_count:
                 raise ValueError(

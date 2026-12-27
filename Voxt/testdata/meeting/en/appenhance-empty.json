@@ -1,0 +1,10 @@
+{
+  "name": "appenhance-empty",
+  "kind": "appenhance",
+  "appenhance": {
+    "enabled": true,
+    "enabled_text": "On",
+    "selected": "",
+    "groups": []
+  }
+}

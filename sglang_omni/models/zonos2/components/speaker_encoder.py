@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """ZONOS2 speaker encoder producing the raw 2048-d voice embedding.
 
-Port of the reference ``Qwen3SpeakerEmbedding`` plus the server audio loader.
-LDA (2048->1024) and ``speaker_projection`` (1024->2048) live in modeling.py.
+Port of the reference Qwen3SpeakerEmbedding plus the server audio loader.
+LDA (2048->1024) and speaker_projection (1024->2048) live in modeling.py.
 """
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ SPEAKER_EMBEDDING_DIM = 2048
 class Qwen3SpeakerEmbedding(nn.Module):
     """Qwen3 voice embedding extractor for 2048-d speaker-conditioned checkpoints.
 
-    Model id, mel parameters and preprocessing match the reference exactly so the
-    raw embedding is bit-for-bit identical.
+    The default model id, mel parameters and preprocessing match the reference
+    exactly so the raw embedding is bit-for-bit identical.
     """
 
     MODEL_NAME = "marksverdhei/Qwen3-Voice-Embedding-12Hz-1.7B"
@@ -46,13 +46,19 @@ class Qwen3SpeakerEmbedding(nn.Module):
     F_MIN = 0.0
     F_MAX = 12_000.0
 
-    def __init__(self, device: str, compile_forward: bool = False) -> None:
+    def __init__(
+        self,
+        device: str,
+        compile_forward: bool = False,
+        *,
+        speaker_embedding_model_name_or_path: str,
+    ) -> None:
         super().__init__()
         self.device = device
         self.compile_forward = compile_forward
         self.compiled = None
         self.model = AutoModel.from_pretrained(
-            self.MODEL_NAME,
+            speaker_embedding_model_name_or_path,
             trust_remote_code=True,
         )
         self.model.to(device)
@@ -112,7 +118,7 @@ class Qwen3SpeakerEmbedding(nn.Module):
             # one graph across variable audio lengths instead of per-length recompiles.
             torch._dynamo.mark_dynamic(
                 mel, 1
-            )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            )  # noqa: SLF001  # leading-underscore: upstream private spelling
         else:
             pass
         return self.model(input_values=mel).last_hidden_state.to(torch.float32)
@@ -179,7 +185,7 @@ def transcode_audio_bytes_to_wav(audio_bytes: bytes) -> bytes:
 
 
 def decode_wav_bytes(wav_bytes: bytes) -> tuple[torch.Tensor, int]:
-    """Decode PCM WAV bytes to a ``[channels, T]`` float32 waveform in [-1, 1]."""
+    """Decode PCM WAV bytes to a [channels, T] float32 waveform in [-1, 1]."""
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wav_file:
             sample_rate = wav_file.getframerate()
@@ -250,8 +256,8 @@ class Zonos2RefInput:
 class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
     """Turns reference audio into the raw 2048-d ZONOS2 speaker embedding.
 
-    The Qwen3 model is loaded lazily on first :meth:`encode`. Caching and
-    single-flight dedup run on the shared :class:`ReferenceEncodeService` keyed by
+    The Qwen3 model is loaded lazily on first encode. Caching and
+    single-flight dedup run on the shared ReferenceEncodeService keyed by
     a content hash, so a repeated reference audio costs at most one forward.
     """
 
@@ -267,7 +273,14 @@ class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
         device: str,
         cache_max_items: int = 256,
         compile_forward: bool = False,
+        speaker_embedding_model_name_or_path: str | None = None,
     ):
+        if speaker_embedding_model_name_or_path is None:
+            speaker_embedding_model_name_or_path = Qwen3SpeakerEmbedding.MODEL_NAME
+        elif not speaker_embedding_model_name_or_path.strip():
+            raise ValueError("speaker_embedding_model_name_or_path must not be empty")
+        else:
+            pass
         if int(cache_max_items) < 1:
             raise ValueError(f"cache_max_items must be >= 1, got {cache_max_items}")
         else:
@@ -275,6 +288,7 @@ class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
         self.device = device
         self.embedder: Qwen3SpeakerEmbedding | None = None
         self.embedder_lock = threading.Lock()
+        self.encoder_id = speaker_embedding_model_name_or_path
         # note (Yue Yin): opt-in compile kill-switch (default OFF for bit-for-bit
         # parity); driven by the speaker_encode stage's spk_compile factory arg.
         self.compile = compile_forward
@@ -294,7 +308,9 @@ class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
             with self.embedder_lock:
                 if self.embedder is None:
                     self.embedder = Qwen3SpeakerEmbedding(
-                        device=self.device, compile_forward=self.compile
+                        device=self.device,
+                        compile_forward=self.compile,
+                        speaker_embedding_model_name_or_path=self.encoder_id,
                     )
                 else:
                     pass
@@ -307,10 +323,10 @@ class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
         ref_audio: object,
         sample_rate: int | None = None,
     ) -> torch.Tensor:
-        """Encode reference audio into a raw ``[2048]`` CPU float32 embedding.
+        """Encode reference audio into a raw [2048] CPU float32 embedding.
 
-        ``ref_audio`` may be a file path, raw audio bytes, or a
-        ``(waveform, sample_rate)`` pair.
+        ref_audio may be a file path, raw audio bytes, or a
+        (waveform, sample_rate) pair.
         """
         embedding, _ = self.encode_with_fingerprint(ref_audio, sample_rate)
         return embedding
@@ -404,7 +420,7 @@ class SpeakerEncoder(TensorReferenceEncodeHook[Zonos2RefInput]):
     def select_embedding(
         output: torch.Tensor | tuple[torch.Tensor, ...],
     ) -> torch.Tensor:
-        """Reduce the model output to a ``[2048]`` CPU float32 vector.
+        """Reduce the model output to a [2048] CPU float32 vector.
 
         Squeeze the batch dim and pick the candidate with 2048 elements.
         """

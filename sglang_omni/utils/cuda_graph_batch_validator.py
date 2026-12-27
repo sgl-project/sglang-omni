@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class BufferProbe:
-    """Per-model ``(label, fn)`` extractors reading the allocated buffer first dim."""
+    """Per-model (label, fn) extractors reading the allocated buffer first dim."""
 
     extractors: tuple[tuple[str, Callable[[torch.nn.Module], int]], ...]
     note: str = ""
@@ -39,7 +39,12 @@ _BUFFER_PROBES: dict[str, BufferProbe] = {
         note="sampler pool = max_running_requests + 1 (one reserved padding row)",
     ),
     "Qwen3TTSTalker": BufferProbe(
-        (("feedback_buffer", lambda m: m.feedback_buffer.shape[0]),)
+        (
+            (
+                "decode_feedback_embedding.weight",
+                lambda m: m.decode_feedback_embedding.weight.shape[0],
+            ),
+        )
     ),
     "MossTTSDelaySGLangModel": BufferProbe(
         (
@@ -240,7 +245,7 @@ def read_captured_bs(model_runner: object) -> list[int] | None:
 
 
 def read_model_buffer_capacity(model: object) -> tuple[int | None, str]:
-    """Return ``(min_capacity, source)`` over the model's registered buffers.
+    """Return (min_capacity, source) over the model's registered buffers.
 
     A model may register several per-request buffers; the safe capacity is the
     smallest one, so all that resolve are read and the minimum is returned.

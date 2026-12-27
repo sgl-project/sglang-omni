@@ -2,8 +2,8 @@
 """StagePayload <-> SGLang request adapters for ARK-ASR-3B.
 
 Mirrors the checkpoint's processor: mel features via WhisperFeatureExtractor,
-prompt = ``<|user|>...<|begin_of_audio|>{N audio tokens}<|end_of_audio|>
-Please transcribe this audio.<|assistant|>``, then the ``<|audio|>`` (id
+prompt = <|user|>...<|begin_of_audio|>{N audio tokens}<|end_of_audio|>
+Please transcribe this audio.<|assistant|>, then the <|audio|> (id
 151663) placeholders are scattered with encoder output by the model's
 general_mm_embed_routine. ARK's LM is a dense Qwen2 (1-D RoPE, no MRoPE).
 """
@@ -35,6 +35,7 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
+from sglang_omni.utils.audio import audio_item_identity
 
 from .audio_lengths import arkasr_num_audio_tokens
 
@@ -76,13 +77,13 @@ def decode_token_ids(
 def build_suppressed_token_ids(
     tokenizer: PreTrainedTokenizerBase,
 ) -> list[int]:
-    """All special / ``<...>`` added marker token ids except EOS.
+    """All special / <...> added marker token ids except EOS.
 
-    The checkpoint ships no ``bad_words_ids`` in its generation config, so plain
-    ``skip_special_tokens=True`` decoding leaks the non-special added markers
-    (e.g. ``<tool_call>``, ``<|audio|>``, ``<|fim_*|>``) verbatim into
+    The checkpoint ships no bad_words_ids in its generation config, so plain
+    skip_special_tokens=True decoding leaks the non-special added markers
+    (e.g. <tool_call>, <|audio|>, <|fim_*|>) verbatim into
     transcripts on adversarial / OOD audio. We defensively suppress every
-    reserved marker (all ``all_special_ids`` plus ``<...>``-wrapped added
+    reserved marker (all all_special_ids plus <...>-wrapped added
     tokens) except EOS at generation. Returned sorted for determinism.
     """
     eos = tokenizer.eos_token_id
@@ -106,11 +107,9 @@ def make_arkasr_scheduler_adapters(
     tokenizer: PreTrainedTokenizerBase,
     max_new_tokens: int,
     feature_extractor: WhisperFeatureExtractor | None = None,
-    context_length: int | None = None,
     merge_factor: int = 4,
     audio_token_id: int = 151663,
     audio_encoder_service: ArkasrPreLMEncoderService | None = None,
-    mlx_mode: bool = False,
 ) -> tuple[
     Callable[[StagePayload], ArkASRRequestData | DeferredAdmission[ArkASRRequestData]],
     Callable[[ArkASRRequestData], StagePayload],
@@ -121,10 +120,14 @@ def make_arkasr_scheduler_adapters(
         pass
 
     eos_token_id = int(tokenizer.eos_token_id)
-    # MLX may emit added tokens whose IDs exceed tokenizer.vocab_size.
-    vocab_size = len(tokenizer) if mlx_mode else int(tokenizer.vocab_size)
+    vocab_size = int(tokenizer.vocab_size)
 
-    # CUDA suppresses reserved markers during sampling; MLX filters decoded IDs.
+    # Defensively suppress every reserved marker (special / <...> added
+    # token) except EOS. The checkpoint ships no bad_words_ids, so without this,
+    # adversarial / OOD audio can leak markers like <tool_call> or
+    # <|audio|> into transcripts (skip_special_tokens only strips the few
+    # "special" ones, not the non-special added tokens). We suppress at sampling
+    # (hard-negative logit_bias) and strip on decode as belt-and-suspenders.
     _suppressed_ids = build_suppressed_token_ids(tokenizer)
 
     def _build_prompt_ids(num_audio_tokens: int) -> list[int]:
@@ -141,12 +144,6 @@ def make_arkasr_scheduler_adapters(
     ) -> ArkASRRequestData | DeferredAdmission[ArkASRRequestData]:
         params = payload.request.params or {}
         temperature = float(params.get("temperature") or 0.0)
-        if mlx_mode and temperature != 0.0:
-            raise ValueError(
-                "ARK-ASR MLX currently supports only greedy decoding; set temperature=0"
-            )
-        else:
-            pass
         prepared = prepare_audio(
             payload, source_name="ARK-ASR", target_sample_rate=_SAMPLE_RATE
         )
@@ -180,7 +177,6 @@ def make_arkasr_scheduler_adapters(
 
         audio_item = MultimodalDataItem(
             modality=Modality.AUDIO,
-            hash=prepared.fingerprint_int,
             feature=features,
             model_specific_data={
                 "feature_attention_mask": feature_attention_mask,
@@ -192,7 +188,7 @@ def make_arkasr_scheduler_adapters(
         )
         # scatter contract (same as qwen3_asr): replace <|audio|> placeholders
         # with the item's pad_value and record the span as inclusive offsets.
-        audio_item.set_pad_value()
+        audio_item.set_identity(audio_item_identity(fingerprint))
         audio_start = input_ids.index(audio_token_id)
         input_ids = [
             audio_item.pad_value if tok == audio_token_id else tok for tok in input_ids
@@ -205,20 +201,6 @@ def make_arkasr_scheduler_adapters(
         mm_inputs.audio_token_id = audio_token_id
 
         request_max_new_tokens = int(params.get("max_new_tokens") or max_new_tokens)
-        if (
-            mlx_mode
-            and context_length is not None
-            and len(input_ids) + request_max_new_tokens > context_length - 1
-        ):
-            raise ValueError(
-                "ARK-ASR request is longer than the model's context length "
-                f"({len(input_ids)} prompt/audio tokens + "
-                f"{request_max_new_tokens} max_new_tokens > "
-                f"{context_length - 1} usable tokens); "
-                "reduce max_new_tokens or split the audio"
-            )
-        else:
-            pass
         sampling_params = SamplingParams(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
@@ -226,7 +208,7 @@ def make_arkasr_scheduler_adapters(
             stop_token_ids=[eos_token_id],
             logit_bias=(
                 {str(tid): -100.0 for tid in _suppressed_ids}
-                if _suppressed_ids and not mlx_mode
+                if _suppressed_ids
                 else None
             ),
         )
@@ -266,7 +248,9 @@ def make_arkasr_scheduler_adapters(
     def result_adapter(data: ArkASRRequestData) -> StagePayload:
         payload = data.stage_payload
         output_ids = list(data.output_ids or [])
-        # CUDA uses sampling bias; MLX relies on this marker-token filter.
+        # belt-and-suspenders: drop any suppressed marker tokens that slipped
+        # through before decoding (logit_bias suppresses them at sampling, but a
+        # non-greedy request could still surface one).
         if _suppressed_ids:
             _drop = set(_suppressed_ids)
             output_ids = [t for t in output_ids if t not in _drop]
@@ -285,6 +269,7 @@ def make_arkasr_scheduler_adapters(
                 "duration_s": data.audio_duration_s,
                 "asr_latency_s": engine_time_s,
                 "usage": {"engine_time_s": engine_time_s},
+                "spec_tokens_details": data.spec_tokens_details,
                 "modality": "text",
             },
         )

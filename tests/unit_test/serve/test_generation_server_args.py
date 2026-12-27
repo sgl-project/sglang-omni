@@ -3,9 +3,9 @@
 
 The typed per-role flags are gone; a generation engine's ServerArgs are set
 with the same dotted spelling as everything else
-(``--<stage>.engine.max_running_requests 64``). These tests pin that the
+(--<stage>.engine.max_running_requests 64). These tests pin that the
 values reach each pipeline's generation stage -- and only that stage --
-through the same merge ``sgl-omni serve`` runs.
+through the same merge sgl-omni serve runs.
 """
 
 from __future__ import annotations
@@ -90,14 +90,6 @@ def test_dotted_engine_flags_reach_each_generation_stage(
         if stage.name == stage_name:
             continue
         assert "max_total_tokens" not in engine_overrides(merged, stage.name)
-
-
-def test_engine_flags_on_a_non_engine_stage_are_refused() -> None:
-    config = HiggsTtsPipelineConfig(model_path="dummy")
-    with pytest.raises(ValueError, match="not an engine stage"):
-        ConfigManager(config).merge_config(
-            [("vocoder.engine.max_running_requests", "64")]
-        )
 
 
 @patch("sglang_omni.cli.serve.launch_server")

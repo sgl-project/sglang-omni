@@ -1,83 +1,183 @@
 # SPDX-License-Identifier: Apache-2.0
 """Encode streaming windows at any request progress in one batch."""
 
+from __future__ import annotations
+
+import logging
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import partial
+from types import ModuleType
 
 import torch
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache
 
-from sglang_omni.models.nemotron3_5_asr.cache import (
-    NemotronBatchAttentionCache,
-    NemotronBatchPaddingCache,
+from sglang_omni.audio.encoder_state_pool import (
+    EncoderGraphCapture,
+    EncoderStatePool,
+    EncoderStateSlot,
+    encode_pooled_encoder_windows,
 )
+from sglang_omni.models.nemotron3_5_asr.encoder_state_pool import (
+    NemotronEncoderStatePool,
+)
+from sglang_omni.platforms.device_graph import DeviceGraphBackend, ReplayableGraph
 from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron3_5_asr import (
     Nemotron3_5AsrForRNNT,
 )
-from sglang_omni.vendor.nemotron3_5_asr.modeling_nemotron_asr_streaming import (
-    NemotronAsrStreamingEncoderCausalConvPaddingCache,
-)
+
+logger = logging.getLogger(__name__)
 
 
-def encode_streaming_batch(
+def encode_pooled_streaming_batch(
     model: Nemotron3_5AsrForRNNT,
     input_features: Sequence[torch.Tensor],
     prompt_ids: torch.Tensor,
     *,
-    attention_caches: Sequence[DynamicCache],
-    padding_caches: Sequence[NemotronAsrStreamingEncoderCausalConvPaddingCache],
+    encoder_slots: Sequence[EncoderStateSlot],
+    num_lookahead_tokens: int,
+    graph_runner: NemotronStreamingEncoderGraphRunner | None = None,
+) -> torch.Tensor:
+    """Encode mixed first/subsequent windows while updating persistent slots."""
+    assert not model.training
+    pool = encoder_slots[0].pool
+    groups: dict[tuple[bool, int], list[int]] = defaultdict(list)
+    for index, (features, slot) in enumerate(
+        zip(input_features, encoder_slots, strict=True)
+    ):
+        groups[(slot.seen_frames == 0, features.shape[1])].append(index)
+    encoded_by_row: dict[int, torch.Tensor] = {}
+    for (is_first_chunk, mel_frames), indices in groups.items():
+        features = torch.cat([input_features[index] for index in indices])
+        slot_ids = torch.tensor(
+            [encoder_slots[index].slot_id for index in indices],
+            device=pool.layout.device,
+        )
+        captured_batch = (
+            graph_runner.captured_batches.get(len(indices))
+            if graph_runner is not None
+            and not is_first_chunk
+            and mel_frames == graph_runner.subsequent_mel_frames
+            else None
+        )
+        if captured_batch is None:
+            encoded_frames = encode_pooled_windows(
+                model,
+                features,
+                prompt_ids[indices],
+                slot_ids,
+                pool,
+                is_first_chunk=is_first_chunk,
+                num_lookahead_tokens=num_lookahead_tokens,
+            )
+        else:
+            captured_batch.input_features.copy_(features)
+            captured_batch.prompt_ids.copy_(prompt_ids[indices])
+            captured_batch.slot_ids.copy_(slot_ids)
+            captured_batch.graph.replay()
+            encoded_frames = captured_batch.encoded_frames
+        encoded_by_row.update(zip(indices, encoded_frames.split(1), strict=True))
+        for index in indices:
+            encoder_slots[index].seen_frames += encoded_frames.shape[1]
+    # note (wirybeaver): Only one group can replay; cat owns its output before the next batch can reuse graph storage.
+    return torch.cat([encoded_by_row[index] for index in range(len(encoder_slots))])
+
+
+def encode_pooled_windows(
+    model: Nemotron3_5AsrForRNNT,
+    input_features: torch.Tensor,
+    prompt_ids: torch.Tensor,
+    slot_ids: torch.Tensor,
+    pool: EncoderStatePool,
+    *,
+    is_first_chunk: bool,
     num_lookahead_tokens: int,
 ) -> torch.Tensor:
-    assert not model.training
-    encoder = model.encoder
-    groups: dict[int, list[int]] = defaultdict(list)
-    for index, features in enumerate(input_features):
-        groups[features.shape[1]].append(index)
-
-    # note (Li Gang): Both mel lengths produce equally long encoder windows.
-    subsampled: dict[int, torch.Tensor] = {}
-    for indices in groups.values():
-        features = torch.cat([input_features[index] for index in indices], dim=0)
-        padding_cache = NemotronBatchPaddingCache(
-            [padding_caches[index] for index in indices]
-        )
-        hidden_states = encoder.subsampling(
-            features, attention_mask=None, padding_cache=padding_cache
-        )
-        subsampled.update(zip(indices, hidden_states.split(1), strict=True))
-    hidden_states = torch.cat(
-        [subsampled[index] for index in range(len(input_features))], dim=0
+    """Encode equal-shaped windows and update pool state through tensor slot IDs."""
+    hidden_states = encode_pooled_encoder_windows(
+        model.encoder,
+        input_features,
+        slot_ids,
+        pool,
+        is_first_chunk=is_first_chunk,
+        num_lookahead_tokens=num_lookahead_tokens,
+        use_linear_pointwise=True,
     )
-    hidden_states *= encoder.input_scale
-
-    attention_cache = NemotronBatchAttentionCache(attention_caches)
-    padding_cache = NemotronBatchPaddingCache(padding_caches)
-    sequence_length = hidden_states.shape[1]
-    attention_mask = attention_cache.create_mask(
-        sequence_length,
-        hidden_states.device,
-        model.config.encoder_config.sliding_window - 1,
-        num_lookahead_tokens,
-    )
-    position_embeddings = encoder.encode_positions(
-        hidden_states, cached_frames=attention_mask.shape[-1] - sequence_length
-    )
-    all_masked_rows = torch.all(~attention_mask, dim=-1)
-    for encoder_layer in encoder.layers:
-        hidden_states = encoder_layer(
-            hidden_states,
-            attention_mask=attention_mask,
-            all_masked_rows=all_masked_rows,
-            position_embeddings=position_embeddings,
-            past_key_values=attention_cache,
-            padding_cache=padding_cache,
-            use_cache=True,
-        )
-
     one_hot = F.one_hot(
         prompt_ids.to(hidden_states.device), num_classes=model.config.num_prompts
     ).to(hidden_states.dtype)
     one_hot = one_hot[:, None, :].expand(-1, hidden_states.shape[1], -1)
     fused = model.prompt_projector(torch.cat([hidden_states, one_hot], dim=-1))
     return model.encoder_projector(fused)
+
+
+@dataclass(kw_only=True)
+class CapturedEncoderBatch:
+    input_features: torch.Tensor
+    prompt_ids: torch.Tensor
+    slot_ids: torch.Tensor
+    encoded_frames: torch.Tensor
+    graph: ReplayableGraph
+
+
+class NemotronStreamingEncoderGraphRunner:
+    """Capture once at startup; the model owner serializes all batch execution."""
+
+    @torch.inference_mode()
+    def __init__(
+        self,
+        model: Nemotron3_5AsrForRNNT,
+        pool: NemotronEncoderStatePool,
+        *,
+        graph_backend: DeviceGraphBackend,
+        subsequent_mel_frames: int,
+        num_lookahead_tokens: int,
+        max_batch_size: int,
+    ) -> None:
+        self.device: torch.device = pool.layout.device
+        self.device_module: ModuleType = torch.get_device_module(self.device)
+        self.subsequent_mel_frames: int = subsequent_mel_frames
+        self.captured_batches: dict[int, CapturedEncoderBatch] = {}
+        capture = EncoderGraphCapture(self.device, graph_backend)
+        max_batch_size = min(max_batch_size, pool.capacity_slots)
+        with pool.capture_slots(max_batch_size) as capture_slots:
+            for batch_size in range(max_batch_size, 0, -1):
+                input_features = torch.zeros(
+                    batch_size,
+                    subsequent_mel_frames,
+                    model.config.encoder_config.num_mel_bins,
+                    device=self.device,
+                    dtype=pool.layout.dtype,
+                )
+                prompt_ids = torch.zeros(
+                    batch_size, dtype=torch.long, device=self.device
+                )
+                slot_ids = torch.tensor(
+                    [slot.slot_id for slot in capture_slots[:batch_size]],
+                    device=self.device,
+                )
+                encoded_frames, graph = capture.capture(
+                    partial(
+                        encode_pooled_windows,
+                        model,
+                        input_features,
+                        prompt_ids,
+                        slot_ids,
+                        pool,
+                        is_first_chunk=False,
+                        num_lookahead_tokens=num_lookahead_tokens,
+                    )
+                )
+                self.captured_batches[batch_size] = CapturedEncoderBatch(
+                    input_features=input_features,
+                    prompt_ids=prompt_ids,
+                    slot_ids=slot_ids,
+                    encoded_frames=encoded_frames,
+                    graph=graph,
+                )
+                logger.info(f"Captured Nemotron streaming encoder batch={batch_size}")
+
+    def close(self) -> None:
+        self.device_module.synchronize(self.device)
+        self.captured_batches.clear()

@@ -9,20 +9,20 @@ description = "Multi-stage pipeline framework for omni models"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.11,<3.13"
 dependencies = [
     # Core dependencies
     "pyzmq>=25.0.0",
     "msgpack>=1.0.0",
     "msgspec",
     "numpy>=1.24.0,<2.3",
-    "pydantic>=2.0.0",
+    "pydantic>=2.7.0",
     "PyYAML>=6.0",
     "pybase64>=1.4.0",
     # Torch, torchvision, torchaudio, SGLang, AITER, Triton, FlashInfer,
     # NIXL, and the ROCm runtime are inherited from the SGLang base image.
     "accelerate>=0.27.0",
-    "transformers==5.12.1",
+    "transformers==5.19.0",
     "safetensors>=0.4.3",
     "pillow>=10.0.0",
     "huggingface-hub[hf_xet]>=0.36.0",
@@ -41,6 +41,7 @@ dependencies = [
     "qwen-vl-utils==0.0.11",
     "numba==0.65.1",
     "librosa>=0.11.0",
+    "soxr>=0.3.7",
     "pandas",
     "tabulate",
     "typer>=0.9.0",
@@ -48,8 +49,9 @@ dependencies = [
     "openai-harmony==0.0.4",
     "soundfile>=0.12.0",
     "mistral_common[audio]>=1.11.0",
-    "silero-vad>=5.1",
-    "onnxruntime>=1.17",
+    "silero-vad>=5.1,<6.3",  # note (0xtoward): silero-vad 6.3 tightened speech probabilities for the same threshold; cap until VAD thresholds and fixtures are recalibrated.
+    # Note (XXXXRT): before 1.29.0 the CPU AveragePool divides CAM++'s partial last window by the full kernel.
+    "onnxruntime>=1.29.0",
     "websockets>=12.0",
     # Testing
     "pytest>=7.0.0",
@@ -84,7 +86,6 @@ audar-tts = [
 
 [project.scripts]
 sgl-omni = "sglang_omni.cli:app"
-sgl-omni-router-py = "sglang_omni_router.python.serve:main"
 
 [project.entry-points."sglang.serve_backends"]
 omni = "sglang_omni.cli.sglang_backend:create_backend"
@@ -107,8 +108,6 @@ where = ["."]
 include = [
     "sglang_omni",
     "sglang_omni.*",
-    "sglang_omni_router.python",
-    "sglang_omni_router.python.*",
 ]
 namespaces = true
 

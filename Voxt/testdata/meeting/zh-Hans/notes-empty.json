@@ -1,0 +1,24 @@
+{
+  "name": "notes-empty",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "",
+    "rows": [],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "在任意应用里按 右 ⌘，说出想法，Voxt 会记到这里",
+      "keys": "RightCommand",
+      "problems": null,
+      "problem_codes": null,
+      "system_codes": null,
+      "empty_hint": "按 右 ⌘ 开始记笔记"
+    }
+  }
+}
