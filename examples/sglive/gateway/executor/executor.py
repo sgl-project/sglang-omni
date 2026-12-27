@@ -214,7 +214,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
     # These buttons survive the next screenshot, until the task ends.
-    send_buttons: list[tuple[dict, JSHandle]] = field(default_factory=list, init=False)
+    send_buttons: list[tuple[dict, JSHandle, str]] = field(
+        default_factory=list, init=False
+    )
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
     acted_at_s: float = 0.0
@@ -1583,8 +1585,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 moved = client_outcome in ("view_changed", "user_spoke")
                         if moved:
                             # The step was planned on a screenshot the page no longer matches where it would click.
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             if client_outcome == "user_spoke":
                                 # The user's words are no sign of a screen that keeps changing.
                                 skips = 0
@@ -1802,8 +1803,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                         except PlaywrightError as exc:
-                            if self.irreversible and self.irreversible[-1] is action:
-                                self.irreversible.pop()
+                            self.forget_press(action)
                             # The model sees its failed action next turn and can correct it (for example a misheard option name).
                             status = "failed"
                             message = str(exc).splitlines()[0][:200]

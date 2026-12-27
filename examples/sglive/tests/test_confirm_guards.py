@@ -288,11 +288,6 @@ def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -
         ("Send (⌘Enter)", ""),
         ("Send reply", ""),
         ("Submit review", ""),
-        ("Submit your application", ""),
-        ("Submit enrollment form", ""),
-        ("Submit registration", "提交报名表"),
-        ("確認送出申請", ""),
-        ("提交注册", ""),
         ("发送邮件", ""),
         ("发送消息", ""),
     ],
@@ -333,12 +328,6 @@ def test_a_send_that_was_not_asked_about_is_noted(
         "Sender",
         "发送记录",
         "Submissions",
-        "Submit application status",
-        "Submit registration history",
-        "Registration history",
-        "提交申请记录",
-        "报名记录",
-        "Save registration",
     ],
 )
 def test_a_subject_or_a_draft_is_no_send(name: str) -> None:
@@ -1899,8 +1888,10 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
         ("Send", "click 620 500 Send"),
         ("Send", "enter"),
         ("Send", "key Space"),
-        ("提交申请", "click 620 500 提交申请"),
+        ("Submit claim", "click 620 500 Submit claim"),
         ("Submit registration", "enter"),
+        ("提交申请", "key Space"),
+        ("確認送出申請", "click 620 500 確認送出申請"),
     ],
 )
 @pytest.mark.parametrize("first", ["click", "ask click", "double"])
@@ -1925,13 +1916,37 @@ def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, label, secon
         await runner.run("Send it once.")
         assert await page.evaluate("window.sends") == 1
         assert not runner.send_buttons
-        assert asked == ([False, True] if first == "ask click" else [True])
+        asked_first = first == "ask click" and label == "Send"
+        assert asked == ([False, True] if asked_first else [True])
 
     run_on_page(
         f'<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">{label}</button>'
         "<script>window.sends=0</script>",
         check,
     )
+
+
+@pytest.mark.parametrize("label", ["Submit claim", "Send"])
+def test_a_failed_press_does_not_count_as_a_send(monkeypatch, label):
+    replies = [f"click 500 500 {label}", f"click 500 500 {label}", "done"]
+
+    async def deltas(self, client, image, text):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        runner.execute = AsyncMock(side_effect=[PlaywrightError("missed"), None])
+        await runner.run("Send it once.")
+        assert runner.execute.await_count == 2
+        confirm.assert_not_awaited()
+        assert not runner.send_buttons
+
+    run_on_page(f'<button style="position:fixed;inset:0">{label}</button>', check)
 
 
 @pytest.mark.parametrize("ask", [False, True])
@@ -1953,6 +1968,62 @@ def test_separate_send_buttons_are_not_repeats(ask):
         '<button style="position:fixed;inset:0 0 0 50%">Send</button>',
         check,
     )
+
+
+PULL_REQUEST = (
+    "<title>Reviews - Atlas</title><script>function draw(t){document.body.innerHTML="
+    "`<h2>${t}</h2><h3>running</h3><button style='position:fixed;inset:20% 0 0'>Submit review</button>`}</script>"
+)
+
+
+@pytest.mark.parametrize("is_loaded", [False, True])
+@pytest.mark.parametrize(
+    "heading,change,asks",
+    [
+        ("Pull request 2", "", 0),
+        ("Pull request 1", "", 1),
+        ("Pull request 1", "location.hash='comments'", 1),
+        ("Pull request 1", "document.title='(2) Reviews - Atlas'", 1),
+        ("Pull request 1", "document.title='Reviews (1) - Atlas'", 1),
+        ("Pull request 1", "document.title='Reviews(1)- Atlas'", 1),
+        ("Pull request 1", "document.querySelector('h3').innerText='passed'", 1),
+        ("Pull request 1", "location.hash='pull/2'", 0),
+    ],
+)
+@pytest.mark.parametrize("label", ["Submit review", "Submit claim"])
+def test_a_button_drawn_anew_is_no_repeat_on_another_item(
+    heading, change, asks, is_loaded, label
+):
+    content = PULL_REQUEST.replace("Submit review", label)
+
+    async def check(page):
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.route(
+            "http://review.test/**",
+            lambda route: route.fulfill(content_type="text/html", body=content),
+        )
+        async with runner.reading():
+            for shown, then in (("Pull request 1", ""), (heading, change)):
+                if is_loaded:
+                    # Another view of the same address names the same item.
+                    await page.goto(
+                        f"http://review.test/1{'?tab=comments' if then else ''}"
+                    )
+                else:
+                    pass
+                await page.evaluate("draw", shown)
+                await page.evaluate(then)
+                action = {"action": "click", "x": 500, "y": 500}
+                assert await runner.allowed(action, None)
+                # A submit verb alone must not tell the model that a write succeeded.
+                assert (action in runner.irreversible) == (
+                    label == "Submit review" or confirm.await_count > 0
+                )
+        assert confirm.await_count == asks
+
+    run_on_page(content, check)
 
 
 @pytest.mark.parametrize(

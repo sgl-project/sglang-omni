@@ -108,13 +108,16 @@ def test_the_log_line_does_not_quote_the_user(error_type: type[Exception]) -> No
 @pytest.mark.parametrize(
     "body,reason",
     [
-        ({"error": {"message": "Unknown field: rid"}}, "Unknown field: rid "),
-        ({"message": "1 error: rid, input_value='call Anna'"}, "1 error: rid, "),
-        ({"detail": "Can't read 'call Anna' at 3"}, "Can't read […] at 3 "),
-        ({"detail": "Bad text 'call Anna and"}, "Bad text […] "),
-        ({"message": "Unknown field 'rid'"}, "Unknown field 'rid' "),
-        ({"error": {"message": f"Bad key {KEY}"}}, "Bad key [hidden] "),
-        ({"message": "x" * 190 + KEY}, "x" * 190 + "[hidden] "),
+        ({"error": {"message": "Unknown field: rid"}}, "(rid) "),
+        ({"message": "1 error: rid, input_value='call Anna'"}, "(rid) "),
+        ({"message": "Invalid messages[0].content: call Anna"}, "(messages) "),
+        ({"detail": "Bad rid in messages, call Anna"}, "(rid, messages) "),
+        ({"detail": "Invalid message: call Anna"}, ""),
+        (
+            {"error": {"message": "call Anna", "type": "bad_request", "code": 400}},
+            "(bad_request) ",
+        ),
+        ({"type": "call Anna", "code": KEY, "message": "rid"}, "([hidden], rid) "),
         (["no reason"], ""),
     ],
 )
@@ -127,7 +130,7 @@ def test_the_log_line_says_why_the_server_refused_a_stream(
         answer = httpx.MockTransport(lambda request: httpx.Response(400, json=body))
         async with ModelClient(transport=answer) as client:
             async with client.stream(
-                "POST", "http://model/v1", json={"rid": "call Anna"}
+                "POST", "http://model/v1", json={"rid": "1", "messages": ["call Anna"]}
             ) as reply:
                 reply.raise_for_status()
 
@@ -145,7 +148,7 @@ def test_the_log_line_of_a_refused_upload_hides_every_key(
 ) -> None:
     """The recognizer gets the speech as an upload, whose body httpx cannot read again."""
     monkeypatch.setenv("VISION_API_KEY", KEY)
-    reason = {"error": {"message": f"Bad key {KEY} for 'call Anna'"}}
+    reason = {"error": {"message": f"Bad key {KEY} for call Anna", "code": KEY}}
 
     class Refusal(httpx.AsyncBaseTransport):
         """Leaves the body of the request unread, which httpx.MockTransport does not."""
@@ -161,4 +164,4 @@ def test_the_log_line_of_a_refused_upload_hides_every_key(
     with pytest.raises(httpx.HTTPStatusError) as caught:
         asyncio.run(run())
     line = failures.failure_log_line(caught.value)
-    assert "Bad key [hidden] for […] Client error '400 Bad Request'" in line
+    assert "HTTPStatusError: ([hidden]) Client error '400 Bad Request'" in line
