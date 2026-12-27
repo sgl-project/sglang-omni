@@ -120,6 +120,12 @@ def check(
             failures.append(f"`{clip}`: final state differs")
         else:
             pass
+        # NaN is over no limit, so it passed every check where the golden is under 0.5.
+        if not np.isfinite(expected).all() or not np.isfinite(actual).all():
+            failures.append(f"`{clip}`: probabilities contain nonfinite values")
+            continue
+        else:
+            pass
         difference = np.abs(expected.astype(np.float64) - actual)
         differences.append(difference.ravel())
         largest = float(difference.max())

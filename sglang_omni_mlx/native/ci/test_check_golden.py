@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import subprocess
@@ -14,8 +15,11 @@ from typing import Literal
 import check_golden
 import cosyvoice3_golden
 import music3_golden
+import numpy as np
 import pytest
+import sortformer_golden
 import speech_golden
+import vad_golden
 
 CLIP = {
     "text": "hello",
@@ -404,3 +408,137 @@ def test_cosyvoice3_keeps_the_shared_per_chip_pcm_gate(
         assert failures == ["`vocode` decodes to other audio"]
     else:
         assert failures == []
+
+
+PROBABILITIES = [0.9, 0.1, 0.8, 0.2, 0.7, 0.3, 0.6, 0.4]
+NONFINITE = pytest.mark.parametrize(
+    "source,value,should_fail",
+    [
+        ("actual", float("nan"), True),
+        ("expected", float("nan"), True),
+        ("both", float("nan"), True),
+        ("all", float("nan"), True),
+        ("actual", float("inf"), True),
+        ("both", float("inf"), True),
+        ("actual", -float("inf"), True),
+        ("actual", 0.1004, False),
+    ],
+)
+
+
+def probabilities(
+    source: Literal["actual", "expected", "both", "all"], value: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """(expected, actual) with value written to the named side; all fills the runtime's."""
+    expected = np.array(PROBABILITIES, dtype="<f4")
+    actual = expected.copy()
+    if source in ("actual", "both"):
+        actual[1] = value
+    else:
+        pass
+    if source in ("expected", "both"):
+        expected[1] = value
+    else:
+        pass
+    if source == "all":
+        actual[:] = value
+    else:
+        pass
+    return expected, actual
+
+
+@NONFINITE
+def test_vad_golden_rejects_nonfinite_stream_probabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: Literal["actual", "expected", "both", "all"],
+    value: float,
+    should_fail: bool,
+) -> None:
+    """NaN is over no limit, so NaN where the golden value is under 0.5 passed."""
+    expected, actual = probabilities(source, value)
+    speech = {"default": [[0, 512]]}
+    for clip, stream in (("bad", actual), ("good", np.array(PROBABILITIES, "<f4"))):
+        stream.tofile(tmp_path / f"{clip}.stream.f32")
+        (tmp_path / f"{clip}.timestamps.json").write_text(json.dumps(speech))
+    golden = {
+        "model": "silero",
+        "reference": "original",
+        "profiles": {},
+        "tolerance": {
+            "max_abs_probability": 0.05,
+            "mean_abs_probability": 0.001,
+            "max_flipped_decisions": 0.01,
+            "max_speech_mismatch": 0.02,
+            "min_identical_timestamps": 0.9,
+        },
+        "stream_probabilities": {
+            "bad": base64.b64encode(expected.tobytes()).decode(),
+            "good": base64.b64encode(np.array(PROBABILITIES, "<f4").tobytes()).decode(),
+        },
+        "timestamps": {"bad": speech, "good": speech},
+    }
+    monkeypatch.setattr(vad_golden, "run_probe", lambda *arguments: tmp_path)
+    lines, failures = vad_golden.check(golden, tmp_path, tmp_path, ["bad", "good"])
+    if should_fail:
+        assert failures == ["`bad`: stream probabilities contain nonfinite values"]
+        assert "8 chunks on 2 clips, max |Δ| 0, mean 0, " in lines[4]
+    else:
+        assert failures == []
+        assert "16 chunks on 2 clips, max |Δ| 0.0004, mean 2.5e-05, " in lines[4]
+
+
+@NONFINITE
+def test_sortformer_golden_rejects_nonfinite_probabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: Literal["actual", "expected", "both", "all"],
+    value: float,
+    should_fail: bool,
+) -> None:
+    """NaN is over no limit, so NaN where the golden value is under 0.5 passed."""
+    expected, actual = probabilities(source, value)
+    for clip, frames in (("bad", actual), ("good", np.array(PROBABILITIES, "<f4"))):
+        frames.tofile(tmp_path / f"{clip}.probs.f32")
+        (tmp_path / f"{clip}.state.json").write_text(
+            json.dumps({"feed_ms": [9, 5, 7], "frames": 2})
+        )
+        (tmp_path / f"{clip}.segments.json").write_text(
+            json.dumps([{"start": 0.0, "end": 1.0, "speaker": 0}])
+        )
+    reference = {"state": {"frames": 2}, "segments": [[0.0, 1.0, 0]]}
+    golden = {
+        "model": "sortformer",
+        "reference": "original",
+        "feed": {"frame_seconds": 0.08},
+        "tolerance": {
+            "max_abs_probability": 0.05,
+            "p99_abs_probability": 0.01,
+            "mean_abs_probability": 0.001,
+            "fraction_over_0_05": 0.001,
+            "max_flipped_decisions": 0.01,
+            "max_speech_mismatch": 0.02,
+        },
+        "clips": {
+            "bad": {
+                **reference,
+                "probabilities": base64.b64encode(expected.tobytes()).decode(),
+            },
+            "good": {
+                **reference,
+                "probabilities": base64.b64encode(
+                    np.array(PROBABILITIES, "<f4").tobytes()
+                ).decode(),
+            },
+        },
+    }
+    monkeypatch.setattr(sortformer_golden, "run_probe", lambda *arguments: tmp_path)
+    lines, failures = sortformer_golden.check(golden, tmp_path, tmp_path)
+    if should_fail:
+        assert failures == ["`bad`: probabilities contain nonfinite values"]
+        assert "2 frames on 2 clips, max |Δ| 0, median 0, mean 0, " in lines[4]
+    else:
+        assert failures == []
+        assert (
+            "4 frames on 2 clips, max |Δ| 0.0004, median 0, mean 2.5e-05, " in lines[4]
+        )

@@ -83,6 +83,12 @@ def check(
             continue
         else:
             pass
+        # NaN is over no limit, so it passed every check where the golden is under 0.5.
+        if not np.isfinite(expected).all() or not np.isfinite(actual).all():
+            failures.append(f"`{clip}`: stream probabilities contain nonfinite values")
+            continue
+        else:
+            pass
         difference = np.abs(expected.astype(np.float64) - actual)
         differences.append(difference)
         largest = max(largest, float(difference.max()) if difference.size else 0.0)
