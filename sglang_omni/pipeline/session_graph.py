@@ -1278,7 +1278,8 @@ class SessionGraphRunner(CoordinatorSessions):
         pacer = graph.pacers[name]
         loop = asyncio.get_running_loop()
         while True:
-            pacer.unsent.extend(pacer.release(loop.time()))
+            # note (shichangs): Graph publication assigns the client input sequence, so node input boundaries need not split the audio.
+            pacer.unsent.extend(pacer.release(loop.time(), coalesce_across_inputs=True))
             while pacer.unsent:
                 # Note (Junnan Li): A released chunk waits in the pacer, where an interrupt still drops it, until the client's queue has room.
                 if graph.outputs.full():

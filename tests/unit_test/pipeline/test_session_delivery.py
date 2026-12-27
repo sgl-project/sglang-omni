@@ -238,6 +238,27 @@ def test_an_input_confirmation_passes_the_held_audio_and_the_input_end_releases_
     assert not pacer.items
 
 
+def test_audio_held_past_a_receipt_keeps_its_input_sequence(
+    pacer: DeliveryPacer,
+) -> None:
+    """A held audio tail absorbed the next input's audio and labeled both with the first input."""
+    offer_reply(pacer, 3, done=False)
+    receipt = confirmation(0, 0)
+    pacer.offer(receipt, 30)
+    first_release = pacer.release(100.0)
+    assert first_release[-1] == (receipt, 30)
+
+    pacer.offer(replace(audio(300), input_seq=1), 3300)
+    pacer.offer(replace(audio(400), input_seq=1, eos=True), 3300)
+    pacer.end_input()
+    remaining = pacer.release(100.0)
+    assert [
+        (item.input_seq, item.t_start_ms, item.duration_ms, item.eos)
+        for item, _ in remaining
+    ] == [(0, 250, 50, False), (1, 300, 200, True)]
+    assert sum(size for _, size in first_release + remaining) == 10 + 5 * 3300 + 30
+
+
 def test_a_horizon_below_one_sample_holds_the_whole_chunk(pacer):
     pacer.offer(control("turn.started"), 10)
     pacer.offer(output(0, LEAD_MS, bytes(LEAD_MS * 32), "pcm16"), 8300)

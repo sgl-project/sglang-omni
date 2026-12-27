@@ -189,7 +189,9 @@ class DeliveryPacer:
         self.released_end_ms = output.t_start_ms + output.duration_ms
         released.append(audio)
 
-    def release(self, now: float) -> list[Budgeted]:
+    def release(
+        self, now: float, *, coalesce_across_inputs: bool = False
+    ) -> list[Budgeted]:
         self.wake.clear()
         released: list[Budgeted] = []
         held: deque[Budgeted] = deque()
@@ -244,6 +246,7 @@ class DeliveryPacer:
                 and previous.kind == "data"
                 and previous.format == output.format
                 and previous.turn == output.turn
+                and (coalesce_across_inputs or previous.input_seq == output.input_seq)
                 and not previous.eos
                 and math.isclose(
                     previous.t_start_ms + previous.duration_ms, output.t_start_ms

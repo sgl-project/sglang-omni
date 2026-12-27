@@ -3119,6 +3119,24 @@ async def test_an_interrupt_drops_the_turn_output_the_client_has_not_taken():
 
 
 @pytest.mark.asyncio
+async def test_graph_coalesces_audio_across_node_inputs() -> None:
+    """A graph publishes adjacent audio under the latest client input, regardless of node input sequences."""
+    runner = NodeOutputsRunner(
+        [speaker_audio(1, 0), replace(speaker_audio(1, 100), input_seq=1)]
+    )
+    graph = paced_speaker_runtime(runner)
+    graph.next_input = 4
+    await runner.route_graph_outputs(graph, "speaker")
+    delivery = asyncio.create_task(runner.deliver_paced_outputs(graph, "speaker"))
+    try:
+        output, _, _ = await asyncio.wait_for(graph.outputs.get(), OUTPUT_TIMEOUT_S)
+        assert (output.input_seq, output.duration_ms) == (3, 200)
+    finally:
+        delivery.cancel()
+        await asyncio.gather(delivery, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_a_paced_speakers_readers_hear_its_audio_is_whole_before_its_held_turn_done():
     """A paced node's readers get reply.synthesized right after its audio; its turn.done leaves the pacer only once the time its 100 ms of audio takes to play has passed."""
     runner = NodeOutputsRunner(
