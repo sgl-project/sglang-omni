@@ -2354,6 +2354,7 @@ async def speech_audio_response(
             pass
 
     async def _body() -> AsyncGenerator[bytes, None]:
+        nonlocal first_audio_bytes
         active_request = True
         try:
             if stream_format == "audio" and response_format == "wav":
@@ -2361,20 +2362,20 @@ async def speech_audio_response(
             else:
                 pass
             yield first_audio_bytes
+            del first_audio_bytes
 
             async for chunk in chunk_stream:
                 record_terminal_chunk_state(chunk)
-                if chunk.audio_data is None:
-                    continue
+                audio_bytes = (
+                    audio_stream.push(chunk) if chunk.audio_data is not None else None
+                )
+                # note (shichangs): The next read may block long after the client has received this audio.
+                del chunk
+                if audio_bytes is not None:
+                    yield audio_bytes
+                    del audio_bytes
                 else:
                     pass
-
-                audio_bytes = audio_stream.push(chunk)
-                if audio_bytes is None:
-                    continue
-                else:
-                    pass
-                yield audio_bytes
             final_audio_bytes = audio_stream.finish()
             if final_audio_bytes:
                 yield final_audio_bytes

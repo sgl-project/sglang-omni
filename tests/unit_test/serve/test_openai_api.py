@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import struct
+import weakref
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
@@ -2090,6 +2091,56 @@ def test_store_evicts_the_oldest_outcome_past_max_entries() -> None:
     assert newest is not None
     assert newest.finish_reason == "length"
     assert newest.usage is not None and newest.usage.completion_tokens == 120
+
+
+@pytest.mark.parametrize("stream_format", ["audio", "sse"])
+def test_speech_response_releases_delivered_audio_before_next_read(
+    stream_format: Literal["audio", "sse"],
+) -> None:
+    """The response kept the last waveform alive while waiting for more audio."""
+    released = False
+
+    class SpeechClient(PrefetchedBlockingStreamingSpeechClient):
+        async def generate(
+            self, request: GenerateRequest, request_id: str | None = None
+        ) -> AsyncIterator[GenerateChunk]:
+            nonlocal released
+            assert request.stream and request_id
+            yield GenerateChunk(request_id=request_id, audio_data=b"\x01\x00")
+            chunk = Client.default_stream_builder(
+                request_id,
+                StreamMessage(
+                    request_id,
+                    "vocoder",
+                    {"audio_waveform": np.array([0.5], dtype=np.float32).tobytes()},
+                ),
+            )
+            assert isinstance(chunk.audio_data, np.ndarray)
+            waveform = weakref.ref(chunk.audio_data)
+            yield chunk
+            del chunk
+            released = waveform() is None
+            yield GenerateChunk(request_id=request_id, finish_reason="stop")
+
+    client = TestClient(create_app(SpeechClient(), model_name="tts"))
+    response = client.post(
+        "/v1/audio/speech",
+        json={
+            "input": "Hello",
+            "stream": True,
+            "stream_format": stream_format,
+            "response_format": "pcm",
+        },
+    )
+    assert response.status_code == 200
+    if stream_format == "sse":
+        first, second, done = parse_speech_sse_events(response.text, False)
+        assert first["audio"] == "AQA="
+        assert second["audio"] == "/z8="
+        assert done["finish_reason"] == "stop"
+    else:
+        assert response.content == b"\x01\x00\xff\x3f"
+    assert released
 
 
 @pytest.mark.parametrize("response_format", ["wav", "pcm"])

@@ -181,6 +181,8 @@ def create_speech_sse_response(
                     }
                     emitted_audio = True
                     yield sse_frame(delta["type"], json.dumps(delta))
+                    del audio_packet, delta
+                del audio_packets, pcm_bytes
 
             final_usage = stream_outcome.usage
             usage: dict[str, int | None] | None
