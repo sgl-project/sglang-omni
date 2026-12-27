@@ -233,10 +233,10 @@ func sessionAddMenu(c *ui.Context, open *bool, actions sessionRowActions, panel,
 		*open = !*open
 	}
 	ui.PopoverBase(c, plus, open, func(surface ui.Element) {
-		surface.Margin(5, 0, 0, 0).Radius(12).Background(popAt(k, .94)).Border(1, k.PopLine).Shadow(0, 4, 14, 0, k.Shade(.24))
-		ui.Column(c).Padding(5).Gap(2).Children(func() {
+		surface.Margin(5, 0, 0, 0).Radius(10).Background(popAt(k, .94)).Border(1, k.PopLine).Shadow(0, 4, 14, 0, k.Shade(.24))
+		ui.Column(c).Padding(4).Gap(2).Children(func() {
 			option := func(key, label string, icon icons.Icon, run func()) {
-				row := ui.ButtonBase(c.Key(key)).Label(label).Height(32).MinWidth(144).Padding(0, 10).Radius(8)
+				row := ui.ButtonBase(c.Key(key)).Label(label).Height(27).MinWidth(110).Padding(0, 8).Radius(7)
 				color := k.Text
 				if row.Pressed() {
 					row.Background(k.Accent)
@@ -245,8 +245,8 @@ func sessionAddMenu(c *ui.Context, open *bool, actions sessionRowActions, panel,
 					row.Background(k.Accent.Alpha(.20))
 				}
 				row.Children(func() {
-					ui.Row(c).Gap(9).AlignItems(ui.Center).Fill().Children(func() {
-						ui.Icon(c, icon.Linear).Size(16, 16).TextColor(color)
+					ui.Row(c).Gap(7).AlignItems(ui.Center).Fill().Children(func() {
+						ui.Icon(c, icon.Linear).Size(14, 14).TextColor(color)
 						cardRow(c, label).TextColor(color)
 					})
 				})
