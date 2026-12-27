@@ -788,6 +788,29 @@ def test_one_failing_request_leaves_the_others_encoded_with_it(
     assert scheduler.outbox.empty() and not scheduler.encoded_texts
 
 
+def test_streams_and_resumed_documents_do_not_wait_for_the_texts_of_later_requests() -> (
+    None
+):
+    scheduler = PreprocessingScheduler(Mock(spec=GPTSoVITSPreprocessor))
+    for name in ("wav 0", "wav 1", "stream", "wav 2", "wav 3", "document", "wav 4"):
+        request = voice_request("你好", 0.5)
+        request.params["stream"] = name == "stream"
+        payload = StagePayload(request_id=name, request=request, data=None)
+        work = iter([payload]) if name == "document" else payload
+        scheduler.enqueue(IncomingMessage(name, "new_request", work))
+    batches = []
+    while scheduler.pending_messages or not scheduler.inbox.empty():
+        batch = scheduler.collect_batch(scheduler.next_message())
+        batches.append([message.request_id for message in batch])
+    assert batches == [
+        ["wav 0", "wav 1"],
+        ["stream"],
+        ["wav 2", "wav 3"],
+        ["document"],
+        ["wav 4"],
+    ]
+
+
 def test_frontend_rejections_become_client_errors() -> None:
     preprocessor = GPTSoVITSPreprocessor(
         frontend=StubFrontend(),

@@ -219,14 +219,22 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
         self.encoded_texts: dict[str, EncodedTexts] = {}
         self.handoff_events = HandoffEvents()
 
+    def can_share_encoding(self, message: IncomingMessage) -> bool:
+        return (
+            message.type == "new_request"
+            and isinstance(message.data, StagePayload)
+            and not message.data.request.params.get("stream")
+        )
+
     def collect_batch(self, first_msg: IncomingMessage) -> list[IncomingMessage]:
         batch = [first_msg]
-        while len(batch) < ENCODED_REQUESTS:
+        # note (XXXXRT666): the texts of later requests would delay the first audio of a stream and the rest of a streamed document, so those run alone.
+        while len(batch) < ENCODED_REQUESTS and self.can_share_encoding(batch[-1]):
             try:
                 message = self.inbox.get_nowait()
             except queue.Empty:
                 break
-            if message.type == "new_request":
+            if self.can_share_encoding(message):
                 batch.append(message)
             else:
                 self.pending_messages.append(message)
