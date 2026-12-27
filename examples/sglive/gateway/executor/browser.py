@@ -1303,6 +1303,8 @@ class BrowserActions:
                 self.prefill.close()
             else:
                 pass
+            if MACOS:
+                await self.page.stop_capture()
 
     async def read_page_lines(self) -> list[str] | None:
         """The text the page shows, or None on the desktop and while the page cannot be read."""
@@ -1365,6 +1367,9 @@ class BrowserActions:
         repetitions: int,
         started: float,
         trailing_history: Sequence[str] = (),
+        *,
+        capture: ObservationCapture | None = None,
+        deadline: float | None = None,
     ) -> ScreenSample | None:
         """Send native previews on the settle schedule and return the last image."""
         shot = None
@@ -1376,7 +1381,16 @@ class BrowserActions:
             else:
                 pass
             await asyncio.sleep(max(0, started + at_s - time.monotonic()))
-            earlier, shot = shot, await self.screenshot()
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if capture is not None:
+                observed = await capture.capture(deadline or started + SETTLE_S)
+                if observed is None:
+                    break
+                image = observed.data
+            else:
+                image = await self.screenshot()
+            earlier, shot = shot, image
             has_answered = (
                 previous_shot is not None
                 and previous_shot.data != earlier == shot
@@ -1408,7 +1422,17 @@ class BrowserActions:
                 pass
             # Feedback belongs to the screen action, but the next step also sees later progress and skips.
             seen.extend(trailing_history)
-            body = await self.step_request(task, seen, shot)
+            controls = self.table
+            try:
+                if capture is not None:
+                    self.table = capture.controls
+                body = await self.step_request(task, seen, shot)
+            finally:
+                self.table = controls
+            if capture is not None and not capture.reusable(
+                capture.target, capture.permission
+            ):
+                break
             if self.prefill.drafts:
                 key = request_key(body)
                 if previous_key is None or key == previous_key:

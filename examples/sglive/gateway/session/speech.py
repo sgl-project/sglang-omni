@@ -359,6 +359,17 @@ class Speech:
         else:
             text = reply.raise_for_status().json().get("text", "").strip()
         self.record(sample, (time.perf_counter() - started) * 1000)
+        if sample != "warm_up_asr_ms":
+            asyncio.create_task(
+                self.broadcast(
+                    {
+                        "type": "asr_timing",
+                        "stage": "partial" if "partial" in sample else "final",
+                        "elapsed_ms": (time.perf_counter() - started) * 1000,
+                        "completed_ns": time.monotonic_ns(),
+                    }
+                )
+            )
         if VAD_TRACE:
             trace(f"asr {text!r}")
         return "" if only_vocabulary(text) else text
@@ -649,6 +660,7 @@ class Speech:
                         "type": "speech_stopped",
                         "speech_end_monotonic_ns": time.monotonic_ns()
                         - int(self.silence_s * 1e9),
+                        "vad_endpoint_ns": time.monotonic_ns(),
                     }
                 )
             self.notify_speech_change()

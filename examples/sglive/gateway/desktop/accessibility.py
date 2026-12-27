@@ -15,6 +15,7 @@ import AppKit
 import ApplicationServices as AX
 import objc
 from ApplicationServices import AXUIElementRef
+from gateway.desktop.macos_input import mark_dispatch
 from gateway.executor.checks import Unanswered
 from playwright.async_api import Error as PlaywrightError
 
@@ -394,7 +395,9 @@ def has_page(pid: int) -> bool:
     return False
 
 
-def controls(pid: int, display: Rectangle) -> list[Control]:
+def controls(
+    pid: int, display: Rectangle, deadline: float | None = None
+) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
         # Note (Jiaxin Deng): Electron builds the tree of a web page only for a client that asks for it; without this the
@@ -413,7 +416,8 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
         outside: list[Control] = []
         rows: list[Control] = []
         seen = set()
-        deadline = time.monotonic() + TREE_BUDGET_SECONDS
+        limit = time.monotonic() + TREE_BUDGET_SECONDS
+        deadline = min(limit, deadline) if deadline is not None else limit
         for _ in range(MAX_VISITS):
             if (
                 not (page or queue)
@@ -653,6 +657,7 @@ def press_control(
     if check_only:
         return True
     if not error:
+        mark_dispatch()
         error = AX.AXUIElementPerformAction(element, "AXPress")
         if error == AX.kAXErrorActionUnsupported and not labelled:
             # Nothing was pressed, so a mouse click cannot be the second one.

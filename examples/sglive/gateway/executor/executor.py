@@ -288,6 +288,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     screen: ScreenPrefill | None = None
     prefill: FramePrefill | None = None
     native_draft_target: str | None = None
+    native_draft_permission: int | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
     notes: list[tuple[str, str]] = field(default_factory=list)
     remind_before_leaving: bool = field(default=False, init=False)
@@ -397,12 +398,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         wait_pace = WaitPace() if self.adaptive_wait_enabled() else None
         if EVENT_DRIVEN and wait_pace is None:
             logger.warning("Adaptive WAIT is unavailable outside browser line mode")
-        pending_frame: tuple[WaitCapture, ScreenSample] | None = None
-        native_pending = None
-        native_until: float | None = None
-        native_origin: ScreenSample | None = None
-        native_target = None
-        native_dispatch_end: int | None = None
+        pending_frame = None
+        settle_origin: ScreenSample | None = None
+        settle_surface = None
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
@@ -499,46 +497,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else []
                 )
                 settled_shot, settled_page = None, None if DESKTOP else self.page
+                native_sample = None
                 ordinary_deadline = None
                 if needs_settle:
                     trailing_history = history[len(screen_history) :]
-                    if MACOS:
-                        if (
-                            native_origin is not None
-                            and native_target is not None
-                            and native_until is not None
-                            and self.may_act.is_set()
-                            and not self.stopped.is_set()
-                        ):
-                            permission = self.may_act.generation
-                            capture = self.page.observation(
-                                native_target,
-                                permission,
-                                lambda: self.may_act.is_set()
-                                and not self.stopped.is_set()
-                                and self.may_act.generation == permission,
-                            )
-                            released = await self.observe_settle(
-                                capture,
-                                native_origin,
-                                None,
-                                native_until - browser.SETTLE_S + browser.ANSWERED_AT_S,
-                                native_until,
-                            )
-                            if released is not None:
-                                native_pending = capture, released
-                        elif native_until is not None:
-                            await asyncio.sleep(max(0, native_until - monotonic()))
-                        else:
-                            pass
-                        native_until = None
-                        native_origin = None
-                    elif (
+                    if (
                         wait_pace is not None
                         and wait_pace.action_pending
                         and wait_pace.action_origin is not None
                         and wait_pace.action_surface
-                        == (self.page, self.tabs.generation)
+                        == (
+                            self.page,
+                            self.page.foreground() if MACOS else self.tabs.generation,
+                        )
                         and settle_until is not None
                         and not terminal_only
                         and self.may_act.is_set()
@@ -547,10 +518,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         and not self.tabs.opening
                     ):
                         deadline = monotonic() + browser.SETTLE_S
-                        capture = WaitCapture(
-                            self.page, self.tabs.generation, self.may_act.generation
-                        )
-                        frame_scope.enter_context(capture.track())
+                        if MACOS:
+                            permission = self.may_act.generation
+                            capture = self.page.observation(
+                                wait_pace.action_surface[1],
+                                permission,
+                                lambda: self.may_act.is_set()
+                                and not self.stopped.is_set()
+                                and self.may_act.generation == permission,
+                            )
+                        else:
+                            capture = WaitCapture(
+                                self.page, self.tabs.generation, self.may_act.generation
+                            )
+                            frame_scope.enter_context(capture.track())
                         preview_sample = None
                         if self.prefill:
                             preview_sample = await self.prefill_previews(
@@ -562,6 +543,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 repetitions,
                                 deadline - browser.SETTLE_S,
                                 trailing_history,
+                                **(
+                                    {"capture": capture, "deadline": deadline}
+                                    if MACOS
+                                    else {}
+                                ),
                             )
                         released = await self.observe_settle(
                             capture,
@@ -577,6 +563,47 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ordinary_deadline = deadline
                         else:
                             await frame_scope.aclose()
+                    elif MACOS and settle_until is not None:
+                        if (
+                            settle_origin is not None
+                            and settle_surface is not None
+                            and self.may_act.is_set()
+                            and not self.stopped.is_set()
+                        ):
+                            target, permission, started = settle_surface
+                            capture = self.page.observation(
+                                target,
+                                permission,
+                                lambda: self.may_act.is_set()
+                                and not self.stopped.is_set()
+                                and self.may_act.generation == permission,
+                            )
+                            preview = None
+                            if self.prefill:
+                                preview = await self.prefill_previews(
+                                    task,
+                                    screen_history,
+                                    previous_shot,
+                                    clicked_at,
+                                    last_batch,
+                                    repetitions,
+                                    started,
+                                    trailing_history,
+                                    capture=capture,
+                                    deadline=settle_until,
+                                )
+                            released = await self.observe_settle(
+                                capture,
+                                settle_origin,
+                                None,
+                                min(settle_until, started + browser.ANSWERED_AT_S),
+                                settle_until,
+                                preview_sample=preview,
+                            )
+                            if released is not None:
+                                pending_frame = capture, released
+                        else:
+                            await asyncio.sleep(max(0, settle_until - monotonic()))
                     else:
                         settled_shot = await self.settle(
                             task,
@@ -619,14 +646,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if MACOS:
                     self.image_size = fence.image_size
                     if (
-                        native_pending is not None
+                        pending_frame is not None
                         and self.may_act.is_set()
                         and not self.stopped.is_set()
-                        and native_pending[0].reusable(fence, self.may_act.generation)
+                        and pending_frame[0].reusable(fence, self.may_act.generation)
                     ):
-                        capture, accepted = native_pending
+                        capture, accepted = pending_frame
                         shot, controls = accepted.data, capture.controls
+                        native_sample = accepted
                         observed_at = capture.started_at
+                        await self.emit({"type": "observation_timing", "reused": True})
                     else:
                         observed_at = monotonic() if wait_pace is not None else None
                         screenshot_task = asyncio.create_task(
@@ -645,23 +674,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await asyncio.gather(
                                 screenshot_task, elements_task, return_exceptions=True
                             )
-                    native_pending = None
+                    pending_frame = None
                     if self.page.foreground() != fence:
                         repetitions = 0
                         continue
                     else:
                         pass
-                    if native_dispatch_end is not None and self.may_act.is_set():
-                        await self.emit(
-                            {
-                                "type": "observation_timing",
-                                "dispatch_to_observation_ms": (
-                                    time.monotonic_ns() - native_dispatch_end
-                                )
-                                / 1_000_000,
-                            }
-                        )
-                        native_dispatch_end = None
                 elif CLIENT:
                     look = await self.look_at_client()
                     if look is None:
@@ -797,7 +815,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
-                sample = (
+                sample = native_sample or (
                     previous_shot.next_sample(shot)
                     if previous_shot is not None
                     else ScreenSample(shot)
@@ -1110,11 +1128,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.unnoted[left_page] = left_label
                 started = time.perf_counter()
                 if MACOS and self.native_draft_target is not None:
-                    if self.native_draft_target != repr(fence):
+                    if (
+                        self.native_draft_target != repr(fence)
+                        or self.native_draft_permission != self.may_act.generation
+                    ):
                         if self.prefill:
                             self.prefill.close()
                         self.prefill = None
                     self.native_draft_target = None
+                    self.native_draft_permission = None
                 else:
                     pass
                 prefilled = (
@@ -1183,15 +1205,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         dispatch_started_ns = dispatch_completed_ns = None
                         if (
                             MACOS
-                            and native_until is not None
+                            and settle_until is not None
                             and action["action"] != "wait"
                         ):
-                            await asyncio.sleep(max(0, native_until - monotonic()))
-                            native_until = None
-                        native_dispatch_origin = (
-                            sample
-                            if MACOS and len(results) == communication_results
-                            else None
+                            await asyncio.sleep(max(0, settle_until - monotonic()))
+                            settle_until = None
+                        action_origin = (
+                            sample if len(results) == communication_results else None
                         )
                         if terminal_only:
                             if self.stopped.is_set():
@@ -1938,11 +1958,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         )
                         action_origin = (
-                            ScreenSample(
-                                dispatch_screenshots[-1]
-                            ).inherit_features_from(sample)
-                            if dispatch_screenshots
-                            else None
+                            sample
+                            if MACOS and len(results) == communication_results
+                            else (
+                                ScreenSample(
+                                    dispatch_screenshots[-1]
+                                ).inherit_features_from(sample)
+                                if dispatch_screenshots
+                                else None
+                            )
                         )
                         if self.stopped.is_set():
                             return None
@@ -2071,8 +2095,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     )
                                 finally:
                                     dispatch_completed_ns = time.monotonic_ns()
-                                    native_dispatch_end = dispatch_completed_ns
-                                    self.page.dispatched()
                                 if isinstance(observation, dict):
                                     typed_in_rebuilt_field = observation.get(
                                         "typed_in_rebuilt_field", False
@@ -2142,7 +2164,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                                 == permission,
                                             )
                                             surface = (self.page, fence)
-                                            release_at = native_until
+                                            release_at = settle_until
                                         else:
                                             capture = WaitCapture(
                                                 self.page,
@@ -2174,13 +2196,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             )
                                         observed_wait = True
                                         if released is not None:
-                                            if MACOS:
-                                                native_pending = capture, released
-                                            else:
-                                                pending_frame = capture, released
+                                            pending_frame = capture, released
                                         else:
                                             await frame_scope.aclose()
-                                        native_until = None
                                     else:
                                         self.page_step = None
                                         try:
@@ -2273,9 +2291,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and status == "succeeded"
                             and action["action"] != "wait"
                         ):
-                            native_origin = native_dispatch_origin
-                            native_target = fence
-                            native_until = monotonic() + settle_seconds(action)
+                            settle_origin = action_origin
+                            started = monotonic()
+                            settle_surface = (fence, self.may_act.generation, started)
+                            settle_until = started + settle_seconds(action)
                             needs_settle = True
                         elif status == "succeeded" and (
                             clicked or (not DESKTOP and action["action"] == "enter")
@@ -2314,7 +2333,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_succeeded(
                                 region,
                                 origin=(
-                                    native_dispatch_origin
+                                    action_origin
                                     if MACOS
                                     else (
                                         action_origin
@@ -2353,6 +2372,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "t": time.time(),
                                 "dispatch_started_ns": dispatch_started_ns,
                                 "dispatch_completed_ns": dispatch_completed_ns,
+                                **(
+                                    {"native_dispatch": self.page.dispatch_timing}
+                                    if MACOS
+                                    else {}
+                                ),
                                 "px": pixel,
                                 "px_end": pixel_end,
                                 "desktop_point": desktop_point,

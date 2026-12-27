@@ -146,7 +146,7 @@ class FramePrefill:
     def warm(self, body: dict, *, retry_until: float | None = None) -> None:
         """Sends a request early, in place of the one before it, whose screen has changed since."""
         key = request_key(body)
-        if key in self.inflight or key in self.warmed:
+        if key in self.inflight or key in self.replies or key in self.warmed:
             return
         else:
             # The server would count the request that this one replaces as load.
@@ -267,11 +267,15 @@ class FramePrefill:
         key = request_key(body)
         own = self.inflight.pop(key, None)
         draft = self.replies.get(key)
+        was_warmed = key in self.warmed
         self.close()
+        if draft is not None and self.drafts:
+            self.replies[key] = draft
         if own is None or draft is None:
-            return key in self.warmed
+            return was_warmed or (draft is not None and self.drafts)
         else:
             self.inflight[key] = own
+            self.replies[key] = draft
         await draft.has_text.wait()
         return key in self.warmed or key in self.replies
 
@@ -295,6 +299,9 @@ class FramePrefill:
             else:
                 pass
         self.inflight.clear()
+        self.replies.clear()
+        if self.drafts:
+            self.warmed.clear()
 
 
 class HostedDraft(FramePrefill):

@@ -126,6 +126,7 @@ class ListenAhead:
         self.sources: list[AsrPartials] = []
         # A draft is performed only within the utterance it was drafted for.
         self.generation = 0
+        self.native_prefill = None
         gateway.samples.update(draft_ms=[], partial_asr_ms=[])
 
     def reset(self, keep: Draft | None = None) -> None:
@@ -134,9 +135,11 @@ class ListenAhead:
             self.job.cancel()
         for source in self.sources:
             source.reset()
-        for draft in self.drafts:
-            if draft is not keep and draft.native_prefill is not None:
-                draft.native_prefill.close()
+        if self.native_prefill is not None and (
+            keep is None or keep.native_prefill is not self.native_prefill
+        ):
+            self.native_prefill.close()
+        self.native_prefill = None
         self.pending_partial = None
         self.job, self.drafts = None, []
         self.generation += 1
@@ -163,10 +166,17 @@ class ListenAhead:
                 gateway.executor.may_act.clear()
             return
         if not self.can_draft(text):
+            if MACOS and self.native_prefill is not None:
+                self.native_prefill.close()
             return
         if self.job and not self.job.done():
-            self.pending_partial = text
-            return
+            if MACOS:
+                self.job.cancel()
+                if self.native_prefill:
+                    self.native_prefill.close()
+            else:
+                self.pending_partial = text
+                return
         gateway.close_screen()
         self.job = asyncio.create_task(self.plan_partials(text))
 
@@ -237,12 +247,14 @@ class ListenAhead:
                 draft.shot = sample.data
                 draft.native_target = repr(target)
                 kind = FramePrefill if is_own_server(planner.base_url) else HostedDraft
-                draft.native_prefill = kind(
-                    planner.base_url,
-                    gateway.http,
-                    gateway.broadcast,
-                    planner.key_variable,
-                )
+                if self.native_prefill is None:
+                    self.native_prefill = kind(
+                        planner.base_url,
+                        gateway.http,
+                        gateway.broadcast,
+                        planner.key_variable,
+                    )
+                draft.native_prefill = self.native_prefill
                 body = await planner.step_request(
                     gateway.look_task(draft.text), [], draft.shot
                 )
@@ -422,8 +434,13 @@ class ListenAhead:
         settle waits for the page after a click, for an executor that has not looked at the screen yet.
         """
         if MACOS:
+            if not self.current(executor, draft):
+                if draft.native_prefill:
+                    draft.native_prefill.close()
+                return ""
             executor.prefill = draft.native_prefill
             executor.native_draft_target = draft.native_target
+            executor.native_draft_permission = executor.may_act.generation
             return ""
         action = dict(draft.action)
         await executor.may_act.wait()

@@ -1,4 +1,4 @@
-"""Demand-driven ScreenCaptureKit frames for the native desktop."""
+"""Persistent ScreenCaptureKit capture for a native observation session."""
 
 from __future__ import annotations
 
@@ -13,8 +13,7 @@ import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
 
-FRAME_WAIT_S = 0.25
-STREAM_IDLE_S = 0.5
+FRAME_WAIT_S = 0.05
 
 
 class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutput")]):
@@ -31,103 +30,108 @@ class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutpu
         ):
             return
         image = CM.CMSampleBufferGetImageBuffer(sample)
-        if image is not None:
-            host_now = CM.CMTimeGetSeconds(
-                CM.CMClockGetTime(CM.CMClockGetHostTimeClock())
-            )
-            presented = CM.CMTimeGetSeconds(
-                CM.CMSampleBufferGetPresentationTimeStamp(sample)
-            )
-            acquired_at = time.monotonic() - max(0, host_now - presented)
-            with self.condition:
-                self.latest = image, acquired_at
-                self.condition.notify_all()
+        if image is None:
+            return
+        host_now = CM.CMTimeGetSeconds(CM.CMClockGetTime(CM.CMClockGetHostTimeClock()))
+        presented = CM.CMTimeGetSeconds(
+            CM.CMSampleBufferGetPresentationTimeStamp(sample)
+        )
+        acquired_at = time.monotonic() - (host_now - presented)
+        with self.condition:
+            self.latest = image, acquired_at
+            self.condition.notify_all()
 
 
 class ScreenStream:
-    """Keep one frame while observation requests remain active."""
+    """Own one bounded stream until the session ends or its configuration changes."""
 
     def __init__(self) -> None:
-        self.lock = threading.RLock()
+        self.lock = threading.Lock()
         self.condition = threading.Condition()
-        self.output = None
-        self.stream = None
-        self.key = None
-        self.timer: threading.Timer | None = None
+        self.stream = self.output = self.key = self.configuration = None
         self.context = None
         self.queue = libdispatch.dispatch_queue_create(b"sglive.capture", None)
         self.generation = 0
+        self.starts = self.stops = self.reads = 0
+
+    def _stop(self, deadline: float) -> None:
+        stream = self.stream
+        self.stream = self.output = self.key = self.configuration = None
+        if stream is not None:
+            self.stops += 1
+            stopped = Future()
+            stream.stopCaptureWithCompletionHandler_(
+                lambda error: stopped.set_result(error)
+            )
+            try:
+                stopped.result(timeout=max(0, deadline - time.monotonic()))
+            except TimeoutError:
+                pass
 
     def close(self) -> None:
+        # Invalidate leases before waiting for an in-flight native operation.
+        self.generation += 1
         with self.lock:
-            self.generation += 1
-            if self.timer is not None:
-                self.timer.cancel()
-                self.timer = None
-            if self.stream is not None:
-                stopped = Future()
-                self.stream.stopCaptureWithCompletionHandler_(
-                    lambda error: stopped.set_result(error)
-                )
-                try:
-                    stopped.result(timeout=2)
-                except TimeoutError:
-                    pass
-                self.stream = None
-                self.key = None
-            with self.condition:
-                self.output = None
+            self._stop(time.monotonic() + 2)
+        with self.condition:
+            self.condition.notify_all()
 
-    def expire(self, generation: int) -> None:
-        with self.lock:
-            if generation == self.generation:
-                self.close()
-
-    def frame(self, key: tuple, content_filter, configuration, not_before: float):
-        with self.lock:
+    def frame(
+        self, key: tuple, discover, not_before: float, deadline: float, generation: int
+    ):
+        if not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise TimeoutError("Capture busy")
+        try:
+            if generation != self.generation or time.monotonic() >= deadline:
+                raise TimeoutError("Capture session ended")
             if self.key != key:
-                self.close()
+                self._stop(deadline)
+                capture, configuration = discover(deadline)
+                if generation != self.generation or time.monotonic() >= deadline:
+                    raise TimeoutError("Capture session ended")
                 stream = SC.SCStream.alloc().initWithFilter_configuration_delegate_(
-                    content_filter, configuration, None
+                    capture, configuration, None
                 )
                 output = ScreenOutput.alloc().init()
-                output.condition = self.condition
-                output.latest = None
+                output.condition, output.latest = self.condition, None
                 added, error = stream.addStreamOutput_type_sampleHandlerQueue_error_(
                     output, SC.SCStreamOutputTypeScreen, self.queue, None
                 )
                 if not added:
                     raise RuntimeError(f"Cannot add screen stream output: {error}")
-                self.stream, self.key, self.output = stream, key, output
+                self.stream, self.output, self.key = stream, output, key
+                self.configuration = capture, configuration
                 started = Future()
                 stream.startCaptureWithCompletionHandler_(
                     lambda error: started.set_result(error)
                 )
                 try:
-                    error = started.result(timeout=2)
+                    error = started.result(timeout=max(0, deadline - time.monotonic()))
                     if error is not None:
                         raise RuntimeError(f"Cannot start screen stream: {error}")
+                    if generation != self.generation:
+                        raise TimeoutError("Capture session ended")
                 except (RuntimeError, TimeoutError):
-                    self.close()
+                    self._stop(deadline)
                     raise
-            self.generation += 1
-            if self.timer is not None:
-                self.timer.cancel()
-            self.timer = threading.Timer(STREAM_IDLE_S, self.expire, (self.generation,))
-            self.timer.daemon = True
-            self.timer.start()
-            deadline = time.monotonic() + FRAME_WAIT_S
+                self.starts += 1
+            output = self.output
             with self.condition:
-                while self.output.latest is None or self.output.latest[1] < not_before:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("No fresh screen frame")
+                until = min(deadline, time.monotonic() + FRAME_WAIT_S)
+                while output.latest is None or output.latest[1] < not_before:
+                    remaining = until - time.monotonic()
+                    if remaining <= 0 or generation != self.generation:
+                        raise TimeoutError("No fresh complete screen frame")
                     self.condition.wait(remaining)
-                image, acquired_at = self.output.latest
-            ci_image = Q.CIImage.imageWithCVPixelBuffer_(image)
-            if self.context is None:
-                self.context = Q.CIContext.contextWithOptions_(None)
-            return (
-                self.context.createCGImage_fromRect_(ci_image, ci_image.extent()),
-                acquired_at,
-            )
+                if generation != self.generation:
+                    raise TimeoutError("Capture session ended")
+                self.reads += 1
+                return output.latest
+        finally:
+            self.lock.release()
+
+    def cgimage(self, pixel_buffer):
+        image = Q.CIImage.imageWithCVPixelBuffer_(pixel_buffer)
+        if self.context is None:
+            self.context = Q.CIContext.contextWithOptions_(None)
+        return self.context.createCGImage_fromRect_(image, image.extent())
