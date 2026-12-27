@@ -7,6 +7,8 @@ package providers
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -19,60 +21,80 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/doubao"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/soniox"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// Speech is a remote speech service's fixed facts.
+// Speech is a remote speech service's fixed facts (loaded from speech_presets.json).
 type Speech struct {
-	ID   string
-	Name string // brand name, not translated
+	ID   string `json:"id"`
+	Name string `json:"name"` // brand name, not translated
 	// Stream: it recognises while the user speaks (text shows as it
 	// comes: "Realtime"); else it gets the recording once it stops.
-	Stream   bool
-	Endpoint string   // the default URL
-	Model    string   // the default model
-	Models   []string // the model menu's (any id may be typed)
+	Stream    bool     `json:"stream,omitempty"`
+	Transport string   `json:"transport,omitempty"`
+	Endpoint  string   `json:"endpoint,omitempty"`     // the default URL
+	Model     string   `json:"defaultModel,omitempty"` // the default model
+	Models    []string `json:"models,omitempty"`       // the model menu's (any id may be typed)
 	// Uploads are the models of a streaming service that get the
-	// recording once it stops all the same (Doubao's flash recognition),
-	// at UploadEndpoint by default.
-	Uploads        []string
-	UploadEndpoint string
+	// recording once it stops all the same (Doubao's flash recognition,
+	// Aliyun's qwen3-asr-flash), at UploadEndpoint by default.
+	Uploads        []string `json:"uploads,omitempty"`
+	UploadEndpoint string   `json:"uploadEndpoint,omitempty"`
+	// RESTEndpoint is an optional HTTP API root for async batch fallback (Soniox).
+	RESTEndpoint string `json:"restEndpoint,omitempty"`
 	// AppID: the key may come with an App ID (Doubao's older console;
 	// its newer one gives a single API key).
-	AppID bool
+	AppID bool `json:"appID,omitempty"`
 	// KeyOptional: a server of its API on this Mac (a local Whisper
 	// server) takes no key (SpeechKeyOptional).
-	KeyOptional bool
-	KeyURL      string // where to get a key
+	KeyOptional bool   `json:"keyOptional,omitempty"`
+	KeyURL      string `json:"keyURL,omitempty"` // where to get a key
+	// NoPrompt: the service accepts no free-text recognition prompt.
+	NoPrompt bool `json:"noPrompt,omitempty"`
+	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
+	Basic bool `json:"basic,omitempty"`
+	// SupportsContext reports whether the provider materially uses dictionary
+	// hints / speech context biasing (validated by Eval 1).
+	SupportsContext bool `json:"supportsContext"`
+	// BatchCodec is the optimal audio container for batch uploads ("m4a" or "wav").
+	BatchCodec string `json:"batchCodec,omitempty"`
+	// MaxPromptBytes bounds the context/prompt text sent to the provider.
+	MaxPromptBytes int `json:"maxPromptBytes,omitempty"`
 }
 
 // Speech services' ids that have no client package of their own.
 const (
-	StepFunASR = "stepfun"
-	ZhipuASR   = "zhipu"
+	CustomASR      = "custom"
+	FireworksASR   = "fireworks"
+	GroqASR        = "groq"
+	MiniMaxASR     = "minimax"
+	MistralASR     = "mistral"
+	MOSSASR        = "moss"
+	OpenRouterASR  = "openrouter"
+	SiliconFlowASR = "siliconflow"
+	StepFunASR     = "stepfun"
+	ZhipuASR       = "zhipu"
 )
 
-// speechPresets are Voxt 1.x's remote speech services, in its order.
-var speechPresets = []Speech{
-	{ID: openai.ID, Name: "OpenAI Transcribe", Endpoint: openai.DefaultEndpoint, Model: openai.DefaultModel, Models: openai.Models, KeyOptional: true,
-		KeyURL: "https://platform.openai.com/api-keys"},
-	{ID: doubao.ID, Name: "Doubao (Volcengine)", Stream: true, Endpoint: doubao.DefaultEndpoint, Model: doubao.DefaultModel, Models: doubao.Models, AppID: true,
-		Uploads: []string{doubao.ModelFlash}, UploadEndpoint: doubao.FlashEndpoint, KeyURL: "https://console.volcengine.com/speech/app"},
-	{ID: ZhipuASR, Name: "Zhipu GLM-ASR", Endpoint: "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", Model: "glm-asr-2512", Models: []string{"glm-asr-2512", "glm-asr-1"}, KeyOptional: true,
-		KeyURL: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys"},
-	{ID: aliyun.ID, Name: "Aliyun Bailian ASR", Stream: true, Endpoint: aliyun.InferenceEndpoint, Model: aliyun.DefaultModel, Models: aliyun.Models,
-		KeyURL: "https://bailian.console.aliyun.com/?tab=model#/api-key"},
-	// StepFun's transcriptions are OpenAI-compatible (multipart, Bearer),
-	// checked by hand with step-asr for Auralink on 2026-10-15.
-	{ID: StepFunASR, Name: "StepFun", Endpoint: "https://api.stepfun.com/v1/audio/transcriptions", Model: "step-asr", Models: []string{"step-asr", "step-asr-1.1"}, KeyOptional: true,
-		KeyURL: "https://platform.stepfun.com/interface-key"},
-	{ID: mimo.ID, Name: "Xiaomi MiMo", Endpoint: mimo.DefaultEndpoint, Model: mimo.DefaultModel, Models: mimo.Models,
-		KeyURL: "https://platform.xiaomimimo.com/"},
-	{ID: gemini.ID, Name: "Google Gemini", Stream: true, Endpoint: gemini.DefaultEndpoint, Model: gemini.DefaultModel, Models: gemini.Models,
-		KeyURL: "https://aistudio.google.com/apikey"},
+//go:embed speech_presets.json
+var speechPresetsJSON []byte
+
+func loadSpeechPresets() []Speech {
+	var doc struct {
+		Presets []Speech `json:"presets"`
+	}
+	if err := json.Unmarshal(speechPresetsJSON, &doc); err != nil {
+		panic("providers: speech_presets.json: " + err.Error())
+	}
+	return doc.Presets
 }
+
+// speechPresets are Voxt's remote speech services, in display order.
+var speechPresets = loadSpeechPresets()
 
 // SpeechPresets returns the remote speech services, in display order (a
 // copy).
@@ -92,9 +114,35 @@ func (s Speech) EndpointOf(model string) string {
 	return s.Endpoint
 }
 
-// LookupSpeech returns the speech service id.
+// isCustomSpeechID reports whether id is the built-in "custom" slot or a
+// numbered multi-slot custom speech profile such as "custom-2".
+func isCustomSpeechID(id string) bool {
+	if id == CustomASR {
+		return true
+	}
+	if !strings.HasPrefix(id, CustomASR+"-") {
+		return false
+	}
+	suffix := id[len(CustomASR)+1:]
+	if suffix == "" {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// LookupSpeech returns the speech service id. Numbered custom slots
+// ("custom-2", "custom-3", …) resolve to the OpenAI-compatible "custom" preset.
 func LookupSpeech(id string) (Speech, bool) {
-	i := slices.IndexFunc(speechPresets, func(p Speech) bool { return p.ID == id })
+	lookup := id
+	if isCustomSpeechID(id) {
+		lookup = CustomASR
+	}
+	i := slices.IndexFunc(speechPresets, func(p Speech) bool { return p.ID == lookup })
 	if i < 0 {
 		return Speech{}, false
 	}
@@ -168,13 +216,21 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 	switch pr.ID {
 	case openai.ID:
 		return openai.New(cfg)
-	case StepFunASR, ZhipuASR:
+	case CustomASR:
+		if strings.TrimSpace(cfg.Endpoint) == "" {
+			return nil, asr.Errorf(p.ID, asr.KindConfig, "API address is required")
+		}
+		if strings.TrimSpace(cfg.Model) == "" {
+			return nil, asr.Errorf(p.ID, asr.KindConfig, "model is required")
+		}
+		return openai.New(cfg)
+	case FireworksASR, GroqASR, MiniMaxASR, MistralASR, MOSSASR, OpenRouterASR, SiliconFlowASR, StepFunASR, ZhipuASR:
 		if strings.TrimSpace(cfg.Endpoint) == "" {
 			cfg.Endpoint = pr.Endpoint
 		}
 		c, err := openai.New(cfg)
 		if err == nil {
-			c.Basic = pr.ID == ZhipuASR
+			c.Basic = pr.Basic
 		}
 		return c, err
 	case doubao.ID:
@@ -183,11 +239,19 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		}
 		return doubao.New(cfg)
 	case aliyun.ID:
+		if aliyun.IsHTTPChatModel(cfg.Model) {
+			cfg.Endpoint = aliyun.ChatCompletionsEndpoint(cfg.Endpoint)
+			return openai.New(cfg)
+		}
 		return aliyun.New(cfg)
+	case soniox.ID:
+		return soniox.New(cfg)
 	case mimo.ID:
 		return mimo.New(cfg)
 	case gemini.ID:
 		return gemini.New(cfg)
+	case muse.ID:
+		return muse.New(cfg)
 	}
 	return nil, asr.Errorf(p.ID, asr.KindConfig, "unknown speech service %q", p.ID)
 }
@@ -204,7 +268,14 @@ func TestSpeech(ctx context.Context, p settings.Provider, key string, client *ht
 	res := TestResult{At: time.Now()}
 	c, err := NewASR(p, key, client)
 	if err == nil {
-		_, err = asr.Recognize(ctx, c, asr.Silence(time.Second), "", nil, "", asr.Feed{})
+		silence := asr.Silence(time.Second)
+		// Test the realtime address shown in the dialog even when the
+		// service also supports uploading finished recordings.
+		if st, ok := c.(asr.Streamer); ok && c.Caps().Stream && c.Caps().File {
+			_, err = asr.StreamAll(ctx, st, asr.StreamRequest{SampleRate: asr.SampleRate}, silence, asr.Feed{Pace: 1})
+		} else {
+			_, err = asr.Recognize(ctx, c, silence, "", nil, "", asr.Feed{})
+		}
 	}
 	res.Latency, res.Err = time.Since(res.At), err
 	return res

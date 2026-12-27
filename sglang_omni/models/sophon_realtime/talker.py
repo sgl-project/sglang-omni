@@ -12,6 +12,7 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -74,20 +75,24 @@ def stream_token_id(item: StreamItem) -> int | None:
     return None if token_id is None else int(token_id)
 
 
-def reply_token_ids(items: list[StreamItem]) -> list[int]:
+def reply_token_ids(items: list[StreamItem], im_end: int = IM_END) -> list[int]:
     token_ids = [stream_token_id(item) for item in items]
     return [
         token_id
         for token_id in token_ids
-        if token_id is not None and token_id != IM_END
+        if token_id is not None and token_id != im_end
     ]
 
 
 @dataclass(kw_only=True)
 class SpokenTokens:
-    """The thinker's reply token ids to the token ids the talker speaks: cleaned text, re-tokenized."""
+    """The thinker's reply token ids to the token ids the talker speaks: decoded with the thinker's tokenizer, cleaned, re-tokenized with the talker's."""
 
     tokenizer: PreTrainedTokenizerBase
+    # note (BKtensor): Sophon-Realtime v2 writes in the Qwen3.5 vocabulary and speaks with a Qwen3 talker; None = the thinker's tokenizer.
+    talker_tokenizer: PreTrainedTokenizerBase | None = None
+    # The thinker's <|im_end|>, which ends the reply and is never spoken
+    im_end: int = IM_END
 
     def text(self, reply_ids: list[int], final: bool) -> str:
         return spoken_text(
@@ -96,7 +101,8 @@ class SpokenTokens:
 
     def tokens_from(self, text: str, start: int, final: bool) -> tuple[list[int], int]:
         """Token ids of text[start:] and the end of the text they cover; while the thinker writes, the last token is held back since it may still change."""
-        encoding = self.tokenizer(
+        tokenizer = self.talker_tokenizer or self.tokenizer
+        encoding = tokenizer(
             text[start:], add_special_tokens=False, return_offsets_mapping=True
         )
         token_ids = list(encoding.input_ids)
@@ -142,6 +148,19 @@ def queue_text_rows(data: SophonFlashTalkerRequestData, rows: torch.Tensor) -> N
 
 def queue_tts_eos(data: SophonFlashTalkerRequestData) -> None:
     data.pending_text_queue.append(data.tts_eos_embed.reshape(1, -1))
+
+
+def built_in_speaker(
+    voice: str, language: str, speakers: Mapping[str, object] | None
+) -> str | None:
+    """The talker's own speaker for this voice, <voice>_<language> before <voice>; None for a voice from voices/ (a CustomVoice talker such as Sophon-Realtime v2's has its speakers built in)."""
+    voice = voice.lower().strip()
+    for name in (f"{voice}_{language}", voice):
+        if speakers and name in speakers:
+            return name
+        else:
+            pass
+    return None
 
 
 @dataclass(kw_only=True)
@@ -271,9 +290,18 @@ class SophonFlashTalkerBuilder:
         context = self.context
         model = context.model
         params = talker_params(payload)
-        reply_ids = reply_token_ids(list(payload.prefetched_chunks or []))
-        is_reply_done = bool(payload.prefetched_stream_done)
-        text = self.spoken.text(reply_ids, final=is_reply_done)
+        direct_text = params.get("text")
+        if isinstance(direct_text, str):
+            # A text to say in the voice (Sophon-Realtime v2 writes its replies clause by clause), with no thinker stream.
+            reply_ids = []
+            is_reply_done = True
+            text = spoken_text(direct_text, True)
+        else:
+            reply_ids = reply_token_ids(
+                list(payload.prefetched_chunks or []), self.spoken.im_end
+            )
+            is_reply_done = bool(payload.prefetched_stream_done)
+            text = self.spoken.text(reply_ids, final=is_reply_done)
         spoken_ids, spoken_end = self.spoken.tokens_from(text, 0, final=is_reply_done)
         if not spoken_ids:
             raise ValueError("Sophon-Realtime talker started without spoken text")
@@ -281,28 +309,43 @@ class SophonFlashTalkerBuilder:
             pass
         language = str(params.get("language") or self.default_language).lower()[:2]
         voice = str(params.get("voice") or params.get("speaker") or DEFAULT_VOICE)
-        x_vector = self.voices.get(voice, language, model)
+        speaker = built_in_speaker(
+            voice, language, context.prompt_constants.custom_voice_speaker_embeds
+        )
         prompt_ids = torch.tensor(
             [[*ASSISTANT_ROLE_TOKEN_IDS, *spoken_ids, *PROMPT_TAIL_TOKEN_IDS]],
             dtype=torch.long,
             device=model.device,
         )
         with torch.no_grad():
-            embeddings, attention_mask, trailing_rows, _ = (
-                model.build_voice_clone_inputs(
-                    input_id=prompt_ids,
-                    ref_id=None,
-                    voice_clone_prompt={
-                        "ref_spk_embedding": [x_vector],
-                        "ref_code": [None],
-                        "icl_mode": [False],
-                    },
-                    language=LANGUAGE_NAMES.get(language, "english"),
-                    non_streaming_mode=False,
-                    prompt_constants=context.prompt_constants,
-                    instruct_id=None,
+            if speaker is not None:
+                embeddings, attention_mask, trailing_rows, _ = (
+                    model.build_custom_voice_inputs(
+                        input_id=prompt_ids,
+                        voice=speaker,
+                        language=LANGUAGE_NAMES.get(language, "english"),
+                        non_streaming_mode=False,
+                        prompt_constants=context.prompt_constants,
+                        instruct_id=None,
+                    )
                 )
-            )
+            else:
+                x_vector = self.voices.get(voice, language, model)
+                embeddings, attention_mask, trailing_rows, _ = (
+                    model.build_voice_clone_inputs(
+                        input_id=prompt_ids,
+                        ref_id=None,
+                        voice_clone_prompt={
+                            "ref_spk_embedding": [x_vector],
+                            "ref_code": [None],
+                            "icl_mode": [False],
+                        },
+                        language=LANGUAGE_NAMES.get(language, "english"),
+                        non_streaming_mode=False,
+                        prompt_constants=context.prompt_constants,
+                        instruct_id=None,
+                    )
+                )
         codec_weight = model.model.codec_embedding.weight
         prompt_rows = embeddings.squeeze(0).detach()
         prompt_rows = prompt_rows.to(
@@ -359,8 +402,8 @@ class SophonFlashTalkerBuilder:
             subtalker_sampling_seed=sampling.subtalker_sampling_seed,
             stream_codec_output=True,
             suppress_bootstrap_silence=False,
-            # An x-vector voice starts cold.
-            mask_leading_silence=True,
+            # An x-vector voice starts cold; a built-in speaker was trained with its voice.
+            mask_leading_silence=speaker is None,
             engine_start_s=time.perf_counter(),
             reply_token_ids=reply_ids,
             spoken_tokens_queued=len(spoken_ids),
@@ -409,7 +452,11 @@ class SophonFlashTalkerBuilder:
         self, data: SophonFlashTalkerRequestData, item: StreamItem
     ) -> None:
         token_id = stream_token_id(item)
-        if data.thinker_chunks_done or token_id is None or token_id == IM_END:
+        if (
+            data.thinker_chunks_done
+            or token_id is None
+            or token_id == self.spoken.im_end
+        ):
             return
         else:
             data.reply_token_ids.append(token_id)

@@ -12,6 +12,7 @@ from transformers import AutoTokenizer
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.nemotron_voicechat.code2wav_stream import DECODE_WINDOW_FRAMES
 from sglang_omni.models.nemotron_voicechat.conformer import AudioPerception
+from sglang_omni.models.nemotron_voicechat.cuda_graph import GRAPH_DEVICE_TYPES
 from sglang_omni.models.nemotron_voicechat.duplex_ar import (
     DuplexTalkerRunner,
     DuplexThinkerRunner,
@@ -37,6 +38,7 @@ from sglang_omni.models.nemotron_voicechat.tools import (
     tool_system_prompt,
 )
 from sglang_omni.models.weight_loader import load_module, resolve_dtype
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -214,17 +216,24 @@ def create_codec(
     codec_executor = create_code2wav_executor(
         model_path, dtype=dtype, device=device, gpu_id=gpu_id, enable_cuda_graph=False
     )
-    hooks = CodecHooks(codec_executor.decoder, codec_executor.device)
-    # Capture before serving to keep its startup cost off live audio processing.
-    if torch.device(codec_executor.device).type == "cuda":
-        hooks.decode(
-            torch.zeros(
-                DECODE_WINDOW_FRAMES,
-                codec_executor.decoder.silence_codes.numel(),
-                dtype=torch.long,
-                device=codec_executor.device,
+    hooks = CodecHooks(
+        codec_executor.decoder,
+        codec_executor.device,
+        capture_graph=current_platform.supports_graph_captured_fft(
+            codec_executor.decoder.decoder.n_fft
+        ),
+    )
+    # Capture, and decode every shorter window a session grows through, before serving to keep their first-call cost (about 0.5 s per window on XPU) off live audio processing.
+    if torch.device(codec_executor.device).type in GRAPH_DEVICE_TYPES:
+        for window_frames in range(1, DECODE_WINDOW_FRAMES + 1):
+            hooks.decode(
+                torch.zeros(
+                    window_frames,
+                    codec_executor.decoder.silence_codes.numel(),
+                    dtype=torch.long,
+                    device=codec_executor.device,
+                )
             )
-        )
     else:
         pass
     return SessionScheduler(

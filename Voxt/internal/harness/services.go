@@ -68,7 +68,7 @@ func (p *process) scanTable(owned map[int]bool, out []byte) children {
 	ownSession := true
 	select {
 	case <-p.exited:
-		ownSession = syscall.Kill(root, 0) == syscall.ESRCH
+		ownSession = signal(root, 0) == syscall.ESRCH
 	default:
 	}
 	marker := " " + startedBy + p.dir
@@ -209,7 +209,7 @@ func (p *process) stopMatching(by time.Time, owned map[int]bool, selectTree func
 			if sid, err := sessionID(pid); err != nil || sid != c.session {
 				continue // exited or changed ownership since the scan
 			}
-			if err := syscall.Kill(pid, sig); err == syscall.ESRCH {
+			if err := signal(pid, sig); err == syscall.ESRCH {
 				continue
 			} else if err != nil {
 				return false, fmt.Errorf("stop task service: %w", err)

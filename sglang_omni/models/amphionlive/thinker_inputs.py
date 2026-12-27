@@ -15,7 +15,10 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
-from sglang_omni.models.amphionlive.fusion import DuplexHeads
+from sglang_omni.models.amphionlive.fusion import (
+    BFLOAT16_AUTOCAST_DEVICE_TYPES,
+    DuplexHeads,
+)
 from sglang_omni.models.amphionlive.prefill_fusion import (
     AmphionLiveUnitRequestData,
     append_fusion_history,
@@ -261,7 +264,9 @@ class ThinkerInputsMixin:
             else:
                 pass
             with torch.autocast(
-                device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+                device.type,
+                dtype=torch.bfloat16,
+                enabled=device.type in BFLOAT16_AUTOCAST_DEVICE_TYPES,
             ):
                 text_embeddings = token_embedding_layer(
                     torch.tensor(token_ids, device=device)

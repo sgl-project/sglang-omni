@@ -58,7 +58,7 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 	if len(chips) == 0 {
 		return false
 	}
-	ui.Row(context).Height(sessionChipH).Shrink(0).Margin(top, 0, 0, 0).Gap(8).AlignItems(ui.Start).Children(func() {
+	ui.Row(context).Height(sessionChipH).Shrink(0).Margin(top, resultCloseSpace, 0, 0).Gap(8).AlignItems(ui.Start).Children(func() {
 		// Taller than the chips: the scroll bar lies in the gap under
 		// them, not over them.
 		ui.ScrollHorizontal(context.Key("ov-sessions")).Height(sessionChipH + sessionBarH).AlignItems(ui.Start).Shrink(1).MinWidth(0).Label(i18n.T("Sessions")).Children(func() {
@@ -96,17 +96,17 @@ func sessionChip(context *ui.Context, number int, chip sessionChipViewState, act
 		// no clearing first; nothing typed gives that title back.
 		input := ui.TextInputBase(context.Key("name"), &local.sessionName).Label(i18n.T("Session title")).Placeholder(title).
 			Width(sessionChipNameW).Height(sessionChipH).Padding(0, 8).Radius(sessionChipH / 2).FontSize(layout.CardHintSize).
-			TextColor(ovInk(context, 0.94)).Background(ovInk(context, 0.16)).Shrink(0).AutoFocus()
+			TextColor(ovInk(context, 0.88)).Background(ovInk(context, 0.16)).Shrink(0).AutoFocus()
 		if input.Submitted() {
 			actions.nameSession(chip.ID, local.sessionName)
 		}
 		return
 	}
-	tip := i18n.T("Switch to session %d. Double-click to rename.", number)
-	background, line, text := ovInk(context, 0.06), ovInk(context, 0.1), ovText2(context)
+	tip := i18n.T("Switch to session %d", number)
+	background, line, text := ovInk(context, 0.06), ovInk(context, 0.1), tok(context.Theme()).Text2
 	if chip.Current {
-		tip = i18n.T("Session %d, the current one. Double-click to rename.", number)
-		background, line, text = ovInk(context, 0.2), ovInk(context, 0.28), ovInk(context, 0.94)
+		tip = i18n.T("Double-click to rename")
+		background, line, text = ovInk(context, 0.2), ovInk(context, 0.28), ovInk(context, 0.88)
 	}
 	if chip.Task {
 		tip = title
@@ -173,7 +173,7 @@ func sessionChipButton(context *ui.Context, label string, icon icons.Icon) bool 
 		background = ovInk(context, 0.16)
 	}
 	return button.Background(background).Children(func() {
-		ui.Icon(context, icon.Linear).Size(12, 12).TextColor(ovText2(context))
+		ui.Icon(context, icon.Linear).Size(12, 12).TextColor(tok(context.Theme()).Text2)
 	}).Clicked()
 }
 

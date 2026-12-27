@@ -44,6 +44,10 @@ FISH_CASCADE_FACTORY = (
 class FishDialogConfig(ComponentConfig):
     """OpenAI-compatible base_url includes the API prefix, typically /v1."""
 
+    session_fields: ClassVar[frozenset[str]] = frozenset(
+        {"system_prompt", "temperature", "max_tokens"}
+    )
+
     kind: Literal["fish_audio_dialog"] = "fish_audio_dialog"
     base_url: str = Field(pattern=r"^https?://[^/]+")
     model: str = Field(min_length=1)

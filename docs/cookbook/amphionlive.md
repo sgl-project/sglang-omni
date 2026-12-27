@@ -24,6 +24,8 @@ All sizes share the [`AmphionLive/AmphionLive-1.0-Talker`](https://huggingface.c
 
 Follow the [CUDA installation guide](../get_started/installation.md) on Linux with NVIDIA CUDA GPUs. Run the commands below from the repository root.
 
+For Intel GPUs, follow the [AmphionLive XPU recipe](../other_platforms/installation_xpu.md#amphionlive-10-native-full-duplex-speech-to-speech-two-xpus): the 1.7B checkpoint runs on two 24 GB cards.
+
 Assemble and verify a serving bundle directly from the published Hugging Face repositories (`AmphionLive/AmphionLive-1.0-{9B,9B-FP8,4B,1.7B}`, `AmphionLive/AmphionLive-1.0-Talker`, and `nvidia/nemotron-3.5-asr-streaming-0.6b`). The script accepts either Hugging Face repo IDs (downloaded automatically via `huggingface_hub`) or local directories, bundles the default v5.1 frontend contract, merges `heads.safetensors` + `audio_proj.safetensors` into `duplex_heads.safetensors`, writes the standard dots.tts layout under `talker/`, and verifies the bundle:
 
 ```bash
@@ -105,6 +107,8 @@ All three sizes default to one session on a single GPU for the 80 ms realtime SL
 - **Realtime-only endpoint.** AmphionLive supports `/v1/realtime` only; `/v1/chat/completions` and `/v1/audio/speech` are not supported.
 - **Exported bundle layout.** The pipeline expects a verified export bundle containing `amphionlive.json`, `duplex_heads.safetensors` and `talker/` produced by `scripts/export_amphionlive.py`.
 - **Session length and KV budget.** The Thinker allocates `max(16384, max_sessions * 4096)` KV positions by default. At 12.5 Hz, the default 16,384-position limit holds about 21 minutes of audio. Prompts, replayed or inserted tokens, and generated bursts also consume positions. Set `--thinker.engine.context_length` to increase the token limit per call and `--thinker.engine.max_total_tokens` to size the shared KV pool across concurrent sessions.
+- **Long calls on 9B.** Pass `--window.sliding_window_mode basic` to keep the system prompt and recent complete frames. The window is off by default. When the next prompt would exceed `--window.window_high_tokens` (12,288), the Thinker drops the oldest complete frames toward `--window.window_low_tokens` (8,192), retaining at least the latest frame. Full attention loses direct access to dropped frames. The hybrid recurrent state continues across the cut. A tool output that cannot fit after reclamation is rejected.
+- **Window capacity.** With the window on, the Thinker budgets the high watermark plus a full decode burst and three admission slots per session. Keep the default single-token pages and unchunked prefill. Lower the watermarks or `max_sessions` if the KV pool cannot hold that many tokens. Tool outputs must fit alongside the system prompt and a full decode burst so that the next frame can still run. A very small window can reject every tool output. The 4B and 1.7B checkpoints do not support this mode.
 - **Vocoder tail.** At the end of a reply, the Talker releases the vocoder slot without flushing its tail to match the frame alignment of the AmphionLive reference decoder.
 - **CUDA backend.** The SGLang-backed Thinker CUDA graphs and streaming dots.tts Talker target Linux with NVIDIA CUDA GPUs.
 

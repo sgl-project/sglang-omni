@@ -20,10 +20,15 @@ from sglang_omni.models.minimax_music3.serial_offload import (
     torch_memory_saver,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.pipeline_state import build_usage
-from sglang_omni.scheduling.stage_residency import StageResidency
+from sglang_omni.scheduling.stage_residency import (
+    StageResidency,
+    device_fingerprint,
+    require_offload_memory_saver,
+)
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
 from sglang_omni.scheduling.weight_cache import checkpoint_identity
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -195,6 +200,15 @@ class MiniMaxMusic3AcousticDecoder:
             raise ValueError(
                 "MiniMax Music 3 cache_dit and breakable_cuda_graph cannot be enabled together"
             )
+        elif (
+            self.serial_offload_enabled
+            and self.breakable_cuda_graph_requested
+            and not current_platform.supports_graph_replay_after_memory_remap()
+        ):
+            raise ValueError(
+                "MiniMax Music 3 breakable_cuda_graph cannot be combined with serial "
+                f"offload on {current_platform.device_type}"
+            )
         else:
             pass
         if breakable_cuda_graph_min_free_gb is None:
@@ -220,16 +234,7 @@ class MiniMaxMusic3AcousticDecoder:
         load_started = time.perf_counter()
         coordinator = get_coordinator()
         if self.serial_offload_enabled:
-            if torch_memory_saver is None:
-                raise RuntimeError(
-                    "Music3 CUDA offload requires torch_memory_saver==0.0.10"
-                )
-            else:
-                pass
-            if self.device.type != "cuda":
-                raise ValueError("Music3 serial offload requires CUDA")
-            else:
-                pass
+            require_offload_memory_saver(self.device, "Music3")
             coordinator.pause_ar_for_startup()
         else:
             pass
@@ -270,7 +275,7 @@ class MiniMaxMusic3AcousticDecoder:
                 checkpoint_contents=checkpoint_identity(
                     [paths.dit_path, paths.dav_path]
                 ),
-                folding_backend=f"{self.device.type}-{torch.cuda.get_device_capability(self.device)}-weight-norm",
+                folding_backend=f"{self.device.type}-{device_fingerprint(self.device)}-weight-norm",
                 staging_ring=coordinator.staging_ring,
             )
             self.residency.sleep()

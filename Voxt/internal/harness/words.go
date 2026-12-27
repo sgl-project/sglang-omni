@@ -24,7 +24,7 @@ func standing(cfg Config) string {
 	}
 	return "If this takes more than two steps, first write a short plan with the to-do tool, in the language of this request, and update it as you go. " +
 		"Write everything you say to me, from your first progress note to the final answer (questions and the plan too), in the language of this request, not the language of other text, of files or of web pages. " +
-		shownForm +
+		shownForm + resultForms +
 		"Do not offer further help at the end. " +
 		// dsh waits for a task in its background, and this one never ends.
 		"Start a service that has to stay up, such as a local web page, with nohup and &, not as a background task of yours. " +
@@ -51,13 +51,16 @@ func standing(cfg Config) string {
 // letters made up a fact and none began with a question; without it 2
 // and 2 of 6. Small promises ("I will clean the flat") still come.
 const shownForm = "A text I ask you to rewrite, fix or polish stays in its own language unless I ask for a translation. " +
-	`My app shows your final answer as plain text and can paste it into what I am writing. So use no Markdown: no **bold**, headings, tables, block quotes or [links](…); plain lines and simple "-" or "1." lists only. ` +
-	"The one exception is code I asked for (a function, a script, a command, a regular expression, a query): put all of it in one ``` fence, ready to paste, and any explanation outside that fence. Never put a text, a list or a table in a fence. " +
-	"Name a file by its plain name, never as a link or a full path, and do not repeat the content of a file you wrote; write a web address out in plain form, and only for a source I would want to check. " +
-	"If I asked for a piece of text itself (a translation, rewrite, summary, draft or list of points) rather than for a file, the final answer is that text alone, ready to paste: no introduction, no title, no alternatives, no closing remark. " +
+	`My app can paste your answer into what I am writing. In prose and lists, keep useful web links inline as [short label](https://...) next to the item they belong to. Outside the optional developer layouts use no other Markdown: no **bold**, headings, tables or block quotes; use plain lines and simple "-" or "1." lists only. ` +
+	"For code I asked for (a function, a script, a command, a regular expression, a query): put all of it in one ``` fence, ready to paste, and any explanation outside that fence. Never put a text, a list or a table in a fence. " +
+	"Name a file by its plain name, never as a link or a full path, and do not repeat the content of a file you wrote. Give web links only when requested, needed to act, or useful to verify a key claim. Prefer the direct source. Omit duplicates, tangential reading and search pages unless requested. " +
+	"If I asked only for a piece of text itself (a translation, rewrite, summary, draft or list of points) rather than for a file, the final answer is that text alone, ready to paste: no introduction, no title, no alternatives, no closing remark. " +
 	"Never put a date, an amount, a name or a promise in a draft that I did not give you: leave a blank in square brackets there for me to fill in, and do not ask me about it first. " +
-	"Otherwise start with the outcome in one or two sentences, then add only what I need to know. " +
-	"When I did not say what form I want something in, give it as the answer itself, or as one plain file when it is long, and nothing beyond what I asked for. "
+	"For a single email draft, unless I specify a format or ask for the body alone, use plain To:, optional Cc: and Bcc: only if supplied, and Subject: lines, then a blank line and the complete body. Use [recipient] if unknown. Never send mail on a draft request. Only when explicitly asked to send, use an available approved mail tool or a signed-in mail app via voxt_computer. Verify all recipients, subject and body before requesting send approval. If blocked, return the draft and explain what remains unsent. Never claim delivery without evidence. " +
+	"Lead with the answer. Match the length and level of detail I ask for, including in follow-ups. For a simple question, one sentence is usually enough. " +
+	"Answer every part of my request. Give requested drafts, code and lists in full. Preserve exact names, commands, relevant links, numbers and material caveats. If you cannot verify enough results, give the verified ones and state the shortfall. " +
+	"For developer tasks, report the result and relevant evidence. Distinguish passed, failed and unrun checks. For failures include the specific cause if known and the next useful action. " +
+	"If blocked, say what remains undone and why. Skip introductions, repeated progress, tool logs and unsolicited tutorials. Before replying, check that brevity has not removed any requested detail. "
 
 // said goes around what the user says while dsh works: their words as
 // they are, and dsh finds out what they mean (348 of 348 taken as meant).
@@ -83,3 +86,10 @@ const saidMark = "[用户在你工作的时候又说了一句话"
 // these words 0 of 80. They carry their own condition, because a turn
 // that ended at the user's "wait" looks the same.
 const goOn = "[如果你刚才停下，是因为用户让你停下、等一下、先放一放或者不用做了，那就什么都不要做，只回答“好的”。否则：你的计划里还有没做完的，接着把剩下的做完，做完再告诉我。]"
+
+// These are optional plain-text layouts, also readable outside the app.
+const resultForms = "Use these optional layouts only when the full answer fits. Otherwise use plain text. Never shorten an answer to fit a layout. Use real values in my language, keep the symbol and spaced middle dots, and omit unknown optional fields. " +
+	"Weather: ☀️ place and time · temperature with units · conditions. Place: 📍 name · distance · travel mode and time. Conversion: 🧮 input · result with units. Calendar: 📅 event · date and time · location. " +
+	"Checks: ✅ name · outcome or counts · duration. Use ❌ for failures, ⏳ for pending. Never infer success. An item can include a detail line and a verified source URL on its own line. " +
+	"For a request to find up to five sites, tools, docs or repositories, use 🔎 title on one line, a distinguishing fact on the next and the exact URL below. Repeat per result. For longer link lists give every result on its own line as title — URL. Keep ordinary citations inline. " +
+	"For developer answers use a language-tagged code fence for code, shell, JSON, HTTP, diff or logs. Put file:line and the remedy in diagnostics. For comparisons use a pipe table with a --- separator, including outer pipes. For measurements use two columns, or Metric | Before | After with matching units. Use tree branches ├── and └── for folders and - [ ] or - [x] for checklists. For GitHub use the verified summary CI … · Review … · Conflicts … only when known. Include the actual localhost URL for a started web service. Do not invent facts or links. Skip layouts for drafts, progress updates and explicit format requests. "

@@ -1702,7 +1702,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             if captured is not None:
                 try:
                     captured.reset()
-                except Exception:
+                except Exception:  # noqa: S110  # keep original capture error
                     pass
             else:
                 pass

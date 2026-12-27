@@ -136,12 +136,26 @@ func TestModelEventsEnds(t *testing.T) {
 	})
 	t.Run("crash", func(t *testing.T) {
 		var h heard
-		f := newFake(t, omnitest.Opts{Mode: omnitest.ModeCrashFinal}, h.tune)
+		f := newFake(t, omnitest.Opts{Mode: omnitest.ModeCrashFinal, ExitDelay: 200 * time.Millisecond}, h.tune)
 		if _, err := f.asr(t, ASRFast).Transcribe(ctx, asr.FileRequest{Audio: pcm}); err == nil {
 			t.Fatal("no error from a crash")
 		}
 		pid := f.records("launch")[0].PID
-		h.wait(t, ASRFast, "loaded "+itoa(pid), "idle "+itoa(pid), "busy "+itoa(pid), "unloaded "+itoa(pid)) // gone while used
+		// A crash while the model is in use races the dropped request
+		// (an extra idle) against the process reap (unloaded); both orders
+		// are real states. ExitDelay pins the idle-first one every run.
+		used := []string{"loaded " + itoa(pid), "idle " + itoa(pid), "busy " + itoa(pid)}
+		direct := append(slices.Clone(used), "unloaded "+itoa(pid))
+		viaIdle := append(slices.Clone(used), "idle "+itoa(pid), "unloaded "+itoa(pid))
+		if !h.until(func() bool {
+			s := h.of(ASRFast)
+			return len(s) > 0 && s[len(s)-1] == "unloaded "+itoa(pid)
+		}) {
+			t.Fatalf("no unload after the crash: %q", h.of(ASRFast))
+		}
+		if got := h.of(ASRFast); !slices.Equal(got, direct) && !slices.Equal(got, viaIdle) {
+			t.Fatalf("crash events %q, want %q or %q", got, direct, viaIdle)
+		}
 	})
 	t.Run("switch and close", func(t *testing.T) {
 		var h heard

@@ -37,6 +37,7 @@ const (
 	ThemeSystem      = "system"
 	ThemeLight       = "light"
 	ThemeDark        = "dark"
+	ThemeBlack       = "black"
 	ThemeTransparent = "transparent"
 	DefaultPalette   = "#0d9384"
 
@@ -47,7 +48,7 @@ const (
 )
 
 // Themes are the choices in the appearance picker.
-var Themes = []string{ThemeSystem, ThemeDark, ThemeLight, ThemeTransparent}
+var Themes = []string{ThemeSystem, ThemeDark, ThemeBlack, ThemeLight, ThemeTransparent}
 
 // Sidebar width bounds, DIPs at 100 %.
 const (
@@ -140,7 +141,6 @@ func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 // clone copies s deeply (its slices), so callers never share state.
 func clone(s Settings) Settings {
 	s.General.OtherLanguages = slices.Clone(s.General.OtherLanguages)
-	s.Appearance.ClosedSections = slices.Clone(s.Appearance.ClosedSections)
 	s.Audio.Devices = slices.Clone(s.Audio.Devices)
 	s.Audio.DeviceNames = maps.Clone(s.Audio.DeviceNames)
 	if p := s.Audio.MuteOutput; p != nil {
@@ -160,6 +160,7 @@ func clone(s Settings) Settings {
 	s.Family.Prompted = slices.Clone(s.Family.Prompted)
 	s.Family.KeysSince = maps.Clone(s.Family.KeysSince)
 	s.Models.Faster = maps.Clone(s.Models.Faster)
+	s.Models.LLMSkip = slices.Clone(s.Models.LLMSkip)
 	return s
 }
 
@@ -192,7 +193,6 @@ func normalize(s Settings) Settings {
 	if ap.HistoryDetailWidth != 0 {
 		ap.HistoryDetailWidth = min(max(ap.HistoryDetailWidth, MinHistoryDetailWidth), MaxHistoryDetailWidth)
 	}
-	ap.ClosedSections = uniq(ap.ClosedSections)
 	s.General.MainLanguage = strings.TrimSpace(s.General.MainLanguage)
 	s.General.OtherLanguages = uniq(s.General.OtherLanguages)
 	s.Audio.Devices = uniq(s.Audio.Devices)
@@ -244,7 +244,10 @@ func normalize(s Settings) Settings {
 	}
 	if f.Task.Keys != "" {
 		f.Task = normalizeHotkey(f.Task)
-		f.Task.Trigger = TriggerTap
+	}
+	if f.SGLive.Shortcut.Keys != "" {
+		f.SGLive.Shortcut = normalizeHotkey(f.SGLive.Shortcut)
+		f.SGLive.Shortcut.Trigger = TriggerTap
 	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {

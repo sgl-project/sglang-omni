@@ -24,7 +24,8 @@
           "title": "Fixture recording",
           "snippet": "麦克风与系统音频",
           "status_code": "recording",
-          "status_label": "进行中",
+          "status_label": "录音",
+          "recording": true,
           "mode_code": "meeting",
           "clock_text": "15:04",
           "duration_text": "1 分钟",
@@ -40,9 +41,11 @@
           "snippet": "A generated summary.",
           "status_code": "interrupted",
           "status_label": "已中断",
+          "recording": false,
           "mode_code": "meeting",
           "clock_text": "14:04",
           "duration_text": "1 小时 5 分钟",
+          "stopped_text": "停在 1 小时 5 分钟",
           "selected": true
         }
       },
@@ -55,13 +58,15 @@
         "heading": "",
         "meeting": {
           "id": "meeting-interrupted",
-          "title": "15:04 的会议",
+          "title": "15:04 的字幕",
           "snippet": "仅系统音频",
           "status_code": "interrupted",
           "status_label": "已中断",
+          "recording": false,
           "mode_code": "subtitles",
           "clock_text": "15:04",
           "duration_text": "2 分钟",
+          "stopped_text": "停在 2 分钟",
           "selected": false
         }
       },
@@ -78,6 +83,7 @@
           "snippet": "仅麦克风",
           "status_code": "asking",
           "status_label": "进行中",
+          "recording": false,
           "mode_code": "recording",
           "clock_text": "15:04",
           "duration_text": "3 分钟",
@@ -93,6 +99,7 @@
           "snippet": "麦克风与系统音频",
           "status_code": "finishing",
           "status_label": "正在收尾",
+          "recording": false,
           "mode_code": "meeting",
           "clock_text": "15:04",
           "duration_text": "4 分钟",
@@ -108,6 +115,7 @@
           "snippet": "仅系统音频",
           "status_code": "done",
           "status_label": "",
+          "recording": false,
           "mode_code": "subtitles",
           "clock_text": "15:04",
           "duration_text": "5 分钟",
@@ -119,10 +127,11 @@
         "heading": "",
         "meeting": {
           "id": "meeting-failed",
-          "title": "15:04 的会议",
+          "title": "15:04 的语音备忘",
           "snippet": "仅麦克风",
           "status_code": "failed",
           "status_label": "失败",
+          "recording": false,
           "mode_code": "recording",
           "clock_text": "15:04",
           "duration_text": "6 分钟",
@@ -133,7 +142,7 @@
     "detail": {
       "id": "detail-1",
       "title": "Detailed meeting",
-      "meta": "2026-01-02 14:04 · 1 小时 5 分钟 · 麦克风与系统音频",
+      "meta": "今天 14:04，1 小时 5 分钟",
       "loading": false,
       "error": "",
       "correcting": false,
@@ -194,6 +203,8 @@
         "available": true,
         "playing": false,
         "position_text": "",
+        "length_ms": 3900000,
+        "length_text": "01:05:00",
         "highlight": -1
       },
       "voices": [

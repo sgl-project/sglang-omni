@@ -120,6 +120,8 @@ class Capabilities:
     input_modalities: tuple[str, ...] = ("audio",)
     max_image_bytes: int = 512 * 1024
     sampling_parameters: tuple[str, ...] = ()
+    # note (BKtensor): The names of session.sglang.engine the deployment's own engine takes per session.
+    engine_options: tuple[str, ...] = ()
     # The functions the session asks the client to run, which the client may declare as tools.
     function_names: tuple[str, ...] = ()
     supports_reference_audio: bool = False
@@ -149,6 +151,7 @@ class Capabilities:
     # note (bianyutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
     separate_audio_eos: bool = False
     ordered_tool_inputs: bool = False
+    supports_tentative_barge_in: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -237,6 +240,7 @@ class Capabilities:
             supports_cancel=self.supports_cancel,
             supports_resume=False,
             supports_priority_output_control=self.supports_priority_output_control,
+            supports_tentative_barge_in=self.supports_tentative_barge_in,
             partial_style=self.partial_style,
             pressure_policy="reject",
             strict_order=True,
@@ -331,6 +335,8 @@ PlaybackControlSink = Callable[[PlaybackControl], None]
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
 
+    tentative_barge_in_enabled: bool = False
+
     def set_limits(self, limits: RuntimeLimits) -> None:
         pass
 
@@ -360,6 +366,9 @@ class InteractionAdapter:
 
     async def answer_call(self, call_id: str, output: str) -> None:
         raise ProtocolError("not_supported", "this session makes no function calls")
+
+    async def say(self, text: str) -> None:
+        raise ProtocolError("not_supported", "this session does not speak given text")
 
     async def commit(self) -> None:
         raise ProtocolError(

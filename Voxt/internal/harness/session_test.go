@@ -1,3 +1,5 @@
+//go:build !windows
+
 package harness
 
 import (
@@ -74,6 +76,11 @@ func TestWordsStartATurn(t *testing.T) {
 	}
 	if !strings.HasPrefix(now.Result, "the chat\n\nrecall\n\nIf this takes") || !strings.Contains(now.Result, ".trash/") {
 		t.Errorf("dsh was given %q", now.Result)
+	}
+	for _, guidance := range []string{"For a single email draft", "Never send mail on a draft request", "Match the length and level of detail I ask for", "one sentence is usually enough", "Give requested drafts, code and lists in full", "what remains undone", "Answer every part of my request", "Never shorten an answer to fit a layout", "Distinguish passed, failed and unrun checks", "Omit duplicates, tangential reading and search pages unless requested"} {
+		if strings.Count(now.Result, guidance) != 1 {
+			t.Errorf("expected one copy of %q in the turn instructions", guidance)
+		}
 	}
 	// The next words go on in the same conversation, with a clean Snapshot.
 	say(t, s, "hello")
@@ -663,5 +670,21 @@ func TestPermissionDoesNotSurviveRuntimeReplacement(t *testing.T) {
 	}
 	if now := until(t, current, "at rest", rested); now.Result != "rejected" {
 		t.Fatal(now.Result)
+	}
+}
+
+func TestPluginListPages(t *testing.T) {
+	s := fake(t, func(cfg *Config) { cfg.Approve = true })
+	for _, input := range []string{`{"action":"list_plugins"}`, `{"action":"list_plugins","limit":100,"offset":25}`} {
+		say(t, s, "plugin "+input)
+		now := until(t, s, "page", func(n Snapshot) bool { return rested(n) || n.State == Asking })
+		if now.Result != "allowed-once" || len(now.Asks) != 0 {
+			t.Fatalf("page: %+v", now)
+		}
+	}
+	say(t, s, `plugin {"action":"install_bundle","target":"example"}`)
+	now := until(t, s, "installation", func(n Snapshot) bool { return rested(n) || n.State == Asking })
+	if len(now.Asks) != 1 {
+		t.Fatalf("installation: %+v", now)
 	}
 }

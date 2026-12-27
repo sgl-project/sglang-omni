@@ -1,0 +1,17 @@
+< {"type": "ready", "screen": "browser"}
+> {"pid":1,"type":"hello"}
+> {"id":"r1","text":"book the workshop","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "book the workshop", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "book the workshop", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "assistant_message", "kind": "question", "text": "Which day?", "id": 1}
+> {"id":1,"request":"r2","text":"new task: open the form","type":"question_response"}
+< {"request": "r2", "type": "user_text", "text": "new task: open the form", "partial": false}
+< {"type": "ended", "request": "r1"}
+< {"type": "stopped", "reason": "superseded", "gateway_ms": 1.01, "summary": {"speech_end_to_first_action_ms": null, "action_interval_ms": null, "interrupt_to_stop_ms": {"n": 1, "p50": 1.1, "p90": 1.1}, "asr_ms": null, "route_ms": {"n": 1, "p50": 1.6, "p90": 1.6}, "model_ms": null, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 1, "p50": 0, "p90": 0}, "warm_up_asr_ms": null}}
+< {"request": "r2", "type": "phase", "phase": "routing"}
+< {"request": "r2", "type": "task", "text": "open the form", "route": "look"}
+< {"request": "r2", "type": "phase", "phase": "observing"}
+< {"request": "r2", "type": "done", "status": "completed", "answer": "The form is open."}
+< {"type": "ended", "request": "r2"}

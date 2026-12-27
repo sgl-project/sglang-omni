@@ -4,8 +4,8 @@ package main
 // service cards. Builders take all locale, clock and domain values as input.
 
 import (
+	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -37,51 +37,25 @@ type remoteBackBarViewState struct {
 	Text string `json:"text"`
 }
 
-type remoteWaitViewState struct {
-	Value    string                  `json:"value"`
-	Options  []remoteOptionViewState `json:"options"`
-	Selected string                  `json:"selected"`
-	Token    string                  `json:"token"`
-}
-
-type remoteWaitStateInput struct {
-	Value          string
-	Locale         string
-	CurrentMinutes float64
-}
-
 type remoteViewState struct {
 	TaskModelHint string                  `json:"task_model_hint,omitempty"`
 	BackBar       *remoteBackBarViewState `json:"back_bar,omitempty"`
-	Wait          remoteWaitViewState     `json:"wait"`
-	Switch        bool                    `json:"switch,omitempty"`
-	Order         []remoteOrderRow        `json:"order,omitempty"`
-	// TranslateFirst: the model Translate asks before the order, once two
-	// models are set up (settings' Features.Translate.Fallback).
-	TranslateFirst *featureSelectViewState `json:"translate_first,omitempty"`
-	Cards          remoteCardsViewState    `json:"cards"`
-	Dialog         *remoteDialogViewState  `json:"dialog,omitempty"`
+	Cards         remoteCardsViewState    `json:"cards"`
+	Dialog        *remoteDialogViewState  `json:"dialog,omitempty"`
 }
 
-// remoteOrderRow is a language model in the order Switch models when one
-// fails tries them, and whether it can move up or down.
+// remoteOrderRow is a service in If one fails, and whether it can move up or down.
 type remoteOrderRow struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Model string `json:"model,omitempty"` // the service's model, on its own line
-	Up    bool   `json:"up,omitempty"`
-	Down  bool   `json:"down,omitempty"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Up   bool   `json:"up,omitempty"`
+	Down bool   `json:"down,omitempty"`
 }
 
 type remotePageStateInput struct {
-	BackBarText    string
-	Wait           remoteWaitStateInput
-	Switch         bool
-	Models         []local.Model // the language models set up, for Order
-	Order          []string      // settings' Models.LLMOrder
-	TranslateFirst string        // settings' Features.Translate.Fallback
-	Cards          remoteCardsStateInput
-	Dialog         *remoteDialogStateInput
+	BackBarText string
+	Cards       remoteCardsStateInput
+	Dialog      *remoteDialogStateInput
 }
 
 type remoteCardsViewState struct {
@@ -146,52 +120,15 @@ type remoteServiceStateInput struct {
 
 func buildRemotePageViewState(translator *i18n.Translator, input remotePageStateInput) remoteViewState {
 	state := remoteViewState{
-		Wait:   buildRemoteWaitViewState(translator, input.Wait),
-		Switch: input.Switch,
-		Cards:  buildRemoteCardsViewState(translator, input.Cards),
+		Cards: buildRemoteCardsViewState(translator, input.Cards),
 	}
 	if input.BackBarText != "" {
 		state.BackBar = &remoteBackBarViewState{Text: input.BackBarText}
-	}
-	if models := orderedModels(input.Models, input.Order); input.Switch && len(models) > 1 {
-		for i, m := range models {
-			name, model, _ := strings.Cut(m.Name, " · ") // remote services are named "service · model"
-			state.Order = append(state.Order, remoteOrderRow{ID: m.ID, Name: name, Model: model, Up: i > 0, Down: i < len(models)-1})
-		}
-	}
-	if len(input.Models) > 1 {
-		labels := []string{translator.T("None")}
-		for _, m := range input.Models {
-			labels = append(labels, m.Name)
-		}
-		first := featureModelSelect(labels, input.Models, modelLabel(input.Models, input.TranslateFirst, labels[0]), false)
-		state.TranslateFirst = &first
 	}
 	if input.Dialog != nil {
 		dialog := buildRemoteDialogViewState(translator, *input.Dialog)
 		state.Dialog = &dialog
 	}
-	return state
-}
-
-func buildRemoteWaitViewState(translator *i18n.Translator, input remoteWaitStateInput) remoteWaitViewState {
-	labels := []string{translator.T("Automatic"), translator.T("1 minute"), translator.T("2 minutes"), translator.T("5 minutes"), translator.T("10 minutes"), translator.T("30 minutes"), translator.T("60 minutes"), translator.T("No limit")}
-	state := remoteWaitViewState{Value: input.Value, Token: input.Value + "\x00" + input.Locale}
-	selected := 0
-	for index, value := range settings.WaitChoices {
-		state.Options = append(state.Options, remoteOptionViewState{Title: labels[index], Value: value})
-		if value == input.Value {
-			selected = index
-		}
-	}
-	// A custom wait saved by an earlier version shows as what it is; the
-	// nearest preset would say another wait than the one in effect.
-	if !slices.Contains(settings.WaitChoices, input.Value) && input.CurrentMinutes > 0 {
-		minutes := int(input.CurrentMinutes)
-		state.Options = append(state.Options, remoteOptionViewState{Title: translator.N(minutes, "%d minute", "%d minutes", minutes), Value: input.Value, Custom: true})
-		selected = len(state.Options) - 1
-	}
-	state.Selected = state.Options[selected].Title
 	return state
 }
 
@@ -289,14 +226,16 @@ func buildRemoteProviderCardState(translator *i18n.Translator, input remoteServi
 		card.KeyText, card.KeyStatus = translator.T("No key"), "muted"
 	}
 	if input.Configured && input.Missing == "" && input.HasTest {
-		test := buildRemoteTestViewState(translator, input.Test)
+		test := buildRemoteTestViewState(translator, input.Test, sv, input.Setup)
 		card.Test = &test
 		card.TestDisabled = input.Test.running
 	}
 	return card
 }
 
-func buildRemoteTestViewState(translator *i18n.Translator, test providerTest) remoteTestViewState {
+// buildRemoteTestViewState says how a test of the service went: "Replied in
+// 1.4 s", or why not.
+func buildRemoteTestViewState(translator *i18n.Translator, test providerTest, sv service, setup settings.Provider) remoteTestViewState {
 	state := remoteTestViewState{State: "empty"}
 	switch {
 	case test.running:
@@ -305,8 +244,9 @@ func buildRemoteTestViewState(translator *i18n.Translator, test providerTest) re
 	case test.res.At.IsZero():
 	case test.res.Err == nil:
 		state.State = "success"
-		state.Text = translator.T("%d ms", test.res.Latency.Milliseconds())
-		state.LongText = translator.T("Connection OK · %d ms", test.res.Latency.Milliseconds())
+		took := fmt.Sprintf("%.1f", max(test.res.Latency.Seconds(), 0.1))
+		state.Text = translator.T("Replied in %s s", took)
+		state.LongText = translator.T("Connected, replied in %s s", took)
 		state.Tooltip, state.LongTooltip = state.Text, state.LongText
 	default:
 		state.State = "failure"
@@ -328,6 +268,12 @@ func buildRemoteTestViewState(translator *i18n.Translator, test providerTest) re
 			state.LongText = translator.T("Paste the service's API key above, then test again.")
 		}
 		state.Text = translator.T("Failed")
+		if state.Code == llm.CodeNetwork && whereTextFor(translator, sv, setup) != translator.T("Remote") {
+			// A server on this machine that nothing answers for.
+			state.Text = translator.T("Not running")
+			state.LongText = translator.T("%s isn’t running", sv.name)
+			state.Tooltip = state.LongText + "\n\n" + test.detail
+		}
 		state.LongTooltip = state.LongText + "\n\n" + test.detail
 	}
 	return state

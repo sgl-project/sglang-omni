@@ -30,6 +30,7 @@ type meetingDetail struct {
 	loading      bool
 	loadPending  bool
 	correcting   bool
+	filling      bool
 	err          string
 	playback     meetingDetailPlayback
 	audioReady   bool
@@ -38,10 +39,17 @@ type meetingDetail struct {
 	audioDone    chan struct{}
 }
 
+// openMeetingDetail goes to a meeting's page.
 func (a *app) openMeetingDetail(id string) {
 	if id == "" {
 		return
 	}
+	a.showMeetingDetail(id)
+	a.navigate(meetingPath(id))
+}
+
+// showMeetingDetail reads a meeting, anew if it is the one shown.
+func (a *app) showMeetingDetail(id string) {
 	a.stopMeetingPlayback()
 	a.stopMeetingAudioWatch(a.mv.detail)
 	a.mv.detail = &meetingDetail{id: id, loading: true, audioProbe: 1}
@@ -138,6 +146,9 @@ func (a *app) followMeetingSegments(segments []meeting.Segment) {
 	}
 	names := meetingViewSpeakerNameMap(detail.meeting.Speakers)
 	newVoice := false
+	if view.NoSpeakers && meeting.OthersSpoke(segments) {
+		view.NoSpeakers, newVoice = false, true // the lines so far are the user's now
+	}
 	for _, segment := range segments {
 		if index, ok := detail.segmentIndex[segment.StoreIdx]; ok {
 			row := &detail.segments[index]
@@ -170,6 +181,7 @@ func (a *app) followMeetingSegments(segments []meeting.Segment) {
 }
 
 func (a *app) meetingUpdated(id string) {
+	a.followAfterMeeting(id)
 	if a.mv.read {
 		a.loadMeetings()
 	}
@@ -187,10 +199,12 @@ func (a *app) rebuildMeetingDetail() {
 	if a.mv.translator == nil || a.mv.locale != i18n.Locale() {
 		a.mv.translator = i18n.NewTranslator(i18n.Locale())
 	}
+	a.mv.detailVoice = a.voiceModel.Load() != nil
 	a.mv.detailMTD, a.mv.detailActive, a.mv.detailFinishing = a.meetingMTDInstalled(), a.meetingActive(), a.meetingFinishingSince(detail.id)
 	a.mv.detailPercent = a.meetingFinishingPercent(detail.id)
 	a.mv.detailView = buildMeetingDetailViewState(a.mv.translator, meetingDetailStateInput{
-		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat,
+		VoiceMatching: a.mv.detailVoice, Filling: detail.filling,
+		Meeting: detail.meeting, Segments: detail.segments, Chat: detail.chat, Now: time.Now(),
 		Loading: detail.loading, Answering: a.mv.followUps[detail.id] != nil, Correcting: detail.correcting,
 		Error: detail.err, CanUseLLM: len(a.installed(local.LLM)) > 0,
 		MeetingActive: a.mv.detailActive, FinishingSince: a.mv.detailFinishing, FinishingPercent: a.mv.detailPercent, AudioReady: detail.audioReady, MTDInstalled: a.mv.detailMTD,
@@ -215,6 +229,7 @@ func (a *app) refreshMeetingPlaybackState() {
 	view.Playback.Available = detail.audioReady
 	view.Playback.Playing = detail.playback.playing
 	view.Playback.Highlight = detail.playback.highlight
+	view.Playback.PositionMS = detail.playback.pos.Milliseconds()
 	view.Playback.PositionText = ""
 	if detail.playback.pos > 0 || detail.playback.playing {
 		view.Playback.PositionText = meeting.FormatPlaybackTime(detail.playback.pos)
@@ -280,7 +295,9 @@ func (a *app) regenerateMeetingSummary(id string) {
 			return
 		}
 		a.post(func() {
-			a.openMeetingDetail(id)
+			if a.mv.detail != nil && a.mv.detail.id == id {
+				a.showMeetingDetail(id)
+			}
 			a.loadMeetings()
 		})
 	})
@@ -288,6 +305,15 @@ func (a *app) regenerateMeetingSummary(id string) {
 
 func (a *app) openMeetingSpeechModels() {
 	a.navigate(modelsPath)
+}
+
+// openMeetingDictionary opens the Dictionary page from the meeting card's
+// More menu (the main window may be hidden) or from a meeting's page.
+func (a *app) openMeetingDictionary() {
+	a.meetOvUI.menu = meetingMenuNone
+	a.syncMeetingOverlay()
+	a.showMainWindow()
+	a.navigate("/dictionary")
 }
 
 func (a *app) openMeetingLanguageModels() {
@@ -387,7 +413,7 @@ func storeSegmentsToExport(rows []store.MeetingSegment) []meeting.ExportSegment 
 	segments := make([]meeting.ExportSegment, 0, len(rows))
 	for _, row := range rows {
 		segments = append(segments, meeting.ExportSegment{
-			Start: time.Duration(row.StartMS) * time.Millisecond, Speaker: row.Speaker,
+			Start: time.Duration(row.StartMS) * time.Millisecond, Source: meeting.Source(row.Source), Speaker: row.Speaker,
 			Text: row.Text, Translation: row.Translation,
 		})
 	}

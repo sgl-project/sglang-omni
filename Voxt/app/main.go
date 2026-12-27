@@ -128,6 +128,15 @@ func main() {
 	a.muteJournal = outputJournal(home, cacheDir) // mute_link.go
 	a.connectShell(logDir)                        // shell.go
 	a.connectHelper()                             // helperlink.go
+	if endpoint := os.Getenv(sgliveEnv); endpoint != "" {
+		a.useSGLive(endpoint) // tasks_sglive.go
+		if os.Getenv(sgliveSpeakEnv) == "1" {
+			a.sayAnswer = sayAloud // tasks_sglive_speak.go
+		}
+	}
+	a.recheckTaskTold() // settings_tasks_controller.go
+	// A microphone that opens again as the Mac wakes would surprise the user.
+	mygo.Power.OnSuspend(func() { a.post(a.closeSGLive) })
 	mygo.BindAs("TranscriptPreview", transcriptPreviewBridge{a})
 	// A release without an update feed (2.0.x) checks GitHub's releases
 	// (updates_github.go); a development build has no updater: no Check
@@ -161,6 +170,7 @@ func main() {
 		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray
 		a.startHelper()          // helperlink.go
 		a.openTray()             // tray.go: the menu bar icon, close to the menu bar
+		a.loadAskDraft()         // rewrite_box_draft.go: what was typed in Ask and not sent
 		a.loadSessions()         // session_keep.go: the sessions of the last run
 		a.applyDock()            // tray.go: in the Dock or not
 		a.connectWindowLife()    // tray.go
