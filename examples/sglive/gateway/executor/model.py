@@ -37,7 +37,6 @@ from gateway.executor.prompts import (
     pixel_coords_sentence,
     tools_definitions,
     tools_prompt,
-    uses_pixel_coordinates,
 )
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
@@ -52,6 +51,7 @@ from gateway.executor.requests import (
     with_reasoning,
 )
 from gateway.executor.speculation import Speculation, Usage
+from gateway.model_profiles import model_profile
 from gateway.tool_calls import ToolCall, ToolCallDelta
 from playwright.async_api import Error as PlaywrightError
 
@@ -60,6 +60,8 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+TOOL_CALL_START = "<tool_call>"
+TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
@@ -75,6 +77,28 @@ JSON_TEXT_START = re.compile(
     r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
 )
 logger = logging.getLogger(__name__)
+
+
+def before_tool_call(reply: str, writing: bool) -> str:
+    """Stop at a switch to XML on the current line, leaving literal tags alone."""
+    line = reply.partition("\n")[0]
+    command = line.strip(" `").partition(" ")[0]
+    if command in ("type_json", "append_json", "done"):
+        return reply
+    for marker in re.finditer(TOOL_CALL_START, line):
+        prefix, suffix = line[: marker.start()], line[marker.end() :]
+        continuation = writing and not is_command(prefix, in_text=True)
+        boundary = TOOL_BODY.match(reply, marker.end()) is not None
+        if continuation or command in ("type", "append", "note"):
+            boundary = boundary and "</tool_call>" not in suffix
+        elif not prefix.endswith((" ", "\t")):
+            boundary = boundary or not suffix.strip() or command in ("click", "double")
+        if boundary:
+            # Never turn a malformed verb into Enter or an empty replacement.
+            if continuation or (is_command(line) and " " in prefix.strip()):
+                return prefix
+            return ""
+    return reply
 
 
 def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
@@ -218,14 +242,14 @@ class ModelCalls:
 
     @property
     def pixel_coordinates(self) -> bool:
-        return uses_pixel_coordinates(self.model)
+        return model_profile(self.model).pixel_coordinates
 
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
         if not self.pixel_coordinates:
             return prompt
-        elif self.model.startswith("claude-"):
+        elif model_profile(self.model).anthropic_api:
             # Note (Jiaxin Deng): Claude places clicks far better in pixels than on a normalized grid.
             return prompt.replace(
                 GRID_COORDS,
@@ -483,16 +507,24 @@ class ModelCalls:
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
                         # unfinished work. As a stop string it would also end a model that thinks before it acts.
                         before, _, after = pending.partition("</think>")
-                        leaked = bool(yielded or done) or any(
-                            map(is_command, before.splitlines())
-                        )
+                        leaked = bool(
+                            yielded or done or TOOL_CALL_START in before
+                        ) or any(map(is_command, before.splitlines()))
                         pending = before if leaked else after
                     while (
                         done is None
                         and "\n" in pending
                         and (held or question or yielded < MAX_LINES)
                     ):
-                        line, _, pending = pending.partition("\n")
+                        line, _, rest = pending.partition("\n")
+                        if TOOL_CALL_START in line and not question:
+                            if rest.lstrip() in ("", "<"):
+                                break
+                            prefix = before_tool_call(pending, bool(held))
+                            if prefix != pending:
+                                pending, leaked = prefix, True
+                                break
+                        pending = rest
                         fence = line.strip().startswith("```")
                         if question:
                             if is_command(line, in_text=True) or fence:
@@ -544,7 +576,12 @@ class ModelCalls:
                         return
                     if leaked:
                         break
-                    elif in_parts and done is None and not question:
+                    elif (
+                        in_parts
+                        and done is None
+                        and not question
+                        and TOOL_CALL_START not in pending
+                    ):
                         command, text = self.text_so_far(held, pending)
                         part = TEXT_PART.match(text, len(typed))
                         # The caret is put back at the end of the last line, so it must not be left above that line.
@@ -592,6 +629,8 @@ class ModelCalls:
             message = "\n".join(question).rstrip()
             yield self.read_action(message), message.strip()
             return
+        if done is None and TOOL_CALL_START in pending:
+            pending = before_tool_call(pending, bool(held))
         if held:
             if not is_command(pending, in_text=True):
                 held.append(pending)
@@ -726,7 +765,8 @@ class ModelCalls:
         system = system or self.line_system_prompt()
         self.cut_off = False
         self.last_reasoning = self.last_tool_calls = self.stop_reason = ""
-        if self.model.startswith("claude-"):
+        profile = model_profile(self.model)
+        if profile.anthropic_api:
             assert isinstance(image, str)
             params = dict(
                 model=self.model,
@@ -749,14 +789,7 @@ class ModelCalls:
                     }
                 ],
             )
-            if self.model.startswith("claude-sonnet"):
-                params.update(
-                    thinking={"type": "between_tools"}, output_config={"effort": "low"}
-                )
-            elif self.model.startswith("claude-haiku"):
-                params["thinking"] = {"type": "disabled"}
-            else:
-                params.update(max_tokens=4000, output_config={"effort": "low"})
+            params.update(profile.anthropic_params)
             for attempt in range(3):
                 started = False
                 try:

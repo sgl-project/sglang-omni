@@ -3952,7 +3952,9 @@ class Qwen3TTSStreamingVocoderScheduler(
 
     def handle_stream_done(self, request_id: str) -> None:
         with self.state_lock:
-            if request_id not in self.stream_payloads:
+            if self.is_aborted(request_id):
+                return
+            elif request_id not in self.stream_payloads:
                 if request_id in self.completed_non_streaming_request_ids:
                     return
                 else:

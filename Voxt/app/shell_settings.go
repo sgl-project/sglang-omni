@@ -417,7 +417,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		}
 		note := ""
 		if len(services) == 0 {
-			note = i18n.T("Ask and Translate need one. Voxt sends it text, never your audio")
+			note = i18n.T("Rewrite and Translate need one. Voxt sends it text, never your audio")
 		}
 		navRow(c, "models-add-service", i18n.T("Add an AI service…"), note, "", func() { actions.navigate("/settings/language-models") })
 	})

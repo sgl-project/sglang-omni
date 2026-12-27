@@ -131,6 +131,9 @@ type meetingDetailViewState struct {
 	Chat               []meetingChatViewState    `json:"chat"`
 	Segments           []meetingSegmentViewState `json:"segments"`
 	Playback           meetingPlaybackViewState  `json:"playback"`
+
+	CanFillSpeakers bool `json:"can_fill_speakers,omitempty"`
+	Filling         bool `json:"filling,omitempty"`
 	// Voices are the numbered voices of the other side, for naming them.
 	Voices []meetingVoiceViewState `json:"voices,omitempty"`
 	// NoSpeakers: only the microphone was heard, so lines name nobody.
@@ -171,6 +174,8 @@ type meetingPlaybackStateInput struct {
 }
 
 type meetingDetailStateInput struct {
+	VoiceMatching, Filling bool
+
 	Meeting       store.Meeting
 	Segments      []store.MeetingSegment
 	Chat          []meeting.ChatMessage
@@ -278,10 +283,13 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		ID: stored.ID, Title: meetingDisplayTitle(translator, stored, ""), Meta: meetingMeta(translator, stored, input.Now),
 		Loading: input.Loading, Error: input.Error, Correcting: input.Correcting,
 		Answering: input.Answering, CanUseLLM: input.CanUseLLM,
+		Filling:         input.Filling,
+		CanFillSpeakers: input.VoiceMatching && !input.Filling && !input.Correcting && meeting.CanFillSpeakers(stored, input.Segments),
+
 		// Transcribing again needs the recording, which a finished meeting
 		// keeps only in Recording mode or with Save each recording on.
-		CanReprocess:   stored.Status == store.MeetingDone && stored.Audio != "",
-		CanCorrect:     stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
+		CanReprocess:   !input.Filling && stored.Status == store.MeetingDone && stored.Audio != "",
+		CanCorrect:     !input.Filling && stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
 		CanRevealAudio: stored.Audio != "",
 		// Not while the pass runs: the row above the button says so.
 		CanContinue:    (stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing) && input.FinishingSince.IsZero(),

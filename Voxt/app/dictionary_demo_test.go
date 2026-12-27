@@ -21,7 +21,7 @@ func TestDictionaryDemoActionControls(t *testing.T) {
 		{name: "search", fixture: "en/dictionary-normal", steps: []historyDemoStep{{label: "Search dictionary", text: "vox"}}, want: []string{`searchDictionary "vox"`}},
 		{name: "clear search", fixture: "en/dictionary-search-empty", steps: historySteps("Clear search"), want: []string{`searchDictionary ""`}},
 		{name: "enabled", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Use the dictionary"), want: []string{"setDictionaryEnabled false"}},
-		{name: "hints", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Speech hints"), want: []string{"setDictionaryASRHints false"}},
+		{name: "hints", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Let speech recognition use your dictionary terms"), want: []string{"setDictionaryASRHints false"}},
 		{name: "glossary", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Glossary for the language model"), want: []string{"setDictionaryGlossary false"}},
 		{name: "learn", fixture: "en/dictionary-normal", steps: dictSettingsSteps("Learn from my fixes"), want: []string{"setDictionaryLearn true"}},
 		{name: "scan model", fixture: "en/dictionary-scan-unavailable", steps: historySteps("Open Models"), want: []string{"openDictionaryModels"}, check: func(t *testing.T, host *meetingDemoHost) {

@@ -305,15 +305,7 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 
 // overlayDraggedTo takes the window the user holds at bounds.
 func (a *app) overlayDraggedTo(bounds mygo.Rectangle) {
-	from := a.ov.area
-	if a.overlayNative() {
-		a.ov.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
-	} else {
-		a.ov.area = ovTestArea
-	}
-	a.holdVoice(bounds, from, a.ov.area)
-	a.ov.frame.X, a.ov.frame.Y = bounds.X, bounds.Y
-	if from != a.ov.area {
+	if a.holdCard(bounds, &a.ov.frame, &a.ov.area) {
 		a.overlayRestyle() // the Fill size is as wide as this display
 	}
 	a.syncLangMenu()

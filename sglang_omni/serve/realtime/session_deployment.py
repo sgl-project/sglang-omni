@@ -22,10 +22,15 @@ def build_realtime_deployment(
         and ports.output is not None
         and not ports.plugin_output
     )
+    supports_tentative_barge_in = (
+        supports_priority_output_control
+        and graph.tentative_barge_in_sources is not None
+    )
     return RealtimeDeployment(
         capabilities=capabilities_of(
             ports,
             supports_priority_output_control=supports_priority_output_control,
+            supports_tentative_barge_in=supports_tentative_barge_in,
         ),
         adapter_factory=lambda: SessionBridge(client, ports, limits=limits),
         limits=runtime_limits_for_pipeline(pipeline_config),

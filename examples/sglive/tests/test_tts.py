@@ -176,7 +176,6 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
                 gateway_module,
                 DESKTOP=False,
                 DUMP_DIR=None,
-                MACOS=False,
                 LISTEN_AHEAD=False,
                 SESSION_LOG=self.session_log,
                 TTS_BASE_URL=SPEECH_URL,
@@ -190,7 +189,6 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             patch.multiple(
                 server,
                 DESKTOP=False,
-                MACOS=False,
                 FRONT_WS="",
                 TTS_BASE_URL=SPEECH_URL,
             )
