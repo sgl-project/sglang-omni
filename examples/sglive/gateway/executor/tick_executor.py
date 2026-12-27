@@ -85,8 +85,10 @@ class TickExecutor(Executor):
         async def gate(action: dict) -> bool:
             nonlocal judged
             judged = gated(action)
-            async with self.reading():
+            try:
                 return await self.allowed(judged, None)
+            finally:
+                await self.release()
 
         async def on_action(action: dict, rec: dict) -> None:
             point = action.get("point") or action.get("point1")
@@ -133,7 +135,12 @@ class TickExecutor(Executor):
         )
         self.phone = episode.phone
         self.phone.first_tap = lambda: self.first_click(judged)
-        async with screen_upload(self.emit), released_on_cancel(self.page):
+        # The Send buttons of earlier steps are needed until the task ends.
+        async with (
+            self.reading(),
+            screen_upload(self.emit),
+            released_on_cancel(self.page),
+        ):
             await episode.play()
         if self.stopped.is_set() or episode.held:
             return None

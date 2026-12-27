@@ -583,24 +583,55 @@ def on_a_phone(content: str, check: PhoneCheck) -> None:
     asyncio.run(run())
 
 
+async def run_on_phone(
+    page: Page, task: str, actions: list[str], confirm: AsyncMock
+) -> TickExecutor:
+    replies = iter([*actions, COMPLETE])
+    executor = TickExecutor(
+        "https://example.org/v1", "test", Tabs([page]), AsyncMock(), confirm
+    )
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, text=stream(next(replies)))
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        executor.http = client
+        executor.may_act.set()
+        async with asyncio.timeout(5):
+            await executor.run(task)
+    return executor
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_two_sends_compare_the_buttons_until_the_task_ends(same: bool) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        other = '<ANSWER>{"action":"CLICK","point":[500,750]}</ANSWER>'
+        confirm = AsyncMock(return_value=True)
+        executor = await run_on_phone(
+            page, "Send both", [CLICK, CLICK if same else other], confirm
+        )
+        assert [c.args[0].get("again", False) for c in confirm.await_args_list] == [
+            False,
+            same,
+        ]
+        assert not executor.send_buttons
+
+    on_a_phone(
+        '<button style="position:fixed;inset:0 0 50%">Send</button>'
+        '<button style="position:fixed;inset:50% 0 0">Send</button>',
+        check,
+    )
+
+
 @pytest.mark.parametrize("after", ["Review", "Next", "Pay", "Send"])
 def test_a_double_tap_checks_the_second_button(after: str) -> None:
     async def check(phone: Phone, page: Page) -> None:
-        replies = iter(
-            ['<ANSWER>{"action":"DOUBLE_TAP","point":[500,500]}</ANSWER>', COMPLETE]
-        )
         confirm = AsyncMock(return_value=False)
-        executor = TickExecutor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), confirm
+        await run_on_phone(
+            page,
+            "Double tap Review",
+            ['<ANSWER>{"action":"DOUBLE_TAP","point":[500,500]}</ANSWER>'],
+            confirm,
         )
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, text=stream(next(replies)))
-        )
-        async with httpx.AsyncClient(transport=transport) as client:
-            executor.http = client
-            executor.may_act.set()
-            async with asyncio.timeout(5):
-                await executor.run("Double tap Review")
         assert await page.evaluate("hits") == (
             ["Review", "Review"] if after == "Review" else ["Review"]
         )
@@ -643,25 +674,16 @@ def test_scaled_press_and_drag(pinch: bool) -> None:
                     document.addEventListener(event, e => hits.push(e.target.textContent));
             }"""
         )
-        replies = iter(
+        confirm = AsyncMock(return_value=True)
+        await run_on_phone(
+            page,
+            "Press and drag",
             [
                 '<ANSWER>{"action":"CLICK","point":[600,400]}</ANSWER>',
                 '<ANSWER>{"action":"DRAG","point1":[300,700],"point2":[600,400]}</ANSWER>',
-                COMPLETE,
-            ]
+            ],
+            confirm,
         )
-        confirm = AsyncMock(return_value=True)
-        executor = TickExecutor(
-            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), confirm
-        )
-        transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, text=stream(next(replies)))
-        )
-        async with httpx.AsyncClient(transport=transport) as client:
-            executor.http = client
-            executor.may_act.set()
-            async with asyncio.timeout(5):
-                await executor.run("Press and drag")
         assert await page.evaluate("hits") == ["Send", "Send", "Save", "Send"]
         tap, drag = [call.args[0] for call in confirm.await_args_list]
         assert tap["target"] == drag["target"] == "Send"
