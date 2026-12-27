@@ -165,7 +165,7 @@ class ScriptedMac:
     def presses_checkout(self, hit: tuple[str, str], enter: bool = False) -> bool:
         return False
 
-    def may_lose(self, element, activates: bool) -> bool:
+    def may_lose(self, element, activates: bool, named: str) -> bool:
         return False
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:

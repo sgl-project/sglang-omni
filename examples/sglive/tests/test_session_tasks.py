@@ -3199,10 +3199,14 @@ LIST_PAGE = (
     + """<form id=list onsubmit="return false"></form><button id=clear form=list class=at style="left:30vw;top:60vh">Clear all</button>
 <div id=drawn role=button tabindex=0 class=at style="left:50vw;top:60vh">Clear all</div>
 <input id=name form=list class=at style="left:80vw;top:60vh">
+<button id=reply class=at style="left:10vw;top:60vh">Reply</button><button id=blank class=at style="left:10vw;top:70vh">&times;</button>
+<button id=send class=at style="left:20vw;top:70vh">Send</button><button id=delete class=at style="left:30vw;top:70vh">Delete</button>
+<button id=pay class=at style="left:40vw;top:70vh">Pay</button><button id=ok class=at style="left:50vw;top:70vh">OK</button>
+<button id=save form=mail class=at style="left:60vw;top:70vh">Save</button><form id=mail method=post onsubmit="return false"></form>
 <div id=message contenteditable class=at style="left:90vw;top:80vh">hello</div><a id=link href="#more" class=at style="left:30vw;top:80vh">More</a>
 <div role=alertdialog><button id=sure class=at style="left:50vw;top:80vh">Clear all</button>
 <a id=leave href="#leave" class=at style="left:70vw;top:80vh">Discard</a></div>
-<script>const presses=[];const press=e=>presses.push(e.target.id);clear.onclick=drawn.onclick=sure.onclick=link.onclick=leave.onclick=press;
+<script>const presses=[];const press=e=>presses.push(e.target.id);for(const b of document.querySelectorAll("button,[role=button]"))b.onclick=press;clear.onclick=drawn.onclick=sure.onclick=link.onclick=leave.onclick=press;
 drawn.onkeydown=message.onkeydown=press;name.onclick=press</script>"""
 )
 FIRST_FIVE = "wait, only check the first five"
@@ -3765,6 +3769,16 @@ def test_a_task_reports_its_end_after_the_words_are_understood(
         ("", "click 500 600 Clear all", True),
         ("", "click 500 800 Clear all", True),
         ("", "click 700 800 Discard", True),
+        ("", "click 100 600 Reply", False),
+        ("reply", "key Space", False),
+        ("reply", "key Enter", True),
+        ("", "ask click 100 600 Reply", True),
+        ("", "click 100 600 Send", True),
+        ("", "click 100 700 Close", True),
+        ("", "click 200 700 Reply", True),
+        ("", "click 300 700 Reply", True),
+        ("", "click 500 700 OK", True),
+        ("", "click 600 700 Save", True),
         ("clear", "key Enter", True),
         ("clear", "key Space", True),
         ("drawn", "enter", True),
@@ -3784,7 +3798,7 @@ def test_a_task_reports_its_end_after_the_words_are_understood(
 def test_a_button_waits_for_the_words(
     monkeypatch: pytest.MonkeyPatch, focus: str, line: str, waits: bool
 ) -> None:
-    """Its label does not always say that something is lost, so a page was cleared after a stop had been spoken."""
+    """A page was cleared after a stop had been spoken. A button that says it does nothing of the kind is pressed at once."""
 
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, client, page):
@@ -3814,6 +3828,7 @@ def test_a_button_waits_for_the_words(
             assert action["status"] == "succeeded"
             assert client.of("done") and not client.of("confirm_request")
             assert not waits or await page.evaluate("presses")
+            assert "Reply" not in line or await page.evaluate("presses")
 
     asyncio.run(run())
 

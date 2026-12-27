@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -491,7 +492,7 @@ ANSWERS = re.compile(
 # The same on a window whose text may not all be readable, where an amount can be drawn.
 STEPS = re.compile(r"^\W*(?:next|done|finish|下一步|完成)\b", re.I)
 LOSSES = re.compile(
-    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|\bcancel (?:your|the|this)\b|\bare you sure\b"
+    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|^\W*(?:clear|discard)\b|\bcancel (?:your|the|this)\b|\bare you sure\b"
     r"|重置|取消(?:你的|您的|订阅|訂閱)|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
     re.I,
 )
@@ -529,6 +530,16 @@ FORMATS_STORAGE = re.compile(
     r"(?:re)?format(?:\W*$|\b.*\b(?:(?:disk|drive|volume|partition|card|device)s?|usb|storage|[a-z]:(?!\w)))",
     re.I,
 )
+
+
+def is_harmless_button(labels: Iterable[str], said: str) -> bool:
+    """Whether the labels of a button say what it does, and neither they nor the model's words for it say that it sends,
+    pays or loses something."""
+    names = [one_word(" ".join(name.split())) for name in labels]
+    risks = (ANSWERS, RISKY, LOSSES, PLAN, COSTS, TRANSACTION, PRICE, CHARGES)
+    return any(re.search(r"\w", name) for name in names) and not any(
+        rule.search(name) for name in (*names, one_word(said)) for rule in risks
+    )
 
 
 def risky_control(name: str, *, content: bool = False) -> bool:

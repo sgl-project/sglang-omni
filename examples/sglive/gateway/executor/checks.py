@@ -21,6 +21,7 @@ from gateway.executor.actions import (
     is_checkout,
     is_deletion_key,
     is_generic,
+    is_harmless_button,
     is_risky_key,
     one_word,
     opens_only,
@@ -77,7 +78,7 @@ CHINESE_ROLE = re.compile(
 # Some libraries draw a checkbox, a radio button or a switch as a button element.
 PLAIN_BUTTONS = (
     "button:not([role=checkbox],[role=radio],[role=switch]),[role=button],"
-    "input[type=submit],input[type=button],input[type=image],input[type=reset]"
+    "input[type=submit],input[type=button],input[type=image],input[type=reset],[role=menuitem]"
 )
 # Any other kind waits for the words, such as a drag, which can drop a file into the trash.
 UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
@@ -618,10 +619,13 @@ class PageChecks:
             return bool(matching or prior)
 
     async def may_lose(self, action: dict, hits: Sequence[tuple | None]) -> bool:
-        """Whether the action may not be undone. No label always says what a button or a dialog loses."""
+        """Whether the action may not be undone, or what it presses does not say so."""
         activates = presses_focused(action)
         kind = action["action"]
-        if presses_enter(action):
+        named = str(action.get("element") or "")
+        if action.get("ask"):
+            return True
+        elif presses_enter(action):
             # Note (Jiaxin Deng): in a field it sends a message or presses the button of the form.
             return True
         elif kind in ("type", "append"):
@@ -632,22 +636,29 @@ class PageChecks:
         elif not activates and kind not in ("click", "double_click", "long_press"):
             return kind not in UNDONE
         elif MACOS:
-            return any(self.page.may_lose(hit[0], activates) for hit in hits if hit)
+            return any(
+                self.page.may_lose(hit[0], activates, named) for hit in hits if hit
+            )
         elif DESKTOP:
             # Note (Jiaxin Deng): the role of what a click on Windows hits is not known here, and "Clear all" went through.
             return True
         else:
             try:
-                (is_found, link, *_) = await self.read_pressed(
-                    f"e=>{{{PRESSED_JS}return [!!up(e,'{PLAIN_BUTTONS}')||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
-                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'']}}",
+                (waits, link, labels) = await self.read_pressed(
+                    f"e=>{{{PRESSED_JS}const b=up(e,'{PLAIN_BUTTONS}');"
+                    "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
+                    "b.form.matches('form[method=post i]'));"
+                    f"return [posts||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
+                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
                 )
             except PlaywrightError:
                 return True
             else:
                 return bool(
-                    is_found or link and await self.leaving_loses(destination=link)
+                    waits
+                    or (labels and not is_harmless_button(labels, named))
+                    or (link and await self.leaving_loses(destination=link))
                 )
 
     async def addresses(self, action: dict) -> list[str]:

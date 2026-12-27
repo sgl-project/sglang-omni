@@ -97,7 +97,7 @@ class Desktop:
     def presses_checkout(self, hit, enter: bool = False) -> bool:
         return False
 
-    def may_lose(self, element, activates: bool) -> bool:
+    def may_lose(self, element, activates: bool, named: str) -> bool:
         return False
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
@@ -6925,7 +6925,21 @@ def test_a_button_of_a_checkout_page_asks_first(
         (("AXGroup", "AXApplicationAlertDialog"), "button", True),
         (("AXSheet", None), "field", False),
         (("AXSheet", None), "link", True),
-        (("AXWindow", "AXStandardWindow"), "button", True),
+        *(
+            (("AXWindow", "AXStandardWindow"), name, waits)
+            for name, waits in {
+                "Reply": False,
+                "下一步": False,
+                "Clear all": True,
+                "清空": True,
+                "Send": True,
+                "Delete": True,
+                "OK": True,
+                "是": True,
+                "×": True,
+                "": True,
+            }.items()
+        ),
         (("AXWindow", "AXStandardWindow"), "switch", False),
         (("AXWindow", "AXStandardWindow"), "checkbox", False),
         (("AXWindow", "AXStandardWindow"), "link", False),
@@ -6944,6 +6958,7 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
     page.pointer_bar = None
     tree = {
         "button": {"AXRole": "AXButton", "AXTitle": "Don't Save", "AXParent": "box"},
+        point: {"AXRole": "AXButton", "AXTitle": point, "AXParent": "box"},
         "field": {"AXRole": "AXTextField", "AXParent": "box"},
         "switch": {
             "AXRole": "AXButton",
