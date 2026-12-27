@@ -105,12 +105,14 @@ func TestStore(t *testing.T) {
 	}
 	if err := s.Update(ctx, func(s *Settings) {
 		s.General.Language = "zh-Hans"
+		s.Appearance.HomeStatsRange = "90d"
 		s.Appearance.Scale = 1.12
 		s.Features.SGLive.LargeBar = true
 		s.Appearance.Theme = "sepia"
 		s.Appearance.Palette = " #B25280 "
 		s.Appearance.WindowTransparency = 25
 		s.Appearance.SidebarWidth = 900
+		s.Appearance.SidebarHidden = []string{"translate", "rewrite"}
 		s.Appearance.HistoryDetailWidth = 900
 		s.General.OtherLanguages = []string{" en ", "en", ""}
 		s.Features.Translate.Hotkeys = append(s.Features.Translate.Hotkeys, Hotkey{Keys: " "}, Hotkey{Keys: "Option+T", Trigger: "weird"})
@@ -119,7 +121,7 @@ func TestStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Get()
-	if got.General.Language != "zh-Hans" || got.Appearance.Scale != 1.1 || got.Appearance.Theme != ThemeSystem || got.Appearance.Palette != "#b25280" || got.Appearance.WindowTransparency != MaxWindowTransparency ||
+	if got.General.Language != "zh-Hans" || got.Appearance.HomeStatsRange != "90d" || got.Appearance.Scale != 1.1 || got.Appearance.Theme != ThemeSystem || got.Appearance.Palette != "#b25280" || got.Appearance.WindowTransparency != MaxWindowTransparency ||
 		got.Appearance.SidebarWidth != MaxSidebarWidth || got.Appearance.HistoryDetailWidth != MaxHistoryDetailWidth || !reflect.DeepEqual(got.General.OtherLanguages, []string{"en"}) ||
 		len(got.Features.Translate.Hotkeys) != 2 || got.Features.Translate.Hotkeys[1].Trigger != TriggerTap || got.Overlay.Opacity != 0.5 {
 		t.Fatalf("normalized: %+v", got)
@@ -128,9 +130,10 @@ func TestStore(t *testing.T) {
 		t.Fatalf("events %+v", events)
 	}
 	// A copy: changing it changes nothing.
+	got.Appearance.SidebarHidden[0] = "x"
 	got.General.OtherLanguages[0] = "x"
 	got.Features.Translate.Hotkeys[0].Keys = "x"
-	if s.Get().General.OtherLanguages[0] != "en" || s.Get().Features.Translate.Hotkeys[0].Keys != DefaultTranslate {
+	if !reflect.DeepEqual(s.Get().Appearance.SidebarHidden, []string{"translate", "rewrite"}) || s.Get().General.OtherLanguages[0] != "en" || s.Get().Features.Translate.Hotkeys[0].Keys != DefaultTranslate {
 		t.Error("Get returned shared state")
 	}
 	// No change: nothing published.

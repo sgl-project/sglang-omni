@@ -8,13 +8,13 @@ Tokens are in `app/ui_tokens.go` (`makeTokens`), the greens in `app/ui_palette.g
 
 | Token | Light | Dark | For |
 | --- | --- | --- | --- |
-| `Ink(a)` | rgb(14, 28, 25) | rgb(227, 240, 237) | text, fills, lines, always at an opacity |
-| `Shade(a)` | rgb(10, 40, 34), a × .45 | black, a | shadows |
-| `Bg` | `#F3F7F5` | `#0F1A19` | the window |
-| `Sidebar` | rgba(226, 236, 232, .9) | rgba(14, 27, 25, .9) | the sidebar |
-| `Pop` | rgba(255, 255, 255, .97) | rgba(22, 38, 36, .97) | overlays and cards |
-| `PopWindow` | rgb(255, 255, 255) | rgb(22, 38, 36) | `Pop` for menus, popovers and sheets in the window: the design blurs what is behind them, which the window cannot |
-| `Raised` | `#FFFFFF` | `#182A28` | lifted cards |
+| `Ink(a)` | rgb(17, 17, 17) | rgb(242, 242, 242) | text, fills, lines, always at an opacity |
+| `Shade(a)` | rgb(0, 0, 0), a × .45 | black, a | shadows |
+| `Bg` | `#FFFFFF` | `#151515` | the window |
+| `Sidebar` | rgba(247, 247, 247, .9) | rgba(28, 28, 28, .9) | the sidebar |
+| `Pop` | rgba(255, 255, 255, .97) | rgba(35, 35, 35, .97) | overlays and cards |
+| `PopWindow` | rgb(255, 255, 255) | rgb(35, 35, 35) | `Pop` for menus, popovers and sheets in the window: the design blurs what is behind them, which the window cannot |
+| `Raised` | `#FFFFFF` | `#232323` | lifted cards |
 
 A group of rows and an instruction layer (`cardFace`) are white with a .5 px ring outside on light; on dark they are 3.5% ink with a .5 px line inside.
 
@@ -22,10 +22,10 @@ A group of rows and an instruction layer (`cardFace`) are white with a .5 px rin
 
 | Opacity | For | Light, on a white card | Dark, on the window |
 | --- | --- | --- | --- |
-| .88 `Text` | body, row titles, button text, page titles | `#2B3735` | `#CAD6D4` |
-| .70 `Text70` | icon buttons, tabs, chips | `#56605E` | `#A3B0AD` |
-| .50 `Text2` | descriptions, subtitles, values at the right | `#868E8C` | `#798583` |
-| .40 `Text3` | sidebar group names, footnotes, ordinals | `#9FA4A3` | `#64706E` |
+| .88 `Text` | body, row titles, button text, page titles | `#2E2E2E` | `#D8D8D8` |
+| .70 `Text70` | icon buttons, tabs, chips | `#585858` | `#B0B0B0` |
+| .50 `Text2` | descriptions, subtitles, values at the right | `#888888` | `#848484` |
+| .40 `Text3` | sidebar group names, footnotes, ordinals | `#A0A0A0` | `#6D6D6D` |
 
 Now and then: .86 a sidebar item, .80 a segment that is not selected, .55 a list's second line and a group's title, .45 ⓘ, .34 the faintest time, .30 the arrows between steps. The selected segment is the ink itself.
 
@@ -37,12 +37,12 @@ Now and then: .86 a sidebar item, .80 a segment that is not selected, .55 a list
 
 | Token | Light | Dark |
 | --- | --- | --- |
-| `Accent` | `#007E68` | `#2BCFAC` |
-| `AccentHover`, `AccentPressed` | `#00715D`, `#006653` | `#3ADCB9`, `#24B898` |
-| `OnAccent` | `#FFFFFF` | `#03201A` |
-| `AccentInk`, green text and icons | `#007E68` | `#5DF0CE` |
-| `Live`, status dots | `#12B896` | `#5DF0CE` |
-| `AccentSoft`, selected row, menu highlight | rgba(0, 126, 104, .13) | rgba(43, 207, 172, .18) |
+| `Accent` | `#0D9384` | `#2BB3A3` |
+| `AccentHover`, `AccentPressed` | `#0B8174`, `#0A7064` | `#4BBEB1`, `#25988B` |
+| `OnAccent` | `#FFFFFF` | `#06201C` |
+| `AccentInk`, green text and icons | `#007E68` | `#2BB3A3` |
+| `Live`, status dots | `#0D9384` | `#2BB3A3` |
+| `AccentSoft`, selected row, menu highlight | rgba(13, 147, 132, .12) | rgba(43, 179, 163, .12) |
 | `Lab`, `LabHover` | `#6B4FD8`, `#5A3FC4` | `#B3A3FF`, `#C7B9FF` |
 | `LabButton`, `LabButtonHover` | `#6B4FD8`, `#5C40C9` | `#7B5CF0`, `#8A6EF5` |
 | `Success` | `#1E9B47` | `#34C759` |

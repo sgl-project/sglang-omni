@@ -1,6 +1,6 @@
 package main
 
-// Settings → Models and Settings → AI services share this page. Provider
+// Settings → Models and Settings → LLM services share this page. Provider
 // cards keep their existing editing, testing and Apply to intents.
 
 import (
