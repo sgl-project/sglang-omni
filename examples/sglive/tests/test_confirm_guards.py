@@ -1936,7 +1936,7 @@ def test_separate_send_buttons_are_not_repeats(ask):
 
 
 PULL_REQUEST = (
-    "<title>Reviews</title><script>function draw(t){document.body.innerHTML="
+    "<title>Reviews - Atlas</title><script>function draw(t){document.body.innerHTML="
     "`<h2>${t}</h2><h3>running</h3><button style='position:fixed;inset:20% 0 0'>Submit review</button>`}</script>"
 )
 
@@ -1948,8 +1948,8 @@ PULL_REQUEST = (
         ("Pull request 2", "", 0),
         ("Pull request 1", "", 1),
         ("Pull request 1", "location.hash='comments'", 1),
-        ("Pull request 1", "document.title='(2) Reviews'", 1),
-        ("Pull request 1", "document.title='Reviews (1)'", 1),
+        ("Pull request 1", "document.title='(2) Reviews - Atlas'", 1),
+        ("Pull request 1", "document.title='Reviews (1) - Atlas'", 1),
         ("Pull request 1", "document.querySelector('h3').innerText='passed'", 1),
         ("Pull request 1", "location.hash='pull/2'", 0),
     ],

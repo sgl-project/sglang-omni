@@ -470,8 +470,8 @@ class PageChecks:
             # A counter such as "(2)", "?tab=comments", "#comments" or a lesser heading does not make it another item.
             item = await self.answered(
                 button.evaluate(
-                    "()=>[location.origin+location.pathname+location.hash.replace(/\\?.*|^#[^\\/]*$/,''),document.title,"
-                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText].join('\\n').replace(/ *\\(\\d+\\+?\\) */g,'')"
+                    "()=>[location.origin+location.pathname+location.hash.replace(/\\?.*|^#[^\\/]*$/,''),...[document.title,"
+                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText??''].map(t=>t.replace(/\\(\\d+\\+?\\)/g,' ').replace(/\\s+/g,' ').trim())].join('\\n')"
                 )
             )
             self.send_buttons.append((action, button, item))
