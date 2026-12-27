@@ -326,7 +326,11 @@ def test_a_subject_or_a_draft_is_no_send(name: str) -> None:
             "草稿已写好，没有发送成功。",
             False,
         ),
-        (["done The invoice was sent."], "The invoice was sent.", False),
+        (
+            ["done The invoice was sent.", "done The invoice was not sent."],
+            "The invoice was not sent.",
+            False,
+        ),
     ],
 )
 def test_typing_is_not_reported_as_sent(
