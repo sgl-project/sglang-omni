@@ -17,7 +17,7 @@ import Quartz
 from gateway.bar.box import APPEARANCE, TaskBox, is_draggable
 from gateway.bar.colors import COLORS, components
 from gateway.bar.confirmation import ConfirmationContent
-from gateway.bar.fonts import bar_font
+from gateway.bar.fonts import BAR_SCALE, bar_font, bar_points
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import (
     AgentPointerOverlay,
@@ -54,22 +54,22 @@ SCREEN_POLL_SECONDS = 0.5
 OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
 CAPSULE_INK = "#112941"
 CAPSULE_TINT = "#cbe3fa"
-COMPACT_WIDTH_POINTS = 96
-SPEECH_WIDTH_POINTS = 244
-COMPACT_HEIGHT_POINTS = 32
-SPEECH_HEIGHT_POINTS = 40
+COMPACT_WIDTH_POINTS = bar_points(96)
+SPEECH_WIDTH_POINTS = bar_points(244)
+COMPACT_HEIGHT_POINTS = bar_points(32)
+SPEECH_HEIGHT_POINTS = bar_points(40)
 RESIZE_SECONDS = 0.24
 CARD_HEIGHT = 54
 GAP = 8
-WIDTH = 340
+WIDTH = bar_points(340)
 MAX_COMMAND_WIDTH_POINTS = 956
-STATUS_FONT_POINTS = 12
-BRIEF_FONT_POINTS = 11
-BAR_HEIGHT = 44
-ACTION_SIZE = 28
-STATUS_INSET_POINTS = ACTION_SIZE + 34
-CLOSE_SIZE = 18
-CLOSE_OVERHANG = 7
+STATUS_FONT_POINTS = bar_points(12)
+BRIEF_FONT_POINTS = bar_points(11)
+BAR_HEIGHT = bar_points(44)
+ACTION_SIZE = bar_points(28)
+STATUS_INSET_POINTS = ACTION_SIZE + bar_points(34)
+CLOSE_SIZE = bar_points(18)
+CLOSE_OVERHANG = bar_points(7)
 ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG
 DRAG_THRESHOLD_POINTS = 4
 LIMIT_NOTICE_SECONDS = 4.0
@@ -552,7 +552,9 @@ def main() -> None:
         print("No display available for status bar", file=sys.stderr)
         return
     views = start_reading()
-    _, _, _, screen_height = visible_frame(start_screen)
+    _, _, screen_width, screen_height = visible_frame(start_screen)
+    if has_controls:
+        width = min(width, screen_width - CLOSE_OVERHANG)
     panel_width = width + CLOSE_OVERHANG if has_controls else width
     panel_height = (
         BAR_HEIGHT + CLOSE_OVERHANG if has_controls else BAR_HEIGHT + GAP + CARD_HEIGHT
@@ -571,7 +573,7 @@ def main() -> None:
     )
     actual_origin = panel.frame().origin
     placed = actual_origin.x, actual_origin.y
-    last_layout = width, 0.0, False, tracked_screen
+    last_layout = None
     panel.setLevel_(AppKit.NSStatusWindowLevel)
     panel.setCollectionBehavior_(
         AppKit.NSWindowCollectionBehaviorCanJoinAllSpaces
@@ -699,7 +701,7 @@ def main() -> None:
     command_field = AppKit.NSTextField.alloc().initWithFrame_(
         ((16, 10), (width - ACTION_SIZE - 38, 24))
     )
-    command_field.setFont_(AppKit.NSFont.systemFontOfSize_(TEXT_SIZE))
+    command_field.setFont_(AppKit.NSFont.systemFontOfSize_(bar_points(TEXT_SIZE)))
     command_field.setBezeled_(False)
     command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
     command_field.setDrawsBackground_(False)
@@ -719,7 +721,10 @@ def main() -> None:
     action_button.setImagePosition_(AppKit.NSImageOnly)
     action_button.setContentTintColor_(text_color(CAPSULE_INK))
     action_button.layer().setBackgroundColor_(layer_color("#ffffff", 0.22))
-    voice_button = button(((0, 0), (26, 26)), controls, "toggleMic:", "", None)
+    voice_button = button(
+        ((0, 0), (bar_points(26), bar_points(26))), controls, "toggleMic:", "", None
+    )
+    voice_button.setBoundsSize_((26, 26))
     voice_button.setImagePosition_(AppKit.NSImageOnly)
     voice_button.setContentTintColor_(text_color(CAPSULE_INK))
     voice_button.setHidden_(True)
@@ -795,20 +800,23 @@ def main() -> None:
 
     def place_status() -> None:
         """The state moves up while there is a command to show under it."""
-        if width < WIDTH:
+        if destination != WIDTH:
             inset = 8 if width < SPEECH_WIDTH_POINTS else 14
             room = max(
-                0, width - inset - (68 if destination == SPEECH_WIDTH_POINTS else 35)
+                0,
+                width
+                - inset
+                - bar_points(68 if destination == SPEECH_WIDTH_POINTS else 35),
             )
         else:
             inset, room = 12, width - STATUS_INSET_POINTS
         height = bar.frame().size.height
         status_button.setFrame_(
-            ((12, 24), (room, 15))
+            ((12, bar_points(24)), (room, bar_points(15)))
             if command_text
             else ((inset, (height - 26) / 2), (room, 26))
         )
-        command_button.setFrame_(((12, 5), (room, 20)))
+        command_button.setFrame_(((12, bar_points(5)), (room, bar_points(20))))
         command_button.setHidden_(panel.editing or not command_text)
 
     def dismiss_box() -> None:
@@ -1033,10 +1041,10 @@ def main() -> None:
         height = (
             COMPACT_HEIGHT_POINTS
             + (SPEECH_HEIGHT_POINTS - COMPACT_HEIGHT_POINTS) * blend
-            if width < WIDTH
+            if destination != WIDTH
             else BAR_HEIGHT
         )
-        side = 22 + 2 * blend if width < WIDTH else ACTION_SIZE
+        side = bar_points(22) + 2 * blend if destination != WIDTH else ACTION_SIZE
         bar.setFrame_(
             ((0, bar_offset_points + (BAR_HEIGHT - height) / 2), (width, height))
         )
@@ -1044,11 +1052,15 @@ def main() -> None:
         for part in (bar, bar_outline, tint):
             part.layer().setCornerRadius_(height / 2)
         place_status()
-        command_field.setFrame_(((16, 10), (max(0, width - ACTION_SIZE - 38), 24)))
+        command_field.setFrame_(
+            ((16, bar_points(10)), (max(0, width - ACTION_SIZE - 38), bar_points(24)))
+        )
         right = width - side - ACTION_RIGHT_INSET
         action_button.setFrame_(((right, (height - side) / 2), (side, side)))
         action_button.layer().setCornerRadius_(side / 2)
-        voice_button.setFrameOrigin_((right - 31, (height - 26) / 2))
+        voice_button.setFrameOrigin_(
+            (right - bar_points(31), (height - bar_points(26)) / 2)
+        )
         voice_button.setHidden_(destination != SPEECH_WIDTH_POINTS or blend < 0.9)
         end_button.setFrameOrigin_(
             (
@@ -1117,10 +1129,11 @@ def main() -> None:
                 "mic.slash", mic_label
             )
         )
-        if destination in (COMPACT_WIDTH_POINTS, SPEECH_WIDTH_POINTS):
+        if destination != WIDTH or BAR_SCALE > 1:
+            symbol_size = 13 if destination == WIDTH else 9 if active else 10.5
             config = (
                 AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
-                    9 if active else 10.5, AppKit.NSFontWeightMedium
+                    symbol_size * BAR_SCALE, AppKit.NSFontWeightMedium
                 )
             )
             image = image.imageWithSymbolConfiguration_(config)
@@ -1156,7 +1169,11 @@ def main() -> None:
             (BRIEF_FONT_POINTS, "#304d69")
             if command_text
             else (
-                11 if destination == COMPACT_WIDTH_POINTS else STATUS_FONT_POINTS,
+                (
+                    BRIEF_FONT_POINTS
+                    if destination == COMPACT_WIDTH_POINTS
+                    else STATUS_FONT_POINTS
+                ),
                 CAPSULE_INK,
             )
         )
