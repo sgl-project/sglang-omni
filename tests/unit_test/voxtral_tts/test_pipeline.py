@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
+import weakref
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -401,6 +402,34 @@ def test_voxtral_stream_backlog_decodes_in_bounded_windows(
     assert window_frames == [8, 6, 8, 6]
     assert len(chunks) == 3
     assert torch.cat(chunks).tolist() == pytest.approx(full.tolist())
+
+
+def test_voxtral_stream_releases_batches_outside_left_context() -> None:
+    """Long streams kept input batches alive after the codec stopped reading them."""
+    scheduler = VoxtralStreamingVocoder(
+        VoxtralTTSVocoder(CausalFakeAudioTokenizer()),
+        initial_chunk_frames=4,
+        chunk_frames=3,
+        left_context_frames=2,
+    )
+    state = scheduler.get_or_create_stream_state("speech")
+    codes = torch.arange(3, 25).reshape(11, 2)
+    first_batch = codes[:4].clone()
+    first_storage = weakref.ref(first_batch.untyped_storage())
+    scheduler.ingest("speech", state, first_batch)
+    del first_batch
+    chunks = [scheduler.decode_delta("speech", state, is_final=False)]
+    scheduler.ingest("speech", state, codes[4:7])
+    participants = scheduler.select_step_participants()
+    plan = scheduler.build_step_plan(participants)
+    chunks.append(scheduler.run_step(participants, plan)["speech"])
+    assert first_storage() is None
+
+    scheduler.ingest("speech", state, codes[7:])
+    chunks.append(scheduler.decode_delta("speech", state, is_final=True))
+    frames = list(codes.unbind(0))
+    torch.testing.assert_close(torch.cat(chunks), scheduler.decode_utterance(frames))
+    torch.testing.assert_close(torch.stack(frames), codes)
 
 
 def test_voxtral_stream_output_batches_rows_and_flushes_tail() -> None:

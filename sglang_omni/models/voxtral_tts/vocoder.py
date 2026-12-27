@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 
 import torch
 
@@ -136,7 +138,7 @@ class VoxtralTTSVocoder(BatchVocoderBase[VoxtralTTSState, torch.Tensor]):
 
 @dataclass
 class VoxtralStreamState:
-    frames: list[torch.Tensor] = field(default_factory=list)
+    frames: deque[torch.Tensor] = field(default_factory=deque)
     emitted_frames: int = 0
     ended: bool = False
 
@@ -211,17 +213,11 @@ class VoxtralStreamingVocoder(
 
     def decode_utterance(self, frames: list[torch.Tensor]) -> torch.Tensor:
         """Whole-utterance decode through the same left-context windows."""
-        return self.decode_pending(VoxtralStreamState(frames=frames))
+        return self.decode_pending(VoxtralStreamState(frames=deque(frames)))
 
     def decode_pending(self, state: VoxtralStreamState) -> torch.Tensor:
         """Decode every pending frame as one batch of bounded windows."""
-        emitted_frames = state.emitted_frames
-        windows = []
-        while state.emitted_frames < len(state.frames):
-            window = self.build_window(state)
-            windows.append(window)
-            state.emitted_frames += window.new_frames
-        state.emitted_frames = emitted_frames
+        windows = list(self.build_windows(state))
         audios = self.decode_windows(windows)
         return torch.cat(
             [
@@ -260,8 +256,11 @@ class VoxtralStreamingVocoder(
                 pass
             state.frames.append(row)
 
+    def retained_context_frames(self, state: VoxtralStreamState) -> int:
+        return min(state.emitted_frames, self.left_context_frames)
+
     def is_ready(self, state: VoxtralStreamState, *, is_final: bool) -> bool:
-        new_frames = len(state.frames) - state.emitted_frames
+        new_frames = len(state.frames) - self.retained_context_frames(state)
         threshold = (
             self.initial_chunk_frames
             if state.emitted_frames == 0
@@ -269,17 +268,24 @@ class VoxtralStreamingVocoder(
         )
         return new_frames > 0 and (is_final or new_frames >= threshold)
 
-    def build_window(self, state: VoxtralStreamState) -> VoxtralStreamWindow:
+    def build_windows(self, state: VoxtralStreamState) -> Iterator[VoxtralStreamWindow]:
         # note (Jiaxin Deng): 25 history frames cover the decoder's 21-frame left dependency.
-        n_warmup = self.vocoder.N_WARMUP
-        total = min(len(state.frames), state.emitted_frames + 2 * self.chunk_frames)
-        sequence = [state.frames[0]] * n_warmup + state.frames[:total]
-        start = max(0, state.emitted_frames + n_warmup - self.left_context_frames)
-        return VoxtralStreamWindow(
-            codes=torch.stack(sequence[start : total + n_warmup], dim=0),
-            offset_frames=state.emitted_frames + n_warmup - start,
-            new_frames=total - state.emitted_frames,
+        context_frames = self.retained_context_frames(state)
+        warmup_frames = min(
+            self.vocoder.N_WARMUP, self.left_context_frames - context_frames
         )
+        frames = iter(state.frames)
+        history = [state.frames[0]] * warmup_frames + list(
+            islice(frames, context_frames)
+        )
+        while pending := list(islice(frames, 2 * self.chunk_frames)):
+            window = history + pending
+            yield VoxtralStreamWindow(
+                codes=torch.stack(window, dim=0),
+                offset_frames=len(history),
+                new_frames=len(pending),
+            )
+            history = window[max(0, len(window) - self.left_context_frames) :]
 
     def commit_window(
         self,
@@ -295,6 +301,9 @@ class VoxtralStreamingVocoder(
             delta = self.vocoder.apply_fade_in(delta, self.sample_rate)
         else:
             pass
+        consumed_frames = self.retained_context_frames(state) + window.new_frames
+        for _ in range(consumed_frames - self.left_context_frames):
+            state.frames.popleft()
         state.emitted_frames += window.new_frames
         return delta
 
@@ -332,7 +341,7 @@ class VoxtralStreamingVocoder(
     def build_step_plan(
         self, participants: list[tuple[str, VoxtralStreamState]]
     ) -> list[VoxtralStreamWindow]:
-        return [self.build_window(state) for _, state in participants]
+        return [next(self.build_windows(state)) for _, state in participants]
 
     def run_step(
         self,
