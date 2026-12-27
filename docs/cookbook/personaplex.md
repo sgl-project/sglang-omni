@@ -89,6 +89,8 @@ python -m benchmarks.eval.benchmark_duplex_serving sweep \
 
 The serving report counts input units at 24 kHz, measures lag from input-send completion, and excludes empty end-of-input units. Inspect `serving.json` and `SERVING.md` for the 80 ms serving deadline verdict. FDB `reference-export` requires 16 kHz recorded input and rejects this profile.
 
+For 360-second PersonaPlex inputs, add `--timeout 600` after the sweep command's `--` separator. Choose a finite, positive timeout that covers the input and the time needed to drain the final output. Other profiles retain the 230-second limit.
+
 ## Request parameters
 
 | Parameter | Effect |
