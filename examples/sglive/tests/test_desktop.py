@@ -4057,7 +4057,7 @@ def test_unreadable_clipboard_types_unicode_without_touching_clipboard(
     async def type_characters(text: str, check=None) -> None:
         typed.append(text)
         if check is not None:
-            check()
+            await check()
 
     monkeypatch.setattr(macos, "type_characters", type_characters)
 

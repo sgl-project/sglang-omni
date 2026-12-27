@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import os
 import threading
@@ -205,7 +206,9 @@ async def type_characters(text: str, check: Callable[[], None] | None = None) ->
         )
     for start in range(0, len(text), 16):
         if check is not None:
-            check()
+            result = check()
+            if inspect.isawaitable(result):
+                await result
         for character in text[start : start + 16]:
             for down in (True, False):
                 event = Q.CGEventCreateKeyboardEvent(None, 0, down)

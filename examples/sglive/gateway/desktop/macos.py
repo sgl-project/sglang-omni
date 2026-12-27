@@ -883,7 +883,7 @@ class DesktopPage:
 
         previous_count = None
 
-        def check_typing() -> None:
+        async def check_typing() -> None:
             nonlocal previous_count
             check_input()
             self.check(target)
@@ -892,13 +892,22 @@ class DesktopPage:
                 raise PlaywrightError(
                     "Text focus changed while typing; action cancelled"
                 )
-            count = ax.attribute(element, "AXNumberOfCharacters")
-            if count is not None:
-                if previous_count is not None and count <= previous_count:
+            if previous_count is None:
+                previous_count = ax.attribute(element, "AXNumberOfCharacters")
+                return
+            deadline = time.monotonic() + 0.25
+            while True:
+                count = ax.attribute(element, "AXNumberOfCharacters")
+                if count is None:
+                    return
+                if count > previous_count:
+                    previous_count = count
+                    return
+                if time.monotonic() >= deadline:
                     raise PlaywrightError(
                         "Text did not grow while typing; action cancelled"
                     )
-                previous_count = count
+                await asyncio.sleep(0.01)
 
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
