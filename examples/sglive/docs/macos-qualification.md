@@ -1,67 +1,50 @@
 # SGLive macOS qualification
 
-Run from examples/sglive on an Apple Silicon Mac with uv and the repository's desktop dependencies installed.
+## Preparation
+
+Use a Mac with macOS 14 or later, a logged-in graphical session, and an isolated test account. Grant Accessibility, Screen Recording and Input Monitoring to the terminal or application launching Python. Restart it after changing permissions. Close sensitive windows. Keep display layout, power mode, model endpoints and concurrency fixed across arms.
+
+From the repository root, install the matching dependencies in a temporary environment. The live launcher creates and removes detached worktrees for the supplied SHAs. It preserves gateway and fixture logs beside the reports. Network access is needed for dependency installation and real model endpoints.
 
 ```bash
-uv run --no-project --python 3.12 --with pytest --with httpx --with 'pydantic>=2.7' \
-  --with pyyaml --with fastapi --with uvicorn --with websockets --with pillow \
-  --with playwright==1.58.0 --with anthropic --with pyobjc-framework-Cocoa \
-  --with pyobjc-framework-Quartz --with pyobjc-framework-ApplicationServices \
-  --with pyobjc-framework-ScreenCaptureKit python scripts/qualify_macos.py --output qualification.json
+uv venv --python 3.12 /tmp/sglive-qual-venv
+uv pip install --python /tmp/sglive-qual-venv/bin/python \
+  -r Voxt/scripts/sglive/requirements.txt
+uv pip install --python /tmp/sglive-qual-venv/bin/python pytest
+source /tmp/sglive-qual-venv/bin/activate
+python -m playwright install chromium
 ```
 
-Install the matching Playwright Chromium browser first using the same environment with `python -m playwright install chromium` in place of the script invocation. The runner reports test correctness and elapsed test time per phase. It does not measure live task latency or establish a speedup.
+The launcher checks the PyObjC frameworks and permissions before starting. Running live qualification sends input to the foreground desktop.
 
-For live qualification, compare fresh baseline and candidate gateway launches in interleaved order on the same Mac. Keep the models, endpoints, task inputs, permissions and concurrency identical. Record startup, memory, speech-to-first-action, action intervals, errors and task correctness. Test interruption, permission revocation, secure fields and clipboard restoration manually. Separate local Apple Silicon inference from remote inference.
+## Live phases
 
-## Live pipeline qualification
-
-Use two clean worktrees on the same Mac with identical Python dependencies,
-permissions, display layout and model endpoints. Grant Screen Recording and
-Accessibility to the terminal running the gateway. This runner operates the
-real foreground desktop. Use an isolated test account and close sensitive windows.
-
-Provide a fixture JSON file next to a 16 kHz mono signed 16-bit PCM WAV.
-
-```json
-{
-  "wav": "request.wav",
-  "transcript": "Type hello into the test document",
-  "scripted_actions": ["type hello", "done finished"],
-  "prepare": ["/absolute/path/to/prepare-fixture", "{workdir}"],
-  "check": ["/absolute/path/to/check-fixture", "{workdir}"],
-  "timeout_s": 120
-}
-```
-
-The prepare command must reset and focus the test application for every trial.
-The check command must independently verify the resulting task and exit zero
-only on success. Use the same scripts for both arms. Set `cancel_after` to an
-action count for interruption trials and verify the expected partial result.
-Scripted lines must match the configured line-mode grammar and fixture screen.
-PCM is injected over WebSocket, so microphone and native bar latency are excluded.
-
-From the candidate's `examples/sglive` directory, use the gateway dependency
-environment and a shared YAML configuration with the desired models and endpoints.
+Use the exact rebased baseline and final candidate SHAs from the completion report. Replace the candidate value below with the pushed SHA. These commands run synthetic PCM through the gateway WebSocket. They exclude the native microphone and Voxt bar.
 
 ```bash
-python scripts/qualify_pipeline.py --baseline /absolute/path/to/baseline \
-  --candidate /absolute/path/to/candidate --config /absolute/path/to/shared.yaml \
-  --fixture /absolute/path/to/fixture.json --mode scripted --repeats 4 \
-  --allow-desktop --output /absolute/path/to/scripted-report.json
-python scripts/qualify_pipeline.py --baseline /absolute/path/to/baseline \
-  --candidate /absolute/path/to/candidate --config /absolute/path/to/shared.yaml \
-  --fixture /absolute/path/to/fixture.json --mode real --repeats 4 \
-  --allow-desktop --output /absolute/path/to/real-report.json
+BASE=45776da96a88fdcf8c001bcae401178d40cea3ff
+CANDIDATE=$(git rev-parse HEAD)
+python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
+  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
+  --phase M1 --mode scripted --repeats 1 --output /tmp/sglive-M1
+python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
+  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
+  --phase M2 --mode scripted --repeats 4 --output /tmp/sglive-M2
+python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
+  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
+  --phase M3 --mode scripted --repeats 4 --output /tmp/sglive-M3
+python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
+  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
+  --phase M4 --mode real --config /absolute/path/to/shared.yaml \
+  --repeats 4 --output /tmp/sglive-M4
 ```
 
-Each repeat launches a fresh gateway per arm, alternates arm order, and runs
-first and warm tasks on that gateway. Startup is process startup with uncontrolled
-OS and model caches. The report includes source SHAs, raw events, timing
-percentiles and gateway process CPU and RSS samples. A dispatch without a
-posted Quartz event uses native action entry time as a fallback, including AX
-actions. Inspect `event_posted` before interpreting that measurement. Draft
-counts track sent replies adopted or discarded by the instrumented prefill
-owner. Events delivered after a terminal response can be absent from the report.
-Test permission revocation, secure fields, display changes and clipboard
-restoration separately. Separate local and remote inference results.
+M1 measures gateway startup. M2 covers immediate, delayed and unchanged screens. M3 covers pure and mixed WAIT and draft adoption. M4 covers a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Each repeat alternates arm order and runs first and warm tasks. The first repeat is the correctness and exposure smoke check. The launcher stops further repetitions on failure or NOT_EXERCISED. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
+
+Reports contain per-trial outcomes, raw timing records, source SHAs, feature flags, sanitized configuration, resource samples and percentiles. Inspect logs and NOT_EXERCISED results before interpreting timings. OS dispatch and action entry are recorded separately. OS dispatch measures the input API call, not confirmation that the application processed it. CPU and RSS cover the gateway process. Startup measurements include process launch and readiness, with uncontrolled OS and model caches.
+
+For actual Voxt startup and microphone qualification, build the two SHAs using the normal Voxt build procedure on the same Mac. Grant permissions, launch each build alternately from a stopped state, and record permission-probe count and the existing permission-probe and spawn-to-ready debug timings. Speak the same task into each build, record speech-end, VAD, ASR, routing and dispatch events, and verify the fixture state. Repeat with interruption and revoked permissions. Keep these results separate from synthetic PCM measurements.
+
+## Correctness checks
+
+The existing pytest launcher remains available with `python examples/sglive/scripts/qualify_macos.py --output /tmp/sglive-checks.json`. It measures test execution time only. Live ScreenCaptureKit, permission revocation, secure fields, clipboard restoration and native audio require external validation.

@@ -62,6 +62,7 @@ class Desktop:
 
     def __init__(self) -> None:
         self.window, self.injected = 1, []
+        self.dispatch_timing = {}
 
     def leave_system_prompts(self) -> None:
         pass

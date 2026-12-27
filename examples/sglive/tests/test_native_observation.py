@@ -1,0 +1,198 @@
+"""Behavior of native capture leases and shared speculative observation scheduling."""
+
+import asyncio
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from gateway.executor.executor import Executor
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.screen import ScreenSample
+from gateway.executor.tabs import Tabs
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "darwin", reason="PyObjC capture adapter"
+)
+
+
+def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
+    from gateway.desktop import screen_stream as native
+
+    stream = Mock()
+    output = SimpleNamespace()
+
+    class Output:
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def init(self):
+            return output
+
+    class Stream:
+        @classmethod
+        def alloc(cls):
+            return cls()
+
+        def initWithFilter_configuration_delegate_(self, *args):
+            return stream
+
+    def start(done):
+        output.latest = ("frame", time.monotonic())
+        done(None)
+
+    stream.addStreamOutput_type_sampleHandlerQueue_error_.return_value = True, None
+    stream.startCaptureWithCompletionHandler_.side_effect = start
+    stream.stopCaptureWithCompletionHandler_.side_effect = lambda done: done(None)
+    monkeypatch.setattr(native, "ScreenOutput", Output)
+    monkeypatch.setattr(native.SC, "SCStream", Stream)
+    capture = native.ScreenStream()
+    discoveries = []
+
+    def discover(deadline):
+        discoveries.append(deadline)
+        return object(), object()
+
+    generation = capture.generation
+    deadline = time.monotonic() + 1
+    assert capture.frame((1,), discover, 0, deadline, generation)[0] == "frame"
+    assert capture.frame((1,), discover, 0, deadline, generation)[0] == "frame"
+    with pytest.raises(TimeoutError):
+        capture.frame(
+            (1,), discover, time.monotonic() + 1, time.monotonic() + 0.005, generation
+        )
+    capture.close()
+    with pytest.raises(TimeoutError):
+        capture.frame((1,), discover, 0, deadline, generation)
+    assert len(discoveries) == 1
+
+
+def test_cancelled_capture_cannot_publish():
+    from gateway.desktop.macos import NativeCapture
+
+    async def run():
+        async def slow(*args):
+            await asyncio.sleep(1)
+
+        page = SimpleNamespace(
+            screen_stream=SimpleNamespace(generation=0),
+            action_generation=0,
+            dispatching=False,
+            check=lambda target: None,
+            capture_sample=slow,
+            capture_controls=slow,
+        )
+        capture = NativeCapture(page, object(), 1, lambda: True)
+        assert await capture.capture(time.monotonic() + 0.01) is None
+        assert capture.controls is None
+
+    asyncio.run(run())
+
+
+def test_failed_native_dispatch_invalidates_an_accepted_observation():
+    from gateway.desktop.macos import DesktopPage, NativeCapture
+
+    async def run():
+        page = DesktopPage.__new__(DesktopPage)
+        page.screen_stream = SimpleNamespace(generation=0)
+        page.action_generation = 0
+        page.dispatching = False
+        page.last_dispatch = 0
+        page.check = lambda target: None
+        page._act = AsyncMock(side_effect=RuntimeError("partial input"))
+        capture = NativeCapture(page, object(), 1, lambda: True)
+        capture.controls = []
+        capture.action_generation = 0
+        capture.published_at = time.monotonic()
+        assert capture.reusable(capture.target, 1)
+        with pytest.raises(RuntimeError, match="partial input"):
+            await page.act(capture.target, {"action": "click"})
+        assert not capture.reusable(capture.target, 1)
+
+    asyncio.run(run())
+
+
+def test_native_preview_sends_and_only_exact_request_can_adopt(monkeypatch):
+    async def run():
+        requests = []
+
+        def respond(request):
+            requests.append(request.method)
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "loads": [
+                            {
+                                "num_running_reqs": 0,
+                                "num_waiting_reqs": 0,
+                                "num_total_tokens": 0,
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"done ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = FramePrefill("http://localhost/v1", client, AsyncMock())
+            owner.frames_at_s = (0,)
+            owner.busy = AsyncMock(return_value=False)
+            agent = Executor(
+                "http://localhost/v1", "test", Tabs([Mock()]), AsyncMock(), AsyncMock()
+            )
+            agent.prefill = owner
+            body = {
+                "model": "test",
+                "messages": [{"role": "user", "content": "exact"}],
+                "stream": True,
+            }
+            monkeypatch.setattr(agent, "screen_note", AsyncMock(return_value=""))
+            monkeypatch.setattr(agent, "read_page_lines", AsyncMock(return_value=None))
+            monkeypatch.setattr(agent, "step_request", AsyncMock(return_value=body))
+            capture = SimpleNamespace(
+                target=object(),
+                permission=1,
+                controls=[{"name": "Advance"}],
+                capture=AsyncMock(return_value=ScreenSample(b"frame")),
+                reusable=lambda *args: True,
+            )
+            now = time.monotonic()
+            await agent.prefill_previews(
+                "task", [], None, None, [], 0, now, capture=capture, deadline=now + 1
+            )
+            for _ in range(10):
+                if "POST" in requests:
+                    break
+                await asyncio.sleep(0)
+            assert "POST" in requests
+            assert owner.take({**body, "messages": []}) is None
+            owner.warm(body)
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert owner.take(body) is not None
+            owner.warm(body)
+            for _ in range(10):
+                await asyncio.sleep(0)
+            owner.close()
+            assert owner.take(body) is None
+
+    asyncio.run(run())
+
+
+def test_scripted_requests_follow_fixture_state_not_request_count():
+    from scripts.qualify_pipeline import fixture_response
+
+    state = {"stage": 0, "pending": False, "point": [250, 300]}
+    first = fixture_response("mixed_wait", state)
+    assert first == fixture_response("mixed_wait", state)
+    assert first.endswith("wait\n")
+    state["pending"] = True
+    assert fixture_response("mixed_wait", state) == "wait\n"
+    state.update(stage=1, pending=False)
+    assert fixture_response("mixed_wait", state).startswith("done ")
