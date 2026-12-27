@@ -30,7 +30,10 @@ from sglang_omni.models.nemotron_voicechat.engine_builder import (
     VoiceChatEngineBuilder,
 )
 from sglang_omni.models.nemotron_voicechat.talker import HeadRMSNorm
-from sglang_omni.models.nemotron_voicechat.thinker import NemotronVoiceChatForCausalLM
+from sglang_omni.models.nemotron_voicechat.thinker import (
+    NemotronVoiceChatForCausalLM,
+    quantize_weight_int8,
+)
 from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
@@ -357,6 +360,36 @@ def test_tensor_parallel_stage_is_refused(config_type: type, stage_name: str) ->
 
     with pytest.raises(ValueError, match="tp_size=1 only"):
         config_type(model_path="voicechat", stages=sharded)
+
+
+@torch.inference_mode()
+def test_int8_kernel_multiplies_like_the_bf16_weight() -> None:
+    torch.manual_seed(0)
+    weight = torch.randn(64, 128, dtype=torch.bfloat16)
+    weight[3] *= 50
+    hidden = torch.randn(2, 128, dtype=torch.bfloat16)
+    rows, scale = quantize_weight_int8(weight)
+
+    outputs = torch.ops.sgl_kernel.int8_scaled_mm_with_quant(
+        hidden,
+        torch.ops.sgl_kernel.convert_weight_packed(rows),
+        scale,
+        None,
+        torch.bfloat16,
+        True,
+    )
+
+    expected = hidden.float() @ weight.float().T
+    error = (outputs.float() - expected).norm(dim=0) / weight.float().norm(dim=1)
+    assert error.max() < 0.05
+
+
+def test_only_the_session_thinker_defaults_to_int8() -> None:
+    offline = NemotronVoiceChatPipelineConfig(model_path="unused")
+    session = NemotronVoiceChatDuplexPipelineConfig(model_path="unused")
+    assert session.stage_named("thinker").engine.quantization == "w8a8_int8"
+    assert session.stage_named("talker").engine.quantization is None
+    assert offline.stage_named("thinker").engine.quantization is None
 
 
 @pytest.mark.parametrize(
