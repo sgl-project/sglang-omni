@@ -1,4 +1,5 @@
 {
+  "New task": "新建任务",
   "Voxt’s clean-up rules": "Voxt 自带的整理规则",
   "AI polish is off. These are sent, in this order, only in the apps whose rule turns it on.": "AI 整理已关闭。只有应用规则开启了整理的应用，才会按这个顺序发送这些内容",
   "The microphone is busy. Try again in a moment.": "麦克风正忙，请稍后重试",

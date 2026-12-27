@@ -131,6 +131,10 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		}},
 		{name: "session row", fixture: "en/card-short", setup: sessionDemoRow, methods: []string{"switchSession", "newSession", "deleteSession", "askClearSessions"},
 			steps: steps("Session 2", "New session", "Delete session 1", "Clear all sessions…"), want: []string{"switchSession 7", "newSession", "deleteSession 3", "askClearSessions"}},
+		{name: "session add menu", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
+			sessionDemoRow(host)
+			host.sessionState.Card.Sessions[0].CanNewTask = true
+		}, methods: []string{"newRewriteSession", "newTaskSession"}, steps: steps("New session", "New rewrite", "New session", "New task"), want: []string{"newRewriteSession", "newTaskSession"}},
 		{name: "task session", fixture: "en/card-short", setup: func(host *meetingDemoHost) {
 			host.sessionState.Card.Sessions = []sessionChipViewState{{ID: 3, Current: true}, {Task: true, TaskID: "weekly", Title: "Report"}}
 		}, check: func(t *testing.T, _ *meetingDemoHost, tester *ui.Tester) {

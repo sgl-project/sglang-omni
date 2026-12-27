@@ -104,7 +104,9 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 	}
 	root := ui.Column(context).Fill().Padding(layout.Pad)
 	if context.Shortcut(0, ui.KeyEscape) {
-		if local.addOpen || local.moreOpen {
+		if card := actions.cardLocal().Card; card != nil && card.sessionAddOpen {
+			card.sessionAddOpen = false
+		} else if local.addOpen || local.moreOpen {
 			local.addOpen, local.moreOpen = false, false
 		} else {
 			actions.escape()

@@ -45,6 +45,8 @@ type sessionOverlayActions interface {
 	switchTaskSession(id string)
 	switchSession(id int)
 	newSession()
+	newRewriteSession()
+	newTaskSession()
 	deleteSession(id int)
 	askClearSessions()
 	renameSession(id int)

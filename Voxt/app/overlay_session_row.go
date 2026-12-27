@@ -21,14 +21,15 @@ import (
 // sessionChipViewState is one session on the session row. Its number is
 // its place in the row.
 type sessionChipViewState struct {
-	ID       int    `json:"id"`
-	Task     bool   `json:"task,omitempty"`
-	TaskID   string `json:"task_id,omitempty"`
-	Tone     string `json:"tone,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Full     string `json:"full,omitempty"` // the whole title, when Title is cut
-	Current  bool   `json:"current,omitempty"`
-	Renaming bool   `json:"renaming,omitempty"`
+	CanNewTask bool   `json:"can_new_task,omitempty"` // The first chip carries the row action.
+	ID         int    `json:"id"`
+	Task       bool   `json:"task,omitempty"`
+	TaskID     string `json:"task_id,omitempty"`
+	Tone       string `json:"tone,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Full       string `json:"full,omitempty"` // the whole title, when Title is cut
+	Current    bool   `json:"current,omitempty"`
+	Renaming   bool   `json:"renaming,omitempty"`
 }
 
 // sessionBarH is the room under the chips for the row's scroll bar.
@@ -45,6 +46,8 @@ type sessionRowActions interface {
 	switchSession(id int)
 	switchTaskSession(id string)
 	newSession()
+	newRewriteSession()
+	newTaskSession()
 	deleteSession(id int)
 	askClearSessions()
 	renameSession(id int)
@@ -71,11 +74,13 @@ func sessionRow(context *ui.Context, chips []sessionChipViewState, top float32, 
 						sessionChip(context.Key(chip.ID), index+1, chip, actions, local, onTask)
 					}
 				}
-				if sessionChipButton(context.Key("ov-session-new"), i18n.T("New session"), icons.Add) {
-					actions.newSession()
-				}
 			})
 		})
+		if chips[0].CanNewTask {
+			sessionAddMenu(context.Key("ov-session-new"), &local.sessionAddOpen, actions, false, true)
+		} else if sessionChipButton(context.Key("ov-session-new"), i18n.T("New session"), icons.Add) {
+			actions.newSession()
+		}
 		ui.Box(context).Height(1).Margin(sessionChipH/2, 0, 0, 0).Grow(1).MinWidth(0).Background(ovCardRule(context))
 		// Normal sessions come first. Task chips are not cleared with them.
 		if len(chips) > 1 && !chips[1].Task && sessionChipButton(context.Key("ov-sessions-clear"), i18n.T("Clear all sessions…"), icons.TrashBinMinimalistic) {
@@ -199,4 +204,59 @@ func pillSceneLabel(pill *sessionPillViewState) string {
 		parts = append(parts, i18n.T("App enhancement: %s", pill.SceneLabel))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// The same + on both cards opens a choice without switching sessions.
+func sessionAddMenu(c *ui.Context, open *bool, actions sessionRowActions, panel, enabled bool) {
+	k := tok(c.Theme())
+	size, glyph := float32(sessionChipH), float32(12)
+	if panel {
+		size, glyph = layout.CardBtn, layout.CardBtnIcon
+	}
+	if !enabled {
+		*open = false
+	}
+	label := i18n.T("New session")
+	plus := ui.ButtonBase(c.Key("plus")).Label(label).Tooltip(label).Size(size, size).Radius(size / 2).Center().Shrink(0).Disabled(!enabled)
+	ink := k.Text70
+	switch {
+	case !enabled:
+		ink = k.Text3
+	case *open || plus.Hovered():
+		plus.Background(k.Accent.Alpha(.18))
+		ink = k.Accent
+	case !panel:
+		plus.Background(ovInk(c, .06))
+	}
+	plus.Children(func() { ui.Icon(c, icons.Add.Linear).Size(glyph, glyph).TextColor(ink) })
+	if plus.Clicked() {
+		*open = !*open
+	}
+	ui.PopoverBase(c, plus, open, func(surface ui.Element) {
+		surface.Margin(5, 0, 0, 0).Radius(12).Background(popAt(k, .94)).Border(1, k.PopLine).Shadow(0, 4, 14, 0, k.Shade(.24))
+		ui.Column(c).Padding(5).Gap(2).Children(func() {
+			option := func(key, label string, icon icons.Icon, run func()) {
+				row := ui.ButtonBase(c.Key(key)).Label(label).Height(32).MinWidth(144).Padding(0, 10).Radius(8)
+				color := k.Text
+				if row.Pressed() {
+					row.Background(k.Accent)
+					color = k.OnAccent
+				} else if row.Hovered() {
+					row.Background(k.Accent.Alpha(.20))
+				}
+				row.Children(func() {
+					ui.Row(c).Gap(9).AlignItems(ui.Center).Fill().Children(func() {
+						ui.Icon(c, icon.Linear).Size(16, 16).TextColor(color)
+						cardRow(c, label).TextColor(color)
+					})
+				})
+				if row.Clicked() {
+					*open = false
+					run()
+				}
+			}
+			option("rewrite", i18n.T("New rewrite"), icons.LineAsk, actions.newRewriteSession)
+			option("task", i18n.T("New task"), tasksIcon, actions.newTaskSession)
+		})
+	})
 }

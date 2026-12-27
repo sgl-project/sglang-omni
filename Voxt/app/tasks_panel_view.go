@@ -125,6 +125,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, k *tokens, handle func(ui.Element) bool) {
 	recording := state.Draft.Voice != nil && (state.Draft.Voice.Recording || state.Draft.Recognizing)
 	editing := local.renameTaskID != ""
+	choosing := local.sessionAddOpen
 	ui.Row(c.Key("head")).Height(48).Margin(0, -6, 0, 0).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Icon(c, tasksIcon.Linear).Size(24, 24).TextColor(ovInk(c, 0.88)).Label(i18n.T("Task")).Shrink(0)
 		if len(state.Sessions) != 0 {
@@ -149,7 +150,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			actions.closeTaskTab(task.ID)
 		}
 	}
-	if !editing && state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
+	if !choosing && !editing && state.Focused && !asks && c.Shortcut(0, ui.KeyEscape) {
 		actions.toggleTaskPanelAfterFrame()
 	}
 	if task == nil {
@@ -534,12 +535,10 @@ func panelTabs(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			}
 		})
 	})
-	if state.Card != nil {
-		if cardIconButton(c.Key("new"), i18n.T("New task"), i18n.T("New task"), icons.Add, !locked && !state.Draft.Sending) {
-			actions.newPanelTask()
-		}
-	} else if len(state.Sessions) > 0 && cardIconButton(c.Key("new-session"), i18n.T("New session"), i18n.T("New session"), icons.Add, !locked && !state.Draft.Sending) {
-		actions.newSession()
+	if len(state.Sessions) > 0 {
+		sessionAddMenu(c.Key("new-session"), &local.sessionAddOpen, actions, true, !locked && !state.Draft.Sending)
+	} else if state.Card != nil && cardIconButton(c.Key("new"), i18n.T("New task"), i18n.T("New task"), icons.Add, !locked && !state.Draft.Sending) {
+		actions.newPanelTask()
 	}
 	ui.Spacer(c)
 	if state.Card != nil && state.Card.Result != nil && state.Card.Result.edit != nil && state.Card.Result.edit.editing {
