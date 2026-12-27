@@ -5652,6 +5652,8 @@ def test_typing_keeps_the_field_checked_before_dispatch(
         ("password entry", "Secure input"),
         ("clipboard", "Clipboard changed"),
         ("window during the paste", "Text focus changed"),
+        ("another app in between", "No focused text target"),
+        ("long wait", "No focused text target"),
     ],
 )
 def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
@@ -5698,6 +5700,18 @@ def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
         elif change == "input of the user":
             page.monitor.generation = 1
             fence = replace(target, generation=1)
+        elif change == "another app in between":
+            page.asked = {target.pid + 1}
+            other = Mock(**{"processIdentifier.return_value": target.pid + 1})
+            monkeypatch.setattr(macos, "front_app", lambda: other)
+            monkeypatch.setattr(macos, "active_displays", lambda: {3: target.display})
+            monkeypatch.setattr(macos, "on_screen_windows", lambda: [])
+            page.foreground()
+        elif change == "long wait":
+            now = time.monotonic()
+            monkeypatch.setattr(
+                macos.time, "monotonic", lambda: now + macos.TYPING_TARGET_S
+            )
         else:
             pass
         events.clear()
@@ -5713,6 +5727,7 @@ def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
     assert events.count("key") == (0 if error else 1)
     if error is None:
         paste.assert_called_once_with("hello")
+        assert events[-1] == macos.UNSEEN_PASTE_GRACE_S
     else:
         pass
 

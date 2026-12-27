@@ -79,6 +79,10 @@ SLOW_KEYS = ("enter", "return", "numpadenter", "tab", "escape", "esc")
 # input, so Return opens nothing; a paste goes through its own editing path.
 # How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
 PASTE_GRACE_S = 0.5
+# Nothing confirms a paste into an app that hides its focus, and a slow app would paste the restored clipboard.
+UNSEEN_PASTE_GRACE_S = 2
+# The time from a click to the text typed there includes a look at the screen and one reply of the model.
+TYPING_TARGET_S = 10
 # Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
 ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
 CHROMIUM_PREFIXES = (
@@ -452,6 +456,7 @@ class DesktopPage:
     last_display_id: int | None = None
     # The target of the last click, while nothing but typing has followed it.
     typing_target: Target | None = None
+    typing_deadline: float = 0
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -474,6 +479,11 @@ class DesktopPage:
         generation = self.monitor.generation
         app = front_app()
         pid = app.processIdentifier()
+        if self.typing_target is not None and self.typing_target.pid != pid:
+            # Coming back to the app does not tell where its focus is now.
+            self.typing_target = None
+        else:
+            pass
         if pid not in self.asked:
             self.asked.add(pid)
             if is_chromium(pid):
@@ -977,6 +987,7 @@ class DesktopPage:
         return (
             bool(target.window)
             and self.typing_target == target
+            and time.monotonic() < self.typing_deadline
             and not is_chromium(target.pid)
             and ax.hides_focus(target.pid)
         )
@@ -992,11 +1003,12 @@ class DesktopPage:
                 raise PlaywrightError("Clipboard changed before paste")
             else:
                 keypress("Command+v")
+            restore_at = time.monotonic() + UNSEEN_PASTE_GRACE_S
             try:
-                await asyncio.sleep(PASTE_GRACE_S)
+                await asyncio.sleep(UNSEEN_PASTE_GRACE_S)
             except asyncio.CancelledError:
                 # As in type_text: the Command+V can still be queued.
-                await asyncio.sleep(PASTE_GRACE_S)
+                await asyncio.sleep(max(0, restore_at - time.monotonic()))
                 raise
         # Nothing tells whether the text arrived. This ends the step, so the model looks before it presses Return.
         raise Unanswered("The app does not say whether the text was entered")
@@ -1430,6 +1442,7 @@ class DesktopPage:
                     self.typing_target = (
                         target if control is None and not held else None
                     )
+                    self.typing_deadline = time.monotonic() + TYPING_TARGET_S
                 else:
                     execution_method = "accessibility"
                 if control and control.get("role") == "menu":
