@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">Настройка офлайн-диктовки</string>
+    <string name="initial_note">Загрузите с Hugging Face модели Qwen3-ASR 0.6B для речи и Qwen3.5 0.8B для текста (1,52 ГБ). После загрузки обе модели работают без интернета.</string>
+    <string name="initial_keep_open">Оставьте Voxt открытым. Загрузку можно приостановить и продолжить.</string>
+    <string name="initial_verify">Проверка моделей…</string>
+    <string name="initial_keyboard">Откройте Voxt для настройки офлайн-диктовки.</string>
+    <string name="initial_ready">Модели речи и текста готовы к работе без интернета.</string>
+    <string name="use_model_mirror">Использовать HF-Mirror</string>
+    <string name="mirror_hint">Если Hugging Face недоступен, загрузите файлы с hf-mirror.com. Voxt проверит те же контрольные суммы.</string>
+</resources>

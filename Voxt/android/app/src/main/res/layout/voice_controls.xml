@@ -1,0 +1,25 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:gravity="center_horizontal" android:orientation="vertical">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal"
+        android:gravity="center_vertical">
+    <Button android:id="@+id/secondary" style="@style/TextAction" android:layout_width="0dp" android:layout_weight="1" android:text="@string/cancel" />
+    <FrameLayout android:layout_width="122dp" android:layout_height="122dp">
+        <View android:id="@+id/halo" android:layout_width="108dp" android:layout_height="108dp"
+            android:layout_gravity="center" android:background="@drawable/record_halo" />
+        <ImageButton android:id="@+id/microphone" android:layout_width="88dp" android:layout_height="88dp"
+            android:layout_gravity="center" android:background="@drawable/record" android:padding="20dp"
+            android:scaleType="fitCenter" android:src="@drawable/voxt" android:tint="@color/on_action"
+            android:contentDescription="@string/start" />
+        <ProgressBar android:id="@+id/progress" android:layout_width="46dp" android:layout_height="46dp"
+            android:layout_gravity="center" android:indeterminateTint="@color/on_action" android:visibility="gone" />
+    </FrameLayout>
+    <Button android:id="@+id/pause" style="@style/TextAction" android:layout_width="0dp" android:layout_weight="1" android:text="@string/pause" />
+    </LinearLayout>
+
+    <TextView android:id="@+id/status" style="@style/Heading" android:gravity="center"
+        android:text="@string/ready" android:textSize="15sp" android:layout_marginBottom="6dp" />
+    <TextView android:id="@+id/partial" style="@style/Caption" android:layout_marginTop="6dp"
+        android:ellipsize="start" android:maxLines="1" android:visibility="gone" />
+</LinearLayout>

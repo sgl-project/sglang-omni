@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">Set up offline dictation</string>
+    <string name="initial_note">Download Qwen3-ASR 0.6B for speech and Qwen3.5 0.8B for writing from Hugging Face (1.52 GB). Both models work offline after setup.</string>
+    <string name="initial_keep_open">Keep Voxt open. You can pause and resume the download.</string>
+    <string name="initial_verify">Checking downloaded models…</string>
+    <string name="initial_keyboard">Open Voxt to set up offline dictation.</string>
+    <string name="initial_ready">The speech and writing models are ready to use offline.</string>
+    <string name="use_model_mirror">Use HF-Mirror</string>
+    <string name="mirror_hint">If Hugging Face is unreachable, download from hf-mirror.com. Voxt checks the same file hashes.</string>
+</resources>

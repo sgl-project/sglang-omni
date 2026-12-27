@@ -1,0 +1,6 @@
+.gradle/
+.kotlin/
+.offline/
+local.properties
+*.apk
+*.aab

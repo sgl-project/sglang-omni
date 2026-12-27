@@ -1,0 +1,20 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="record" android:shortcutShortLabel="@string/start_shortcut">
+        <intent android:action="org.sglang.voxt.RECORD" android:targetPackage="@string/shortcut_package" android:targetClass="org.sglang.voxt.VoxtActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="translate" android:shortcutShortLabel="@string/translate">
+        <intent android:action="org.sglang.voxt.TRANSLATE" android:targetPackage="@string/shortcut_package" android:targetClass="org.sglang.voxt.VoxtActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="rewrite" android:shortcutShortLabel="@string/rewrite">
+        <intent android:action="org.sglang.voxt.REWRITE" android:targetPackage="@string/shortcut_package" android:targetClass="org.sglang.voxt.VoxtActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="history" android:shortcutShortLabel="@string/history">
+        <intent android:action="org.sglang.voxt.HISTORY" android:targetPackage="@string/shortcut_package" android:targetClass="org.sglang.voxt.VoxtActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="today" android:shortcutShortLabel="@string/recent_recordings" android:shortcutLongLabel="@string/summarize_today">
+        <intent android:action="org.sglang.voxt.TODAY" android:targetPackage="@string/shortcut_package" android:targetClass="org.sglang.voxt.VoxtActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="ask" android:shortcutShortLabel="@string/ask" android:shortcutLongLabel="@string/ask_recent">
+        <intent android:action="org.sglang.voxt.ASK" android:targetPackage="@string/shortcut_package" android:targetClass="org.sglang.voxt.VoxtActivity" />
+    </shortcut>
+</shortcuts>

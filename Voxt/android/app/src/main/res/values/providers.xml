@@ -1,0 +1,29 @@
+<resources>
+    <string-array name="provider_presets" translatable="false">
+        <item>OpenAI|https://api.openai.com/v1|gpt-4.1-mini|whisper-1</item>
+        <item>MOSS|https://api.mosi.cn/v1||moss-transcribe-diarize-pro</item>
+        <item>OpenRouter|https://openrouter.ai/api/v1|openai/gpt-4.1-mini|</item>
+        <item>Gemini|https://generativelanguage.googleapis.com/v1beta/openai|gemini-2.5-flash|</item>
+        <item>DeepSeek|https://api.deepseek.com/v1|deepseek-chat|</item>
+        <item>Groq|https://api.groq.com/openai/v1|llama-3.3-70b-versatile|whisper-large-v3</item>
+        <item>Mistral|https://api.mistral.ai/v1|mistral-small-latest|voxtral-mini-latest</item>
+        <item>Qwen|https://dashscope.aliyuncs.com/compatible-mode/v1|qwen-plus|</item>
+        <item>Moonshot|https://api.moonshot.cn/v1|moonshot-v1-8k|</item>
+        <item>SiliconFlow|https://api.siliconflow.cn/v1|Qwen/Qwen3-8B|</item>
+        <item>xAI|https://api.x.ai/v1|grok-3-mini|</item>
+    </string-array>
+    <string-array name="connector_presets" translatable="false">
+        <item>notion|Notion|https://mcp.notion.com/mcp</item>
+        <item>feishu|Feishu|https://mcp.feishu.cn/mcp</item>
+        <item>lark|Lark|https://mcp.larksuite.com/mcp</item>
+        <item>linear|Linear|https://mcp.linear.app/mcp</item>
+        <item>confluence|Confluence|https://mcp.atlassian.com/v1/mcp</item>
+        <item>asana|Asana|https://mcp.asana.com/v2/mcp</item>
+        <item>jira|Jira|https://mcp.atlassian.com/v1/mcp</item>
+        <item>github|GitHub|https://api.githubcopilot.com/mcp/</item>
+        <item>todoist|Todoist|https://ai.todoist.net/mcp</item>
+        <item>clickup|ClickUp|https://mcp.clickup.com/mcp</item>
+        <item>monday|monday.com|https://mcp.monday.com/mcp</item>
+        <item>hubspot|HubSpot|https://mcp.hubspot.com</item>
+    </string-array>
+</resources>

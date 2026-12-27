@@ -1,0 +1,171 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+
+plugins {
+    id 'com.android.application' version '8.10.1'
+    id 'org.jetbrains.kotlin.android' version '2.1.21'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.1.21'
+}
+
+def manifest = rootProject.file('offline-files.json')
+def dependenciesManifest = new JsonSlurper().parse(manifest)
+def cache = rootProject.file('.offline')
+def offline = gradle.startParameter.offline
+def lite = providers.gradleProperty('voxtLite').map { it.toBoolean() }.getOrElse(false)
+def applicationPackage = lite ? 'org.sglang.voxt.compact' : 'org.sglang.voxt'
+def modelFiles = dependenciesManifest.files.findAll { it.bytes != null }
+def buildFiles = dependenciesManifest.files.findAll { !lite || it.bytes == null }
+def prepareOffline = tasks.register('prepareOffline') {
+    inputs.file(manifest)
+    inputs.property('lite', lite)
+    outputs.files(buildFiles.collect { new File(cache, it.path) })
+    doLast {
+        for (entry in buildFiles) {
+            File destination = new File(cache, entry.path)
+            File source = destination
+            if (!destination.isFile()) {
+                if (offline) throw new GradleException("Missing offline dependency ${entry.path}")
+                URI location = new URI(dependenciesManifest.sources[entry.source] + entry.name)
+                logger.lifecycle("Downloading ${entry.name}")
+                destination.parentFile.mkdirs()
+                source = new File(destination.parentFile, destination.name + '.part')
+                def connection = location.toURL().openConnection()
+                connection.connectTimeout = 30_000
+                connection.readTimeout = 120_000
+                connection.inputStream.withCloseable { input ->
+                    source.withOutputStream { output -> input.transferTo(output) }
+                }
+            }
+            def digest = MessageDigest.getInstance('SHA-256')
+            source.eachByte(1024 * 1024) { buffer, count -> digest.update(buffer, 0, count) }
+            if (digest.digest().encodeHex().toString() != entry.sha256) {
+                throw new GradleException("Checksum mismatch for ${source}. Remove it and retry.")
+            }
+            if (source != destination) {
+                Files.move(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+    }
+}
+
+def modelAssets = layout.buildDirectory.dir('generated/model-assets')
+def prepareAssets = tasks.register('prepareModelAssets', Sync) {
+    dependsOn(prepareOffline)
+    inputs.file(manifest)
+    inputs.property('lite', lite)
+    into(modelAssets)
+    from(new File(cache, 'assets')) {
+        include buildFiles.findAll { it.path.startsWith('assets/') }.collect { it.path.substring('assets/'.length()) }
+    }
+    doLast {
+        def models = modelFiles.collect { entry ->
+            [name: entry.name, base: dependenciesManifest.sources[entry.source], bytes: entry.bytes, sha256: entry.sha256]
+        }
+        modelAssets.get().file('first-launch.json').asFile.setText(JsonOutput.toJson(models), 'UTF-8')
+    }
+}
+
+def nativeBuild = layout.buildDirectory.dir('native')
+def libraries = layout.buildDirectory.dir('language-libs')
+def ndkVersion = '28.2.13676358'
+def buildLanguage = tasks.register('buildLanguage') {
+    dependsOn(prepareOffline)
+    inputs.dir('src/main/cpp')
+    inputs.file(new File(cache, 'native/llama.tar.gz'))
+    inputs.property('ndkVersion', ndkVersion)
+    outputs.file(libraries.map { it.file('arm64-v8a/libvoxt_language.so') })
+    doLast {
+        def ndk = System.getenv('ANDROID_NDK_HOME') ?: new File(android.sdkDirectory, "ndk/$ndkVersion")
+        def toolchain = file("$ndk/build/cmake/android.toolchain.cmake")
+        if (!toolchain.isFile()) throw new GradleException("Install NDK $ndkVersion or set ANDROID_NDK_HOME.")
+        def output = libraries.get().dir('arm64-v8a').asFile
+        def nativeDirectory = nativeBuild.get().asFile
+        def cmake = System.getenv('CMAKE') ?: 'cmake'
+        providers.exec {
+            commandLine cmake, '-S', file('src/main/cpp'), '-B', nativeDirectory, '-G', 'Ninja',
+                "-DCMAKE_TOOLCHAIN_FILE=$toolchain", '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-28',
+                '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=Release',
+                "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=$output", "-DLLAMA_ARCHIVE=${cache}/native/llama.tar.gz"
+        }.result.get().assertNormalExitValue()
+        providers.exec {
+            commandLine cmake, '--build', nativeDirectory, '--target', 'voxt_language', '--parallel', '4'
+        }.result.get().assertNormalExitValue()
+    }
+}
+
+android {
+    namespace 'org.sglang.voxt'
+    compileSdk 36
+    defaultConfig {
+        applicationId applicationPackage
+        buildConfigField 'boolean', 'LITE', lite.toString()
+        resValue 'string', 'shortcut_package', applicationPackage
+        resValue 'string', 'app_name', lite ? 'Voxt Lite' : 'Voxt'
+        if (lite) resValue 'string', 'keyboard_lite', 'Voxt Voice Lite'
+        manifestPlaceholders = [keyboardLabel: lite ? '@string/keyboard_lite' : '@string/keyboard_name']
+        minSdk 28
+        targetSdk 36
+        versionCode 2
+        versionName '0.2.0'
+        ndk { abiFilters 'arm64-v8a' }
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        preview {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    buildFeatures {
+        compose true
+        viewBinding true
+        buildConfig true
+        resValues true
+    }
+    sourceSets.main.assets.srcDir(modelAssets)
+    sourceSets.androidTest.assets.srcDir(new File(cache, 'bench'))
+    sourceSets.main.jniLibs.srcDir(libraries)
+    if (lite) {
+        packaging.jniLibs.useLegacyPackaging = true
+        packaging.dex.useLegacyPackaging = true
+    } else {
+        androidResources { noCompress += ['onnx', 'gguf'] }
+    }
+    bundle {
+        language { enableSplit = false }
+    }
+    packaging.jniLibs.excludes += ['**/libsherpa-onnx-c-api.so', '**/libsherpa-onnx-cxx-api.so']
+}
+
+kotlin { jvmToolchain(17) }
+
+tasks.named('preBuild').configure { dependsOn(buildLanguage, prepareAssets) }
+
+dependencies {
+    implementation files(new File(cache, dependenciesManifest.files.find { it.source == 'sherpa' }.path)).builtBy(prepareOffline)
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation platform('androidx.compose:compose-bom:2025.06.01')
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.core:core-ktx:1.16.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    testImplementation 'org.json:json:20250517'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+    androidTestImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+}

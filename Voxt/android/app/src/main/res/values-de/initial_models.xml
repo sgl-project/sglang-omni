@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">Offline-Diktat einrichten</string>
+    <string name="initial_note">Lade Qwen3-ASR 0.6B für Sprache und Qwen3.5 0.8B für Text von Hugging Face herunter (1,52 GB). Danach funktionieren beide Modelle offline.</string>
+    <string name="initial_keep_open">Lass Voxt geöffnet. Du kannst den Download anhalten und fortsetzen.</string>
+    <string name="initial_verify">Modelle werden überprüft…</string>
+    <string name="initial_keyboard">Öffne Voxt, um das Offline-Diktat einzurichten.</string>
+    <string name="initial_ready">Beide Modelle sind offline verfügbar.</string>
+    <string name="use_model_mirror">HF-Mirror verwenden</string>
+    <string name="mirror_hint">Falls Hugging Face nicht erreichbar ist, lade die Modelle von hf-mirror.com. Voxt prüft dieselben Hashwerte.</string>
+</resources>

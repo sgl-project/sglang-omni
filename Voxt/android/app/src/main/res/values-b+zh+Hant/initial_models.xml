@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">設定離線聽寫</string>
+    <string name="initial_note">首次使用需從 Hugging Face 下載語音辨識模型 Qwen3-ASR 0.6B 和文字整理模型 Qwen3.5 0.8B，共 1.52 GB。下載後可離線使用。</string>
+    <string name="initial_keep_open">請保持 Voxt 開啟。下載可以暫停並繼續。</string>
+    <string name="initial_verify">正在驗證下載的模型…</string>
+    <string name="initial_keyboard">請先開啟 Voxt 設定離線聽寫。</string>
+    <string name="initial_ready">語音和文字模型已下載，可離線使用。</string>
+    <string name="use_model_mirror">使用 HF-Mirror 鏡像</string>
+    <string name="mirror_hint">若無法連接 Hugging Face，可從 hf-mirror.com 下載。Voxt 會使用相同的雜湊值驗證檔案。</string>
+</resources>

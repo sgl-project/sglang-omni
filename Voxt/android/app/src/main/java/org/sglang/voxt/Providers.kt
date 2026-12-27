@@ -1,0 +1,236 @@
+package org.sglang.voxt
+
+import android.os.SystemClock
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun Providers(app: Voxt, settings: Preferences, picker: (Download) -> Unit) {
+    var editing by remember { mutableStateOf<ServiceAccount?>(null) }
+    var catalog by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+    Search("providers.search", search, R.string.search_accounts) { search = it }
+    Group(R.string.on_device) {
+        Line(stringResource(R.string.speech_models), Modifier.testTag("providers.onDevice"), value = settings.speech_name()) { picker(Download.SPEECH) }
+        Divider()
+        Line(stringResource(R.string.language_models), Modifier.testTag("providers.writing"), value = settings.language_name()) { picker(Download.LANGUAGE) }
+        Divider()
+        Toggle("speech.localMemory", R.string.reduce_memory, settings.reduce_memory, R.string.reduce_memory_hint) {
+            app.save(settings.copy(reduce_memory = it))
+        }
+        Divider()
+        Toggle("speech.localSpeakers", R.string.local_speakers, settings.local_speakers, R.string.local_speakers_hint) {
+            app.save(settings.copy(local_speakers = it))
+        }
+    }
+    Group(R.string.online) {
+        for (account in settings.accounts) {
+            val models = (account.speech + account.language).distinct()
+            if ((models + account.name + account.endpoint).none { it.contains(search.trim(), true) }) continue
+            val enabled = models - account.disabled_models
+            Line(account.name, Modifier.testTag("providers.configured.${account.id}"),
+                value = enabled.joinToString(", ").ifEmpty { stringResource(R.string.disabled) }) { editing = account }
+            Divider()
+        }
+        Line(stringResource(R.string.add_provider), Modifier.testTag("providers.add")) { catalog = true }
+    }
+    Caption(stringResource(R.string.service_description))
+    Group(R.string.download) {
+        Toggle("providers.metered", R.string.use_metered, settings.allow_metered_downloads, R.string.download_note) {
+            app.save(settings.copy(allow_metered_downloads = it))
+        }
+    }
+    if (catalog) {
+        var query by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { catalog = false }, modifier = Modifier.expose_test_tags(),
+            title = { Text(stringResource(R.string.add_provider)) }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Search("providers.catalog.search", query, R.string.search) { query = it }
+                    Line(stringResource(R.string.custom_provider), Modifier.testTag("providers.addCustom")) {
+                        catalog = false
+                        editing = ServiceAccount()
+                    }
+                    for (preset in stringArrayResource(R.array.provider_presets)) {
+                        val (name, address, language, speech) = preset.split('|')
+                        if (!preset.contains(query.trim(), true)) continue
+                        Divider()
+                        Line(name, Modifier.testTag("providers.available.${name.lowercase()}")) {
+                            catalog = false
+                            editing = ServiceAccount(name = name, endpoint = address, language = listOf(language).filter(String::isNotBlank), speech = listOf(speech).filter(String::isNotBlank))
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton({ catalog = false }, Modifier.testTag("dialog.cancel")) { Text(stringResource(R.string.cancel)) } })
+    }
+    editing?.let { account ->
+        EditProvider(app, account, settings.accounts.any { it.id == account.id }, { editing = null }) { updated ->
+            val current = app.preferences.value
+            val accounts = when {
+                updated == null -> current.accounts.filterNot { it.id == account.id }
+                current.accounts.any { it.id == updated.id } -> current.accounts.map { if (it.id == updated.id) updated else it }
+                else -> current.accounts + updated
+            }
+            app.save(current.with_accounts(accounts))
+            editing = null
+        }
+    }
+}
+
+@Composable
+internal fun SecretInput(value: String, saved: Boolean, enabled: Boolean, change: (String) -> Unit) {
+    OutlinedTextField(value, { change(it.trim()) }, Modifier.fillMaxWidth().testTag("provider.apiKey"),
+        label = { Text(stringResource(R.string.api_key)) }, singleLine = true, enabled = enabled,
+        visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+    if (saved) Caption(stringResource(R.string.key_saved))
+}
+
+@Composable
+private fun EditProvider(app: Voxt, account: ServiceAccount, existing: Boolean, dismiss: () -> Unit, update: (ServiceAccount?) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var label by remember { mutableStateOf(account.name) }
+    var endpoint by remember { mutableStateOf(account.endpoint) }
+    var language by remember { mutableStateOf(account.language.joinToString(", ")) }
+    var speech by remember { mutableStateOf(account.speech.joinToString(", ")) }
+    var disabled by remember { mutableStateOf(account.disabled_models) }
+    var managing by remember { mutableStateOf(false) }
+    var token by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember(label, endpoint, language, speech, token, disabled) { mutableStateOf("") }
+    var remove by remember { mutableStateOf(false) }
+    val protected = account.encrypted_key.isNotEmpty()
+    fun models(text: String): List<String> = text.split(',', '，', '\n').map(String::trim).filter(String::isNotBlank).distinct()
+    val language_models = models(language)
+    val speech_models = models(speech)
+    val catalog = (language_models + speech_models).distinct()
+    val candidate = account.copy(name = label.trim(), endpoint = endpoint, speech = speech_models, language = language_models,
+        disabled_models = disabled.intersect(catalog.toSet()))
+    fun perform(test: Download? = null) {
+        if (!valid_endpoint(endpoint) || candidate.name.isBlank() || candidate.language.isEmpty() && candidate.speech.isEmpty() ||
+            protected && endpoint != account.endpoint && token.isEmpty() || !account.exact_path &&
+            (endpoint.trimEnd('/').endsWith("/chat/completions") || endpoint.trimEnd('/').endsWith("/audio/transcriptions"))) {
+            status = context.getString(R.string.invalid_service)
+            return
+        }
+        busy = true
+        status = ""
+        scope.launch {
+            try {
+                val encrypted = if (token.isBlank()) account.encrypted_key else withContext(Dispatchers.IO) { protect_key(token, endpoint) }
+                val ready = candidate.copy(encrypted_key = encrypted)
+                if (test == null) {
+                    update(ready)
+                    Toast.makeText(context, R.string.service_saved, Toast.LENGTH_SHORT).show()
+                } else {
+                    val started = SystemClock.elapsedRealtime()
+                    val model = ready.models(test).first()
+                    val answer = if (test == Download.LANGUAGE) {
+                        Services.write(ready.service(test, model), Prompt("Reply only with OK.", "Hello"))
+                    } else {
+                        val settings = Preferences(accounts = listOf(ready), speech_model = SpeechModel.SERVICE, speech_choice = OnlineModel(ready.id, model))
+                        transcribe_audio(app, demo_audio(app), settings) {}
+                    }
+                    check(answer.isNotBlank())
+                    status = context.getString(R.string.service_connected, model, SystemClock.elapsedRealtime() - started, answer.take(100))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                status = context.getString(R.string.service_error)
+            } finally {
+                busy = false
+            }
+        }
+    }
+    AlertDialog(onDismissRequest = dismiss, modifier = Modifier.expose_test_tags(), title = { Text(stringResource(R.string.providers)) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(label, { label = it.take(80) }, Modifier.testTag("provider.name").fillMaxWidth(), enabled = !busy,
+                label = { Text(stringResource(R.string.account_name)) }, singleLine = true)
+            if (catalog.isNotEmpty()) {
+                Line(stringResource(R.string.manage_account_models), Modifier.testTag("provider.models"),
+                    value = "${catalog.size - candidate.disabled_models.size} / ${catalog.size}", action = if (busy) null else ({ managing = true }))
+            }
+            OutlinedTextField(endpoint, { endpoint = it.trim() }, Modifier.testTag("provider.endpoint").fillMaxWidth(), enabled = !busy,
+                label = { Text(stringResource(if (account.exact_path) R.string.endpoint else R.string.base_url)) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+            SecretInput(token, protected, !busy) { token = it }
+            Caption(stringResource(R.string.manage_models))
+            if (!account.exact_path || account.language.isNotEmpty()) {
+                OutlinedTextField(language, { language = it.take(1500) }, Modifier.testTag("provider.language").fillMaxWidth(),
+                    label = { Text(stringResource(R.string.language_models)) }, enabled = !busy, maxLines = 4)
+            }
+            if (!account.exact_path || account.speech.isNotEmpty()) {
+                OutlinedTextField(speech, { speech = it.take(1500) }, Modifier.testTag("provider.speech").fillMaxWidth(),
+                    label = { Text(stringResource(R.string.speech_models)) }, enabled = !busy, maxLines = 4)
+            }
+            if (candidate.disabled_models.size < catalog.size) Caption(stringResource(R.string.test_service_hint))
+            for (kind in Download.entries) {
+                val model = candidate.models(kind).firstOrNull() ?: continue
+                TextButton({ perform(kind) }, Modifier.testTag("provider.test.${kind.name.lowercase()}"), enabled = !busy) {
+                    Text(stringResource(R.string.test_service, model))
+                }
+            }
+            if (busy || status.isNotBlank()) Caption(if (busy) stringResource(R.string.processing) else status, Modifier.testTag("provider.status"))
+            if (existing) TextButton({ remove = true }, Modifier.testTag("provider.forget"), enabled = !busy) { Text(stringResource(R.string.forget)) }
+        }
+    }, confirmButton = {
+        TextButton({ perform() }, Modifier.testTag("provider.save"), enabled = !busy) { Text(stringResource(R.string.save)) }
+    }, dismissButton = { TextButton(dismiss, Modifier.testTag("dialog.cancel")) { Text(stringResource(R.string.cancel)) } })
+    if (managing) {
+        var query by remember { mutableStateOf("") }
+        var enabled_only by remember { mutableStateOf(false) }
+        val visible = catalog.filter { it.contains(query.trim(), true) && (!enabled_only || it !in disabled) }
+        AlertDialog(onDismissRequest = { managing = false }, modifier = Modifier.expose_test_tags(),
+            title = { Text(stringResource(R.string.manage_account_models)) }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Search("provider.models.search", query, R.string.search) { query = it }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!enabled_only, { enabled_only = false }, { Text(stringResource(R.string.all)) }, Modifier.testTag("provider.models.all"))
+                        FilterChip(enabled_only, { enabled_only = true }, { Text("${stringResource(R.string.enabled_keyboard)} (${catalog.size - candidate.disabled_models.size})") },
+                            Modifier.testTag("provider.models.enabled"))
+                    }
+                    if (visible.isEmpty()) Caption(stringResource(R.string.no_results))
+                    for (model in visible) {
+                        val hint = when {
+                            model !in language_models -> R.string.speech_models
+                            model !in speech_models -> R.string.language_models
+                            else -> null
+                        }
+                        Toggle("provider.model.$model", model, model !in disabled, hint) { enabled ->
+                            disabled = if (enabled) disabled - model else disabled + model
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton({ managing = false }, Modifier.testTag("provider.models.done")) { Text(stringResource(R.string.done)) } })
+    }
+    if (remove) Confirm(stringResource(R.string.service_removed), R.string.remove, { remove = false }) { update(null) }
+}

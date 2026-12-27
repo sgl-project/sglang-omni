@@ -1,0 +1,12 @@
+<resources>
+    <color name="brand">#111111</color>
+    <color name="surface">#F7F7F7</color>
+    <color name="ink">#111111</color>
+    <color name="muted">#6E6E6E</color>
+    <color name="rule">#EBEBEB</color>
+    <color name="accent">#111111</color>
+    <color name="active">#353535</color>
+    <color name="on_action">#FFFFFF</color>
+    <color name="quiet">#EBEBEB</color>
+    <bool name="light_bars">true</bool>
+</resources>

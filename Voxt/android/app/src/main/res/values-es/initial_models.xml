@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">Configurar el dictado sin conexión</string>
+    <string name="initial_note">Descarga Qwen3-ASR 0.6B para voz y Qwen3.5 0.8B para texto desde Hugging Face (1,52 GB). Después podrás usar ambos modelos sin conexión.</string>
+    <string name="initial_keep_open">Mantén Voxt abierto. Puedes pausar y reanudar la descarga.</string>
+    <string name="initial_verify">Verificando los modelos…</string>
+    <string name="initial_keyboard">Abre Voxt para configurar el dictado sin conexión.</string>
+    <string name="initial_ready">Los modelos de voz y texto ya funcionan sin conexión.</string>
+    <string name="use_model_mirror">Usar HF-Mirror</string>
+    <string name="mirror_hint">Si Hugging Face no responde, descarga desde hf-mirror.com. Voxt verifica los mismos códigos hash.</string>
+</resources>

@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">오프라인 받아쓰기 설정</string>
+    <string name="initial_note">Hugging Face에서 음성 인식용 Qwen3-ASR 0.6B와 글쓰기용 Qwen3.5 0.8B를 다운로드합니다(총 1.52GB). 이후 두 모델 모두 오프라인으로 사용할 수 있습니다.</string>
+    <string name="initial_keep_open">Voxt를 열어 두세요. 다운로드를 일시 중지한 후 이어받을 수 있습니다.</string>
+    <string name="initial_verify">모델 확인 중…</string>
+    <string name="initial_keyboard">Voxt를 열어 오프라인 받아쓰기를 설정하세요.</string>
+    <string name="initial_ready">음성 및 글쓰기 모델을 오프라인으로 사용할 수 있습니다.</string>
+    <string name="use_model_mirror">HF-Mirror 사용</string>
+    <string name="mirror_hint">Hugging Face에 연결할 수 없으면 hf-mirror.com에서 다운로드합니다. Voxt는 같은 해시값으로 파일을 확인합니다.</string>
+</resources>

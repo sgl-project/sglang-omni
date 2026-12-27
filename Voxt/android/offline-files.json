@@ -1,0 +1,33 @@
+{
+  "sources": {
+    "sherpa": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/",
+    "segmentation": "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/",
+    "speakers": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/",
+    "bench": "https://raw.githubusercontent.com/sgl-project/sglang-omni/c665bed69059f9285af6b3cdfd00307b7bd3c851/Voxt/ios/BenchFixtures/",
+    "qwen": "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a/",
+    "runtime": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/",
+    "language": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/",
+    "llama": "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/"
+  },
+  "files": [
+    {"source":"sherpa", "name":"sherpa-onnx-2.0.4.aar", "path":"sherpa-onnx-2.0.4.aar", "sha256":"1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc"},
+    {"source":"segmentation", "name":"model.int8.onnx", "path":"assets/speakers/segmentation.onnx", "sha256":"d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d"},
+    {"source":"segmentation", "name":"LICENSE", "path":"assets/licenses/pyannote", "sha256":"14d7016ad68e7394d6e6b78d96cc2ae431c905287b89674cfdf021e79e62b8ba"},
+    {"source":"speakers", "name":"3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx", "path":"assets/speakers/campplus.onnx", "sha256":"53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"},
+    {"source":"bench", "name":"u1_short_zh.wav", "path":"bench/u1_short_zh.wav", "sha256":"3ef447b0c4b6890e236b722401caa0b1e24184a7495237299144b847de9d4518"},
+    {"source":"bench", "name":"u2_short_en.wav", "path":"bench/u2_short_en.wav", "sha256":"f5c6d920c7eccf3864b9cf64f423f6dbe7247e5da743a0a971ea3d1701f4eded"},
+    {"source":"bench", "name":"u3_code_switch.wav", "path":"bench/u3_code_switch.wav", "sha256":"20188148d65be698d7200f8703122c587cc0d9ac21e1da9646562740a1b6963f"},
+    {"source":"bench", "name":"u4_long_zh.wav", "path":"bench/u4_long_zh.wav", "sha256":"48ecc2482cd94c90d3024af85f2aeaf5b22e9ffcc8b7a7ec5b8918534a004713"},
+    {"source":"bench", "name":"u5_multi_speaker.wav", "path":"bench/u5_multi_speaker.wav", "sha256":"560c7fd1a15ede172bfe10fbd7d74b77d7a4ed14542c43dd630fad5483079ca0"},
+    {"source":"language", "name":"Qwen3.5-0.8B-Q4_K_M.gguf", "path":"assets/language/qwen35-08.gguf", "bytes":532517120, "sha256":"bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"},
+    {"source":"llama", "name":"3aac6b7107c80316abaf2920ec48f579485fca27", "path":"native/llama.tar.gz", "sha256":"32cafa700985b4fddd7f6314fb0d3bd5f108ced3a0a2ffdf368aacdb0bb15afa"},
+    {"source":"qwen", "name":"conv_frontend.onnx", "path":"assets/qwen/conv_frontend.onnx", "bytes":44148281, "sha256":"d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e"},
+    {"source":"qwen", "name":"encoder.int8.onnx", "path":"assets/qwen/encoder.int8.onnx", "bytes":182491662, "sha256":"60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9"},
+    {"source":"qwen", "name":"decoder.int8.onnx", "path":"assets/qwen/decoder.int8.onnx", "bytes":755914231, "sha256":"4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771"},
+    {"source":"qwen", "name":"tokenizer/merges.txt", "path":"assets/qwen/tokenizer/merges.txt", "sha256":"8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"},
+    {"source":"qwen", "name":"tokenizer/tokenizer_config.json", "path":"assets/qwen/tokenizer/tokenizer_config.json", "sha256":"4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"},
+    {"source":"qwen", "name":"tokenizer/vocab.json", "path":"assets/qwen/tokenizer/vocab.json", "sha256":"ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"},
+    {"source":"runtime", "name":"LICENSE", "path":"assets/licenses/ONNXRuntime", "sha256":"2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"},
+    {"source":"runtime", "name":"ThirdPartyNotices.txt", "path":"assets/licenses/ThirdPartyNotices.txt", "sha256":"0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"}
+  ]
+}

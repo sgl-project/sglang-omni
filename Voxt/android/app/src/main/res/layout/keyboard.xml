@@ -1,0 +1,24 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:paddingHorizontal="10dp" android:paddingBottom="6dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <Button android:id="@+id/open" style="@style/TextAction" android:text="@string/app_name"
+            android:contentDescription="@string/open_app" android:layout_width="64dp" />
+        <Space android:layout_width="0dp" android:layout_weight="1" android:layout_height="1dp" />
+        <Button android:id="@+id/transcribe" style="@style/TextAction" android:text="@string/transcribe" android:textSize="14sp" />
+        <Button android:id="@+id/translate" style="@style/TextAction" android:text="@string/translate" android:textSize="14sp" />
+        <Space android:layout_width="0dp" android:layout_weight="1" android:layout_height="1dp" />
+        <ImageButton android:id="@+id/delete" android:layout_width="60dp" android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/backspace"
+            android:contentDescription="@string/delete" android:tint="@color/ink" />
+    </LinearLayout>
+    <include android:id="@+id/controls" layout="@layout/voice_controls" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <Button android:id="@+id/switchKeyboard" style="@style/TextAction" android:text="@string/switch_keyboard" android:textSize="14sp" />
+        <Button android:id="@+id/space" style="@style/TextAction" android:layout_width="0dp" android:layout_weight="1"
+            android:background="@drawable/keycap" android:layout_marginVertical="3dp" android:text="@string/space" />
+        <Button android:id="@+id/enter" style="@style/TextAction" android:text="@string/enter" />
+    </LinearLayout>
+</LinearLayout>

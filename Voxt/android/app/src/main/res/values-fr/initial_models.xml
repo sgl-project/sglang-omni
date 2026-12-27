@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">Configurer la dictée hors ligne</string>
+    <string name="initial_note">Téléchargez Qwen3-ASR 0.6B pour la voix et Qwen3.5 0.8B pour le texte depuis Hugging Face (1,52 Go). Les deux modèles fonctionnent ensuite hors ligne.</string>
+    <string name="initial_keep_open">Gardez Voxt ouvert. Vous pouvez suspendre et reprendre le téléchargement.</string>
+    <string name="initial_verify">Vérification des modèles…</string>
+    <string name="initial_keyboard">Ouvrez Voxt pour configurer la dictée hors ligne.</string>
+    <string name="initial_ready">Les modèles de voix et de texte sont prêts à fonctionner hors ligne.</string>
+    <string name="use_model_mirror">Utiliser HF-Mirror</string>
+    <string name="mirror_hint">Si Hugging Face est inaccessible, utilisez hf-mirror.com. Voxt vérifie les mêmes empreintes de fichiers.</string>
+</resources>

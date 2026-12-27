@@ -1,0 +1,10 @@
+<resources>
+    <string name="initial_title">ऑफ़लाइन डिक्टेशन सेट अप करें</string>
+    <string name="initial_note">Hugging Face से आवाज़ के लिए Qwen3-ASR 0.6B और लेखन के लिए Qwen3.5 0.8B डाउनलोड करें (1.52 GB)। इसके बाद दोनों मॉडल ऑफ़लाइन काम करते हैं।</string>
+    <string name="initial_keep_open">Voxt खुला रखें। आप डाउनलोड रोककर फिर से शुरू कर सकते हैं।</string>
+    <string name="initial_verify">मॉडल की जाँच हो रही है…</string>
+    <string name="initial_keyboard">ऑफ़लाइन डिक्टेशन सेट अप करने के लिए Voxt खोलें।</string>
+    <string name="initial_ready">आवाज़ और लेखन के मॉडल ऑफ़लाइन इस्तेमाल के लिए तैयार हैं।</string>
+    <string name="use_model_mirror">HF-Mirror का इस्तेमाल करें</string>
+    <string name="mirror_hint">अगर Hugging Face उपलब्ध नहीं है, तो hf-mirror.com से डाउनलोड करें। Voxt उन्हीं फ़ाइल हैश की जाँच करता है।</string>
+</resources>
