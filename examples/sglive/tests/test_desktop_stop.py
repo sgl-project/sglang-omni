@@ -5,6 +5,7 @@ import contextlib
 import io
 from array import array
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -16,7 +17,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import judge_by, patch_all, patched
+from patching import FakeObservation, judge_by, patch_all, patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -63,6 +64,7 @@ class Desktop:
     def __init__(self) -> None:
         self.window, self.injected = 1, []
         self.dispatch_timing = {}
+        self.screen_stream = SimpleNamespace(generation=0)
 
     def leave_system_prompts(self) -> None:
         pass
@@ -93,14 +95,14 @@ class Desktop:
     async def elements(self, target: Target | None = None) -> list:
         return []
 
-    async def stop_capture(self) -> None:
+    async def stop_capture(self, generation=None) -> None:
         pass
 
     def dispatched(self) -> None:
         pass
 
     def observation(self, target: Target, permission: int, is_current) -> Mock:
-        return Mock(capture=AsyncMock(return_value=None))
+        return FakeObservation(self, target, permission)
 
     def hit(self, target: Target, action: dict) -> None:
         return None

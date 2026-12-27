@@ -146,12 +146,17 @@ class FramePrefill:
     replies: dict[bytes, DraftReply] = field(default_factory=dict)
     # Whether the request may write its whole reply, for a step that turns out to send the same one.
     drafts = True
-    origin = "post_action"
     # When settle takes its early frames, and whether it sends one only once the page has answered and is still.
     frames_at_s = PREFILL_AT_S
     waits_for_still_page = False
 
-    def warm(self, body: dict, *, retry_until: float | None = None) -> None:
+    def warm(
+        self,
+        body: dict,
+        *,
+        retry_until: float | None = None,
+        origin: str = "post_action",
+    ) -> None:
         """Sends a request early, in place of the one before it, whose screen has changed since."""
         key = request_key(body)
         if key in self.inflight or key in self.replies or key in self.warmed:
@@ -168,7 +173,7 @@ class FramePrefill:
                     {
                         "type": "draft_timing",
                         "state": state,
-                        "origin": self.origin,
+                        "origin": origin,
                         "request_key": key.hex(),
                     }
                 )
@@ -250,8 +255,6 @@ class FramePrefill:
             else:
                 pass
             draft.is_sent = True
-            if self.drafts:
-                draft.report("sent")
             self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with (
@@ -268,6 +271,8 @@ class FramePrefill:
                     headers=executor_headers(self.key_variable),
                 ) as reply,
             ):
+                if self.drafts:
+                    draft.report("sent")
                 reply.raise_for_status()
                 async for raw in sse_lines(reply):
                     draft.add(raw)
@@ -281,6 +286,12 @@ class FramePrefill:
                 self.drafts and finished(draft.lines)
             ):
                 self.replies.pop(key)
+                if self.drafts:
+                    draft.finish(
+                        "cancelled"
+                        if asyncio.current_task().cancelling()
+                        else "discarded"
+                    )
             else:
                 pass
             if self.inflight.get(key) is asyncio.current_task():
@@ -312,9 +323,11 @@ class FramePrefill:
         replies, self.replies = self.replies, {}
         reply = replies.get(request_key(body))
         if self.drafts:
-            for other in replies.values():
+            for key, other in replies.items():
                 if other is not reply:
                     other.finish("cancelled" if not other.is_ended else "discarded")
+                    if task := self.inflight.pop(key, None):
+                        task.cancel()
             if reply is not None and reply.is_sent:
                 reply.finish("adopted")
         if reply is None:

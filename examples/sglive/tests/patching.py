@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from types import ModuleType
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from gateway.executor.screen import ScreenSample
 
 PACKAGES = {
     "executor": ("gateway.executor.",),
@@ -71,3 +74,28 @@ def unfocused_page() -> AsyncMock:
         as_element=MagicMock(return_value=None)
     )
     return page
+
+
+class FakeObservation:
+    def __init__(self, page, target, permission):
+        self.page, self.target, self.permission = page, target, permission
+        self.controls = None
+        self.started_at = 0
+
+    async def capture(self, deadline, *, required=False):
+        tasks = [
+            asyncio.create_task(self.page.screenshot(target=self.target)),
+            asyncio.create_task(self.page.elements(self.target)),
+        ]
+        try:
+            image, self.controls = await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.started_at = time.monotonic()
+        return ScreenSample(image)
+
+    def reusable(self, target, permission):
+        return False

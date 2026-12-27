@@ -272,12 +272,11 @@ class ListenAhead:
                         gateway.broadcast,
                         planner.key_variable,
                     )
-                    self.native_prefill.origin = "listen_ahead"
                 draft.native_prefill = self.native_prefill
                 body = await planner.step_request(
                     gateway.look_task(draft.text), [], draft.shot
                 )
-                draft.native_prefill.warm(body)
+                draft.native_prefill.warm(body, origin="listen_ahead")
                 draft.done = True
                 return
             draft.shot = await planner.screenshot()
@@ -530,11 +529,19 @@ class ListenAhead:
                     ),
                     None,
                 )
-                return (draft if route.get("action") == "look" else None), route
+                if route.get("action") != "look":
+                    draft = None
+                if draft is None:
+                    self.reset()
+                return draft, route
             draft = await self.hear(text, True)
             if draft is not None:
                 return draft, {"action": "look"}
             return None, await routed
+        except BaseException:
+            if MACOS:
+                self.reset()
+            raise
         finally:
             routed.cancel()
 

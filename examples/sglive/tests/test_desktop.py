@@ -44,7 +44,7 @@ from gateway.session import bar_control, failures
 from gateway.session import options as session_options
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patch_all
+from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -92,6 +92,7 @@ class Desktop:
     actions: list[str] = field(default_factory=list)
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
     dispatch_timing: dict = field(default_factory=dict)
+    screen_stream: Mock = field(default_factory=lambda: Mock(generation=0))
 
     def presses_checkout(self, hit, enter: bool = False) -> bool:
         return False
@@ -114,11 +115,11 @@ class Desktop:
     def dispatched(self) -> None:
         pass
 
-    async def stop_capture(self) -> None:
+    async def stop_capture(self, generation=None) -> None:
         pass
 
-    def observation(self, target: int, permission: int, is_current) -> Mock:
-        return Mock(capture=AsyncMock(return_value=None))
+    def observation(self, target: int, permission: int, is_current):
+        return FakeObservation(self, target, permission)
 
     def initial_pointer(self) -> dict[str, tuple[float, float]]:
         return {"desktop_point": (20, 50), "px": (32, 80)}
@@ -825,6 +826,9 @@ def page_on_fake_displays(monkeypatch: pytest.MonkeyPatch, state: dict):
     monkeypatch.setattr(macos.ax, "attribute", lambda element, name: None)
     page = empty_macos_page()
     page.monitor, page.asked = Mock(generation=0), {5}
+    page.observation = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
     return page
 
 
@@ -1063,10 +1067,10 @@ def test_a_step_waits_for_a_new_window_to_land_on_a_display(
     landed = macos.Target(5, 11, (-1200, 300, -500, 748), 2, DUAL[2], 0)
     reads, shots = [], []
 
-    class Page:
+    class Page(Desktop):
         url = "desktop://"
 
-        async def stop_capture(self):
+        async def stop_capture(self, generation=None):
             pass
 
         def foreground(self):
@@ -5110,12 +5114,12 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
         elements_cancelled = asyncio.Event()
 
         @dataclass
-        class RendezvousMacPage:
+        class RendezvousMacPage(Desktop):
             image_size: tuple[int, int] = (1280, 800)
             size: tuple[int, int] = (1280, 800)
             display_id: int = 1
 
-            async def stop_capture(self):
+            async def stop_capture(self, generation=None):
                 pass
 
             def foreground(self) -> "RendezvousMacPage":
@@ -9608,6 +9612,9 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
     monkeypatch.setattr(page, "focus", lambda target: None)
     monkeypatch.setattr(page, "elements", AsyncMock(return_value=[control]))
     monkeypatch.setattr(page, "screenshot", AsyncMock(return_value=buffer.getvalue()))
+    page.observation = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
     monkeypatch.setattr(page, "title", AsyncMock(return_value="B2 fixture"))
     monkeypatch.setattr(page, "hit", lambda target, action: (2, ""))
 

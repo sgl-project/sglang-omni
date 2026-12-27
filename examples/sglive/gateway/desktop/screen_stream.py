@@ -86,6 +86,18 @@ class ScreenStream:
         with self.condition:
             self.condition.notify_all()
 
+    def configuration_for(self, key: tuple, generation: int, deadline: float):
+        if not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            raise TimeoutError("Capture busy")
+        try:
+            if generation != self.generation:
+                raise TimeoutError("Capture session ended")
+            if self.key == key and self.stream_generation == generation:
+                return self.configuration
+            return None
+        finally:
+            self.lock.release()
+
     def frame(
         self, key: tuple, discover, not_before: float, deadline: float, generation: int
     ):

@@ -512,7 +512,17 @@ def screenshot(
         if image is None:
             if stream is not None and generation != stream.generation:
                 raise PlaywrightTimeoutError("Capture session ended")
-            capture, config = discover(deadline)
+            try:
+                configuration = (
+                    stream.configuration_for(key, generation, deadline)
+                    if stream
+                    else None
+                )
+            except TimeoutError as exc:
+                raise PlaywrightTimeoutError(
+                    "Capture session ended or timed out"
+                ) from exc
+            capture, config = configuration or discover(deadline)
             result = Future()
             acquired = time.monotonic()
             SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
@@ -629,6 +639,7 @@ class CheckInput(Protocol):
 
 class DesktopPage:
     url = "desktop://macos"
+    permissions_valid = True
     pointer_bar: BarProcess | None = None
     last_display_id: int | None = None
     # The target of the last click, while nothing but typing has followed it.
@@ -1159,11 +1170,14 @@ class DesktopPage:
             or not AX.AXIsProcessTrusted()
             or not Q.CGPreflightScreenCaptureAccess()
         ):
-            try:
-                asyncio.get_running_loop().create_task(self.stop_capture())
-            except RuntimeError:
-                pass
+            if self.permissions_valid:
+                self.permissions_valid = False
+                try:
+                    asyncio.get_running_loop().create_task(self.stop_capture())
+                except RuntimeError:
+                    pass
             raise PlaywrightError("Lost desktop control permission or input monitoring")
+        self.permissions_valid = True
         if not target.display_id:
             raise PlaywrightError("The front window is on no display; action cancelled")
         self.leave_system_prompts()

@@ -668,7 +668,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         capture = self.page.observation(
                             fence,
                             permission,
-                            lambda: not self.stopped.is_set()
+                            lambda permission=permission: not self.stopped.is_set()
                             and self.may_act.generation == permission,
                         )
                         native_sample = await capture.capture(

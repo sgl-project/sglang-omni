@@ -63,25 +63,30 @@ DesktopPage.act = measured
 runpy.run_module("gateway", run_name="__main__")
 """
 
-FEATURES = {
-    "baseline": {
-        "LISTEN_AHEAD": "0",
+
+def arm_features(arm: str, phase: str) -> dict:
+    candidate = arm == "candidate"
+    return {
+        "LISTEN_AHEAD": str(int(candidate and phase == "M4")),
         "LISTEN_PREFILL": "0",
-        "EXECUTOR_EVENT_DRIVEN": "0",
-    },
-    "candidate": {
-        "LISTEN_AHEAD": "1",
-        "LISTEN_PREFILL": "0",
-        "EXECUTOR_EVENT_DRIVEN": "1",
-    },
-}
+        "EXECUTOR_EVENT_DRIVEN": str(int(candidate and phase in ("M3", "M4"))),
+    }
 
 
-def arm_environment(arm: str) -> dict:
+def arm_environment(arm: str, phase: str) -> dict:
     env = os.environ.copy()
-    for key in (*FEATURES[arm], "SGLIVE_REVIEW_REPEAT", "SGLIVE_CLICK_SEQUENCE_HINT"):
+    features = arm_features(arm, phase)
+    for key in (
+        *features,
+        "SGLIVE_REVIEW_REPEAT",
+        "SGLIVE_CLICK_SEQUENCE_HINT",
+        "FRONT_DELEGATE",
+        "EXPLICIT_CLICK_COUNT",
+        "CLICK_MARK",
+        "SOPHON_MODE",
+    ):
         env.pop(key, None)
-    env.update(FEATURES[arm])
+    env.update(features)
     return env
 
 
@@ -180,27 +185,9 @@ class ScriptedModel(BaseHTTPRequestHandler):
                 and self.fixture["transcript"] in messages
             ):
                 state = json.loads(self.state_path.read_text())
-                scenario = self.fixture["scenario"]
-                if "SGLivePending" in messages:
-                    stage, pending = 0, True
-                elif "SGLiveStage2" in messages:
-                    stage, pending = 2, False
-                elif "SGLiveStage1" in messages:
-                    stage, pending = 1, False
-                elif "SGLiveStage0" in messages:
-                    stage, pending = 0, False
-                elif scenario == "static":
-                    history = messages.partition(
-                        "Actions already done for what the user now says:"
-                    )[2]
-                    stage, pending = int("Advance" in history), False
-                else:
-                    stage, pending = None, False
-                if stage is not None:
-                    response = fixture_response(
-                        scenario,
-                        {"stage": stage, "pending": pending, "point": state["point"]},
-                    )
+                response = scripted_fixture_response(
+                    self.fixture["scenario"], messages, state["point"]
+                )
             elif (
                 "scripted_actions" in self.fixture
                 and self.fixture["transcript"] in messages
@@ -265,6 +252,28 @@ def fixture_command(command: list[str], directory: Path) -> bool:
     )
 
 
+def scripted_fixture_response(scenario: str, messages: str, point: list) -> str:
+    """Derive progress from the supplied controls or committed action history."""
+    if "SGLivePending" in messages:
+        stage, pending = 0, True
+    elif "SGLiveStage2" in messages:
+        stage, pending = 2, False
+    elif "SGLiveStage1" in messages:
+        stage, pending = 1, False
+    elif "SGLiveStage0" in messages:
+        stage, pending = 0, False
+    elif scenario == "static":
+        history = messages.partition(
+            "Actions already done for what the user now says:"
+        )[2]
+        stage, pending = int("Advance" in history), False
+    else:
+        return ""
+    return fixture_response(
+        scenario, {"stage": stage, "pending": pending, "point": point}
+    )
+
+
 def fixture_response(scenario: str, state: dict) -> str:
     """Answer from actual application state; requests never advance the fixture."""
     stage = state["stage"]
@@ -320,8 +329,10 @@ def verify_fixture(scenario: str, state: Path, cancelled: bool) -> bool:
     if scenario == "interrupt":
         return cancelled and value["clicks"] == 1
     if scenario == "workflow":
-        return value["stage"] == 2 and value["text"] == "hello"
-    return value["stage"] == 1
+        return value["stage"] == 2 and value["text"] == "hello" and value["clicks"] == 1
+    return value["stage"] == 1 and value["clicks"] == (
+        0 if scenario == "pure_wait" else 1
+    )
 
 
 def exposure(events: list, scenario: str | None, phase: str, previous: dict) -> dict:
@@ -668,8 +679,8 @@ async def run(options) -> None:
             log_dir.mkdir(parents=True, exist_ok=True)
             settings = {
                 **config,
-                "speculate": True,
-                "draft_steps": True,
+                "speculate": options.phase == "M4",
+                "draft_steps": options.phase in ("M3", "M4"),
                 "desktop": True,
                 "status_bar": False,
                 "native_client": False,
@@ -689,7 +700,7 @@ async def run(options) -> None:
                                 str(config_file),
                             ],
                             cwd=root / "examples/sglive",
-                            env=arm_environment(arm),
+                            env=arm_environment(arm, options.phase),
                             text=True,
                         )
                     )
@@ -704,7 +715,7 @@ async def run(options) -> None:
                 for arm in order:
                     port = free_port()
                     config_file.write_text(yaml.safe_dump({**settings, "port": port}))
-                    env = arm_environment(arm)
+                    env = arm_environment(arm, options.phase)
                     started = time.monotonic()
                     log = (log_dir / f"{arm}-{repeat}.log").open("w")
                     process = subprocess.Popen(
@@ -909,7 +920,7 @@ async def run(options) -> None:
                 for key, value in public_config(config).items()
                 if key.endswith("_base_url") and isinstance(value, str) and value
             },
-            "feature_flags": FEATURES,
+            "feature_flags": {arm: arm_features(arm, options.phase) for arm in roots},
             "packages": {
                 name: importlib.metadata.version(name)
                 for name in (

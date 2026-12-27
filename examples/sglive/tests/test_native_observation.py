@@ -147,7 +147,8 @@ def test_native_preview_sends_and_only_exact_request_can_adopt(monkeypatch):
             )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-            owner = FramePrefill("http://localhost/v1", client, AsyncMock())
+            events = AsyncMock()
+            owner = FramePrefill("http://localhost/v1", client, events)
             owner.frames_at_s = (0,)
             owner.busy = AsyncMock(return_value=False)
             agent = Executor(
@@ -183,11 +184,20 @@ def test_native_preview_sends_and_only_exact_request_can_adopt(monkeypatch):
                 await asyncio.sleep(0)
             assert await owner.claim(body)
             assert owner.take(body) is not None
+            await asyncio.sleep(0)
+            states = [
+                call.args[0]["state"]
+                for call in events.await_args_list
+                if call.args[0]["type"] == "draft_timing"
+            ]
+            assert states == ["scheduled", "sent", "adopted"]
             owner.warm(body)
             for _ in range(10):
                 await asyncio.sleep(0)
+            different = {**body, "messages": [{"role": "user", "content": "different"}]}
+            assert not await owner.claim(different)
+            assert owner.take(different) is None
             owner.close()
-            assert owner.take(body) is None
 
     asyncio.run(run())
 
@@ -221,13 +231,16 @@ def test_duplicate_partial_keeps_speculation():
 
 
 def test_scripted_requests_follow_fixture_state_not_request_count():
-    from scripts.qualify_pipeline import fixture_response
+    from scripts.qualify_pipeline import scripted_fixture_response
 
-    state = {"stage": 0, "pending": False, "point": [250, 300]}
-    first = fixture_response("mixed_wait", state)
-    assert first == fixture_response("mixed_wait", state)
+    initial = "Controls: Advance SGLiveStage0"
+    first = scripted_fixture_response("mixed_wait", initial, [250, 300])
+    assert first == scripted_fixture_response("mixed_wait", initial, [250, 300])
     assert first.endswith("wait\n")
-    state["pending"] = True
-    assert fixture_response("mixed_wait", state) == "wait\n"
-    state.update(stage=1, pending=False)
-    assert fixture_response("mixed_wait", state).startswith("done ")
+    assert (
+        scripted_fixture_response("mixed_wait", "SGLivePending", [250, 300]) == "wait\n"
+    )
+    assert scripted_fixture_response(
+        "mixed_wait", "SGLiveStage1", [250, 300]
+    ).startswith("done ")
+    assert first == scripted_fixture_response("mixed_wait", initial, [250, 300])

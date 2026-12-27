@@ -22,7 +22,7 @@ The launcher checks the PyObjC frameworks and permissions before starting. Runni
 Use the exact rebased baseline and final candidate SHAs from the completion report. Replace the candidate value below with the pushed SHA. These commands run synthetic PCM through the gateway WebSocket. They exclude the native microphone and Voxt bar.
 
 ```bash
-BASE=45776da96a88fdcf8c001bcae401178d40cea3ff
+BASE=f8df42f5429361d00447f0d243054de7c7185c3c
 CANDIDATE=$(git rev-parse HEAD)
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
@@ -35,13 +35,26 @@ python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --phase M3 --mode scripted --repeats 4 --output /tmp/sglive-M3
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
-  --phase M4 --mode real --config /absolute/path/to/shared.yaml \
+  --phase M4 --mode scripted \
   --repeats 4 --output /tmp/sglive-M4
 ```
 
-M1 measures gateway startup. M2 covers immediate, delayed and unchanged screens. M3 covers pure and mixed WAIT and draft adoption. M4 covers a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Each repeat alternates arm order and runs first and warm tasks. The first repeat is the correctness and exposure smoke check. The launcher stops further repetitions on failure or NOT_EXERCISED. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
+For real-model M4 qualification, set `SHARED_CONFIG` to the absolute path of the shared gateway YAML and run
 
-Reports contain per-trial outcomes, raw timing records, source SHAs, feature flags, sanitized configuration, resource samples and percentiles. Inspect logs and NOT_EXERCISED results before interpreting timings. OS dispatch and action entry are recorded separately. OS dispatch measures the input API call, not confirmation that the application processed it. CPU and RSS cover the gateway process. Startup measurements include process launch and readiness, with uncontrolled OS and model caches.
+```bash
+python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
+  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
+  --phase M4 --mode real --config "$SHARED_CONFIG" \
+  --repeats 4 --output /tmp/sglive-M4-real
+```
+
+M1 measures gateway startup. M2 covers immediate, delayed and unchanged screens. M3 covers pure and mixed WAIT and post-action draft adoption. M4 covers Listen-Ahead, a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Scripted responses use the controls and history in the supplied request. Each repeat alternates arm order and runs first and warm tasks. The first repeat is the correctness and exposure smoke check. The launcher stops further repetitions on failure or NOT_EXERCISED. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
+
+Both arms are configuration-checked before launch. Baseline disables Listen-Ahead, Listen-Prefill and event-driven execution. Candidate enables event-driven execution in M3 and M4, and Listen-Ahead in M4. Listen-Prefill remains disabled. Both arms enable `draft_steps` in M3 and M4 and router `speculate` in M4. Native router speculation is coordinated with Listen-Ahead to avoid duplicate requests.
+
+Custom scripted fixtures support exactly one `scripted_actions` entry. Supply `wav`, `transcript`, `prepare` and `check` commands in the fixture JSON. Commands may use `{workdir}`. Use the built-in scenarios for multi-step qualification.
+
+Reports contain per-trial outcomes, counter deltas, raw timing records, source SHAs, feature flags, sanitized configuration, resource samples and percentiles with sample counts. Inspect logs and NOT_EXERCISED results before interpreting timings. OS dispatch and action entry are recorded separately. OS dispatch measures the input API call, not confirmation that the application processed it. CPU and RSS cover the gateway process. Startup measurements include process launch and readiness, with uncontrolled OS and model caches.
 
 For actual Voxt startup and microphone qualification, build the two SHAs using the normal Voxt build procedure on the same Mac. Grant permissions, launch each build alternately from a stopped state, and record permission-probe count and the existing permission-probe and spawn-to-ready debug timings. Speak the same task into each build, record speech-end, VAD, ASR, routing and dispatch events, and verify the fixture state. Repeat with interruption and revoked permissions. Keep these results separate from synthetic PCM measurements.
 
