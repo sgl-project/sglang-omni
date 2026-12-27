@@ -1,10 +1,9 @@
 package main
 
-// Settings → Privacy: what leaves this Mac (text, and a screenshot of the
-// window or the copied image when the user turns that on, to the language
-// model the user set up; the speech models run here; the network is also
-// for update checks and model downloads), and what VoxtNew keeps here:
-// the history, its recordings, the text in the logs.
+// Settings → Privacy: what leaves this Mac (text to the language model the
+// user set up; the speech models run here; the network is also for update
+// checks and model downloads), and what VoxtNew keeps here: the history,
+// its recordings, the text in the logs.
 // The history's own rows are in Settings → History and storage.
 
 import (
@@ -13,34 +12,13 @@ import (
 )
 
 type settingsPrivacyLocalUI struct {
-	keepHistory                bool
-	keepAudio                  bool
-	logText                    bool
-	sendWindow                 bool
-	sendClipboard              bool
-	sendClipboardWithSelection bool
-	clearHistoryAsk            bool
+	keepHistory     bool
+	keepAudio       bool
+	logText         bool
+	clearHistoryAsk bool
 }
 
 func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI, historyLocal *historyAccessLocalUI) {
-	settingGroup(c, i18n.T("Sent with a request"), func() {
-		title := i18n.T("A screenshot of the window")
-		settingRowNoteTip(c, "priv-window", title, i18n.T("When you start speaking, Voxt sends a screenshot of the window with the text, so the language model can spell names and terms as they appear on screen. Needs Screen Recording permission and a model that reads images."), i18n.T("To AI that reads pictures"), func() {
-			if toggle(c.Key("priv-window"), &local.sendWindow).Label(title).Changed() {
-				actions.setSendWindow(local.sendWindow)
-			}
-		})
-		title = i18n.T("A picture you copied, with Rewrite")
-		note := i18n.T("With text selected, only the text is sent")
-		if local.sendClipboardWithSelection {
-			note = i18n.T("Sent instead of the screenshot")
-		}
-		settingRowNoteTip(c, "priv-copied", title, i18n.T("With both on, the copied image goes, not the screenshot."), note, func() {
-			if toggle(c.Key("priv-copied"), &local.sendClipboard).Label(title).Changed() {
-				actions.setSendClipboardImage(local.sendClipboard)
-			}
-		})
-	})
 	settingGroup(c, i18n.T("Other programs"), func() { historyAccessSection(c, &state.HistoryAccess, actions, historyLocal) })
 }
 
