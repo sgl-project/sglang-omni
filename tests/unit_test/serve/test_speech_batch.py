@@ -526,6 +526,38 @@ def test_batch_speech_items_share_a_default_transcript_without_a_clip() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("defaults", "item", "expected"),
+    [
+        (
+            {"ref_audio": "data:audio/wav;base64,AAAA", "ref_text": "default words"},
+            {"references": []},
+            ("data:audio/wav;base64,AAAA", "default words"),
+        ),
+        (
+            {"references": [], "ref_text": "the same words"},
+            {"ref_audio": "data:audio/wav;base64,BBBB"},
+            ("data:audio/wav;base64,BBBB", "the same words"),
+        ),
+    ],
+    ids=["item", "default"],
+)
+def test_batch_speech_empty_references_are_not_a_reference(
+    defaults: dict[str, Any],
+    item: dict[str, Any],
+    expected: tuple[str, str],
+) -> None:
+    """Clients that serialize unset lists as [] must not lose the default clip or transcript."""
+    service = SpeechRequestValidator(default_model="tts")
+    batch = service.parse_batch_request(
+        {**defaults, "items": [{"input": "one", **item}]}
+    )
+
+    request = service.build_batch_item_request(batch, batch.items[0], index=0)
+
+    assert reference_pairs(request) == [expected]
+
+
 def test_batch_speech_item_uploaded_voice_replaces_the_default_reference(
     tmp_path: Path,
 ) -> None:

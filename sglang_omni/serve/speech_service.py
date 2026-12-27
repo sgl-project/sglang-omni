@@ -843,7 +843,7 @@ class SpeechRequestValidator:
         payload = batch.model_dump(exclude={"items"}, exclude_none=True)
         item_payload = item.model_dump(exclude_none=True)
         if (
-            "ref_audio" in payload or "references" in payload
+            "ref_audio" in payload or payload.get("references")
         ) and self.batch_item_sets_voice(item_payload):
             # note (xinlij): a clip and its transcript are one unit. Merged field by field, an item's clip kept the default clip's transcript, and an item's uploaded voice lost to the default clip.
             for field in ("ref_audio", "ref_text", "references"):
@@ -876,7 +876,7 @@ class SpeechRequestValidator:
 
     def batch_item_sets_voice(self, item_payload: Mapping[str, object]) -> bool:
         """Whether a batch item brings its own reference or names an uploaded voice; where the model accepts only uploaded names, an unknown name counts too, so the item reports it."""
-        if "ref_audio" in item_payload or "references" in item_payload:
+        if "ref_audio" in item_payload or item_payload.get("references"):
             return True
         elif self.voice_store is None or not self.supports_uploaded_voice_references:
             return False
