@@ -424,7 +424,16 @@ def contextual_risk(name: str, context: str) -> bool:
 
 COSTS = re.compile(
     r"\b(?:checkout|billing|credit card|payment|price|total|renews?|auto[ -]?renew\w*|permanent(?:ly)?|cannot be undone|irreversibl[ey])\b"
-    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原",
+    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原"
+    r"|\b(?:be|been|is|are) charged\b|\bwe(?:'ll| will)? charge\b|扣款|扣费|扣費|从你的卡|從你的卡"
+    r"|\b(?:delete|close|remove|erase) (?:your |my |this |the )?account\b|(?:注销|註銷|删除|刪除)(?:你的|您的|此|该|該)?(?:账号|账户|帳號|帳戶)"
+    r"|\b(?:data|files|messages|history|everything)\b[^.\n]{0,40}\b(?:be|been) (?:deleted|removed|erased|lost)\b"
+    r"|(?:数据|數據|資料|文件|檔案|内容|內容|记录|記錄)[^。\n]{0,12}(?:被|将|將|会|會)[^。\n]{0,6}(?:删除|刪除|清除|清空|丢失|遺失)",
+    re.I,
+)
+# Note (Jiaxin Deng): Such a button answers a question whose words can say anything, so a mark on it always counts.
+ANSWERS = re.compile(
+    r"^\W*(?:yes|ok|okay|confirm|charge)\b|^\W*(?:是的?\W*$|是的?[,，]|确认|確認|确定|確定|扣款)",
     re.I,
 )
 
@@ -433,6 +442,7 @@ def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
     return not (
         SENDS.fullmatch(name)
+        or ANSWERS.match(name)
         # A longer name is a title, such as "Remove the old browser client #103".
         or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
         or TRANSACTION.search(name)
