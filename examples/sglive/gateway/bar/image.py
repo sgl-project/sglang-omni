@@ -319,7 +319,9 @@ def box_layout(
     if content is None:
         return None
     else:
-        width = (box_size[0] - 2 * PADDING) * scale
+        # Keep the lines clear of the cross even when the next request brings the title back.
+        right_padding = PADDING if content.needs else DISMISS_SIZE
+        width = (box_size[0] - PADDING - right_padding) * scale
         small_height = sum(fonts.small.getmetrics()) + round(6 * scale)
     before, latest = (
         content.text[: content.reply_start],
@@ -332,7 +334,8 @@ def box_layout(
     lines = before_lines + (wrapped_lines(latest, fonts.body, width) if latest else [])
     line_height = sum(fonts.body.getmetrics()) + math.ceil(3 * scale)
     needs_height = small_height if content.needs else 0
-    around = 2 * PADDING * scale + small_height + needs_height
+    header_height = small_height if content.title else 0
+    around = 2 * PADDING * scale + header_height + needs_height
     limit = box_size[1] * scale
     if max_height is not None:
         limit = min(limit, max_height - (GAP + BAR_HEIGHT) * scale)
@@ -344,7 +347,7 @@ def box_layout(
         width=round(box_size[0] * scale),
         reply_line=len(before_lines),
         line_height=line_height,
-        header_height=small_height,
+        header_height=header_height,
         needs_height=needs_height,
         height=(
             limit

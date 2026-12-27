@@ -122,6 +122,16 @@ class ConfirmationContent:
             shown.origin.y + shown.size.height
             >= self.action_view.frame().size.height - 1
         )
+        # Restoring the previous request above the same reply changes its line breaks.
+        if (
+            first_character is None
+            and not was_at_end
+            and guidance != self.guidance.stringValue()
+            and action == self.action_view.string()
+        ):
+            first_character = self.first_shown_character()
+        else:
+            pass
         self.footer.setStringValue_(footer)
         self.footer.setHidden_(not footer)
         self.guidance.setStringValue_(guidance)

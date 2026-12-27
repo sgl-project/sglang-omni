@@ -133,7 +133,7 @@ def test_all_that_the_user_should_read_is_in_one_caption_beside_the_pointer(
     view = session.follow(event)
     assert view.reply_point == (200, 100) and box_content(view) is None
     caption = box_content(reply_view(view))
-    assert (caption.title, caption.text) == ("整理报告", text)
+    assert (caption.title, caption.text) == ("", text)
     assert bool(caption.needs) is (event is QUESTION)
 
 
@@ -143,7 +143,7 @@ def test_the_caption_stays_until_the_next_task_has_something_to_say() -> None:
     caption = box_content(reply_view(before))
     view = session.follow({**TASK, "text": "下一个"}, click(20, 20))
     assert view.reply_point == (500, 300) and view.box_id == before.box_id
-    assert box_content(reply_view(view)) == caption
+    assert box_content(reply_view(view)) == replace(caption, title=TASK["text"])
     view = session.follow(PROGRESS)
     assert view.reply_point == (20, 20) and view.box_id > before.box_id
     assert box_content(reply_view(view)).text == "甲：好了"
@@ -369,7 +369,7 @@ def test_the_windows_caption_makes_way_for_a_long_request(
         assert caption.frame[1] == near
         show(TASK | {"text": "核对日期和编号，" * 24})
         assert windows.places[-1][1] < near + height
-        assert caption.frame[1] + height == windows.places[-1][1] - 8
+        assert caption.frame[1] + caption.frame[3] == windows.places[-1][1] - 8
 
     windows.run(script)
 
@@ -407,7 +407,9 @@ def test_the_windows_reply_stays_where_it_opened(
         reply.handlers["<MouseWheel>"](type("Wheel", (), {"delta": -120}))
         assert reply.picture != first
         opened = reply.frame
+        scrolled = reply.picture
         show({**TASK, "text": "下一个"}, click(900, 500))
+        assert reply.picture != scrolled
         assert reply.frame == opened and step.is_shown
         show({"type": "pointer_lock", "id": 2})
         assert reply.style & through

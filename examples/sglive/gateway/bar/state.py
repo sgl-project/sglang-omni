@@ -875,7 +875,7 @@ class Bar:
             self.command = (
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
             )
-            self.task = one_line(self.command)
+            self.task = self.command
             self.has_acted = self.is_acting = False
             self.finished_steps = 0
             if self.notice and self.is_box_over and not self.is_task_notice:
@@ -1230,7 +1230,7 @@ class Bar:
             notice=self.notice,
             command="" if self.is_dictating else command,
             is_box_over=self.is_box_over,
-            box_task=self.box_task,
+            box_task="" if self.box_task == command else one_line(self.box_task),
             box_id=self.box_id,
             rows=tuple(self.rows.values()),
             interactive=self.connected and self.pointer_lock_id is None,
