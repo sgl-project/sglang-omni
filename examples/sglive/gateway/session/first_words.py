@@ -14,7 +14,7 @@ from gateway.session.options import (
     EXECUTOR_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import is_stop
+from gateway.session.phrases import OWN_NAME, is_stop
 from playwright.async_api import Error as PlaywrightError
 
 # About three Chinese or two English words of speech.
@@ -60,10 +60,10 @@ class FirstWords:
             pass
         try:
             # Note (Jiaxin Deng): the model once took a stop followed by side talk for side talk as a whole.
-            has_stop = any(
+            may_be_stop = re.search(OWN_NAME, text, re.IGNORECASE) or any(
                 is_stop(part.strip()) for part in re.split(r"[^\w\s']+", text)
             )
-            is_certain = not has_stop and await is_surely_side_talk(
+            is_certain = not may_be_stop and await is_surely_side_talk(
                 gateway.http,
                 EXECUTOR_URL,
                 EXECUTOR_MODEL,

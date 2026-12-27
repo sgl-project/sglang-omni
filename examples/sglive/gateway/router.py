@@ -22,7 +22,12 @@ from gateway.executor.requests import (
     with_reasoning,
 )
 from gateway.model_profiles import model_profile
-from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
+from gateway.session.phrases import (
+    DICTATION_MENTION,
+    DICTATION_THANKS,
+    OWN_NAME,
+    in_simplified,
+)
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -606,7 +611,7 @@ async def ask_router(
 
 DIRECT_QUESTION = re.compile(
     r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
-    r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)\s*[,，:：!！、.。]?\s*"
+    rf"{OWN_NAME}\s*[,，:：!！、.。]?\s*"
     r"((?!\s)(?:[^,，、;；:：。.!！?？“”\"「」\n]|(?<=\d)\.(?=\d))+[。.!！?？]?)\s*$",
     re.IGNORECASE,
 )
