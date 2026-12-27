@@ -782,6 +782,31 @@ class BrowserActions:
             pass
 
     @asynccontextmanager
+    async def first_click(self, action: dict) -> AsyncIterator[None]:
+        """Run the first press of a double click or tap and check again just before the second."""
+        page = self.page
+        tab_generation = self.tabs.generation
+        permission = self.may_act.generation
+        yield
+        # note (Songyi Li): Review order can put Pay under the pointer before the second press.
+        second = {"action": "click", "x": action["x"], "y": action["y"]}
+        try:
+            risky = await self.answered(self.risky_press(second, first_click=action))
+        except PlaywrightError:
+            risky = True
+        if (
+            risky
+            or page is not self.page
+            or tab_generation != self.tabs.generation
+            or self.stopped.is_set()
+            or not self.may_act.is_set()
+            or permission != self.may_act.generation
+        ):
+            raise SecondClickSkipped(
+                "Clicked once. Skipped the second click. Check the screen before acting again."
+            )
+
+    @asynccontextmanager
     async def button_down(self, *, click_count: int = 1) -> AsyncIterator[None]:
         """Keeps the mouse button down where the mouse is, and releases it however the block ends."""
         mouse = self.page.mouse
@@ -854,33 +879,11 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.dblclick(*point)
             else:
-                page = self.page
-                tab_generation = self.tabs.generation
-                permission = self.may_act.generation
-                await page.mouse.click(*point)
-                # note (Songyi Li): Review order can put Pay under the pointer before the second press.
-                second = {"action": "click", "x": action["x"], "y": action["y"]}
-                try:
-                    risky = await self.answered(
-                        self.risky_press(second, first_click=action)
-                    )
-                except PlaywrightError:
-                    risky = True
-                if (
-                    risky
-                    or page is not self.page
-                    or tab_generation != self.tabs.generation
-                    or self.stopped.is_set()
-                    or not self.may_act.is_set()
-                    or permission != self.may_act.generation
-                ):
-                    raise SecondClickSkipped(
-                        "Clicked once. Skipped the second click. Check the screen before acting again."
-                    )
-                else:
-                    # note (Songyi Li): A click with count two would send both presses again.
-                    async with self.button_down(click_count=2):
-                        pass
+                async with self.first_click(action):
+                    await self.page.mouse.click(*point)
+                # note (Songyi Li): A click with count two would send both presses again.
+                async with self.button_down(click_count=2):
+                    pass
             if CLICK_MARK:
                 await self.mark(point)
         elif kind == "drag":
