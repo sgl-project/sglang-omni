@@ -22,10 +22,10 @@ def build_prompt(
     reference_wav: bytes | None,
     speak_first: bool,
     generator: torch.Generator,
-    reference_cache: StageOutputCache[tuple[torch.Tensor, torch.Tensor]],
+    reference_cache: StageOutputCache[tuple[torch.Tensor, int | None]],
 ) -> Prompt:
-    reference = None
     reference_latents = None
+    room_tone_frame = None
     if reference_wav is not None:
         reference_hash = sha256(reference_wav).hexdigest()
         cached_reference = reference_cache.get(reference_hash)
@@ -38,12 +38,23 @@ def build_prompt(
             )
             if len(reference):
                 reference_means = codec.encode(reference)
-                reference_cache.put(reference_hash, (reference, reference_means))
+                whole_frames = len(reference) // config.frame_samples
+                if whole_frames:
+                    energy = (
+                        reference[: whole_frames * config.frame_samples]
+                        .reshape(whole_frames, -1)
+                        .square()
+                        .mean(dim=1)
+                    )
+                    room_tone_frame = int(energy.argmin())
+                else:
+                    pass
+                reference_cache.put(reference_hash, (reference_means, room_tone_frame))
             else:
                 reference_means = None
         else:
             assert isinstance(cached_reference, tuple)
-            reference, reference_means = cached_reference
+            reference_means, room_tone_frame = cached_reference
         if reference_means is not None:
             # note (Yihong): Reference noise belongs to the session's generator; caching sampled latents would change its later draws.
             reference_latents = codec.sample(reference_means, generator)[0].float()
@@ -78,19 +89,10 @@ def build_prompt(
     else:
         pass
     if opening_positions:
-        whole_frames = (
-            0 if reference is None else len(reference) // config.frame_samples
-        )
-        if reference_latents is None or whole_frames == 0:
+        if reference_latents is None or room_tone_frame is None:
             room_tone = silence_latent(codec)
         else:
-            energy = (
-                reference[: whole_frames * config.frame_samples]
-                .reshape(whole_frames, -1)
-                .square()
-                .mean(dim=1)
-            )
-            room_tone = reference_latents[int(energy.argmin())]
+            room_tone = reference_latents[room_tone_frame]
         model_latents[prompt_positions - opening_positions :] = room_tone
         user_latents[prompt_positions - opening_positions :] = silence_latent(codec)
     else:

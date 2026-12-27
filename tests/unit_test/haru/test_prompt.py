@@ -139,14 +139,14 @@ def test_repeated_wav_skips_encode_and_prompts_own_their_latents(
         assert not torch.equal(second.model_latents, third.model_latents)
 
 
-@pytest.mark.parametrize("budget_bytes", [0, 1, 33024])
+@pytest.mark.parametrize("budget_bytes", [0, 1, 1024])
 def test_disabled_oversized_and_evicted_references_are_encoded_again(
     codec: VibeVoiceCodec, budget_bytes: int
 ) -> None:
     config = HaruConfig()
     tokenizer = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     cache = StageOutputCache(max_bytes=budget_bytes)
-    # 8,000 float32 samples plus three 64-dimensional float32 means = 32,768 bytes.
+    # Three 64-dimensional float32 means = 768 bytes.
     with patch.object(codec, "encode", wraps=codec.encode) as encode:
         for amplitude in [8000, 9000, 8000]:
             build_prompt(
@@ -161,7 +161,7 @@ def test_disabled_oversized_and_evicted_references_are_encoded_again(
             )
             assert cache.current_bytes <= budget_bytes
         assert encode.call_count == 3
-    assert len(cache) == (1 if budget_bytes == 33024 else 0)
+    assert len(cache) == (1 if budget_bytes == 1024 else 0)
 
 
 def test_failed_decode_is_not_retained(codec: VibeVoiceCodec) -> None:

@@ -289,7 +289,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         self.tokenizer = load_tokenizer(model_path)
         self.context_length = context_length
         self.states: dict[SessionIdentity, HaruSessionState] = {}
-        self.reference_cache: StageOutputCache[tuple[torch.Tensor, torch.Tensor]] = (
+        self.reference_cache: StageOutputCache[tuple[torch.Tensor, int | None]] = (
             StageOutputCache(max_bytes=reference_cache_bytes)
         )
         # Note (Junnan Li): A Triton codec stream captures its CUDA graphs on its first frame, and a capture on the scheduler thread holds back the frames of every open conversation.
