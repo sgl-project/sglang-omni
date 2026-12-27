@@ -214,7 +214,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
     table: list[dict] = field(default_factory=list)
     # These buttons survive the next screenshot, until the task ends.
-    send_buttons: list[tuple[dict, JSHandle]] = field(default_factory=list, init=False)
+    send_buttons: list[tuple[dict, JSHandle, str]] = field(
+        default_factory=list, init=False
+    )
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
     acted_at_s: float = 0.0
