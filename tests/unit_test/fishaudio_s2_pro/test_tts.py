@@ -734,7 +734,7 @@ def test_fish_lookahead_is_disabled_by_default() -> None:
 def test_fish_async_snapshots_survive_next_launch_and_skip_inactive_rows(
     monkeypatch: pytest.MonkeyPatch, device: str
 ) -> None:
-    """The next launch must not overwrite an unresolved frame or append overruns."""
+    """A live request needs one private frame across launches, without a second feedback copy or inactive rows."""
     requests = [make_s2pro_request(str(index)) for index in range(4)]
     for index, request in enumerate(requests):
         request.data.req.finished = lambda index=index: index == 2
@@ -774,6 +774,12 @@ def test_fish_async_snapshots_survive_next_launch_and_skip_inactive_rows(
         requests[0].data.output_codes[0].cpu(), expected_codes[0].unsqueeze(1)
     )
     assert requests[0].data.semantic_history_count == 1
+    frame = requests[0].data.output_codes[0]
+    storage_bytes = {
+        tensor.untyped_storage().data_ptr(): tensor.untyped_storage().nbytes()
+        for tensor in (frame, requests[0].data.last_codebook_values)
+    }
+    assert sum(storage_bytes.values()) == frame.nbytes
     for request in requests[1:]:
         assert request.data.output_codes == []
         assert request.data.latest_stream_code_chunk is None

@@ -68,7 +68,7 @@ def collect_s2pro_step_outputs(
             pass
 
         codes = output_codes[row_idx].unsqueeze(-1).clone()
-        data.last_codebook_values = codes[1:, 0].clone()
+        data.last_codebook_values = codes[1:, 0]
         data.previous_semantic_tokens.append(semantic_token)
         if rep_history_len is not None:
             append_semantic_history(data, output_codes[row_idx, 0], rep_history_len)
