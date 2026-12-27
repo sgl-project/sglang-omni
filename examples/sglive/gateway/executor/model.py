@@ -14,8 +14,11 @@ import httpx
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
     LINE_COMMANDS,
+    THINK_CLOSINGS,
     TOOL_CALL,
     ActionText,
+    after_thinking,
+    first_tag,
     is_command,
     parse_action,
     parse_tool_call,
@@ -60,6 +63,8 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+TOOL_CALL_START = "<tool_call>"
+TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
@@ -75,6 +80,28 @@ JSON_TEXT_START = re.compile(
     r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
 )
 logger = logging.getLogger(__name__)
+
+
+def before_tool_call(reply: str, writing: bool) -> str:
+    """Stop at a switch to XML on the current line, leaving literal tags alone."""
+    line = reply.partition("\n")[0]
+    command = line.strip(" `").partition(" ")[0]
+    if command in ("type_json", "append_json", "done"):
+        return reply
+    for marker in re.finditer(TOOL_CALL_START, line):
+        prefix, suffix = line[: marker.start()], line[marker.end() :]
+        continuation = writing and not is_command(prefix, in_text=True)
+        boundary = TOOL_BODY.match(reply, marker.end()) is not None
+        if continuation or command in ("type", "append", "note"):
+            boundary = boundary and "</tool_call>" not in suffix
+        elif not prefix.endswith((" ", "\t")):
+            boundary = boundary or not suffix.strip() or command in ("click", "double")
+        if boundary:
+            # Never turn a malformed verb into Enter or an empty replacement.
+            if continuation or (is_command(line) and " " in prefix.strip()):
+                return prefix
+            return ""
+    return reply
 
 
 def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
@@ -377,7 +404,7 @@ class ModelCalls:
                         continue
                 else:
                     content += action_text.feed(delta.get("content") or "")
-                calls = TOOL_CALL.findall(content.split("</think>")[-1])
+                calls = TOOL_CALL.findall(after_thinking(content, stop_at="<function="))
                 while yielded < min(len(calls), CALLS_PER_STEP):
                     call = "<function={}>{}</function>".format(*calls[yielded])
                     yielded += 1
@@ -479,20 +506,44 @@ class ModelCalls:
                 async for delta in deltas:
                     self.last_reply += delta
                     pending += action_text.feed(delta)
-                    while "</think>" in pending and not self.reasoning:
+                    while self.reasoning in (None, "", "none"):
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
                         # unfinished work. As a stop string it would also end a model that thinks before it acts.
-                        before, _, after = pending.partition("</think>")
-                        leaked = bool(yielded or done) or any(
-                            map(is_command, before.splitlines())
-                        )
-                        pending = before if leaked else after
+                        index, closing = first_tag(pending, THINK_CLOSINGS)
+                        if index < 0:
+                            break
+                        else:
+                            before = pending[:index]
+                            after = pending[index + len(closing) :]
+                            started = bool(
+                                yielded
+                                or done
+                                or held
+                                or question
+                                or TOOL_CALL_START in before
+                            ) or any(map(is_command, before.splitlines()))
+                            if not started:
+                                pending = after
+                            elif self.reasoning == "none":
+                                break
+                            else:
+                                leaked = True
+                                pending = before
+                                break
                     while (
                         done is None
                         and "\n" in pending
                         and (held or question or yielded < MAX_LINES)
                     ):
-                        line, _, pending = pending.partition("\n")
+                        line, _, rest = pending.partition("\n")
+                        if TOOL_CALL_START in line and not question:
+                            if rest.lstrip() in ("", "<"):
+                                break
+                            prefix = before_tool_call(pending, bool(held))
+                            if prefix != pending:
+                                pending, leaked = prefix, True
+                                break
+                        pending = rest
                         fence = line.strip().startswith("```")
                         if question:
                             if is_command(line, in_text=True) or fence:
@@ -544,7 +595,12 @@ class ModelCalls:
                         return
                     if leaked:
                         break
-                    elif in_parts and done is None and not question:
+                    elif (
+                        in_parts
+                        and done is None
+                        and not question
+                        and TOOL_CALL_START not in pending
+                    ):
                         command, text = self.text_so_far(held, pending)
                         part = TEXT_PART.match(text, len(typed))
                         # The caret is put back at the end of the last line, so it must not be left above that line.
@@ -592,6 +648,8 @@ class ModelCalls:
             message = "\n".join(question).rstrip()
             yield self.read_action(message), message.strip()
             return
+        if done is None and TOOL_CALL_START in pending:
+            pending = before_tool_call(pending, bool(held))
         if held:
             if not is_command(pending, in_text=True):
                 held.append(pending)
@@ -696,6 +754,11 @@ class ModelCalls:
             notes += (
                 f"NOT NOTED: you left {titles} without a note. If the request needs facts from there, go back and note them "
                 "in the same reply as the action that leaves it again\n"
+            )
+        if self.remind_before_leaving:
+            notes += (
+                "This is your last look at the current screen. Write a note with what you see here "
+                "that the next step needs, before leaving. Skip the note if the user already gave you the answer.\n"
             )
         self.draw_help, self.hold_help = await self.offers(task)
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
@@ -826,7 +889,7 @@ class ModelCalls:
         if self.cut_off:
             return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
-        answer = reply.split("</think>")[-1]
+        answer = after_thinking(reply)
         return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
 
     def read_chunk(self, raw: str) -> list[str]:

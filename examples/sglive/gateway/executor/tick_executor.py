@@ -46,7 +46,7 @@ class TickExecutor(Executor):
     def pixel(self, action: dict) -> tuple[float, float]:
         """Where the phone's press lands in the layout viewport, for DOM hit tests."""
         x, y = self.phone.css((action["x"], action["y"]))
-        left, top = self.pan
+        left, top = self.phone.pan
         return x + left, y + top
 
     async def warm(self, task: str, frame: bytes) -> None:
@@ -73,13 +73,6 @@ class TickExecutor(Executor):
             nonlocal judged
             judged = gated(action)
             async with self.reading():
-                if "x" in judged and episode.scrolled:
-                    # note (XXXXRT666): Chromium adds the visual pan to input. DOM hit tests need it explicitly, without the document scroll.
-                    self.pan = await self.page.evaluate(
-                        "[visualViewport.offsetLeft, visualViewport.offsetTop]"
-                    )
-                else:
-                    self.pan = (0, 0)
                 return await self.allowed(judged, None)
 
         async def on_action(action: dict, rec: dict) -> None:

@@ -9,8 +9,8 @@ from gateway.session.options import VOCABULARY
 # A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
 # one, so that offsets in the copy still index the original.
 TO_SIMPLIFIED = str.maketrans(
-    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録",
-    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录",
+    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録繼續剛",
+    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录继续刚",
 )
 
 

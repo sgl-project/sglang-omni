@@ -30,7 +30,7 @@ from typing import Awaitable, Callable
 
 import httpx
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Frame, Page, async_playwright
 
 
 @dataclass(frozen=True)
@@ -272,9 +272,14 @@ class Screencast:
         self.latest: str | None = None
         self.latest_wall: float | None = None
         self.count = 0
+        self.view = (1.0, 0.0, 0.0)
+        self.revision = 0
+        self.frame_revision = 0
 
     async def start(self) -> None:
+        self.latest = None
         self.cdp = await self.page.context.new_cdp_session(self.page)
+        self.page.on("framenavigated", self.navigated)
         self.cdp.on("Page.screencastFrame", self.on_frame)
         await self.cdp.send(
             "Page.startScreencast",
@@ -287,6 +292,12 @@ class Screencast:
             },
         )
 
+    def navigated(self, frame: Frame) -> None:
+        if frame == self.page.main_frame:
+            self.revision += 1
+        else:
+            pass
+
     def on_frame(self, params: dict) -> None:
         asyncio.ensure_future(
             self.cdp.send("Page.screencastFrameAck", {"sessionId": params["sessionId"]})
@@ -297,9 +308,40 @@ class Screencast:
         )
         metadata = params["metadata"]
         self.latest_wall = metadata.get("timestamp")
-        self.view = metadata["pageScaleFactor"], bool(
-            metadata["scrollOffsetX"] or metadata["scrollOffsetY"]
+        view = (
+            metadata["pageScaleFactor"],
+            metadata["scrollOffsetX"],
+            metadata["scrollOffsetY"],
         )
+        if view != self.view:
+            self.view = view
+            self.revision += 1
+        else:
+            pass
+        self.frame_revision = self.revision
+
+    async def current_pan(self, revision: int) -> tuple[float, float] | None:
+        """The pan for DOM hit testing if the decision still addresses the same viewport."""
+        if revision != self.revision:
+            return None
+        else:
+            old_scale, old_x, old_y = self.view
+        try:
+            scale, x, y, left, top = await self.page.evaluate(
+                "() => {const v = visualViewport; return [v.scale, v.pageLeft, v.pageTop, v.offsetLeft, v.offsetTop]}"
+            )
+        except PlaywrightError:
+            return None
+        # note (XXXXRT666): a scroll can precede its screencast frame. The DOM rounds visual pan to CSS pixels.
+        if (
+            revision != self.revision
+            or scale != old_scale
+            or abs(x - old_x) >= 1
+            or abs(y - old_y) >= 1
+        ):
+            return None
+        else:
+            return left, top
 
     async def first(self, timeout: float = 10.0) -> None:
         started = time.monotonic()
@@ -309,6 +351,7 @@ class Screencast:
             await asyncio.sleep(0.02)
 
     async def stop(self) -> None:
+        self.page.remove_listener("framenavigated", self.navigated)
         await briefly(self.cdp.send("Page.stopScreencast"))
         await briefly(self.cdp.detach())
 
@@ -319,6 +362,7 @@ class Phone:
     def __init__(self, page: Page, config: TickConfig = TickConfig()) -> None:
         self.page, self.screen = page, config.screen
         self.page_scale = 1.0
+        self.pan = (0.0, 0.0)
 
     def css(self, point) -> tuple[float, float]:
         # note (luojiaxuan): a missing point means the middle of the screen, as in the environment the
@@ -526,6 +570,8 @@ class TickEpisode:
         self.completed = self.held = False
         self.acting: asyncio.Task[None] | None = None
         self.t0 = time.monotonic()
+        self.revision: int | None = None
+        self.refresh_view = False
 
     async def elapsed(self) -> float:
         return time.monotonic() - self.t0
@@ -584,7 +630,16 @@ class TickEpisode:
                 elif self.is_paused():
                     pass
                 else:
-                    self.phone.page_scale, self.scrolled = self.cast.view
+                    if self.refresh_view:
+                        # note (XXXXRT666): after a stale press, the old screen can make the next decision aim at the same old position.
+                        while len(window) > 1:
+                            window.popleft()
+                            walls.popleft()
+                        self.refresh_view = False
+                    else:
+                        pass
+                    self.phone.page_scale = self.cast.view[0]
+                    self.revision = self.cast.frame_revision
                     inflight = asyncio.create_task(
                         self.decide(self.ticks - 1, list(window), list(walls), now)
                     )
@@ -673,17 +728,55 @@ class TickEpisode:
         if self.acting is not None:
             await self.acting
         memo = MEMO_RE.search(text)
-        if kind != "dropped" and memo and memo.group(1).strip():
+        if (
+            rec["kind"] != "dropped"
+            and not rec.get("held")
+            and not rec.get("error")
+            and memo
+            and memo.group(1).strip()
+        ):
             t = rec["t_sent_action"] if "t_sent_action" in rec else await self.clock()
             self.log.append(f"t={t:.1f}s 备忘：{memo.group(1).strip()}")
         rec["t_done"] = await self.clock()
         self.requests.append(rec)
         return kind == "done"
 
+    async def drop_press(self, rec: dict) -> None:
+        rec["kind"] = "dropped"
+        del rec["action"]
+        self.refresh_view = True
+        if (
+            self.cast.frame_revision == self.revision
+            or self.cast.frame_revision != self.cast.revision
+        ):
+            # note (XXXXRT666): a navigation need not repaint. Start a new cast if no frame of the new view has arrived.
+            await self.cast.stop()
+            await self.cast.start()
+            await self.cast.first()
+        else:
+            pass
+
     async def execute(self, action: dict, rec: dict) -> None:
+        inputs = steps(action)
+        press = inputs[0]["action"] in (
+            "CLICK",
+            "DOUBLE_TAP",
+            "LONGPRESS",
+            "DRAG",
+            "SWIPE",
+        )
+        if self.revision is not None and press:
+            pan = await self.cast.current_pan(self.revision)
+            if pan is None:
+                await self.drop_press(rec)
+                return
+            else:
+                self.phone.pan = pan
+        else:
+            pass
         started = None
         try:
-            for step in steps(action):
+            for step in inputs:
                 if self.gate is not None and not await self.gate(step):
                     rec["held"] = self.held = True
                     return
@@ -698,6 +791,11 @@ class TickEpisode:
                 await self.phone.run(step)
         except PlaywrightError as exc:
             rec["error"] = str(exc).splitlines()[0][:200]
+            if started is None and press:
+                # The gate failed before input. A memo about this press would tell the policy it succeeded.
+                await self.drop_press(rec)
+            else:
+                pass
         rec["exec_s"] = 0.0 if started is None else time.monotonic() - started
         rec["action_done_wall"] = time.time()
         if action["action"] == "ANSWER":

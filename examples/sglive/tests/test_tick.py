@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Protocol
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -233,7 +233,10 @@ class LoopTest(unittest.IsolatedAsyncioTestCase):
                 AsyncMock(), "Verify", phone=AsyncMock(), client=client
             )
             episode.cast = AsyncMock(
-                latest="screen 0", latest_wall=None, view=(1.0, False)
+                latest="screen 0",
+                latest_wall=None,
+                view=(1.0, 0.0, 0.0),
+                frame_revision=0,
             )
             async with asyncio.timeout(10):
                 await episode.play()
@@ -297,6 +300,7 @@ class Client:
 @pytest.fixture(autouse=True)
 def tick_style(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     patch_all(monkeypatch, "session", "STYLE", "tick")
+    patch_all(monkeypatch, "executor", "STYLE", "tick")
     patch_all(monkeypatch, "session", "SPECULATE", False)
     monkeypatch.setattr(session_gateway, "SESSION_LOG", tmp_path / "session.jsonl")
 
@@ -310,7 +314,11 @@ async def session(
         frames=[], url="http://phone.test/", viewport_size={"width": 360, "height": 800}
     )
     page.context.new_cdp_session.return_value = Screencast()
-    page.evaluate.return_value = [label, False, False]
+    page.on = MagicMock()
+    page.remove_listener = MagicMock()
+    page.evaluate.side_effect = lambda script, *args: (
+        [1, 0, 0, 0, 0] if "visualViewport" in script else [label, False, False]
+    )
     page.is_closed = lambda: False
     gateway = Gateway()
     await gateway.http.aclose()
@@ -537,6 +545,88 @@ def test_scaled_press_and_drag(pinch: bool) -> None:
         assert (tap["x"], tap["y"]) == (drag["to_x"], drag["to_y"]) == (600, 400)
 
     on_a_phone("<body style='margin:0;height:5000px'>", check)
+
+
+@pytest.mark.parametrize(
+    "change", ["scroll", "reload", "hash", "replace", "swap", "notice"]
+)
+def test_a_press_waiting_for_the_model_or_for_confirmation(change: str) -> None:
+    """A page change during inference or confirmation must not send a click to a different button."""
+
+    async def check(phone: Phone, page: Page) -> None:
+        hits = []
+        page.on("console", lambda message: hits.append(message.text))
+
+        async def confirm(action: dict) -> bool:
+            assert action["target"] == "Send"
+            if change == "replace":
+                await page.evaluate("target.replaceWith(target.cloneNode(true))")
+            elif change == "swap":
+                await page.evaluate("scrollTo(0,400)")
+            else:
+                await page.evaluate("note.textContent='Ready'")
+            return True
+
+        questions = AsyncMock(side_effect=confirm)
+        executor = TickExecutor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), questions
+        )
+        histories = []
+        frames = []
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            content = json.loads(request.content)["messages"][1]["content"]
+            histories.append(content[0]["text"])
+            frames.append(
+                [item["image_url"]["url"] for item in content if "image_url" in item]
+            )
+            if len(histories) > 1:
+                return httpx.Response(200, text=stream(COMPLETE))
+            elif change == "scroll":
+                await page.evaluate("scrollTo(0,400)")
+            elif change == "reload":
+                await page.reload()
+            elif change == "hash":
+                await page.evaluate("location.hash='details'")
+            else:
+                pass
+            return httpx.Response(200, text=stream(CLICK + "<MEMO>pressed</MEMO>"))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(5):
+                await executor.run("Send")
+        if change == "notice":
+            assert hits == ["Send"]
+            assert questions.await_count == len(executor.metrics) == 1
+            assert "pressed" in histories[1]
+            assert len(frames[1]) > 1
+        else:
+            assert histories == [histories[0], histories[0]]
+            assert len(frames[1]) == 1
+            if change in ("scroll", "reload", "swap"):
+                assert frames[0] != frames[1]
+            else:
+                pass
+            assert not hits and not executor.irreversible
+            if change in ("replace", "swap"):
+                questions.assert_awaited_once()
+                assert len(executor.metrics) == 1
+            else:
+                questions.assert_not_awaited()
+                assert not executor.metrics
+
+    on_a_phone(
+        """<body style="height:2400px"><div id=note>Inbox</div>
+        <button id=target style="position:absolute;top:210px;left:130px;width:100px;height:60px">Send</button>
+        <button style="position:absolute;top:610px;left:130px;width:100px;height:60px">Cancel</button>
+        <script>
+        if (performance.getEntriesByType('navigation')[0].type==='reload') target.textContent='Delete'
+        document.addEventListener('click',e=>console.log(e.target.textContent))
+        </script>""",
+        check,
+    )
 
 
 def test_a_swipe_scrolls_the_page() -> None:
