@@ -1945,7 +1945,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.expected_clicks = ()
                             if self.click_count and dispatched == rounds * width:
                                 answer = f"Dispatched {dispatched} clicks."
-                                await self.emit({"type": "done", "answer": answer})
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "completed",
+                                        "answer": answer,
+                                    }
+                                )
                                 return answer
                             else:
                                 pass
