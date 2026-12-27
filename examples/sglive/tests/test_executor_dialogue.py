@@ -333,6 +333,30 @@ def test_accessibility_send_without_page_change_is_not_sent(
     assert any(event.get("status") == "failed" for event in events)
 
 
+def test_unconfirmed_send_is_not_retried_or_submitted_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After an accessibility Send has no effect, retrying can send three times."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 600 Send\n",
+            "click 500 600 Send\n",
+            "enter\n",
+            "done 页面没有变化，没有发送。\n",
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.may_act.set()
+    assert (
+        asyncio.run(agent.run("回复这封信，说明天见，然后发出去"))
+        == "页面没有变化，没有发送。"
+    )
+    agent.execute.assert_awaited_once()
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert any(event.get("status") == "failed" for event in events)
+
+
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

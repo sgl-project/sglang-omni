@@ -359,6 +359,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         dispatched = 0
         successful_actions = 0
         last_failure = ""
+        send_needs_check = False
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1734,6 +1735,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         typed_in_rebuilt_field = False
                         observed_wait = False
                         try:
+                            if send_needs_check and action["action"] in (
+                                "click",
+                                "enter",
+                            ):
+                                raise PlaywrightError(
+                                    "Send was not confirmed on the page; do not retry it"
+                                )
                             clicked = action["action"] in (
                                 "click",
                                 "double_click",
@@ -1920,6 +1928,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 message = (
                                     "Send did not change the page; nothing was sent"
                                 )
+                                send_needs_check = True
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"
                                 results[-1] = history[-1]
