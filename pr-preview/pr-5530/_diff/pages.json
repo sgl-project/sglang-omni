@@ -3,13 +3,13 @@
     {
       "page": "cookbook/amphionlive.html",
       "title": "AmphionLive-1.0",
-      "added": 1,
+      "added": 3,
       "removed": 0
     },
     {
       "page": "cookbook/arkasr.html",
       "title": "ARK-ASR-3B",
-      "added": 54,
+      "added": 84,
       "removed": 48
     },
     {
@@ -55,6 +55,12 @@
       "removed": 0
     },
     {
+      "page": "cookbook/nemotron3_5_asr.html",
+      "title": "Nemotron 3.5 ASR",
+      "added": 9,
+      "removed": 0
+    },
+    {
       "page": "cookbook/personaplex.html",
       "title": "PersonaPlex",
       "added": 2,
@@ -75,7 +81,7 @@
     {
       "page": "cookbook/sophon_realtime.html",
       "title": "Sophon-Realtime",
-      "added": 9,
+      "added": 22,
       "removed": 0
     },
     {
@@ -93,8 +99,8 @@
     {
       "page": "cookbook/zonos3.html",
       "title": "Zonos3",
-      "added": 19,
-      "removed": 5
+      "added": 43,
+      "removed": 63
     },
     {
       "page": "developer_reference/ci_labels.html",
@@ -123,7 +129,7 @@
     {
       "page": "other_platforms/installation_cpu.html",
       "title": "Installation \u2014 Intel CPU",
-      "added": 13,
+      "added": 23,
       "removed": 0
     },
     {
