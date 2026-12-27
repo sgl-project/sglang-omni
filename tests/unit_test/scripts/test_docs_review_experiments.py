@@ -32,7 +32,7 @@ from scripts.docs_review.matching import (
     finding_key,
 )
 from scripts.docs_review.models import Finding, Report
-from scripts.docs_review.replay import ReplayCase, dataset_version
+from scripts.docs_review.replay import ReplayCase, dataset_version, rescore_run
 from scripts.docs_review.sources import SourceRecords, recover_run_sources
 from scripts.docs_review.views import DuplicateGroup
 from scripts.review_docs import main
@@ -427,6 +427,34 @@ def test_the_ablation_command_reads_manifests_saved_with_a_byte_order_mark(
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("allow_unverified", [True, False])
+def test_ablation_rechecks_unverified_reports_after_rescore(
+    tmp_path: Path, allow_unverified: bool
+) -> None:
+    """A restored report could be paired without its corresponding cost and completion row."""
+    cases = [make_case("s")]
+    run = arm_run(
+        tmp_path / "base", cases, {"s"}, {}, extra_fields={"input_sha256": None}
+    )
+    output = tmp_path / "rescored"
+    rescore_run(cases, run, output, THRESHOLDS)
+    comparison = compare_arms(
+        cases,
+        run,
+        output,
+        manifest(run, cases, "base"),
+        manifest(output, cases, "candidate"),
+        "held_out",
+        THRESHOLDS,
+        allow_unverified_inputs=allow_unverified,
+    )
+    assert comparison.candidate.complete_case_count == 1
+    assert comparison.candidate.paired_case_count == int(allow_unverified)
+    assert comparison.candidate.model_dump(
+        exclude={"arm"}
+    ) == comparison.baseline.model_dump(exclude={"arm"})
 
 
 def test_ablation_withholds_conflicting_duplicate_hits(tmp_path: Path) -> None:

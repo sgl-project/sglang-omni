@@ -41,7 +41,7 @@ from scripts.docs_review.provenance import (
     classified_evidence_problems,
     evidence_of_report,
 )
-from scripts.docs_review.replay import ReplayCase, dataset_fingerprint
+from scripts.docs_review.replay import ReplayCase, dataset_fingerprint, report_entries
 from scripts.docs_review.sources import SourceRecords
 from scripts.docs_review.views import DuplicateGroup, ViewName, score_views
 
@@ -438,21 +438,17 @@ def arm_figures(
     view_cases: dict[str, dict[str, object]],
     paired: list[str],
     split_cases: list[str],
-    call_cost_cents: object,
     excluded: dict[str, str],
 ) -> ArmFigures:
     """One arm on the paired cases; completion, failures and exclusions over every case of the split."""
-    summary: object = json.loads(
-        (run_directory / "cases.json").read_text(encoding="utf-8")
+    baseline: object = json.loads(
+        (run_directory / "baseline.json").read_text(encoding="utf-8")
     )
-    if not isinstance(summary, list):
-        raise ValueError(f"{run_directory}: cases.json is not a list")
+    if not isinstance(baseline, dict):
+        raise ValueError(f"{run_directory}: not a replay output directory")
     else:
-        rows = {
-            str(r["sample_id"]): r
-            for r in summary
-            if str(r["sample_id"]) in split_cases
-        }
+        rows = report_entries(run_directory, baseline)
+        call_cost_cents = baseline.get("call_cost_cents")
     complete = [
         s for s in split_cases if s in rows and rows[s].get("execution") == "complete"
     ]
@@ -716,12 +712,6 @@ def compare_arms(
                 - len(before["false_positive_ids"]),  # type: ignore[arg-type]
             )
         )
-    costs = {}
-    for name, run in (("baseline", baseline_run), ("candidate", candidate_run)):
-        record: object = json.loads((run / "baseline.json").read_text(encoding="utf-8"))
-        costs[name] = (
-            record.get("call_cost_cents") if isinstance(record, dict) else None
-        )
     notes = [
         "Paired on the cases both arms completed and the view scored in both; "
         "completion, failures and exclusions are over every case of the split.",
@@ -847,7 +837,6 @@ def compare_arms(
             scored["baseline"],
             paired,
             split_cases,
-            costs["baseline"],
             excluded["baseline"],
         ),
         candidate=arm_figures(
@@ -856,7 +845,6 @@ def compare_arms(
             scored["candidate"],
             paired,
             split_cases,
-            costs["candidate"],
             excluded["candidate"],
         ),
         manifest_differences=differences,

@@ -1365,6 +1365,10 @@ def rescore_run(
                         "judgements",
                         "latency_seconds",
                         "request_count",
+                        "tool_call_count",
+                        "token_count",
+                        "usage_cost_cents",
+                        "incomplete_reason",
                         "execution",
                     )
                     if name in entry
