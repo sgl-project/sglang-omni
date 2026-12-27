@@ -178,7 +178,10 @@ def test_same_request_uses_the_draft(
     monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     run = Run(
         [FIRST, "done drafted"],
-        loads=[{"num_running_reqs": 1}, {"num_running_reqs": 0}],
+        loads=[
+            {"num_running_reqs": 1},
+            {"num_running_reqs": 0, "num_waiting_reqs": 0, "num_total_tokens": 0},
+        ],
     )
     assert asyncio.run(run.answer()) == "drafted"
     assert [body["max_tokens"] for body in run.bodies] == [
