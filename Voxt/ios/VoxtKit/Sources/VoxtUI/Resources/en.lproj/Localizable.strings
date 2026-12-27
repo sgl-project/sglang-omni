@@ -1251,8 +1251,15 @@
 "Live while speaking" = "Live while speaking";
 "Stream after stopping" = "Stream after stopping";
 "Single response after stopping" = "Single response after stopping";
-"Currently using %@" = "Currently using %@";
 
 "Change recognition mode?" = "Change recognition mode?";
 "Change mode" = "Change mode";
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur.";
+
+"Automatic (%@)" = "Automatic (%@)";
+"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE).";
+"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON).";
+"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically.";
+"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "Streams audio over WebSocket while you speak for the lowest stop-to-text latency.";
+"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text.";
+"Uploads the full recording once after stopping and waits for one complete JSON response." = "Uploads the full recording once after stopping and waits for one complete JSON response.";

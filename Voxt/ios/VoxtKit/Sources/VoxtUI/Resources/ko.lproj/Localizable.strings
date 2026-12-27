@@ -1251,8 +1251,15 @@
 "Live while speaking" = "말하는 중 실시간 인식";
 "Stream after stopping" = "종료 후 스트리밍 응답";
 "Single response after stopping" = "종료 후 일괄 응답";
-"Currently using %@" = "현재 사용 중: %@";
 
 "Change recognition mode?" = "인식 모드를 변경할까요?";
 "Change mode" = "변경";
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "실제 지원 여부, 지연 시간 및 안정성은 제공업체에 따라 다릅니다. 모드를 변경해도 예상한 결과가 나오지 않을 수 있으며 클라이언트에서 제어할 수 있는 범위는 제한적입니다. 문제가 발생하면 제공업체의 문서나 고객 지원에 문의하세요.";
+
+"Automatic (%@)" = "자동 (%@)";
+"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "지원 시 실시간 WebSocket으로 말하면서 인식하고, 그렇지 않으면 녹음 후 한 번에 업로드합니다(HTTP SSE는 자동 추측하지 않음).";
+"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "실시간 스트리밍이 꺼져 있어 자동 모드는 녹음 후 단일 응답(표준 HTTP JSON)을 사용합니다.";
+"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "호환성을 위해 녹음 후 단일 응답(표준 HTTP JSON)을 기본으로 사용하며 HTTP SSE는 자동으로 켜지 않습니다.";
+"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "말하는 동안 WebSocket으로 오디오를 실시간 전송해 녹음 종료 후 지연을 최소화합니다.";
+"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "녹음 종료 후 전체 오디오를 stream=true와 함께 업로드하고 HTTP SSE로 텍스트를 순차 수신합니다.";
+"Uploads the full recording once after stopping and waits for one complete JSON response." = "녹음 종료 후 전체 오디오를 한 번에 업로드하고 완전한 JSON 응답을 기다립니다.";

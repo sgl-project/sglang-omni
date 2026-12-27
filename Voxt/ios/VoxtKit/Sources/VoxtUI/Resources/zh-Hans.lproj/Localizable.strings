@@ -1251,8 +1251,15 @@
 "Live while speaking" = "边说边识别";
 "Stream after stopping" = "说完流式返回";
 "Single response after stopping" = "说完一次返回";
-"Currently using %@" = "当前使用 %@";
 
 "Change recognition mode?" = "更改识别方式？";
 "Change mode" = "确认更改";
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "实际支持情况、延迟和稳定性取决于提供方。切换模式可能无法达到预期效果，客户端对服务端行为的控制有限，如遇问题请查阅提供方文档或联系其技术支持。";
+
+"Automatic (%@)" = "自动（%@）";
+"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "支持实时 WebSocket 时优先边说边识别，否则改用停录后单次返回，不会自动猜开 HTTP SSE。";
+"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "实时流式开关当前已关闭，自动模式将使用停录后单次返回（标准 HTTP JSON）。";
+"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "默认采用停录后单次返回（标准 HTTP JSON）以保证通用兼容性，不会自动开启 HTTP SSE 流式。";
+"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "说话期间通过 WebSocket 实时发送音频，停录后出字延迟最低。";
+"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "停录后上传整段音频并附带 stream=true，以 HTTP SSE 分段接收文字。";
+"Uploads the full recording once after stopping and waits for one complete JSON response." = "停录后一次性上传整段音频，等待服务端返回完整 JSON 结果。";

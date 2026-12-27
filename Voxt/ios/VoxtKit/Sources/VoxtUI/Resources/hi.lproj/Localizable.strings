@@ -1251,8 +1251,15 @@
 "Live while speaking" = "बोलते समय लाइव";
 "Stream after stopping" = "रुकने के बाद स्ट्रीम";
 "Single response after stopping" = "रुकने के बाद एक बार उत्तर";
-"Currently using %@" = "अभी उपयोग: %@";
 
 "Change recognition mode?" = "पहचान मोड बदलें?";
 "Change mode" = "मोड बदलें";
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "वास्तविक समर्थन, विलंबता और स्थिरता आपके प्रदाता पर निर्भर करती है। इस मोड को बदलने से अपेक्षित परिणाम न मिलने की संभावना हो सकती है, और सर्वर व्यवहार पर Voxt का नियंत्रण सीमित है। समस्या होने पर अपने प्रदाता के दस्तावेज़ या सहायता से संपर्क करें।";
+
+"Automatic (%@)" = "स्वचालित (%@)";
+"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "उपलब्ध होने पर बोलते समय लाइव WebSocket उपयोग करता है, अन्यथा रुकने के बाद एक बार अपलोड करता है (HTTP SSE स्वतः चालू नहीं करता)।";
+"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "लाइव स्ट्रीमिंग बंद है, इसलिए स्वचालित मोड रुकने के बाद एक बार अपलोड (मानक HTTP JSON) उपयोग करता है।";
+"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "संगतता के लिए डिफ़ॉल्ट रूप से रुकने के बाद एकल उत्तर (मानक HTTP JSON) उपयोग करता है और HTTP SSE स्वतः चालू नहीं करता।";
+"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "बोलते समय WebSocket पर ऑडियो स्ट्रीम करता है ताकि रुकने पर सबसे कम विलंबता मिले।";
+"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "रुकने के बाद पूरी रिकॉर्डिंग stream=true के साथ अपलोड करता है और HTTP SSE से क्रमिक पाठ पढ़ता है।";
+"Uploads the full recording once after stopping and waits for one complete JSON response." = "रुकने के बाद पूरी रिकॉर्डिंग एक बार अपलोड करता है और एक पूर्ण JSON उत्तर की प्रतीक्षा करता है।";

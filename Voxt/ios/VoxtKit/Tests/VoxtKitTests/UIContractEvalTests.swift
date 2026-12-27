@@ -346,6 +346,8 @@ struct UIContractEvalTests {
         #expect(providers.contains("\"provider.detail.speechTransportMode\""))
         #expect(providers.contains("\"provider.detail.advanced\""))
         #expect(providers.contains("\"Change recognition mode?\""))
+        #expect(providers.contains("\"Automatic (%@)\""))
+        #expect(providers.contains("speechTransportExplanation"))
         #expect(!providers.contains("model.settings.developer.enabled, supportedSpeechTransports"))
         #expect(providers.contains(".pickerStyle(.menu)"))
         #expect(providers.contains("ContinuousClock.now"))

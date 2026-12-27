@@ -1901,18 +1901,36 @@ struct ProviderAccountDetailView: View {
     private var speechTransportPicker: some View {
         VStack(alignment: .leading, spacing: 4) {
             Picker(L("Recognition mode"), selection: speechTransportBinding) {
-                Text(L("Automatic")).tag(SpeechTransport.automatic)
+                Text(String(format: L("Automatic (%@)"), speechTransportTitle(resolvedAutomaticTransport))).tag(SpeechTransport.automatic)
                 ForEach(supportedSpeechTransports, id: \.self) { mode in
                     Text(speechTransportTitle(mode)).tag(mode)
                 }
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier("provider.detail.speechTransportMode")
-            if speechTransport == .automatic {
-                Text(String(format: L("Currently using %@"), speechTransportTitle(resolvedAutomaticTransport)))
-                    .voxtText(.caption)
-                    .foregroundStyle(theme.colors.textSecondary.color)
+            Text(speechTransportExplanation)
+                .voxtText(.caption)
+                .foregroundStyle(theme.colors.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var speechTransportExplanation: String {
+        switch speechTransport {
+        case .automatic:
+            if supportedSpeechTransports.contains(.websocket) {
+                if resolvedAutomaticTransport == .websocket {
+                    return L("Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE).")
+                }
+                return L("Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON).")
             }
+            return L("Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically.")
+        case .websocket:
+            return L("Streams audio over WebSocket while you speak for the lowest stop-to-text latency.")
+        case .sse:
+            return L("Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text.")
+        case .batch:
+            return L("Uploads the full recording once after stopping and waits for one complete JSON response.")
         }
     }
 

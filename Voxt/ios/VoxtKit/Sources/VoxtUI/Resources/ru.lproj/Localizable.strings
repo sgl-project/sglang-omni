@@ -1251,8 +1251,15 @@
 "Live while speaking" = "Во время речи";
 "Stream after stopping" = "Поток после остановки";
 "Single response after stopping" = "Один ответ после остановки";
-"Currently using %@" = "Сейчас: %@";
 
 "Change recognition mode?" = "Изменить режим распознавания?";
 "Change mode" = "Изменить";
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "Фактическая поддержка, задержка и стабильность зависят от вашего провайдера. Смена режима может не дать ожидаемого результата, а возможности клиента влиять на сервер ограничены. При возникновении проблем обратитесь к документации или в поддержку провайдера.";
+
+"Automatic (%@)" = "Авто (%@)";
+"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "Использует WebSocket в реальном времени, если он поддерживается; иначе отправляет запись целиком после остановки (HTTP SSE не включается автоматически).";
+"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "Потоковый режим отключен, поэтому Авто отправляет запись целиком после остановки (обычный HTTP JSON).";
+"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "По умолчанию используется один ответ после остановки (обычный HTTP JSON) для совместимости; HTTP SSE автоматически не включается.";
+"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "Передает аудио по WebSocket во время речи для минимальной задержки после остановки.";
+"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "Отправляет всю запись после остановки с параметром stream=true и получает текст по частям через HTTP SSE.";
+"Uploads the full recording once after stopping and waits for one complete JSON response." = "Отправляет всю запись один раз после остановки и ожидает один полный JSON-ответ.";

@@ -1251,8 +1251,15 @@
 "Live while speaking" = "Live beim Sprechen";
 "Stream after stopping" = "Streaming nach dem Stoppen";
 "Single response after stopping" = "Einzelantwort nach dem Stoppen";
-"Currently using %@" = "Aktuell: %@";
 
 "Change recognition mode?" = "Erkennungsmodus ändern?";
 "Change mode" = "Ändern";
 "Actual support, latency, and stability depend on your provider. Changing this mode may not produce the expected result, and Voxt has limited control over server behavior. Consult your provider's documentation or support if issues occur." = "Tatsächliche Unterstützung, Latenz und Stabilität hängen von Ihrem Anbieter ab. Ein Wechsel dieses Modus liefert möglicherweise nicht das erwartete Ergebnis, und Voxt hat nur begrenzten Einfluss auf das Serververhalten. Wenden Sie sich bei Problemen an die Dokumentation oder den Support Ihres Anbieters.";
+
+"Automatic (%@)" = "Automatisch (%@)";
+"Uses live WebSocket while speaking when available; otherwise uploads once after stopping (never guesses HTTP SSE)." = "Nutzt bei Verfügbarkeit Live-WebSocket beim Sprechen, sonst einen einzelnen Upload nach dem Stoppen (aktiviert HTTP SSE nie automatisch).";
+"Live streaming is off, so Automatic uploads once after stopping (standard HTTP JSON)." = "Live-Streaming ist aus; Automatisch sendet daher nach dem Stoppen eine einzelne Anfrage (Standard-HTTP-JSON).";
+"Defaults to a single response after stopping (standard HTTP JSON) for compatibility; never enables HTTP SSE automatically." = "Nutzt aus Kompatibilitätsgründen standardmäßig eine einzelne Antwort nach dem Stoppen (Standard-HTTP-JSON) und aktiviert HTTP SSE nie automatisch.";
+"Streams audio over WebSocket while you speak for the lowest stop-to-text latency." = "Sendet Audio während des Sprechens live per WebSocket für minimale Latenz beim Stoppen.";
+"Uploads the full recording after stopping with stream=true and reads incremental HTTP SSE text." = "Lädt die komplette Aufnahme nach dem Stoppen mit stream=true hoch und liest schrittweisen HTTP-SSE-Text.";
+"Uploads the full recording once after stopping and waits for one complete JSON response." = "Lädt die komplette Aufnahme nach dem Stoppen einmalig hoch und wartet auf eine vollständige JSON-Antwort.";
