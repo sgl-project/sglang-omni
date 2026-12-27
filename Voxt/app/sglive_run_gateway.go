@@ -4,6 +4,7 @@ package main
 // that it holds, and the pauses while Voxt records for itself (docs/sglive.md).
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,9 +51,26 @@ var sgliveShipped = func() bool {
 	return ok && os.Getenv(sgliveEnv) == ""
 }
 
+// sgliveLook is the colours of the overlays and the reading font, for the bar.
+func (a *app) sgliveLook() sglive.Look {
+	look := sglive.Look{Theme: settings.ThemeLight, Font: cmp.Or(settings.NormalizeFont(a.prefs.Appearance.Font), "system")}
+	switch {
+	case a.prefs.Appearance.Theme == settings.ThemeBlack:
+		look.Theme = settings.ThemeBlack
+	case settings.OverlayDark(a.prefs, a.systemDark):
+		look.Theme = settings.ThemeDark
+	}
+	if a.prefs.Appearance.Palette != settings.DefaultPalette {
+		ink := paletteTokensMode(a.prefs.Appearance.Palette, look.Theme != settings.ThemeLight, look.Theme == settings.ThemeBlack).AccentInk
+		look.Accent = fmt.Sprintf("#%02x%02x%02x", ink.R, ink.G, ink.B)
+	}
+	return look
+}
+
 // runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
-func (a *app) runSGLive(ctx context.Context, start int, model settings.TaskModel) error {
+func (a *app) runSGLive(ctx context.Context, start int, model settings.TaskModel, look sglive.Look) error {
 	gateway, _ := gatewayInApp()
+	gateway.Look = look
 	gateway.Log = a.logSGLive
 	if a.logDir != "" {
 		gateway.LogDir = filepath.Join(a.logDir, "sglive")

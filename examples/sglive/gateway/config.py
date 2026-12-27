@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
@@ -165,6 +166,21 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
+    bar_theme: Literal["light", "dark", "black"] = option(
+        "dark",
+        "screen",
+        "colors of the status bar: light, dark or black (default dark)",
+    )
+    bar_color: str | None = option(
+        None,
+        "screen",
+        "accent color of the status bar as #rrggbb (default: the green of Voxt)",
+    )
+    bar_font: Literal["serif", "system", "mono"] = option(
+        "serif",
+        "screen",
+        "font of the status bar on macOS: serif, system or mono (default serif)",
+    )
     reply_seconds: float | None = option(
         None,
         "screen",
@@ -209,6 +225,14 @@ class Settings(BaseModel):
     @classmethod
     def strip_trailing_slashes(cls, value: str) -> str:
         return value.rstrip("/")
+
+    @field_validator("bar_color")
+    @classmethod
+    def is_hex_color(cls, value: str | None) -> str | None:
+        if value is None or re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            return value
+        else:
+            raise ValueError("Input should be a color as #rrggbb")
 
     @field_validator("front_ws", "tts_base_url", mode="before")
     @classmethod

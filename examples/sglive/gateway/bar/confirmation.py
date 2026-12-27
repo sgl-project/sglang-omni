@@ -4,6 +4,7 @@ import math
 import sys
 
 import AppKit
+from gateway.bar.fonts import bar_font
 
 PADDING_POINTS = 14
 GUIDANCE_HEIGHT_POINTS = 17
@@ -24,11 +25,11 @@ class ConfirmationContent:
     ) -> None:
         self.view = view
         self.guidance = AppKit.NSTextField.labelWithString_("")
-        self.guidance.setFont_(AppKit.NSFont.systemFontOfSize_(12))
+        self.guidance.setFont_(bar_font(12))
         self.guidance.setTextColor_(secondary)
         self.guidance.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         self.footer = AppKit.NSTextField.labelWithString_("")
-        self.footer.setFont_(AppKit.NSFont.systemFontOfSize_(12))
+        self.footer.setFont_(bar_font(12))
         self.footer.setTextColor_(foreground)
         self.scroll_view = AppKit.NSScrollView.alloc().initWithFrame_(((0, 0), (1, 1)))
         self.scroll_view.setBorderType_(AppKit.NSNoBorder)

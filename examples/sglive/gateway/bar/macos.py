@@ -14,8 +14,10 @@ from typing import Protocol
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import TaskBox
+from gateway.bar.box import APPEARANCE, TaskBox
+from gateway.bar.colors import COLORS, components
 from gateway.bar.confirmation import ConfirmationContent
+from gateway.bar.fonts import bar_font
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import AgentPointerOverlay, StepLine, marker_location
 from gateway.bar.state import (
@@ -45,15 +47,9 @@ POINTER_HIDE_POLL_SECONDS = 0.005
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
 OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
-PANEL_GLASS = "#222527"
-PANEL_EDGE = "#414649"
-FOREGROUND = "#edf0f2"
-SECONDARY = "#a6afb5"
-TEAL = "#46d5bd"
-CONTROL_BACKGROUND = "#33383b"
 STATUS_TINTS = {
-    Phase.CONFIRMING: "#f1c479",
-    Phase.FAILED: "#f3a5ab",
+    Phase.CONFIRMING: COLORS.warning,
+    Phase.FAILED: COLORS.danger,
 }
 CARD_HEIGHT = 54
 GAP = 8
@@ -358,11 +354,6 @@ def send_command(command: str) -> None:
     send_message({"type": "bar_command", "command": command})
 
 
-def components(hex_color: str) -> tuple[float, float, float]:
-    red, green, blue = (int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5))
-    return red, green, blue
-
-
 def text_color(hex_color: str) -> AppKit.NSColor:
     return AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(
         *components(hex_color), 1.0
@@ -392,8 +383,8 @@ def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
     view.layer().setMasksToBounds_(True)
     dark = shape(((0, 0), frame[1]), radius)
     dark.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
-    # The material alone turns light gray over a bright window, where the text is hard to read.
-    dark.layer().setBackgroundColor_(layer_color(PANEL_GLASS, GLASS_OPACITY))
+    # The material alone takes the color of the window behind it, where the text is hard to read.
+    dark.layer().setBackgroundColor_(layer_color(COLORS.face, GLASS_OPACITY))
     view.addSubview_(dark)
     return view
 
@@ -432,7 +423,7 @@ def style_button(
     title: str,
     background: str | None,
     size: float = 12,
-    color: str = FOREGROUND,
+    color: str = COLORS.text,
 ) -> None:
     """Without a background of its own the button lets the glass show."""
     control.layer().setBackgroundColor_(
@@ -445,9 +436,7 @@ def style_button(
         AppKit.NSAttributedString.alloc().initWithString_attributes_(
             title,
             {
-                AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_weight_(
-                    size, AppKit.NSFontWeightMedium
-                ),
+                AppKit.NSFontAttributeName: bar_font(size, True),
                 AppKit.NSForegroundColorAttributeName: text_color(color),
                 AppKit.NSParagraphStyleAttributeName: paragraph,
             },
@@ -547,25 +536,25 @@ def main() -> None:
     panel.setOpaque_(False)
     panel.setBackgroundColor_(AppKit.NSColor.clearColor())
     panel.setHasShadow_(False)
-    panel.setAppearance_(
-        AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
-    )
-    small = AppKit.NSFont.systemFontOfSize_weight_(11, AppKit.NSFontWeightMedium)
-    body = AppKit.NSFont.systemFontOfSize_(13.5)
+    panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(APPEARANCE))
+    small = bar_font(11, True)
+    body = bar_font(13.5)
     card = glass(((0, BAR_HEIGHT + GAP), (width, CARD_HEIGHT)), 16)
     card_outline = shape(((0, 0), (width, CARD_HEIGHT)), 16, 1.4)
-    card_outline.layer().setBorderColor_(layer_color(PANEL_EDGE))
+    card_outline.layer().setBorderColor_(layer_color(COLORS.edge))
     dot = shape(((14, CARD_HEIGHT - 21), (6, 6)), 3)
-    dot.layer().setBackgroundColor_(layer_color(TEAL))
+    dot.layer().setBackgroundColor_(layer_color(COLORS.accent))
     title = label(((26, CARD_HEIGHT - 25), (160, 14)), small)
     title.setStringValue_("LIVE VOICE")
-    title.setTextColor_(text_color(TEAL))
+    title.setTextColor_(text_color(COLORS.accent))
     voice = label(((14, 9), (width - 28, 19)), body)
-    voice.setTextColor_(text_color(FOREGROUND))
+    voice.setTextColor_(text_color(COLORS.text))
     for part in (card_outline, dot, title, voice):
         card.addSubview_(part)
     confirmation = (
-        ConfirmationContent(card, body, text_color(FOREGROUND), text_color(SECONDARY))
+        ConfirmationContent(
+            card, body, text_color(COLORS.text), text_color(COLORS.secondary)
+        )
         if has_controls
         else None
     )
@@ -575,11 +564,11 @@ def main() -> None:
 
     bar = glass(((0, 0), (width, BAR_HEIGHT)), BAR_HEIGHT / 2)
     bar_outline = shape(((0, 0), (width, BAR_HEIGHT)), BAR_HEIGHT / 2, 1.0)
-    bar_outline.layer().setBorderColor_(layer_color(PANEL_EDGE))
+    bar_outline.layer().setBorderColor_(layer_color(COLORS.edge))
     bar.addSubview_(bar_outline)
     controls = BarControls.alloc().init()
     status = label(((16, 12), (width - 32, 21)), body)
-    status.setTextColor_(text_color(FOREGROUND))
+    status.setTextColor_(text_color(COLORS.text))
     status_button = button(
         ((12, 8), (width - ACTION_SIZE - 34, 28)),
         controls,
@@ -608,7 +597,7 @@ def main() -> None:
     command_field.setBezeled_(False)
     command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
     command_field.setDrawsBackground_(False)
-    command_field.setTextColor_(text_color(FOREGROUND))
+    command_field.setTextColor_(text_color(COLORS.text))
     command_field.setTarget_(controls)
     command_field.setAction_("submitText:")
     command_field.setDelegate_(controls)
@@ -622,7 +611,7 @@ def main() -> None:
         None,
     )
     action_button.setImagePosition_(AppKit.NSImageOnly)
-    action_button.setContentTintColor_(text_color(FOREGROUND))
+    action_button.setContentTintColor_(text_color(COLORS.text))
     end_button = button(
         (
             (
@@ -634,7 +623,7 @@ def main() -> None:
         controls,
         "endSession:",
         "×",
-        CONTROL_BACKGROUND,
+        COLORS.control,
     )
     end_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
     end_button.setHidden_(True)
@@ -837,7 +826,7 @@ def main() -> None:
             pass
         name, step_text = capsule_lines(current_view, task_status)
         style_button(status_button, name, None)
-        style_button(step_button, step_text, None, 11, SECONDARY)
+        style_button(step_button, step_text, None, 11, COLORS.secondary)
         place_status()
         usage = (
             "点击输入指令，拖动背景移动"
@@ -954,7 +943,7 @@ def main() -> None:
             controls,
             close_action,
             "×",
-            CONTROL_BACKGROUND,
+            COLORS.control,
         )
         close_box_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
         return TaskBox(
@@ -962,7 +951,7 @@ def main() -> None:
             box_glass,
             close_box_button,
             ConfirmationContent(
-                box_glass, body, text_color(FOREGROUND), text_color(SECONDARY)
+                box_glass, body, text_color(COLORS.text), text_color(COLORS.secondary)
             ),
             is_free,
         )
@@ -1055,7 +1044,7 @@ def main() -> None:
                 voice.setStringValue_(view.voice)
                 status.setStringValue_(view.status)
                 status.setTextColor_(
-                    text_color(STATUS_TINTS.get(view.phase, FOREGROUND))
+                    text_color(STATUS_TINTS.get(view.phase, COLORS.text))
                 )
                 continue
 
@@ -1112,7 +1101,7 @@ def main() -> None:
                 layer_color(
                     STATUS_TINTS.get(
                         current_view.phase,
-                        TEAL if current_view.mic_active else PANEL_EDGE,
+                        COLORS.accent if current_view.mic_active else COLORS.edge,
                     )
                 )
             )
