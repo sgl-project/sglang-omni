@@ -196,6 +196,7 @@ class ModelCalls:
     last_reasoning: str = ""
     last_tool_calls: str = ""
     stop_reason: str = ""
+    has_refused: bool = False
     has_more_room: bool = False
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
@@ -747,6 +748,8 @@ class ModelCalls:
                     f"{LOG_PREFIX}{self.model} gave no command ({fault}), "
                     f"reply {attempt + 1} of {REPLIES_PER_STEP}"
                 )
+                if fault == "refused":
+                    return
                 self.has_more_room = "thinking" in fault or fault == "cut off"
                 note = no_action_note(self.reply_problem(fault))
         finally:
@@ -756,10 +759,10 @@ class ModelCalls:
         """The kind of a reply without a command, in words that hold nothing of the reply."""
         words = ActionText().feed(self.last_reply).strip()
         is_thinking = not words and bool(self.last_reasoning or self.last_reply.strip())
-        if self.cut_off:
-            return "cut off while thinking" if is_thinking else "cut off"
-        elif self.stop_reason == "refusal":
+        if self.has_refused or self.stop_reason == "refusal":
             return "refused"
+        elif self.cut_off:
+            return "cut off while thinking" if is_thinking else "cut off"
         elif not self.stop_reason:
             return "broke off"
         elif self.last_tool_calls or MISFORMATTED.search(words):
@@ -855,6 +858,7 @@ class ModelCalls:
         system = system or self.line_system_prompt()
         self.cut_off = False
         self.last_reasoning = self.last_tool_calls = self.stop_reason = ""
+        self.has_refused = False
         profile = model_profile(self.model)
         if profile.anthropic_api:
             assert isinstance(image, str)
@@ -989,6 +993,8 @@ class ModelCalls:
             else:
                 pass
             delta = choice.get("delta") or {}
+            if delta.get("refusal"):
+                self.has_refused = True
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning

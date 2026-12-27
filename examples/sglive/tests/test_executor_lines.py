@@ -4723,7 +4723,7 @@ def test_no_command_logs_claude_stop_reason(
         async def get_final_message(self) -> Mock:
             return Mock(stop_reason=self.reason)
 
-    reasons = iter(["refusal", "max_tokens", "refusal", "refusal"])
+    reasons = iter(["max_tokens", "refusal"])
 
     async def read() -> list[tuple[dict[str, str | int], str]]:
         actor = Executor(
@@ -4746,12 +4746,8 @@ def test_no_command_logs_claude_stop_reason(
         if record.getMessage().startswith("No command in")
     ]
     assert warnings == [
-        "No command in claude-sonnet-5-5 reply (first try, stop reason 'refusal'): reply=''",
-        "No command in claude-sonnet-5-5 reply (retry, stop reason 'max_tokens'): reply=''",
-        *[
-            "No command in claude-sonnet-5-5 reply (retry, stop reason 'refusal'): reply=''"
-        ]
-        * 2,
+        "No command in claude-sonnet-5-5 reply (first try, stop reason 'max_tokens'): reply=''",
+        "No command in claude-sonnet-5-5 reply (retry, stop reason 'refusal'): reply=''",
     ]
 
 

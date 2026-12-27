@@ -159,7 +159,6 @@ def test_a_command_before_the_bad_words_is_performed_once(
         (chunk({"reasoning_content": "secret"}, "length"), "cut off while thinking"),
         (reply("secret", "length"), "cut off"),
         (chunk({"content": "secret"}), "broke off"),
-        (reply("", "refusal"), "refused"),
         (reply("[CLICK] secret"), "wrong format"),
         (reply("Click the secret button"), "wrong format"),
         (CALLED.replace("key", "secret"), "wrong format"),
@@ -179,6 +178,36 @@ def test_the_log_that_voxt_keeps_names_the_kind_and_nothing_of_the_reply(
         f"{requests.LOG_PREFIX}test gave no command ({fault}), reply {number} of 4"
         for number in (1, 2)
     ]
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        reply("", "refusal"),
+        chunk({"refusal": "No secret."}) + reply(""),
+        chunk({"refusal": "No secret."}) + reply("[CLICK] 200 500 Send"),
+        chunk({"refusal": "No secret."}) + reply("", "length"),
+    ],
+    ids=["finish reason", "delta", "delta with words", "delta cut off"],
+)
+@pytest.mark.parametrize("before", [[], [""]], ids=["first", "after an empty reply"])
+def test_a_refusal_ends_the_task_and_is_not_asked_again(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refused: str,
+    before: list[str],
+) -> None:
+    """The command that would follow must never run."""
+    replies = [*map(reply, before), refused, reply("type hello\n"), reply("done Ok")]
+    ended, bodies, performed, events = run_task(monkeypatch, replies)
+    assert ended is None and not performed
+    assert len(bodies) == len(before) + 1
+    assert [e for e in events if e["type"] == "done"] == [
+        {"type": "done", "status": "failed", "answer": FAILED}
+    ]
+    lines = [r.getMessage() for r in caplog.records]
+    kept = [line for line in lines if line.startswith(requests.LOG_PREFIX)]
+    assert "(refused)" in kept[-1] and "secret" not in "".join(kept)
 
 
 @pytest.mark.parametrize("number", [1, 2, 3, 4])
@@ -304,7 +333,6 @@ XML_SEND = "<function=click>\n<parameter=element>\nSend\n</parameter>\n</functio
 @pytest.mark.parametrize(
     "bad",
     [
-        ended_with("[CLICK] 200 500 Send", "refusal"),
         ended_with("[CLICK] 200 500 Send", "stop"),
         send_call("", '{"x": 200, "y": 500}'),
         send_call("", '{"x": 200, "width": 500}'),
@@ -314,7 +342,6 @@ XML_SEND = "<function=click>\n<parameter=element>\nSend\n</parameter>\n</functio
         reply("[TYPE] new draft\n[CLICK] 200 500 Send"),
         reply("[CLICK] 200 500 Send; [TYPE] new draft"),
         reply("[CLICK] 200 500 Send; [CLICK] 200 600 Delete"),
-        chunk({"refusal": "No."}) + reply("[CLICK] 200 500 Send"),
         reply("**click 200 500 Send**"),
         reply("Click 200 500 Send"),
     ],
