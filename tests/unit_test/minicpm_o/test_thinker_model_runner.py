@@ -2335,6 +2335,41 @@ def test_repeated_history_tokens_are_penalized_once() -> None:
     assert sample(runner, logits, [unit_request(state)]) == [PLAIN_TOKEN_ID]
 
 
+PENALTY_TEST_VOCAB_SIZE = 8192
+
+
+def test_repetition_penalty_uses_only_recent_token_storage() -> None:
+    """A short repetition window used to allocate another full batch of logits."""
+    short_window = session_state(repetition_penalty=2.0, repetition_window_size=3)
+    short_window.generated_history = [
+        THIRD_TOKEN_ID,
+        PLAIN_TOKEN_ID,
+        OTHER_TOKEN_ID,
+        PLAIN_TOKEN_ID,
+    ]
+    long_window = session_state(repetition_penalty=1.5, repetition_window_size=4)
+    long_window.generated_history = [THIRD_TOKEN_ID]
+    disabled = session_state()
+    disabled.generated_history = [OTHER_TOKEN_ID]
+    empty = session_state(repetition_penalty=1.2)
+    logits = torch.full((4, PENALTY_TEST_VOCAB_SIZE), 6.0)
+    logits[0, OTHER_TOKEN_ID] = -8.0
+    expected = logits.clone()
+    expected[0, PLAIN_TOKEN_ID] = 3.0
+    expected[0, OTHER_TOKEN_ID] = -4.0
+    expected[1, THIRD_TOKEN_ID] = 4.0
+
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as profile:
+        duplex_sampler.apply_repetition_penalty(
+            logits, [short_window, long_window, disabled, empty]
+        )
+
+    torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+    assert max(event.cpu_memory_usage for event in profile.events()) < logits.nbytes
+
+
 def test_history_keeps_only_the_repetition_window() -> None:
     runner = duplex_runner(SPECIAL_TOKENS)
     state = session_state(repetition_window_size=2)

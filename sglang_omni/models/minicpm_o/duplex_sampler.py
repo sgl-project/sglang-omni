@@ -345,42 +345,30 @@ def apply_repetition_penalty(
     logits: torch.Tensor, thinker_states: list[MiniCPMOThinkerSessionState]
 ) -> None:
     """Divide each row's recently generated token logits by that session's penalty, in place."""
-    penalty_windows: list[list[int]] = []
-    for thinker_state in thinker_states:
+    rows: list[int] = []
+    token_ids: list[int] = []
+    penalties: list[float] = []
+    for row, thinker_state in enumerate(thinker_states):
         sampling = thinker_state.sampling
         history = thinker_state.generated_history
         if sampling.repetition_penalty != 1.0 and history:
-            penalty_windows.append(
-                sorted(set(history[-sampling.repetition_window_size :]))
-            )
+            recent_tokens = set(history[-sampling.repetition_window_size :])
+            rows.extend([row] * len(recent_tokens))
+            token_ids.extend(recent_tokens)
+            penalties.extend([sampling.repetition_penalty] * len(recent_tokens))
         else:
-            penalty_windows.append([])
-    window_width = max(len(window) for window in penalty_windows)
-    if window_width == 0:
+            pass
+    if not token_ids:
         return
     else:
         pass
-    vocab_size = logits.shape[-1]
-    penalties = torch.tensor(
-        [[state.sampling.repetition_penalty] for state in thinker_states],
-        dtype=torch.float32,
-        device=logits.device,
+    row_indices, token_indices = torch.tensor(
+        [rows, token_ids], dtype=torch.long, device=logits.device
     )
-    # note (ruoyu): A spare vocabulary column absorbs the padding of shorter windows.
-    padded_index = torch.tensor(
-        [
-            window + [vocab_size] * (window_width - len(window))
-            for window in penalty_windows
-        ],
-        dtype=torch.long,
-        device=logits.device,
-    )
-    widened_logits = torch.cat([logits, logits.new_zeros(logits.shape[0], 1)], dim=-1)
     # note (Junnan Li): Matches the checkpoint sampler, which ignores the logit sign.
-    widened_logits.scatter_(
-        -1, padded_index, widened_logits.gather(-1, padded_index) / penalties
+    logits[row_indices, token_indices] /= torch.tensor(
+        penalties, dtype=torch.float32, device=logits.device
     )
-    logits.copy_(widened_logits[:, :vocab_size])
 
 
 def sample_candidates(
