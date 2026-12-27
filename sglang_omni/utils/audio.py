@@ -25,6 +25,9 @@ from sglang import LazyImport
 current_platform: LazyImport = LazyImport("sglang_omni.platforms", "current_platform")
 
 _DEFAULT_REQUEST_TIMEOUT = 5
+# torchaudio.functional.resample's defaults.
+RESAMPLE_LOWPASS_FILTER_WIDTH = 6
+RESAMPLE_ROLLOFF = 0.99
 logger = logging.getLogger(__name__)
 
 
@@ -223,6 +226,28 @@ def try_fast_wav_decode(data: bytes) -> tuple[torch.Tensor, int] | None:
     else:
         pass
     return torch.from_numpy(audio), sample_rate
+
+
+def resample_kernel_half_width(source_sample_rate: int, target_sample_rate: int) -> int:
+    """Source samples torchaudio's default sinc kernel for the rate pair reads to each side, without building it."""
+    gcd = math.gcd(source_sample_rate, target_sample_rate)
+    source = source_sample_rate // gcd
+    target = target_sample_rate // gcd
+    # Same float arithmetic as torchaudio's kernel width.
+    base_freq = min(source, target)
+    base_freq *= RESAMPLE_ROLLOFF
+    return math.ceil(RESAMPLE_LOWPASS_FILTER_WIDTH * source / base_freq)
+
+
+def resample_kernel_elements(source_sample_rate: int, target_sample_rate: int) -> int:
+    """Elements of torchaudio's default sinc kernel for the rate pair, without building it."""
+    gcd = math.gcd(source_sample_rate, target_sample_rate)
+    kernel_half_width = resample_kernel_half_width(
+        source_sample_rate, target_sample_rate
+    )
+    return (
+        target_sample_rate // gcd * (source_sample_rate // gcd + 2 * kernel_half_width)
+    )
 
 
 @functools.lru_cache(maxsize=32)

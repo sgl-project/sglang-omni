@@ -54,6 +54,7 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import (
+    APPROVES_ALL,
     DICTATION_MENTION,
     DICTATION_OFF,
     QUESTION_FILLER,
@@ -697,11 +698,10 @@ class Routing:
                 self.checking_stop = False
             else:
                 pass
-            if isinstance(utterance, str) and asyncio.current_task() not in (
-                self.pending,
-                self.task,
-            ):
+            if asyncio.current_task() not in (self.pending, self.task):
                 return
+            else:
+                pass
             # Note (Sh-Gao): a discarded partial will never get a final signal, even if its transport raises during cancellation.
             if not final.is_set():
                 if self.pending is not asyncio.current_task():
@@ -953,8 +953,18 @@ class Routing:
                         "Confirmation was already handled by voice."
                     )
                 answer = in_simplified(text).strip().rstrip("。.!！")
+                # Only an answer that says nothing else, or "我都确认，但是先别发" would approve.
+                # Note (Jiaxin Deng): ASR can drop the question mark of "我都确认？", so it never answers for money or a loss.
+                is_for_all = self.confirm_is_extra and bool(
+                    APPROVES_ALL.fullmatch(answer)
+                )
+                if is_for_all and self.executor is not None:
+                    self.executor.approves_all = True
+                else:
+                    pass
                 pending.set_result(
-                    bool(YES_WORDS.fullmatch(answer))
+                    is_for_all
+                    or bool(YES_WORDS.fullmatch(answer))
                     or answer in ("你自己确认", "全部批准", "全部同意")
                 )
                 return
@@ -1724,7 +1734,20 @@ class Routing:
             # Note (Jiaxin Deng): with only the list, Qwen typed SGLang for every SGLive that was heard right (30/30).
             others = [name for name in names if name not in heard]
             examples = f"{', '.join(heard + others)}; already spelled right: {', '.join(heard)}"
-        note = self.change_note(earlier) if earlier else self.revision_note(context)
+        if earlier:
+            note = self.change_note(earlier)
+        elif (
+            not alone
+            and memory.events
+            and memory.events[-1].kind == EventKind.INTERRUPTION
+            and memory.events[-1].text in ("client", "voice")
+        ):
+            note = (
+                "The user stopped the previous task. You can still use its facts and the actions already taken. "
+                "Do only what the user now asks. Do not carry out unfinished steps unless explicitly asked to resume."
+            )
+        else:
+            note = self.revision_note(context)
         return f'{self.look_head(context)}{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
 
     async def polish(self, text: str) -> str:
@@ -1815,6 +1838,9 @@ class Routing:
             raise asyncio.CancelledError
         if not from_text:
             self.mark_speech_consumed("Dictation was already handled by voice.")
+        target = (
+            self.tabs.typing_target if self.tabs and not (CLIENT or DESKTOP) else None
+        )
         if entering:
             await self.begin_task(text, since, vision=False)
             self.dictating = True
@@ -1825,9 +1851,18 @@ class Routing:
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
         try:
+            untyped = None
             if not text:
                 return True
             elif not entering:
+                if (
+                    self.task
+                    and not self.task.done()
+                    and not self.task.cancelling()
+                    and self.executor
+                    and not self.executor.stopped.is_set()
+                ):
+                    untyped = self.executor.untyped_dictation
                 await self.begin_task(text, since, vision=False)
             else:
                 pass
@@ -1850,14 +1885,28 @@ class Routing:
                 ),
                 text,
             )
-            await self.fast(
-                (
-                    {"action": "press_key", "key": editing_key}
-                    if editing_key
-                    else {"action": "type_text", "text": text}
-                ),
-                0.0,
-            )
+            # Only words still waiting for focus can be transferred to the next utterance.
+            actions = []
+            if untyped and (editing_key or untyped[0] == target):
+                target, actions = untyped
+            if editing_key:
+                actions.append({"action": "press_key", "key": editing_key})
+            else:
+                if actions and actions[-1]["action"] == "type_text":
+                    text = actions.pop()["text"] + text
+                actions.append({"action": "type_text", "text": text})
+            if target is None or not self.executor:
+                await self.fast(actions[0], 0.0)
+                return True
+            while actions:
+                action = actions[0]
+                if action["action"] == "type_text":
+                    self.executor.untyped_dictation = target, actions
+                if not await self.fast(
+                    action, 0.0, more=len(actions) > 1, key_target=target
+                ):
+                    break
+                actions.pop(0)
         finally:
             if leaving and self.dictating:
                 self.dictating, self.typed_target = False, None
@@ -1921,8 +1970,15 @@ class Routing:
             # The window is unknown when a client types the words.
             return typed is not None and typed == current
 
-    async def fast(self, action: dict, route_ms: float) -> None:
-        """A request the router resolved by itself: one deterministic action, no screenshot loop."""
+    async def fast(
+        self,
+        action: dict,
+        route_ms: float,
+        *,
+        more: bool = False,
+        key_target: tuple[int, int] | None = None,
+    ) -> bool | None:
+        """Only continue a dictated edit after its preceding action succeeded."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
         self.fast_action_id += 1
@@ -1975,12 +2031,14 @@ class Routing:
                     result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
                 if not DESKTOP:
+                    executor = self.executor
+                    target = executor.tabs.typing_target
                     # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
                     try:
                         async with asyncio.timeout(0.6):
-                            while self.executor.may_act.is_set():
+                            while executor.may_act.is_set():
                                 try:
-                                    focused = await self.executor.read_pressed(
+                                    focused = await executor.read_pressed(
                                         "e=>[!!e&&!e.matches('body,html')]"
                                     )
                                 except PlaywrightError:
@@ -1991,10 +2049,27 @@ class Routing:
                                     await asyncio.sleep(0.02)
                     except TimeoutError:
                         pass
-                    if self.executor.stopped.is_set():
+                    while not executor.may_act.is_set():
+                        await executor.may_act.wait()
+                    if executor.stopped.is_set():
                         return
-                await self.executor.enter_text(action["text"])
+                    pending = executor.untyped_dictation
+                    executor.untyped_dictation = None
+                    if executor.tabs.typing_target != target or (
+                        pending and pending[0] != target
+                    ):
+                        self.typed_target = None
+                        answer = (
+                            "页面变了，这句没有输入。"
+                            if CJK_CHARACTER.search(action["text"])
+                            else "The page changed. This sentence was not typed."
+                        )
+                        result = {"status": "failed", "message": answer}
+                if result["status"] == "succeeded":
+                    await self.executor.enter_text(action["text"])
             elif kind == "press_key":
+                if key_target is not None and key_target != self.tabs.typing_target:
+                    raise PlaywrightError("The page changed before the dictation key")
                 async with released_on_cancel(page):
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
@@ -2062,10 +2137,12 @@ class Routing:
                 **result,
             }
         )
+        if more and result["status"] == "succeeded":
+            return True
         # Fast actions already record their result in memory as an action.
         done = {
             "type": "done",
-            "status": "completed",
+            "status": "stuck" if result["status"] == "failed" else "completed",
             "answer": answer,
             "dictation": self.dictating,
         }

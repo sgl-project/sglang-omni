@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -22,6 +23,11 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	}
 	a.trimBubblePreviews(previewCount)
 	overlay := a.prefs.Overlay
+	if a.sess.State == session.Reading {
+		// Reading a selection has no live text yet: keep the compact
+		// recording bar, not the one-line preview.
+		overlay.HideLiveText = true
+	}
 	if a.measure == nil {
 		a.measure = a.ovText
 	}

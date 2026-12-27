@@ -28,8 +28,16 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 		sgliveConsent(c, "sglive-hearing", i18n.T("What SGLive sends to the speech service"), state.Hearing, actions.allowSGLiveHearing)
 	})
 	settingGroup(c, "", func() {
-		settingRowWith(c, "sglive-keys-row", i18n.T("Shortcut"), i18n.T("Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off."), state.KeysNote,
+		settingRowWith(c, "sglive-keys-row", i18n.T("Shortcut"), state.KeysDo, state.KeysNote,
 			func() { problemLines(c, state.Problems) }, func() { keyButton(c, state.Key, actions) })
+		settingRowWith(c, "sglive-stop-row", i18n.T("Stop"), i18n.T("Stops what SGLive is doing, or cancels what it asks you. It can be the same as the shortcut that opens SGLive."), "",
+			func() { problemLines(c, state.StopProblems) }, func() { keyButton(c, state.StopKey, actions) })
+		title := i18n.T("Larger floating bar")
+		settingRowNote(c, "sglive-large-bar-row", title, i18n.T("Use larger text, buttons and captions the next time you open SGLive."), func() {
+			if toggle(c.Key("sglive-large-bar"), &state.LargeBar).Label(title).Changed() {
+				actions.setSGLiveLargeBar(state.LargeBar)
+			}
+		})
 		sgliveStatus(c, state, actions)
 	})
 	settingGroup(c, i18n.T("Tasks"), func() {

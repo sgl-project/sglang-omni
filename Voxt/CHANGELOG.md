@@ -22,7 +22,9 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive: ask only about money and permanent deletion**: Settings → SGLive has a switch for it, off by default. SGLive then no longer asks when it is not sure, such as before a message.
 - **SGLive: polish what you say**: Settings → SGLive has a switch for it, off by default. The model for text clean-up then takes fillers and false starts out of a spoken request before SGLive plans it. Stop does not wait for that, and a request with text to type stays as you say it.
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default stays 25.
+- **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
+- **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
@@ -61,6 +63,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Use transcript is back on the recording bar**: while AI polish runs, the bar offers Use transcript, which uses the recognised words immediately and cancels the in-flight model request. The answer card shares the same action, and the delayed × is unchanged.
 - **The current task stays in view** when you reopen a folded card with more tabs than fit.
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. The instructions call it Personal dictionary as well, not Your instructions, and their Dictionary row says which of the two is in use instead of Off or None, and it opens the Dictionary page, with its large box and its search, instead of a small sheet.
+- **Dictionary suggestions** skip edits across clauses and unrelated spelling changes. On Mac, Voxt checks the pronunciation and word boundaries of Chinese corrections before suggesting a term (#6168).
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
@@ -122,6 +125,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：只在花钱和永久删除前问你**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 拿不准时也不再问，例如发消息之前。
 - **SGLive：先整理你说的话**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 规划之前先用整理文字的模型去掉口头语和说错重说的部分。喊停不用等，要输入文字时按你的原话。
 - **SGLive：设置一次任务最多几步**：在“设置 → SGLive → 一次任务最多几步”里选 10、25、50 或 100 步，默认仍是 25 步。
+- 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
+- **SGLive 的停止快捷键可以自己设**：在“设置 → SGLive → 停止”里换掉 Esc，也可以和打开 SGLive 的快捷键相同：有任务时按下就停止，没有任务时开关麦克风。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
@@ -160,6 +165,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **录音条恢复“用识别原文”**：AI 润色时，录音条立即提供“用识别原文”，点击后直接使用识别文字并取消正在进行的模型请求。回答卡使用同一个操作，延迟出现的 × 保持不变。
 - **重新展开任务卡片时，当前任务的标签会回到视野内**，不用再横向滚动找它。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
+- **词典建议**会跳过跨分句的改写和拼写差异过大的替换。在 Mac 上，Voxt 还会根据读音和词界提取中文纠错词条（#6168）。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
 - **卡片开关回来了**：“设置 › 转录、翻译、改写”的预览上方有「在卡片里显示结果」，预览跟着变。从 2.2.0 或更早版本升级，保留原来的选择。
 - **「应用到功能」会写出还不能用的模型叫什么、缺什么**：例如「OpenAI Transcribe，需要 API Key」，以前只显示内部编号。

@@ -57,7 +57,11 @@ def parse_tool_integer(
 def tool_action(name: str, arguments: dict[str, str | int]) -> dict[str, str | int]:
     if name == "answer":
         return {"action": "done", "answer": arguments.get("content", "")}
-    elif name == "key" and str(arguments["key"]).lower() == "enter":
+    elif name == "key" and str(arguments["key"]).strip().lower() in (
+        "enter",
+        "return",
+        "numpadenter",
+    ):
         return {"action": "enter"}
     else:
         return {"action": name, **arguments}

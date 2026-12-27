@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from asyncio import sleep, timeout
 from collections.abc import Hashable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 from typing import Protocol
 
@@ -51,6 +51,9 @@ class WaitPace:
     late_wake_used: bool = False
     last_wake_change: VisualChange | None = None
     observed_at: float | None = None
+    _pending_effect: tuple[ScreenSample, ScreenSample | None] | None = field(
+        default=None, init=False, repr=False
+    )
 
     def action_attempted(self) -> None:
         self._clear_action()
@@ -90,6 +93,7 @@ class WaitPace:
         return min(MAX_SAVED_WAIT_S, repayment_capacity_s)
 
     def _clear_action(self) -> None:
+        self._pending_effect = None
         self.action_pending = False
         self.action_origin = None
         self.action_surface = None
@@ -116,34 +120,47 @@ class WaitPace:
         else:
             pass
 
+    def _materialize_effect(self) -> None:
+        pending = self._pending_effect
+        if pending is None:
+            return
+        sample, before = pending
+        self._pending_effect = None
+        self._observe_action_effect(sample)
+        if (
+            self.action_effect_sample is None
+            and before is not None
+            and classify_wait_change(before, sample, strong_only=True)
+            is VisualChange.STRONG
+        ):
+            self.action_effect_sample = sample
+            self.effect_needs_spatial_change = not localized_visual_change(
+                before, sample
+            )
+
     def _observe(self, surface: Hashable, sample: ScreenSample, *, final: bool) -> None:
+        self._materialize_effect()
         if self.surface is not None and surface != self.surface:
             self._start_episode()
         elif surface == self.surface:
-            self._observe_action_effect(sample)
             if final and self.action_pending and self.action_surface == surface:
-                if self.baseline is not None and (
-                    classify_wait_change(self.baseline, sample)
-                    is not VisualChange.UNCHANGED
+                if (
+                    self.pressure
+                    and self.baseline is not None
+                    and (
+                        classify_wait_change(self.baseline, sample)
+                        is not VisualChange.UNCHANGED
+                    )
                 ):
                     self.pressure = 0
                 else:
                     pass
-                before = self.action_origin or self.baseline
-                if (
-                    self.action_effect_sample is None
-                    and before is not None
-                    and classify_wait_change(before, sample, strong_only=True)
-                    is VisualChange.STRONG
-                ):
-                    self.action_effect_sample = sample
-                    self.effect_needs_spatial_change = not localized_visual_change(
-                        before, sample
-                    )
+                if self.action_effect_sample is None:
+                    self._pending_effect = sample, self.action_origin or self.baseline
                 else:
                     pass
             else:
-                pass
+                self._observe_action_effect(sample)
         else:
             pass
         if final and (self.action_pending or self.action_effect_sample is not None):
@@ -166,6 +183,7 @@ class WaitPace:
         post_action_surface: Hashable | None = None,
         release_not_before: float | None = None,
     ) -> ScreenSample | None:
+        self._materialize_effect()
         baseline = self.baseline
         assert baseline is not None
         previous_wake_change = self.last_wake_change

@@ -38,6 +38,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "sglive bar shortcut", fixture: "en/settings-sglive-normal", scroll: "SGLive ⌃⌥S", steps: historySteps("SGLive ⌃⌥S"), want: []string{"recordKeys sglive/0"}},
 		{name: "sglive bar approve all", fixture: "en/settings-sglive-normal", scroll: "Ask only about money and permanent deletion", steps: historySteps("Ask only about money and permanent deletion"), want: []string{"setSGLiveApproveAll true"}},
 		{name: "sglive bar approve all off", fixture: "en/settings-sglive-approve-all", scroll: "Ask only about money and permanent deletion", steps: historySteps("Ask only about money and permanent deletion"), want: []string{"setSGLiveApproveAll false"}},
+		{name: "sglive large bar", fixture: "en/settings-sglive-normal", scroll: "Larger floating bar", steps: historySteps("Larger floating bar"), want: []string{"setSGLiveLargeBar true"}},
 		{name: "sglive bar polish", fixture: "en/settings-sglive-normal", scroll: "Polish what you say to SGLive", steps: historySteps("Polish what you say to SGLive"), want: []string{"setSGLivePolish true"}},
 		{name: "sglive bar polish off", fixture: "en/settings-sglive-polish", scroll: "Polish what you say to SGLive", steps: historySteps("Polish what you say to SGLive"), want: []string{"setSGLivePolish false"}},
 		{name: "sglive bar steps", fixture: "en/settings-sglive-normal", scroll: "Most steps in one task", steps: settingsDemoSelect("Most steps in one task", ui.KeyEnd), want: []string{"setSGLiveSteps 100"}},

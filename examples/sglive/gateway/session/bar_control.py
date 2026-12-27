@@ -31,6 +31,8 @@ class BarControl:
         args += ["--bar-theme", settings.bar_theme]
         if sys.platform == "darwin":
             args += ["--bar-font", settings.bar_font]
+            if settings.large_bar:
+                args.append("--large-bar")
         else:
             pass
         if settings.bar_color is not None:
@@ -132,6 +134,27 @@ class BarControl:
         if self.desktop_connected and not self.desktop_ending and self.clients:
             asyncio.create_task(self.answer_question(question_id, text))
             self.set_composing(False)
+
+    def set_stop_keys(self, keys: str) -> None:
+        """What the user presses to stop, as the bar writes it; empty: Esc. The supervisor watches for any other shortcut."""
+        if self.tabs and hasattr(self.tabs.page, "monitor"):
+            self.tabs.page.monitor.escape_stops = not keys
+        else:
+            pass
+        if self.bar:
+            self.bar.send({"type": "stop_keys", "keys": keys})
+        else:
+            pass
+
+    def is_working(self) -> bool:
+        """Whether there is something to stop. Speech alone is not: the microphone may be open all the time."""
+        return bool(
+            self.pending
+            or self.dictating
+            or self.pending_question
+            or (self.pending_confirm and not self.pending_confirm.done())
+            or (self.task and not self.task.done())
+        )
 
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:

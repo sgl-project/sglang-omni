@@ -11,7 +11,7 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 - **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
 - **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
 - **Language.** The bar is in Chinese if the first language of macOS is Chinese, and otherwise in English. You can speak either to it.
-- **Look.** The bar opens in the theme, the accent color and the reading font of Settings → Appearance, like the other overlays. A change shows the next time it opens.
+- **Look.** The bar opens in the theme, the accent color and the reading font of Settings → Appearance, like the other overlays. Turn on **Larger floating bar** in Settings → SGLive to enlarge the text, buttons and captions. Changes take effect the next time SGLive opens.
 
 ## Try it in the app
 
@@ -100,7 +100,11 @@ To end the process, Voxt closes its standard input, sends SIGTERM after 5 second
 
 **A microphone that does not open.** The gateway answers each `mic` line with what came of it, so after a failure the next press of the shortcut asks for the microphone again (`TestSGLiveMicDoesNotOpen`).
 
-**Stopping.** Your own click or key stops the task, as in the original. A shortcut that Voxt swallows does not, so SGLive's shortcut turns the microphone on or off while a task runs. Esc always stops the task: when Voxt swallows it as its cancel shortcut, Voxt passes it on (`TestSGLiveEscape`), also when the same Esc closes a card (`TestSGLiveInTheVoicePanel`). Only while you record a shortcut does Esc just end that. The keys that SGLive types are none of yours: they fire no shortcut, switch no recording, and a waiting card or a shortcut being recorded does not take them (`HotkeyInjectedTests`). What you type in the bar is for the bar: meanwhile a waiting card has no keys, so C and Return do not copy or insert its answer (`TestSGLiveTypingBesideACard`).
+**Stopping.** Your own click or key stops the task, as in the original. A shortcut that Voxt swallows does not, so SGLive's shortcut turns the microphone on or off while a task runs. Esc stops the task: when Voxt swallows it as its cancel shortcut, Voxt passes it on (`TestSGLiveEscape`), also when the same Esc closes a card (`TestSGLiveInTheVoicePanel`). Only while you record a shortcut does Esc just end that.
+
+**Another shortcut to stop.** Settings → SGLive → Stop takes any shortcut that the other features take. Voxt has it only while the bar is open (`TestSGLiveStopShortcut`). Then Esc alone stops nothing, neither a task nor a question, and in the bar's field it only ends the typing. The stop shortcut cancels a question too. A press counts when the key goes down, or for modifiers alone when they are released or held for 0.3 seconds. If Voxt misses a shortcut with a key, the key reaches the gateway, where it stops the task as any key of yours does. While the helper does not watch the keys, Esc stops again (`TestSGLiveStopWithoutTheHelper`). The stop shortcut can be the one that opens SGLive (`TestSGLiveOneShortcut`): a press stops a running task, or else turns the microphone on or off. The gateway decides which. Modifiers alone that are held only stop.
+
+**Keys of SGLive.** The keys that SGLive types are none of yours: they fire no shortcut, switch no recording, and a waiting card or a shortcut being recorded does not take them (`HotkeyInjectedTests`). What you type in the bar is for the bar: meanwhile a waiting card has no keys, so C and Return do not copy or insert its answer (`TestSGLiveTypingBesideACard`).
 
 **Network.** SGLive reaches its model through the proxy of the Mac, not through one set in Voxt, and so do both checks of the model (`TestSGLiveModelIsCheckedOnItsOwnWay`). It never uses a proxy for Voxt's own address on 127.0.0.1.
 
@@ -129,7 +133,9 @@ sglive/bin/python3.12 -I -B -m gateway --supervised --client-screen --executor-b
 4. **Microphone** (with `--native-client`). Each later line on standard input is one of these. Any other line is ignored with a message on standard error that does not repeat it.
    - `{"mic": true}` and `{"mic": false}` turn the microphone on and off, as its icon on the bar does. If it is just opening or closing, the last line counts once that is done.
    - `{"hold": true}` is for the time that Voxt records for itself. The microphone stays as it is, but SGLive hears nothing. A sentence that is being said or recognized is dropped. During a hold neither the icon nor `{"mic": true}` opens the microphone. Both can close it. A running task goes on, and Esc still stops it. `{"hold": false}` ends the hold, and SGLive starts from nothing.
-   - `{"stop": true}` stops the task at once, as Esc does. Voxt sends it for an Esc that it swallows, for example while it records.
+   - `{"stop": true}` stops the task at once, as Esc does. Voxt sends it for an Esc that it swallows, for example while it records, and for the stop shortcut.
+   - `{"stop_or_mic": true}` or `false` stops a running task, or without one does what `{"mic": …}` does. Voxt sends it if one shortcut stops and opens SGLive. The microphone event that follows says how the microphone is.
+   - `{"stop_keys": "⌥Esc"}` is the name of the stop shortcut, for the bar. From then on Esc alone stops nothing, and is no key that takes over either. `{"stop_keys": ""}` is Esc again, as at the start.
 
    The gateway writes `{"event": "mic", "active": true}` or `false` to standard output at each change, also when the user clicks the icon or the microphone fails. It also writes one after a `mic` line that changed nothing, so that Voxt learns of a microphone that did not open. An event says how the microphone is now. Lines that come close together can share one, so do not count them.
 
