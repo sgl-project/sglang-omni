@@ -165,7 +165,12 @@ MatchOutcome = Literal[
 MatchBasis = Literal["lines", "wording", "person", "none"]
 # Why a person has to look: the finding may report more than one label, shares only the lines of a label, describes a missed defect from other lines, or a person's decision names a label that is no longer a defect or nit of the case (deleted, now skip, or replaced by a new label); in the questions views writes for model_only, also a judge's verdict that names such a label.
 Ambiguity = Literal[
-    "several_labels", "lines_only", "wording_only", "stale_decision", "stale_judgement"
+    "duplicate_conflict",
+    "several_labels",
+    "lines_only",
+    "wording_only",
+    "stale_decision",
+    "stale_judgement",
 ]
 NO_LABEL = "none"
 # note (onedaydayy): chosen on the dev split of v1.2 only. Below it nearly every pair that merely shared lines was found; raising it sends more clear matches to a person, lowering it credits unrelated findings.

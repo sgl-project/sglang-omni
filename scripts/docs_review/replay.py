@@ -695,6 +695,7 @@ def score_report(
     scoring: ScoringProtocol,
     require_rule: bool = False,
     decisions: dict[str, str] | None = None,
+    disputed_groups: list[Finding] | None = None,
 ) -> CaseResult:
     """Match a report's findings to the case's labels; each unmatched finding becomes its own id."""
     if scoring == LINES_V1:
@@ -705,6 +706,18 @@ def score_report(
         match = match_by_evidence(
             case.labeled_defects, report.findings, case.ignored_rule_ids, decisions
         )
+    if disputed_groups:
+        # One undecided prediction per group, with no label chosen for it.
+        match.extra.extend(disputed_groups)
+        match.undecided.extend(disputed_groups)
+        report = report.model_copy(
+            update={"findings": [*report.findings, *disputed_groups]}
+        )
+        match.matched_if_credited_count = min(
+            len(case.defects), match.matched_if_credited_count + len(disputed_groups)
+        )
+    else:
+        pass
     sample = EvaluationSample(
         sample_id=case.sample_id,
         review_cutoff_time=case.review_cutoff_time,

@@ -23,7 +23,9 @@ from scripts.docs_review.matching import (
     LINES_V1,
     MatchQuestion,
     ReplayDefect,
+    ScoringProtocol,
     finding_key,
+    load_match_decisions,
 )
 from scripts.docs_review.models import Finding, ModelSettings, Report, ReviewChanges
 from scripts.docs_review.provenance import LabelSource
@@ -44,6 +46,7 @@ from scripts.docs_review.sources import (
 from scripts.docs_review.views import (
     PENDING_KINDS,
     DuplicateGroup,
+    DuplicateQuestion,
     PendingQuestion,
     ViewCase,
     ViewFigures,
@@ -507,6 +510,145 @@ def test_two_sources_on_one_defect_count_once(tmp_path: Path) -> None:
     assert counts(figure(views.figures, "model_only", "held_out")) == (1, 0, 0)
 
 
+@pytest.mark.parametrize("reverse_labels", [False, True])
+@pytest.mark.parametrize("scoring", [EVIDENCE_V2, LINES_V1])
+def test_conflicting_duplicate_credit_needs_one_defect(
+    tmp_path: Path, reverse_labels: bool, scoring: ScoringProtocol
+) -> None:
+    """A confirmed group could receive credit for every distinct defect it touched."""
+    host = port_label().model_copy(
+        update={"defect_id": "host", "line_start": 6, "line_end": 6}
+    )
+    labels = [host, port_label()] if reverse_labels else [port_label(), host]
+    case = make_case("s", labels)
+    port, repeated = [model("DOCS_MATCH_CODE", line, PORT_CLAIM) for line in (5, 6)]
+    third = model("DOCS_MATCH_CODE", 5, PORT_CLAIM + " Correct this.")
+    members = [port, repeated, third]
+    group = DuplicateGroup(
+        group_id="port-group",
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=[finding_key(finding) for finding in members],
+        status="confirmed",
+        decided_by="reviewer",
+    )
+    for index, findings in enumerate(itertools.permutations(members)):
+        run = write_run(tmp_path / str(index), [(case, make_report(list(findings)))])
+        result = score_views([case], run, THRESHOLDS, scoring, duplicate_groups=[group])
+        assert counts(figure(result.figures, "model_only", "held_out")) == (0, 1, 2)
+        assert counts(figure(result.figures, "legacy", "held_out")) == (2, 0, 0)
+        assert {question.finding_id for question in result.model_only_questions} == set(
+            group.finding_ids
+        )
+        for question in result.model_only_questions:
+            assert question.ambiguity == "duplicate_conflict"
+            assert {label.defect_id for label in question.labels} == {"port", "host"}
+            assert question.group == group
+            assert question.match.defect_id in {"port", "host"}
+        for status in ("candidate", "rejected"):
+            separate = score_views(
+                [case],
+                run,
+                THRESHOLDS,
+                scoring,
+                duplicate_groups=[group.model_copy(update={"status": status})],
+            )
+            assert counts(figure(separate.figures, "model_only", "held_out")) == (
+                2,
+                0,
+                0,
+            )
+            assert not separate.model_only_questions
+    if scoring == EVIDENCE_V2:
+        answers = tmp_path / "decisions.json"
+        answers.write_text(
+            json.dumps(
+                [
+                    question.model_dump(mode="json")
+                    | {"decision": "port", "decided_by": "reviewer"}
+                    for question in result.model_only_questions
+                ]
+            ),
+            encoding="utf-8",
+        )
+        resolved = score_views(
+            [case],
+            run,
+            THRESHOLDS,
+            scoring,
+            duplicate_groups=[group],
+            decisions=load_match_decisions([answers]),
+        )
+        assert counts(figure(resolved.figures, "model_only", "held_out")) == (1, 0, 1)
+        assert not resolved.model_only_questions
+    else:
+        pass
+
+
+def test_only_conflicting_model_credits_wait(tmp_path: Path) -> None:
+    """A repeat may compete with an independent hit, while nits and other sources give no second credit."""
+    host = port_label().model_copy(
+        update={"defect_id": "host", "line_start": 6, "line_end": 6}
+    )
+    case = make_case("s", [port_label(), host])
+    port, repeated = [model("DOCS_MATCH_CODE", line, PORT_CLAIM) for line in (5, 6)]
+    independent = model("DOCS_MATCH_CODE", 5, PORT_NOTE)
+    group = DuplicateGroup(
+        group_id="port",
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=[finding_key(port), finding_key(repeated)],
+        status="confirmed",
+        decided_by="reviewer",
+    )
+    run = write_run(
+        tmp_path / "mixed", [(case, make_report([port, repeated, independent]))]
+    )
+    result = score_views([case], run, THRESHOLDS, EVIDENCE_V2, duplicate_groups=[group])
+    assert counts(figure(result.figures, "model_only", "held_out")) == (1, 1, 1)
+    assert {question.finding_id for question in result.model_only_questions} == set(
+        group.finding_ids
+    )
+
+    for other in (
+        group.model_copy(
+            update={
+                "group_id": "another",
+                "finding_ids": [finding_key(port), finding_key(independent)],
+            }
+        ),
+        group.model_copy(update={"finding_ids": [finding_key(independent), "absent"]}),
+    ):
+        with pytest.raises(
+            ValueError, match="overlapping confirmed groups|conflicting declarations"
+        ):
+            score_views(
+                [case], run, THRESHOLDS, EVIDENCE_V2, duplicate_groups=[other, group]
+            )
+
+    linked = [
+        group.model_copy(update={"group_id": member, "finding_ids": [member, "absent"]})
+        for member in group.finding_ids
+    ]
+    with pytest.raises(ValueError, match="overlapping confirmed groups"):
+        score_views([case], run, THRESHOLDS, EVIDENCE_V2, duplicate_groups=linked)
+    mixed = make_report([port, repeated]).model_dump(mode="json")
+    mixed["findings"][1]["finding_source"] = "deterministic_audit"
+    audit_run = write_run(tmp_path / "audit", [(case, mixed)])
+    nit = case.model_copy(
+        update={
+            "labeled_defects": [port_label(), host.model_copy(update={"kind": "nit"})]
+        }
+    )
+    exact = write_run(tmp_path / "exact", [(case, make_report([port, port]))])
+    for sample, saved in ((case, audit_run), (nit, run), (case, exact)):
+        result = score_views(
+            [sample], saved, THRESHOLDS, EVIDENCE_V2, duplicate_groups=[group]
+        )
+        assert figure(result.figures, "model_only", "held_out").true_positive_count == 1
+        assert not result.model_only_questions
+
+
 def duplicate_fixture(tmp_path: Path) -> tuple[ReplayCase, Path, list[str]]:
     case = make_case("s", labels=[])
     pe = audit_pe(line=3)
@@ -651,7 +793,7 @@ STALE_GROUP_FINDINGS = (
             None,
             [
                 ((2, 1, 1), 0, 0),
-                ((2, 1, 1), 0, 0),
+                ((0, 2, 3), 1, 0),
                 ((2, 0, 1), 0, 1),
                 ((2, 0, 1), 0, 1),
             ],
@@ -1326,10 +1468,33 @@ def asked_by_rescore(
     ]
 
 
+def assert_answer_bounds(
+    strict: tuple[int, int],
+    credited: tuple[int, int],
+    after: tuple[int, int],
+    waiting: list[PendingQuestion],
+    merged: bool,
+) -> None:
+    """A new conflict can withdraw an earlier hit and add one undecided group."""
+    disputed = [
+        question.match.defect_id
+        for question in waiting
+        if isinstance(question, DuplicateQuestion)
+    ]
+    if disputed:
+        assert len(set(disputed)) >= 2
+        assert after[1] >= 1
+        assert after[0] <= credited[0] - 1
+    else:
+        assert strict[0] <= after[0] <= credited[0]
+        assert merged or after[1] <= strict[1]
+    assert credited[1] <= after[1]
+
+
 def test_credited_counts_bound_every_decision_on_every_small_group(
     tmp_path: Path,
 ) -> None:
-    """Exhaustive over the model findings a case can hold of PENDING_FINDINGS, with no audit finding, and every confirmed group of two or more of them: the questions views writes for model_only are those rescore asks about the case, and every way of answering all of them, each with no label or a label its question shows, catches between the strict and the credited count and leaves the false positives between the credited and the strict count. No two findings of this domain compete for one label; when they do, an answer under a confirmed group can raise the false positives above the strict count."""
+    """Exhaustive over the model findings a case can hold of PENDING_FINDINGS, with no audit finding, and every confirmed group of two or more of them: the questions views writes for model_only are those rescore asks about the case, and every way of answering all of them, each with no label or a label its question shows, unless it creates a duplicate conflict, catches between the strict and the credited count and leaves the false positives between the credited and the strict count. No two findings of this domain compete for one label; when they do, an answer under a confirmed group can raise the false positives above the strict count."""
     case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
     stale_decision = {PENDING_IDS["stale"]: "flag-old"}
     names = list(PENDING_FINDINGS)
@@ -1371,14 +1536,13 @@ def test_credited_counts_bound_every_decision_on_every_small_group(
             for answers in itertools.product(
                 *(["none", *(l.defect_id for l in q.labels)] for q in asked)
             ):
-                decided, _, _ = model_only_case(
+                decided, _, remaining = model_only_case(
                     case,
                     report,
                     stale_decision | {q.finding_id: a for q, a in zip(asked, answers)},
                     groups,
                 )
-                assert strict[0] <= decided[0] <= credited[0], (state, answers)
-                assert credited[1] <= decided[1] <= strict[1], (state, answers)
+                assert_answer_bounds(strict, credited, decided, remaining, False)
     # The domain reaches every kind a decision can resolve, a merged-away member included.
     assert seen == {"undecided", "merged_undecided", "retired_label"}
 
@@ -1424,7 +1588,7 @@ def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_
 ) -> None:
     """rescore asks its questions from the scoring of every finding, the audit's included, while model_only counted as waiting only what its own scoring left undecided, so answering a question rescore asked could move model_only counts the gate had taken as settled, and a finding model_only alone left undecided waited with no question at all. A question rescore asked about the audit's finding, and a stale verdict it listed on one, did not wait either, so answering it could take a label from a model finding the gate had taken as settled.
 
-    Exhaustive over up to three model findings of a case, up to two audit findings, a decision on a retired and on a deleted label, saved verdicts on labels the case no longer has, and every confirmed group of two or more model findings: model_only asks every question rescore asks, about any finding, as rescore asks it, and waits on every stale verdict rescore lists; an answer about a finding model_only leaves out leaves the model_only counts as they are; a finding the rule credits that rescore asks about has an answer that moves them; and one round of answers to the questions about undecided matches catches between the strict and the credited count and leaves the false positives at the credited count or above, and at the strict count or below when no group merged a member away.
+    Exhaustive over up to three model findings of a case, up to two audit findings, a decision on a retired and on a deleted label, saved verdicts on labels the case no longer has, and every confirmed group of two or more model findings: model_only asks every question rescore asks, about any finding, as rescore asks it, and waits on every stale verdict rescore lists; an answer about a finding model_only leaves out leaves the model_only counts as they are; a finding the rule credits that rescore asks about has an answer that moves them; and one round of answers to the questions about undecided matches unless it creates a duplicate conflict, catches between the strict and the credited count and leaves the false positives at the credited count or above, and at the strict count or below when no group merged a member away.
     """
     case = make_case("s", labels=[port_label(), FLAG_LABEL, HEADING_NIT, FLAG_NEW])
     scope = {
@@ -1547,16 +1711,20 @@ def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_
             for answers in itertools.product(
                 *(["none", *(l.defect_id for l in q.labels)] for q in bounded)
             ):
-                after, _ = model_only_counts(
+                after, rescored = model_only_counts(
                     case,
                     report,
                     decided | {q.finding_id: a for q, a in zip(bounded, answers)},
                     groups,
                     judgements,
                 )
-                assert counts[0] <= after[0] <= counts[2], (state, answers)
-                assert counts[3] <= after[1], (state, answers)
-                assert scored.merged or after[1] <= counts[1], (state, answers)
+                assert_answer_bounds(
+                    counts[:2],
+                    counts[2:],
+                    after[:2],
+                    rescored.waiting,
+                    bool(scored.merged),
+                )
     # The domain reaches every kind of wait.
     assert seen == set(PENDING_KINDS)
 
@@ -2146,7 +2314,7 @@ def test_a_group_stands_as_its_credited_then_stale_then_undecided_then_smallest_
 
 
 def test_a_stale_verdict_on_a_merged_away_member_still_waits() -> None:
-    """A false positive a confirmed group merged away still carries its saved verdict on a label the case no longer has: decided for a label, it is credited and merged away no more, so it waits for a person like any other stale verdict."""
+    """A false positive a confirmed group merged away still carries its saved verdict on a label the case no longer has: decided for a label, it can conflict with another member, so it waits for a person like any other stale verdict."""
     case = make_case("s", labels=[port_label(), FLAG_LABEL])
     report = make_report(
         [PENDING_FINDINGS["caught"], PENDING_FINDINGS["false positive"]]
@@ -2180,11 +2348,21 @@ def test_a_stale_verdict_on_a_merged_away_member_still_waits() -> None:
         (PENDING_IDS["false positive"], "stale_judgement")
     ]
     assert decided.result is not None
-    assert (decided.merged, decided.result.matched, decided.waiting) == (
-        {},
-        ["flag", "port"],
-        [],
+    assert (decided.merged, decided.result.matched) == ({}, [])
+    assert {question.finding_id for question in decided.waiting} == set(
+        group.finding_ids
     )
+    disputed = next(
+        question
+        for question in decided.waiting
+        if question.finding_id == PENDING_IDS["false positive"]
+    )
+    assert isinstance(disputed, DuplicateQuestion)
+    assert disputed.previous_decision == "flag"
+    assert disputed.judgement == verdict
+    resolved = scored({PENDING_IDS["false positive"]: "port"})
+    assert resolved.result is not None
+    assert (resolved.result.matched, resolved.waiting) == (["port"], [])
 
 
 def test_a_confirmed_group_needs_a_person(tmp_path: Path) -> None:

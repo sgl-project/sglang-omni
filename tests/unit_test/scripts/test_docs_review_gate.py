@@ -32,6 +32,7 @@ from scripts.docs_review.replay import (
     labels_fingerprint,
     load_cases,
 )
+from scripts.docs_review.views import DuplicateGroup
 from scripts.review_docs import NEEDS_HUMAN_EXIT_CODE, main
 from tests.unit_test.fixtures.docs_review_gate import (
     CASE_COUNT,
@@ -45,6 +46,81 @@ from tests.unit_test.fixtures.docs_review_gate import (
     write_findings_run,
     write_replay_run,
 )
+from tests.unit_test.fixtures.docs_review_views import PORT_CLAIM as REPEATED_PORT_CLAIM
+
+
+def test_repeating_a_port_claim_cannot_pass_the_gate(tmp_path: Path) -> None:
+    """A confirmed duplicate on the host line earned a second hit and passed both gates."""
+    host = PORT_LABEL.model_copy(
+        update={
+            "defect_id": "host",
+            "line_start": 6,
+            "line_end": 6,
+            "note": "The launch command documents the wrong host while the server listens only on localhost.",
+        }
+    )
+    cases = load_cases(replay_cases(tmp_path, count=2, labels=[PORT_LABEL, host]))
+    port = [
+        review_finding("DOCS_MATCH_CODE", line, REPEATED_PORT_CLAIM) for line in (5, 6)
+    ]
+    groups = tmp_path / "groups.json"
+    groups.write_text(
+        json.dumps(
+            [
+                DuplicateGroup(
+                    group_id=case.sample_id,
+                    sample_id=case.sample_id,
+                    head_commit_sha=case.head_commit_sha,
+                    finding_ids=[finding_key(finding) for finding in port],
+                    status="confirmed",
+                    decided_by="reviewer",
+                ).model_dump(mode="json")
+                for case in cases
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    def score(name: str, prompt: str, findings: list[Finding]) -> ScoredRun:
+        write_findings_run(tmp_path, name, prompt, {0: findings, 1: findings})
+        return load_view_run(
+            views_of(tmp_path, name, name + "-views", "--duplicates", str(groups))
+        )
+
+    runs = [
+        score(
+            name,
+            "base",
+            [review_finding("DOCS_MATCH_CODE", 5, REPEATED_PORT_CLAIM + suffix)],
+        )
+        for name, suffix in (
+            ("a1", " Please update the example."),
+            ("a2", " Please correct the port."),
+        )
+    ]
+    enforce = GateConfig(
+        **{
+            **ENFORCE_CONFIRMED,
+            "required_cases_sha256": runs[0].configuration.dataset.cases_sha256,
+            "required_duplicate_groups_sha256": runs[
+                0
+            ].configuration.duplicate_groups_sha256,
+            "minimum_recall_gain": 0.1,
+            "maximum_false_positive_rise_per_case": 0,
+            "minimum_paired_coverage": 1,
+        }
+    )
+    for name, findings, hits, pending in (
+        ("single", port[:1], 2, 0),
+        ("duplicate", port, 0, 4),
+    ):
+        candidate = score(name, "candidate", findings)
+        for settings in (GateConfig(), enforce):
+            result = evaluate_gate(settings, runs, [candidate], "held_out", cases)
+            assert result.verdict == "needs_human"
+            assert result.caught_defects.baseline_counts == [2, 2]
+            assert result.caught_defects.candidate_counts == [hits]
+            assert result.pending_adjudication == {"baseline": 0, "candidate": pending}
 
 
 def write_run(

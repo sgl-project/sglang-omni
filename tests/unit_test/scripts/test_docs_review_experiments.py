@@ -429,6 +429,39 @@ def test_the_ablation_command_reads_manifests_saved_with_a_byte_order_mark(
     )
 
 
+def test_ablation_withholds_conflicting_duplicate_hits(tmp_path: Path) -> None:
+    """Two members of a confirmed group could raise the candidate's recall."""
+    host = port_label().model_copy(
+        update={"defect_id": "host", "line_start": 6, "line_end": 6}
+    )
+    case = make_case("s", [port_label(), host])
+    findings = [model("DOCS_MATCH_CODE", line, PORT_CLAIM) for line in (5, 6)]
+    baseline = write_run(tmp_path / "base", [(case, make_report(findings[:1]))])
+    candidate = write_run(tmp_path / "candidate", [(case, make_report(findings))])
+    group = DuplicateGroup(
+        group_id="port",
+        sample_id="s",
+        head_commit_sha=HEAD,
+        finding_ids=[finding_key(finding) for finding in findings],
+        status="confirmed",
+        decided_by="reviewer",
+    )
+    comparison = compare_arms(
+        [case],
+        baseline,
+        candidate,
+        manifest(baseline, [case], "base"),
+        manifest(candidate, [case], "candidate"),
+        "held_out",
+        THRESHOLDS,
+        duplicate_groups=[group],
+    )
+    assert comparison.baseline.true_positive_count == 1
+    assert comparison.candidate.true_positive_count == 0
+    assert comparison.candidate.false_positive_count == 1
+    assert comparison.candidate.false_negative_count == 2
+
+
 def test_the_ablation_command_merges_confirmed_duplicates_as_views_does(
     tmp_path: Path,
 ) -> None:

@@ -119,7 +119,7 @@ INCOMPLETE_REVIEW = "incomplete review"
 # A complete case model_only leaves out: a finding it cannot attribute could be
 # the model's, so neither its labels nor its findings can be scored fairly.
 UNKNOWN_SOURCE = "unknown source"
-# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), a judge verdict on a label the case no longer scores that no person has decided over, a finding the rule credits here that the scoring of every finding leaves undecided, so that rescore asks about it, and, for a finding this view leaves out (the audit's, or the model's under a process rule), any question rescore asks about it and any such verdict on it. An answer to any of them can decide a finding here or take a label from one, so nothing rescore asks on the case is left out. Only under evidence-v2: lines-v1 has no undecided match, takes no decision, and a verdict changes only its judged figures, which the gate never reads.
+# What on a case of model_only still waits for a person, each finding under one kind: an undecided match the case scores, an undecided member a confirmed group merged away, a person's decision on a label deleted or now skip, one on a retired label (asked again with the labels that replaced it), a judge verdict on a label the case no longer scores that no person has decided over, a finding the rule credits here that the scoring of every finding leaves undecided, so that rescore asks about it, and, for a finding this view leaves out (the audit's, or the model's under a process rule), any question rescore asks about it and any such verdict on it. An answer to any of them can decide a finding here or take a label from one, so nothing rescore asks on the case is left out. Conflicting duplicate credits wait in either protocol. Otherwise lines-v1 has no undecided match, takes no decision, and a verdict changes only its judged figures, which the gate never reads.
 PendingKind = Literal[
     "undecided",
     "merged_undecided",
@@ -315,6 +315,16 @@ class PendingQuestion(MatchQuestion):
     pending_kind: PendingKind
 
 
+class DuplicateQuestion(PendingQuestion):
+    """The original match of one member of a group credited with different defects."""
+
+    group: DuplicateGroup
+    match: MatchRecord
+    finding_source: Literal["model_reviewer"] = "model_reviewer"
+    previous_decision: str | None
+    judgement: Judgement | None
+
+
 @dataclass(kw_only=True)
 class ViewCase:
     """How one case scores in one view.
@@ -385,10 +395,11 @@ def keep_in_view(
 
 
 def merge_confirmed_duplicates(
-    result: CaseResult, groups: list[DuplicateGroup], kept_ids: set[str]
-) -> dict[str, str]:
+    result: CaseResult, groups: list[DuplicateGroup], left_out: set[str]
+) -> tuple[dict[str, str], dict[str, DuplicateGroup]]:
     """Findings to drop because a confirmed group already counts them: id -> the id that stands for the group.
 
+    The second mapping keeps each disputed credit with its group for adjudication.
     The member that stands for the group follows what the members scored,
     never their order in the report: a credited member (caught, repeat or
     neutral), otherwise a member whose person's decision is stale, otherwise
@@ -403,24 +414,49 @@ def merge_confirmed_duplicates(
         r.finding_id for r in result.match_records if r.stale_decision is not None
     }
     dropped: dict[str, str] = {}
+    disputed: dict[str, DuplicateGroup] = {}
+    credits = {
+        record.finding_id: record.defect_id
+        for record in result.match_records
+        if record.outcome in ("caught", "repeat")
+    }
+    grouped_ids: set[str] = set()
+    declarations: dict[str, DuplicateGroup] = {}
     for group in groups:
-        if group.status != "confirmed":
+        if declarations.setdefault(group.group_id, group) != group:
+            raise ValueError(
+                f"{group.sample_id}: conflicting declarations for group {group.group_id}"
+            )
+        elif group.status != "confirmed":
             continue
         else:
-            members = sorted(kept_ids.intersection(group.finding_ids))
+            # An absent member can connect two groups across runs. A finding left out of this view cannot.
+            declared = set(group.finding_ids) - left_out
+        if len(declared) < 2:
+            continue
+        elif grouped_ids.intersection(declared):
+            raise ValueError(
+                f"{group.sample_id}: overlapping confirmed groups at {group.group_id}"
+            )
+        else:
+            grouped_ids.update(declared)
+            members = sorted(declared.intersection(outcome_by_id))
         if len(members) < 2:
             continue
+        elif len({credits[member] for member in members if member in credits}) > 1:
+            disputed.update({member: group for member in members if member in credits})
         else:
-            # False sorts first: credited, then stale, then undecided, then by id.
-            representative = min(
-                members,
-                key=lambda member: (
-                    outcome_by_id.get(member) not in ("caught", "repeat", "neutral"),
-                    member not in stale_ids,
-                    outcome_by_id.get(member) != "undecided",
-                    member,
-                ),
-            )
+            pass
+        # False sorts first: credited, then stale, then undecided, then by id.
+        representative = min(
+            members,
+            key=lambda member: (
+                outcome_by_id.get(member) not in ("caught", "repeat", "neutral"),
+                member not in stale_ids,
+                outcome_by_id.get(member) != "undecided",
+                member,
+            ),
+        )
         for member in members:
             if (
                 member != representative
@@ -430,7 +466,7 @@ def merge_confirmed_duplicates(
                 dropped[member] = representative
             else:
                 pass
-    return dropped
+    return dropped, disputed
 
 
 def score_view_case(
@@ -487,22 +523,47 @@ def score_view_case(
     filtered = report.model_copy(update={"findings": kept})
     unmerged = score_report(case, filtered, scoring, require_rule, decisions)
     # legacy reproduces the published figures, which merged nothing.
-    dropped = (
-        {}
+    kept_ids = {finding_key(finding) for finding in kept}
+    left_out = {record.finding_id for record in sources} - kept_ids
+    dropped, disputed = (
+        ({}, {})
         if view == "legacy"
-        else merge_confirmed_duplicates(
-            unmerged, groups, {finding_key(f) for f in kept}
-        )
+        else merge_confirmed_duplicates(unmerged, groups, left_out)
     )
-    if dropped:
+    if view != "model_only":
+        disputed = {}
+    else:
+        pass
+    if dropped or disputed:
+        retained = {finding_key(finding): finding for finding in kept}
+        representatives: dict[str, Finding] = {}
+        for finding_id, group in disputed.items():
+            representatives.setdefault(group.group_id, retained[finding_id])
         merged_report = report.model_copy(
-            update={"findings": [f for f in kept if finding_key(f) not in dropped]}
+            update={
+                "findings": [
+                    finding
+                    for finding in kept
+                    if finding_key(finding) not in dropped
+                    and finding_key(finding) not in disputed
+                ]
+            }
         )
-        result = score_report(case, merged_report, scoring, require_rule, decisions)
-        # A person is still asked about a merged-away member, so the credited count keeps what deciding it could give.
-        result.matched_if_credited_count = max(
-            result.matched_if_credited_count, unmerged.matched_if_credited_count
+        result = score_report(
+            case,
+            merged_report,
+            scoring,
+            require_rule,
+            decisions,
+            list(representatives.values()),
         )
+        if dropped and not disputed:
+            # A person is still asked about a merged-away member, so the credited count keeps what deciding it could give.
+            result.matched_if_credited_count = max(
+                result.matched_if_credited_count, unmerged.matched_if_credited_count
+            )
+        else:
+            pass
     else:
         result = unmerged
     view_case.result = result
@@ -524,12 +585,41 @@ def score_view_case(
         view_case.waiting = waiting_under(every_finding)
         view_case.left_out_reaches_view = left_out_answers_reach_view(
             case,
-            {finding_key(finding) for finding in kept},
+            kept_ids,
             {*view_case.out_of_scope, *view_case.pending_scope},
             every_finding,
             view_case.waiting,
             lambda answers: waiting_under(scored_with(answers)),
         )
+    else:
+        pass
+    if disputed:
+        waiting = {question.finding_id: question for question in view_case.waiting}
+        records = {record.finding_id: record for record in unmerged.match_records}
+        for finding_id, group in disputed.items():
+            record = records[finding_id]
+            question = waiting.get(finding_id) or match_question(
+                case, retained[finding_id], record, "duplicate_conflict", "", ""
+            )
+            if question.ambiguity == "duplicate_conflict":
+                question.labels = sorted(
+                    case.defects, key=lambda label: label.defect_id
+                )
+            else:
+                pass
+            waiting[finding_id] = DuplicateQuestion(
+                **question.model_dump(exclude={"pending_kind"}),
+                pending_kind=(
+                    waiting[finding_id].pending_kind
+                    if finding_id in waiting
+                    else "undecided"
+                ),
+                group=group,
+                match=record,
+                previous_decision=(decisions or {}).get(finding_id),
+                judgement=(judgements or {}).get(finding_id),
+            )
+        view_case.waiting = list(waiting.values())
     else:
         pass
     return view_case
