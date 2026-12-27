@@ -244,6 +244,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             "interrupt_to_stop_ms": [],
             "asr_ms": [],
             "route_ms": [],
+            "polish_ms": [],
             "model_ms": [],
             "prompt_tokens": [],
             "cached_tokens": [],

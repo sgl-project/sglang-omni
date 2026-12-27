@@ -448,8 +448,8 @@ func (r *run) cleanParts(text string, parts []compose.Part, answers []string, re
 			return text, p.Profile(), err
 		case err != nil:
 			if len(parts) > 1 {
+				r.logf("warning", "piece %d of %d: %s: kept as recognised", i+1, len(parts), r.logError(err))
 				err = fmt.Errorf("piece %d of %d: %w", i+1, len(parts), err)
-				r.logf("warning", "%v: kept as recognised", err)
 			}
 			if failed == nil {
 				failed = err

@@ -36,7 +36,7 @@ from gateway.executor.browser import (
     released_on_cancel,
     without_page_change,
 )
-from gateway.executor.checks import PageChecks, Unanswered
+from gateway.executor.checks import APPROVE_ALL, NeedlessMark, PageChecks, Unanswered
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import REQUEST, ModelCalls, wait_after
 from gateway.executor.options import (
@@ -56,9 +56,11 @@ from gateway.executor.screen import (
     SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
+    WAITED_NOTE,
     ScreenSample,
     VisualChange,
     history_parts,
+    no_effect,
     screen_change,
     small_change,
 )
@@ -230,6 +232,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
     retry_candidate: dict | None = None
+    # Whether only money and permanent losses ask; the user can also say so for one task.
+    approves_all: bool = APPROVE_ALL
+    # Marked sends that the model was told to decide on again.
+    reminded: list[dict] = field(default_factory=list)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
@@ -686,10 +692,28 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 change = page_change(self.page_lines, page_lines)
                 self.page_lines = page_lines
                 feedback = "   ".join(filter(None, (note, change)))
-                if feedback and last_screen_history_index is not None:
+                # An observed wait may suppress its user-facing note, but an
+                # unchanged screen still counts toward a repeated click/wait round.
+                empty_observed_wait = (
+                    observed_wait_index is not None
+                    and observed_wait_index == last_screen_history_index
+                    and not note
+                    and no_effect(
+                        sample,
+                        previous_shot,
+                        screen_history,
+                        pixels=self.pixel_coordinates,
+                    )
+                    == WAITED_NOTE
+                )
+                if (
+                    feedback or empty_observed_wait
+                ) and last_screen_history_index is not None:
                     screen_action = history[last_screen_history_index]
                     idle_waits = (
-                        idle_waits + 1 if note.startswith("NOTHING HAPPENED") else 0
+                        idle_waits + 1
+                        if note.startswith("NOTHING HAPPENED") or empty_observed_wait
+                        else 0
                     )
                     if note:
                         history[last_screen_history_index] += "   " + note
@@ -839,6 +863,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     recent_screen_actions = [rounds[-2]]
                 else:
                     pass
+                repeated_failure = (
+                    len(recent_screen_actions) == 3
+                    and len(set(recent_screen_actions)) == 1
+                    and last_note.startswith("FAILED:")
+                )
                 if (
                     idle_scrolls_since is not None
                     and monotonic() - idle_scrolls_since < SCROLL_WAIT_S
@@ -847,6 +876,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     pass
                 elif (
                     waited_out
+                    or repeated_failure
                     or only_small
                     or (
                         len(recent_screen_actions) == 3
@@ -879,7 +909,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else (
                                     f"was done {SMALL_CHANGE_REPEATS} times and changed little on the screen."
                                     if only_small
-                                    else "has no effect."
+                                    else (
+                                        "failed three times without changing the screen."
+                                        if repeated_failure
+                                        else "has no effect."
+                                    )
                                 )
                             ),
                         }
@@ -1502,8 +1536,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             shot = await self.screenshot()
                         try:
                             self.retry_candidate, retry = retry, None
-                            if not await self.allowed(action, fence, focus, entry):
+                            if not await self.allowed(
+                                action, fence, focus, entry, can_remind=True
+                            ):
                                 return None
+                        except NeedlessMark as exc:
+                            history.append(f"{line}   SKIPPED: {exc}")
+                            results.append(history[-1])
+                            await self.emit(
+                                {
+                                    "type": "action_feedback",
+                                    "action_id": action_id,
+                                    "action": action,
+                                    "status": "skipped",
+                                    "message": "",
+                                }
+                            )
+                            break
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
                             if skipped_step == step - 1:

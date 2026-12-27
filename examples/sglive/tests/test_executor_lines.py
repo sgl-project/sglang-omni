@@ -1646,7 +1646,7 @@ def test_a_page_that_changes_while_the_user_confirms_is_not_clicked(
         # The first Send never happened, so the second one is not a repeat.
         assert len(prompts) == 2 and "again" not in prompts[1]
 
-    async def allowed(self, action: dict, target, focus=None, entry=None) -> bool:
+    async def allowed(self, action: dict, target, focus=None, entry=None, **_) -> bool:
         async def confirm(prompt: dict) -> bool:
             prompts.append(prompt)
             if len(prompts) == 1:
@@ -3942,7 +3942,8 @@ if(e.key==='Enter'){e.preventDefault();window.sent.push(e.target.value);}};</scr
     reply = "click 500 125 Message\n" + kind + " " + json.dumps(value) + "\n"
     run_script(
         monkeypatch,
-        [reply, "key Tab\nask enter\n", "done Draft remains unsent"],
+        # A marked send first goes back to the model.
+        [reply, "key Tab\nask enter\n", "ask enter\n", "done Draft remains unsent"],
         check,
         content,
         on_request=observe_confirmation,

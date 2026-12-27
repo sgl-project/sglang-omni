@@ -4,6 +4,7 @@ import math
 import sys
 
 import AppKit
+from gateway.bar.fonts import bar_font
 from gateway.bar.state import HINT_GAP, LINE_HEIGHT, PADDING, TITLE_GAP, TITLE_SIZE
 
 GUIDANCE_HEIGHT_POINTS = 17
@@ -21,12 +22,13 @@ class ConfirmationContent:
         secondary: AppKit.NSColor,
     ) -> None:
         self.view = view
+        self.font = font
         self.guidance = AppKit.NSTextField.labelWithString_("")
-        self.guidance.setFont_(AppKit.NSFont.systemFontOfSize_(TITLE_SIZE))
+        self.guidance.setFont_(bar_font(TITLE_SIZE))
         self.guidance.setTextColor_(secondary)
         self.guidance.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         self.footer = AppKit.NSTextField.labelWithString_("")
-        self.footer.setFont_(AppKit.NSFont.systemFontOfSize_(TITLE_SIZE))
+        self.footer.setFont_(bar_font(TITLE_SIZE))
         self.footer.setTextColor_(foreground)
         self.scroll_view = AppKit.NSScrollView.alloc().initWithFrame_(((0, 0), (1, 1)))
         self.scroll_view.setBorderType_(AppKit.NSNoBorder)
@@ -130,8 +132,10 @@ class ConfirmationContent:
         self.action_view.setString_(action)
         text = self.action_view.textStorage()
         # Note (Jiaxin Deng): AppKit puts the letters at the lower end of a high line.
+        # It also gives a new text the font of the first letter before, which for Chinese is a substitute.
         text.addAttributes_range_(
             {
+                AppKit.NSFontAttributeName: self.font,
                 AppKit.NSParagraphStyleAttributeName: self.paragraph,
                 AppKit.NSBaselineOffsetAttributeName: BASELINE_OFFSET_POINTS,
             },

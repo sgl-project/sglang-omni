@@ -14,8 +14,10 @@ from typing import Protocol
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import TaskBox, is_draggable
+from gateway.bar.box import APPEARANCE, TaskBox, is_draggable
+from gateway.bar.colors import COLORS, components
 from gateway.bar.confirmation import ConfirmationContent
+from gateway.bar.fonts import bar_font
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import (
     AgentPointerOverlay,
@@ -50,12 +52,6 @@ POINTER_HIDE_POLL_SECONDS = 0.005
 # Listing the windows on screen costs more than a redraw, so the screen in use is looked up less often.
 SCREEN_POLL_SECONDS = 0.5
 OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
-PANEL_GLASS = "#222527"
-PANEL_EDGE = "#414649"
-FOREGROUND = "#edf0f2"
-SECONDARY = "#a6afb5"
-TEAL = "#46d5bd"
-CONTROL_BACKGROUND = "#33383b"
 CAPSULE_INK = "#112941"
 CAPSULE_TINT = "#cbe3fa"
 COMPACT_WIDTH_POINTS = 96
@@ -347,6 +343,7 @@ class BarControls(AppKit.NSObject):
     begin_editing: PanelCallback
     finish_editing: PanelCallback
     cancel_editing: PanelCallback
+    escape_stops = True
 
     @objc.IBAction
     def beginEditing_(self, sender: ControlButton) -> None:
@@ -379,7 +376,10 @@ class BarControls(AppKit.NSObject):
         selector: str | bytes,
     ) -> bool:
         if selector in ("cancelOperation:", b"cancelOperation:"):
-            send_command("stop")
+            if self.escape_stops:
+                send_command("stop")
+            else:
+                pass
             self.cancel_editing()
             return True
         else:
@@ -401,11 +401,6 @@ def send_message(message: dict[str, str | int]) -> None:
 
 def send_command(command: str) -> None:
     send_message({"type": "bar_command", "command": command})
-
-
-def components(hex_color: str) -> tuple[float, float, float]:
-    red, green, blue = (int(hex_color[i : i + 2], 16) / 255 for i in (1, 3, 5))
-    return red, green, blue
 
 
 def text_color(hex_color: str) -> AppKit.NSColor:
@@ -437,8 +432,8 @@ def glass(frame: Frame, radius: float) -> AppKit.NSVisualEffectView:
     view.layer().setMasksToBounds_(True)
     dark = shape(((0, 0), frame[1]), radius)
     dark.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
-    # The material alone turns light gray over a bright window, where the text is hard to read.
-    dark.layer().setBackgroundColor_(layer_color(PANEL_GLASS, GLASS_OPACITY))
+    # The material alone takes the color of the window behind it, where the text is hard to read.
+    dark.layer().setBackgroundColor_(layer_color(COLORS.face, GLASS_OPACITY))
     view.addSubview_(dark)
     return view
 
@@ -477,7 +472,7 @@ def style_button(
     title: str,
     background: str | None,
     size: float = STATUS_FONT_POINTS,
-    color: str = FOREGROUND,
+    color: str = COLORS.text,
 ) -> None:
     """Without a background of its own the button lets the glass show."""
     control.layer().setBackgroundColor_(
@@ -592,25 +587,25 @@ def main() -> None:
     panel.setOpaque_(False)
     panel.setBackgroundColor_(AppKit.NSColor.clearColor())
     panel.setHasShadow_(False)
-    panel.setAppearance_(
-        AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
-    )
-    small = AppKit.NSFont.systemFontOfSize_weight_(11, AppKit.NSFontWeightMedium)
-    body = AppKit.NSFont.systemFontOfSize_(TEXT_SIZE)
+    panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(APPEARANCE))
+    small = bar_font(11, True)
+    body = bar_font(TEXT_SIZE)
     card = glass(((0, BAR_HEIGHT + GAP), (width, CARD_HEIGHT)), 16)
     card_outline = shape(((0, 0), (width, CARD_HEIGHT)), 16, 1.4)
-    card_outline.layer().setBorderColor_(layer_color(PANEL_EDGE))
+    card_outline.layer().setBorderColor_(layer_color(COLORS.edge))
     dot = shape(((14, CARD_HEIGHT - 21), (6, 6)), 3)
-    dot.layer().setBackgroundColor_(layer_color(TEAL))
+    dot.layer().setBackgroundColor_(layer_color(COLORS.accent))
     title = label(((26, CARD_HEIGHT - 25), (160, 14)), small)
     title.setStringValue_("LIVE VOICE")
-    title.setTextColor_(text_color(TEAL))
+    title.setTextColor_(text_color(COLORS.accent))
     voice = label(((14, 9), (width - 28, 19)), body)
-    voice.setTextColor_(text_color(FOREGROUND))
+    voice.setTextColor_(text_color(COLORS.text))
     for part in (card_outline, dot, title, voice):
         card.addSubview_(part)
     confirmation = (
-        ConfirmationContent(card, body, text_color(FOREGROUND), text_color(SECONDARY))
+        ConfirmationContent(
+            card, body, text_color(COLORS.text), text_color(COLORS.secondary)
+        )
         if has_controls
         else None
     )
@@ -675,7 +670,9 @@ def main() -> None:
 
     bar.addSubview_(bar_outline)
     controls = BarControls.alloc().init()
-    status = label(((16, 12), (width - 32, 21)), body)
+    status = label(
+        ((16, 12), (width - 32, 21)), AppKit.NSFont.systemFontOfSize_(TEXT_SIZE)
+    )
     status.setTextColor_(text_color(CAPSULE_INK))
     status_button = button(
         ((12, 8), (width - STATUS_INSET_POINTS, 28)),
@@ -702,7 +699,7 @@ def main() -> None:
     command_field = AppKit.NSTextField.alloc().initWithFrame_(
         ((16, 10), (width - ACTION_SIZE - 38, 24))
     )
-    command_field.setFont_(body)
+    command_field.setFont_(AppKit.NSFont.systemFontOfSize_(TEXT_SIZE))
     command_field.setBezeled_(False)
     command_field.setFocusRingType_(AppKit.NSFocusRingTypeNone)
     command_field.setDrawsBackground_(False)
@@ -746,7 +743,7 @@ def main() -> None:
         controls,
         "endSession:",
         "×",
-        CONTROL_BACKGROUND,
+        COLORS.control,
     )
     end_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
     end_button.setHidden_(True)
@@ -1062,6 +1059,8 @@ def main() -> None:
 
     def refresh_action() -> None:
         chinese = current_view.chinese
+        stop_keys = current_view.stop_keys or "Esc"
+        controls.escape_stops = not current_view.stop_keys
         active = current_view.question_id is not None or current_view.phase in (
             Phase.WORKING,
             Phase.CONFIRMING,
@@ -1075,7 +1074,9 @@ def main() -> None:
         elif active:
             symbol = "stop.fill"
             description = (
-                "停止当前任务（Esc）" if chinese else "Stop the current task (Esc)"
+                f"停止当前任务（{stop_keys}）"
+                if chinese
+                else f"Stop the current task ({stop_keys})"
             )
             controls.primary_action = lambda: send_command("stop")
             enabled = current_view.connected
@@ -1293,17 +1294,17 @@ def main() -> None:
             controls,
             "dismissBox:",
             "×",
-            CONTROL_BACKGROUND,
+            COLORS.control,
         )
         close_box_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
         box_glass.layer().setBorderWidth_(0.5)
-        box_glass.layer().setBorderColor_(layer_color(PANEL_EDGE))
+        box_glass.layer().setBorderColor_(layer_color(COLORS.edge))
         return TaskBox(
             panel.collectionBehavior(),
             box_glass,
             close_box_button,
             ConfirmationContent(
-                box_glass, body, text_color(FOREGROUND), text_color(SECONDARY)
+                box_glass, body, text_color(COLORS.text), text_color(COLORS.secondary)
             ),
             None if is_free else panel,
         )
