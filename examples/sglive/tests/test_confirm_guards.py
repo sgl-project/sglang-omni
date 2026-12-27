@@ -216,6 +216,27 @@ def test_send_rechecks_the_address_after_confirmation() -> None:
     run_on_page(MAIL, check)
 
 
+def test_confirmation_cannot_send_a_changed_message() -> None:
+    """An edit while the user answered sent a different message under the old approval."""
+
+    async def check(page) -> None:
+        async def confirm(action: dict) -> bool:
+            assert action["again"]
+            await page.evaluate("document.querySelector('textarea').value = 'Blue'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter"}, None)
+            assert await runner.allowed({"action": "enter"}, None)
+
+    run_on_page("<form><textarea>Red</textarea><button>Send</button></form>", check)
+
+
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
