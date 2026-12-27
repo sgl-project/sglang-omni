@@ -65,7 +65,6 @@ type finalRequest struct {
 // finalResult is a request's answer.
 type finalResult struct {
 	text        string
-	tokens      int    // generated
 	language    string // detected (or the hint), "" when none
 	length      bool   // the budget ended it
 	windowTexts []string
@@ -237,7 +236,7 @@ func parseEvent(payload string) (*finalResult, error) {
 			if m.Tokens == nil || m.Finish == "" {
 				return nil, &asr.Error{Kind: asr.KindProtocol, Provider: Provider, Detail: "the generation metadata is incomplete"}
 			}
-			r.tokens, r.length = *m.Tokens, m.Finish == "length"
+			r.length = m.Finish == "length"
 			r.windowTexts = m.WindowTexts
 			if m.Language != nil {
 				r.language = *m.Language

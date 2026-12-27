@@ -70,12 +70,12 @@ func servedByQwen(kind string) bool { return kind == kindQwen3ASR || kind == kin
 
 // ASRTuning is a speech model's request policy (Voxt's, for Qwen3-ASR).
 type ASRTuning struct {
-	// TokensPerSecond and ExtraTokens make a Final's budget:
+	// TokensPerSecond and ExtraTokens make the budget of each request of a
+	// Final, from the seconds of its audio:
 	// ceil(seconds × TokensPerSecond) + ExtraTokens, within
 	// [MinTokens, MaxTokens] (Voxt: 28/s covers dense mixed Chinese and
 	// English; the end token still stops early).
-	// TokensPerSecond 0: each request's budget is MaxTokens (0: the
-	// server's own), not shared by the chunks.
+	// TokensPerSecond 0: the budget is MaxTokens (0: the server's own).
 	TokensPerSecond float64
 	ExtraTokens     int
 	MinTokens       int
