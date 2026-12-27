@@ -418,9 +418,13 @@ def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
     idle = bar.apply(ack)
     assert idle.phase is Phase.IDLE and idle.status == ack["text"]
     bar.apply({**LOOK, "route": route})
-    bar.apply({"type": "action_started", "action": CLICK["action"]})
+    before = bar.apply({"type": "action_started", "action": CLICK["action"]})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
     active = bar.apply(ack)
     assert active.phase is Phase.WORKING and active.task == LOOK["text"]
+    assert active.status == before.status
     assert active.assistant_text == ack["text"]
 
 

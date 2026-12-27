@@ -638,6 +638,8 @@ class Bar:
         chinese = self.chinese
         unclear = "结果待确认：" if chinese else "Result unclear: "
         press_count = 0
+        # A key action waiting for permission also has a task and a Stop button.
+        working = self.is_looking or (bool(self.task) and not self.is_task_over())
         if kind in (
             "task",
             "done",
@@ -653,7 +655,7 @@ class Bar:
         if kind == "assistant_message" and event.get("kind") == "mic_check":
             if self.phase is Phase.CONFIRMING or self.question_id is not None:
                 return self.view()
-            elif self.is_looking or (self.task and not self.is_task_over()):
+            elif working:
                 event = {**event, "kind": "progress"}
             else:
                 self.is_hearing = False
@@ -797,7 +799,7 @@ class Bar:
                 label
                 and self.phase is not Phase.CONFIRMING
                 and self.question_id is None
-                and (not self.is_looking or phase in ("observing", "verifying"))
+                and (not working or phase in ("observing", "verifying"))
             ):
                 # An unfinished utterance can be discarded without starting a request.
                 if (
