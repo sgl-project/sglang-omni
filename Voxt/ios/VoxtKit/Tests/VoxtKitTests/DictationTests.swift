@@ -503,11 +503,20 @@ import Testing
         await waitUntil(seconds: 2) { s.state.result.isEmpty }
         #expect(s.state.result == "" && s.state.resultID == 2 && s.host.active)
 
-        // clearResult() and end() also wipe lingering result text from disk.
+        // clearResult() and end() also wipe lingering result text (plus keyboard recovery/retry files) from disk.
         try await s.dictate(5, .transcribe)
         #expect(s.state.result == "done")
+        s.channel.savePendingInKeyboardResult(PendingInKeyboardResult(text: "pending privacy text", documentID: nil))
+        s.channel.saveRetryableInKeyboardTake(
+            RetryableInKeyboardTake(feature: .transcribe, errorMessage: "err"),
+            pcm16: Data(repeating: 1, count: 16)
+        )
+        #expect(s.channel.peekPendingInKeyboardResult() != nil)
+        #expect(s.channel.peekRetryableInKeyboardTake() != nil)
         s.host.clearResult()
         #expect(s.state.result == "" && s.state.resultID == 3)
+        #expect(s.channel.peekPendingInKeyboardResult() == nil)
+        #expect(s.channel.peekRetryableInKeyboardTake() == nil)
         try await s.dictate(7, .transcribe)
         #expect(s.state.result == "done")
         s.host.end()

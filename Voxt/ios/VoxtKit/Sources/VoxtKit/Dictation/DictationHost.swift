@@ -261,8 +261,11 @@ public final class DictationHost: ObservableObject {
         }
     }
 
-    /// Removes any lingering answer text from state.json (e.g. when clearing history).
+    /// Removes any lingering answer text from state.json plus persisted keyboard recovery
+    /// and retry files (e.g. when clearing history or resetting all data).
     public func clearResult() {
+        channel.clearPendingInKeyboardResult()
+        channel.clearRetryableInKeyboardTake()
         guard !state.result.isEmpty || !(channel.state()?.result.isEmpty ?? true) else { return }
         state.result = ""
         resultPublishedAt = nil

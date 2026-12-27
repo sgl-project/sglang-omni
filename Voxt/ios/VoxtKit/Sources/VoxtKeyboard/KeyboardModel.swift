@@ -275,25 +275,30 @@ public final class KeyboardModel: ObservableObject {
         self.updateProbe = updateProbe
         self.currentBuildNumber = currentBuildNumber
         // A keyboard recreated after an extension reload does not blindly auto-type
-        // into an unknown field, but surfaces any unacknowledged answer for
-        // 1-tap Insert so dictated text is never silently lost.
+        // into an unknown field, but surfaces any unacknowledged answer from the last
+        // 24 hours for 1-tap Insert so dictated text is never silently lost (nor resurrected
+        // indefinitely after a multi-day crash).
+        let now = Date()
         if let state = channel?.state() {
             lastTyped = state.resultID
+            let withinRecoveryWindow = state.isAlive(at: now)
+                || (state.aliveUntil != .distantPast && now.timeIntervalSince(state.aliveUntil) <= 24 * 60 * 60)
             if state.resultID > (channel?.acknowledgedResultID() ?? 0),
-               !state.result.isEmpty {
+               !state.result.isEmpty,
+               withinRecoveryWindow {
                 recoveryText = state.result
             }
         } else {
             lastTyped = 0
         }
-        if recoveryText == nil, let pending = channel?.peekPendingInKeyboardResult() {
+        if recoveryText == nil, let pending = channel?.peekPendingInKeyboardResult(now: now) {
             recoveryText = pending.text
             if let pendingNote = pending.note, !pendingNote.isEmpty {
                 note = pendingNote
             }
         }
         if recoveryText == nil {
-            syncRetryableInKeyboardTake(now: Date())
+            syncRetryableInKeyboardTake(now: now)
         }
         inKeyboardBackend?.setAvailabilityChangeHandler { [weak self] in
             guard let self else { return }

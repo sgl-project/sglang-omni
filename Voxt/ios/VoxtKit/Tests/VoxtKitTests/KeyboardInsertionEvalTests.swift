@@ -302,5 +302,30 @@ struct KeyboardInsertionEvalTests {
         // Subsequent extension reload still sees the unacknowledged result.
         let m2Reloaded = KeyboardModel(channel: ch2, input: HostileHostInput(), openApp: { _ in })
         #expect(m2Reloaded.recoveryText == "空文档ID也不能静默丢")
+
+        // 3) Zombie host state older than 24h or with .distantPast must NOT surface stale recovery.
+        let ch3 = testChannel()
+        let tooOld = DictationState(
+            phase: .done,
+            result: "超过24小时不应恢复",
+            resultID: 1,
+            command: 1,
+            aliveUntil: Date().addingTimeInterval(-(25 * 60 * 60))
+        )
+        try! ch3.publish(tooOld)
+        let m3 = KeyboardModel(channel: ch3, input: HostileHostInput(), openApp: { _ in })
+        #expect(m3.recoveryText == nil)
+
+        let ch4 = testChannel()
+        let distantPast = DictationState(
+            phase: .done,
+            result: "distantPast不应恢复",
+            resultID: 1,
+            command: 1,
+            aliveUntil: .distantPast
+        )
+        try! ch4.publish(distantPast)
+        let m4 = KeyboardModel(channel: ch4, input: HostileHostInput(), openApp: { _ in })
+        #expect(m4.recoveryText == nil)
     }
 }
