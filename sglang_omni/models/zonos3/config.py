@@ -22,6 +22,7 @@ from sglang_omni.models.zonos3.hf_config import (
     chat_weight_directory,
     checkpoint_weight_bytes,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.gpu_compat import get_compute_capability
 from sglang_omni.utils.gpu_memory import get_gpu_device_info
 
@@ -277,6 +278,17 @@ class Zonos3PipelineConfig(PipelineConfig):
     def supports_audio_translation(self) -> bool:
         """A chat-layout checkpoint translates speech; the speech-only layout does not."""
         return chat_weight_directory(self.model_path, require_weights=False) is not None
+
+    def resolved_env_defaults(self) -> dict[str, str]:
+        environment = super().resolved_env_defaults()
+        # Ascend's chunk GDN kernel rejects an fp32 initial state below Ascend950, so the state runs bfloat16.
+        if current_platform.is_npu():
+            environment.setdefault("SGLANG_MAMBA_SSM_DTYPE", "bfloat16")
+            # The ATB paged-attention op fails setup on this CANN build, so decode runs FIA, which needs 128-wide pages.
+            environment.setdefault("ASCEND_USE_FIA", "1")
+        else:
+            pass
+        return environment
 
 
 EntryClass = Zonos3PipelineConfig

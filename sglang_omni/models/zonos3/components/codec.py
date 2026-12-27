@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -36,6 +38,9 @@ from sglang_omni.platforms.device_graph import (
     DeviceGraphPool,
     ReplayableGraph,
 )
+from sglang_omni.utils.device import device_guard, has_device_streams
+
+logger = logging.getLogger(__name__)
 
 SAMPLE_RATE_HZ = 44100
 CODEBOOK_COUNT = 10
@@ -249,7 +254,7 @@ class Zonos3CodecDecoder(nn.Module):
         # The state dicts still hold the float32 tensors; without them each is freed as its compute-dtype copy is made.
         del generator_state, head_state
         decoder = decoder.to(device).eval()
-        if decoder.to_external_kernel.is_cuda:
+        if decoder.to_external_kernel.device.type == "cuda":
             decoder.transformer_stages.to(CUDA_COMPUTE_DTYPE)
             decoder.head.blocks.to(CUDA_COMPUTE_DTYPE)
             compute_capability_major, _ = torch.cuda.get_device_capability(
@@ -260,6 +265,10 @@ class Zonos3CodecDecoder(nn.Module):
                 current_platform.is_cuda()
                 and compute_capability_major == FLASH_ATTENTION_DEVICE_MAJOR
             )
+        elif current_platform.is_npu():
+            # note: NPU runs the codec trunk and head blocks in the bfloat16 CUDA uses; float32 decode served 30% fewer requests per second.
+            decoder.transformer_stages.to(CUDA_COMPUTE_DTYPE)
+            decoder.head.blocks.to(CUDA_COMPUTE_DTYPE)
         else:
             pass
         graph_backend = current_platform.get_device_graph_backend(
@@ -267,9 +276,11 @@ class Zonos3CodecDecoder(nn.Module):
         )
         # A trunk shape first seen while serving is captured then, which a backend
         # that reclaims on every capture cannot afford, so it keeps the eager trunk.
-        if (
-            graph_backend is not None
-            and graph_backend.supports_non_reclaiming_capture()
+        # note: Ascend reports no non-reclaiming capture, but its codec graphs were
+        # measured replaying inside serving on the NPU server, so NPU keeps them.
+        if graph_backend is not None and (
+            graph_backend.supports_non_reclaiming_capture()
+            or current_platform.is_npu()
         ):
             decoder.graph_backend = graph_backend
         else:
@@ -309,20 +320,37 @@ class Zonos3CodecDecoder(nn.Module):
     def capture_trunk_graph(self, codes: torch.Tensor) -> CodecDecodeGraph:
         """Capture the trunk at the padded (batch, 10, trunk frames) codes' shape on the private capture stream and keep it."""
         assert self.graph_backend is not None
-        device_module = torch.get_device_module(codes.device)
-        current_stream = device_module.current_stream(codes.device)
-        if self.graph_stream is None:
-            self.graph_stream = device_module.Stream(device=codes.device)
+        device = codes.device
+        device_module = torch.get_device_module(device)
+        current_stream = device_module.current_stream(device)
+        first_capture = self.graph_stream is None
+        if first_capture and has_device_streams(device):
+            self.graph_stream = device_module.Stream(device=device)
+        else:
+            pass
+        if self.graph_pool is None:
             self.graph_pool = self.graph_backend.graph_pool_handle()
-            # note (zhaochenyang20): Warm the private capture stream once; the trunk's kernels need no per-shape eager pass before capture, and graph replays matched eager decodes bit for bit at every batch size 1-4 and length 8-256 on one H100.
-            self.graph_stream.wait_stream(current_stream)
-            with device_module.stream(self.graph_stream):
-                self.decode_trunk(codes)
-            current_stream.wait_stream(self.graph_stream)
         else:
             pass
         static_codes = codes.clone()
-        self.graph_stream.wait_stream(current_stream)
+        # note: Ascend loads and compiles a shape's kernels on its first pass, so every capture warms its shape twice first; CUDA's trunk kernels need no per-shape eager pass, and its graphs matched eager decodes bit for bit at every batch size 1-4 and length 8-256 on one H100.
+        warmup_passes = 2 if device.type == "npu" else (1 if first_capture else 0)
+        if self.graph_stream is not None:
+            self.graph_stream.wait_stream(current_stream)
+        else:
+            pass
+        with device_guard(device), (
+            device_module.stream(self.graph_stream)
+            if self.graph_stream is not None
+            else nullcontext()
+        ):
+            with torch.inference_mode():
+                for _ in range(warmup_passes):
+                    self.decode_trunk(static_codes)
+        if self.graph_stream is not None:
+            current_stream.wait_stream(self.graph_stream)
+        else:
+            pass
         # note (zhaochenyang20): torch.cuda.graph empties the device and pinned host caches on entry; capturing while serving made the engine re-pin its batch uploads through cudaHostAlloc, which waits 13-30 ms behind other threads' blocking copies.
         with self.graph_backend.capture(
             pool=self.graph_pool,
@@ -341,9 +369,13 @@ class Zonos3CodecDecoder(nn.Module):
     def capture_decode_graphs(self) -> None:
         """Before serving, capture the trunk of every single-request graph length and synthesize every single-request length once.
 
-        Trunk lengths go longest first so the shared pool grows once. One synthesis per frame count leaves its FFT and convolution plans cached, so a non-streaming decode never builds them while serving.
+        Trunk lengths go longest first so the shared pool grows once. One synthesis per frame count leaves its FFT and convolution plans cached, so a non-streaming decode never builds them while serving. A device whose platform has no graph backend returns here.
         """
         device = self.to_external_kernel.device
+        if current_platform.get_device_graph_backend(device) is None:
+            return
+        else:
+            pass
         for trunk_frame_count in range(
             MAX_DECODER_GRAPH_FRAMES, 0, -DECODER_GRAPH_FRAME_MULTIPLE
         ):
@@ -367,15 +399,20 @@ class Zonos3CodecDecoder(nn.Module):
                 hidden_states[..., : frame_count * HEAD_FRAMES_PER_CODE_FRAME]
             )
         torch.get_device_module(device).synchronize(device)
+        logger.info(
+            "Zonos3 codec decoder trunk graphs captured for %d shapes",
+            len(self.decode_graphs),
+        )
 
     @torch.inference_mode()
     def decode_hidden_states(self, codes: torch.Tensor) -> torch.Tensor:
         """Map (batch, 10, frames) codes to (batch, head width, frames * 16) trunk states.
 
-        A trunk shape not captured by capture_decode_graphs is captured as a graph on its second decode, so one-off shapes stay eager; replayed states stay valid until the next decode.
+        A trunk shape not captured by capture_decode_graphs is captured as a graph on its second decode, so one-off shapes stay eager; replayed states stay valid until the next decode. A device whose platform has no graph backend decodes every shape eagerly.
         """
         assert codes.dim() == 3 and codes.shape[1] == CODEBOOK_COUNT, codes.shape
-        codes = codes.to(self.to_external_kernel.device)
+        device = self.to_external_kernel.device
+        codes = codes.to(device)
         batch_size, _, frame_count = codes.shape
         trunk_frame_count = (
             math.ceil(frame_count / DECODER_GRAPH_FRAME_MULTIPLE)
