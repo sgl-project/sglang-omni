@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import io
 import shutil
 import sys
 import wave
+from collections.abc import AsyncIterator
 from typing import Literal
 from unittest.mock import Mock
 
@@ -17,7 +19,9 @@ from sglang_omni.client.audio import (
     resample_linear,
     to_numpy,
 )
-from sglang_omni.client.types import GenerateRequest
+from sglang_omni.client.client import Client
+from sglang_omni.client.types import GenerateChunk, GenerateRequest
+from sglang_omni.proto.messages import StreamMessage
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
 
 
@@ -69,6 +73,48 @@ def assert_stereo_content(audio: np.ndarray, sample_rate: int) -> None:
     assert audio.shape[0] == 2
     assert dominant_frequency(audio[0], sample_rate) == pytest.approx(440, abs=20)
     assert dominant_frequency(audio[1], sample_rate) == pytest.approx(880, abs=20)
+
+
+@pytest.mark.parametrize(
+    ("channel_count", "first_frames", "last_frames", "channels_first"),
+    [
+        (2, 4, 4, False),
+        (2, 4, 1, False),
+        (2, 1, 4, False),
+        (2, 0, 2, False),
+        (1, 4, 4, False),
+        (2, 1, 4, True),
+        (2, 1, 1, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_completion_joins_audio_frames(
+    channel_count: int, first_frames: int, last_frames: int, channels_first: bool
+) -> None:
+    """Joining audio chunks added channels or failed when the last chunk was shorter."""
+    frame_count = first_frames + last_frames
+    samples = np.linspace(-0.5, 0.5, frame_count * channel_count, dtype=np.float32)
+    waveform = samples.reshape(frame_count, channel_count)
+
+    async def stream() -> AsyncIterator[StreamMessage]:
+        for frames in (waveform[:first_frames], waveform[first_frames:]):
+            payload = GenerateChunk(
+                request_id="audio",
+                audio_data=frames.T if channels_first else frames,
+            )
+            yield StreamMessage("audio", "vocoder", payload)
+
+    coordinator = Mock()
+    coordinator.stream.return_value = stream()
+    result = await Client(coordinator).completion(
+        GenerateRequest(prompt="Hello."), request_id="audio"
+    )
+    assert result.audio is not None
+    with wave.open(io.BytesIO(base64.b64decode(result.audio.data))) as clip:
+        assert clip.getnchannels() == channel_count
+        assert clip.getnframes() == frame_count
+        decoded = np.frombuffer(clip.readframes(frame_count), dtype="<i2")
+    np.testing.assert_array_equal(decoded, (samples * 32767).astype(np.int16))
 
 
 def test_to_numpy():

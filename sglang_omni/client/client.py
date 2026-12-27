@@ -342,6 +342,20 @@ class Client:
                 combined = audio_chunks[0]
             else:
                 arrays = [to_numpy(c) for c in audio_chunks]
+                # note (shichangs): A short chunk can have fewer frames than channels. Prefer channels first when both axes fit.
+                first_shape = arrays[0].shape
+                if (
+                    len(first_shape) == 2
+                    and first_shape[1] in (1, 2)
+                    and all(chunk.shape[1:] == first_shape[1:] for chunk in arrays)
+                    and (
+                        first_shape[0] not in (1, 2)
+                        or any(chunk.shape != first_shape for chunk in arrays)
+                    )
+                ):
+                    arrays = [chunk.T for chunk in arrays]
+                else:
+                    pass
                 axis = -1 if arrays[0].ndim > 1 else 0
                 combined = np.concatenate(arrays, axis=axis)
             audio_b64 = audio_to_base64(
