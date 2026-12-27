@@ -14,17 +14,18 @@ type sidebarSetting struct {
 }
 
 type settingsAppearanceViewState struct {
-	Theme        int              `json:"theme"`
-	ThemeOptions []string         `json:"theme_options"`
-	ThemeValues  []string         `json:"theme_values"`
-	Scale        int              `json:"scale"`
-	ScaleOptions []string         `json:"scale_options"`
-	ScaleValues  []float64        `json:"scale_values"`
-	Font         int              `json:"font"`
-	FontOptions  []string         `json:"font_options"`
-	FontValues   []string         `json:"font_values"`
-	ReduceMotion bool             `json:"reduce_motion"`
-	Sidebar      []sidebarSetting `json:"sidebar"`
+	Theme        int                                  `json:"theme"`
+	ThemeOptions []string                             `json:"theme_options"`
+	ThemeValues  []string                             `json:"theme_values"`
+	Scale        int                                  `json:"scale"`
+	ScaleOptions []string                             `json:"scale_options"`
+	ScaleValues  []float64                            `json:"scale_values"`
+	Font         int                                  `json:"font"`
+	FontOptions  []string                             `json:"font_options"`
+	FontValues   []string                             `json:"font_values"`
+	ReduceMotion bool                                 `json:"reduce_motion"`
+	Features     []settingsAppearanceFeatureViewState `json:"features,omitempty"`
+	Sidebar      []sidebarSetting                     `json:"sidebar"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
 	Palette        string `json:"palette"`
@@ -35,6 +36,28 @@ type settingsAppearanceViewState struct {
 var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
 
 var scaleLabels = []string{"90%", "100%", "110%", "125%"}
+
+type settingsAppearanceFeatureViewState struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	On    bool   `json:"on"`
+}
+
+func sidebarFeatureStates(translator *i18n.Translator, features settings.Features) []settingsAppearanceFeatureViewState {
+	ids := []string{"notes", "meetings", "tasks", "sglive"}
+	out := make([]settingsAppearanceFeatureViewState, 0, len(ids))
+	for _, id := range ids {
+		on := !slices.Contains(features.Hidden, id)
+		switch id {
+		case "tasks":
+			on = features.TasksOn
+		case "sglive":
+			on = features.SGLive.On
+		}
+		out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, "/"+id), On: on})
+	}
+	return out
+}
 
 func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance, features settings.Features) settingsAppearanceViewState {
 	var sidebar []sidebarSetting
@@ -61,6 +84,7 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		FontValues:   slices.Clone(settings.FontPresets),
 		ReduceMotion: appearance.ReduceMotion,
 		Sidebar:      sidebar,
+		Features:     sidebarFeatureStates(translator, features),
 		Palette:      appearance.Palette, DefaultPalette: settings.DefaultPalette,
 	}
 }

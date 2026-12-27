@@ -97,6 +97,12 @@ func (host *meetingDemoHost) setReduceMotion(on bool) { host.record("setReduceMo
 func (host *meetingDemoHost) setSidebarVisible(path string, show bool) {
 	host.record("setSidebarVisible %s %t", path, show)
 }
+func (host *meetingDemoHost) setNotesOn(on bool)    { host.record("setNotesOn %t", on) }
+func (host *meetingDemoHost) setMeetingsOn(on bool) { host.record("setMeetingsOn %t", on) }
+func (host *meetingDemoHost) setFeatureOn(id string, on bool) {
+	host.record("setFeatureOn %s %t", id, on)
+}
+func (host *meetingDemoHost) setTasksFeatureOn(on bool) { host.record("setTasksFeatureOn %t", on) }
 func (host *meetingDemoHost) setInterfaceScale(scale float64) {
 	host.record("setInterfaceScale %g", scale)
 }

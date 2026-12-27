@@ -19,6 +19,11 @@ type settingsAppearanceActions interface {
 	setFont(font string)
 	setReduceMotion(on bool)
 	setSidebarVisible(path string, show bool)
+	setNotesOn(on bool)
+	setMeetingsOn(on bool)
+	setFeatureOn(id string, on bool)
+	setTasksFeatureOn(on bool)
+	setSGLiveOn(on bool)
 	setPaletteColor(color string) // "#0d9384"
 }
 

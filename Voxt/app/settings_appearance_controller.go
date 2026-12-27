@@ -70,6 +70,24 @@ func (a *app) setSidebarVisible(path string, show bool) {
 	}
 }
 
+func (a *app) setNotesOn(on bool)    { a.setFeatureOn(settings.HideNotes, on) }
+func (a *app) setMeetingsOn(on bool) { a.setFeatureOn(settings.HideMeetings, on) }
+
+func (a *app) setTasksFeatureOn(on bool) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.TasksOn = on })
+}
+
+// setFeatureOn turns Notes or Meetings on or off: its page, shortcut and the rest.
+func (a *app) setFeatureOn(id string, on bool) {
+	a.updateSettings(func(current *settings.Settings) {
+		hidden := slices.DeleteFunc(slices.Clone(current.Features.Hidden), func(have string) bool { return have == id })
+		if !on {
+			hidden = append(hidden, id)
+		}
+		current.Features.Hidden = hidden
+	})
+}
+
 // syncSavedPalette puts the saved accent in appearance, unless one is
 // still being saved.
 func (a *app) syncSavedPalette(appearance *settings.Appearance) {

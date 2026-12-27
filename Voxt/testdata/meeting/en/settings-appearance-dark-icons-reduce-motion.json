@@ -173,6 +173,28 @@
         "mono"
       ],
       "reduce_motion": true,
+      "features": [
+        {
+          "id": "notes",
+          "title": "Notes",
+          "on": true
+        },
+        {
+          "id": "meetings",
+          "title": "Meetings",
+          "on": true
+        },
+        {
+          "id": "tasks",
+          "title": "Tasks",
+          "on": true
+        },
+        {
+          "id": "sglive",
+          "title": "SGLive",
+          "on": false
+        }
+      ],
       "sidebar": [
         {
           "path": "/notes",

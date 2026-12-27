@@ -364,6 +364,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
+        # A run that was cancelled between two looks leaves these.
+        self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         history: list[str] = []
         screen_action_history_indices: list[int] = []
         # Actions after which the control list changed.
@@ -407,7 +409,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             skipped_step, skips = None, 0
             lost_replies = 0
             terminal_eligible = False
-            for step in range(MAX_STEPS + 1):
+            steps_left = list(range(MAX_STEPS, -1, -1))
+            while steps_left:
+                step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
@@ -619,6 +623,28 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         observed_at = monotonic() if wait_pace is not None else None
                         shot = await self.screenshot()
+                # What judging this look changes, for a new look at the same step.
+                before_look = (
+                    history.copy(),
+                    outcome,
+                    previous_shot,
+                    self.table,
+                    self.page_lines,
+                    self.load_stopped,
+                    self.tabs.dialogs,
+                    idle_waits,
+                    idle_scrolls_since,
+                    held_for_note,
+                    noted_page,
+                    label,
+                    looked_at_metric,
+                    repetitions,
+                    last_fence,
+                    last_context,
+                    review,
+                    review_enabled,
+                )
+                noted_result = None
                 if MACOS or CLIENT:
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
                     if controls != self.table:
@@ -745,6 +771,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         None,
                     )
                     if result_message is not None:
+                        noted_result = result_message, result_message["content"]
                         result_message["content"] += "\n" + feedback
                     else:
                         outcome += f"\nScreen feedback for {screen_action}: {feedback}"
@@ -2085,6 +2112,35 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         ):
                             break
+                if self.bad_replies and not self.stopped.is_set():
+                    # Note (Jiaxin Deng): what was typed may show only now, and a model told of no effect types it again.
+                    # So the last action is judged anew, which counts neither a step nor an idle action.
+                    (
+                        history[:],
+                        outcome,
+                        previous_shot,
+                        self.table,
+                        self.page_lines,
+                        self.load_stopped,
+                        dialogs,
+                        idle_waits,
+                        idle_scrolls_since,
+                        held_for_note,
+                        noted_page,
+                        label,
+                        looked_at_metric,
+                        repetitions,
+                        last_fence,
+                        last_context,
+                        review,
+                        review_enabled,
+                    ) = before_look
+                    if self.tabs.dialogs is not dialogs:
+                        self.tabs.dialogs = dialogs + self.tabs.dialogs
+                    if noted_result is not None:
+                        noted_result[0]["content"] = noted_result[1]
+                    steps_left.append(step)
+                    continue
                 if terminal_only:
                     if self.stopped.is_set():
                         return None
