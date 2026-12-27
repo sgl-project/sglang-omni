@@ -280,7 +280,6 @@ class QwenInputHooks(SessionHooks):
                 raise ValueError("audio must be 16 kHz mono pcm16 bytes")
             else:
                 state.input_end_ms = chunk.t_start_ms + chunk.duration_ms
-                self.drop_unreachable_frames(state)
         elif event_type not in (
             COMMIT,
             SEGMENTATION_MODE,
@@ -340,4 +339,6 @@ class QwenInputHooks(SessionHooks):
                     state.utterance_start_ms = action.t_start_ms
                 else:
                     pass
+        # note (shichangs): The first audio can open an utterance or start the lookback window for an image already received.
+        self.drop_unreachable_frames(state)
         return payload

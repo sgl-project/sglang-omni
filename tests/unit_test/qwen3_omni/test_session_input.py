@@ -196,6 +196,26 @@ def test_an_empty_commit_and_an_overlong_utterance(dialog) -> None:
         )
 
 
+@pytest.mark.parametrize("uses_speech_events", [False, True])
+def test_utterance_keeps_the_first_camera_frame_sent_before_audio(
+    dialog: tuple[QwenInputHooks, list[TimedChunk], SessionContext],
+    uses_speech_events: bool,
+) -> None:
+    """A short utterance lost its only image when the bridge sent it before the audio."""
+    hooks, outputs, context = dialog
+    append(hooks, context, control_chunk(SEGMENTATION_MODE, enabled=uses_speech_events))
+    append(hooks, context, TimedChunk(IMAGE, 0, 0, 0, b"first", format=IMAGE_FRAME))
+    append(hooks, context, audio(0))
+    if uses_speech_events:
+        append(hooks, context, control_chunk(SPEECH_STARTED, t_ms=0))
+        append(hooks, context, control_chunk(SPEECH_STOPPED, t_ms=20))
+    else:
+        append(hooks, context, control_chunk(COMMIT))
+    unit = outputs[-1]
+    assert unit.format == UNIT_FORMAT
+    assert unit.payload["images"] == [b"first"]
+
+
 def test_camera_frames_between_utterances_are_kept_only_within_reach(dialog) -> None:
     """While no one speaks only the frames the segmenter's held audio could still open an utterance over remain."""
     hooks, outputs, context = dialog
