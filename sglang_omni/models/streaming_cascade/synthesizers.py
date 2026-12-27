@@ -518,6 +518,13 @@ class OpenAISpeechSynthesizer(TurnSpeaker):
                         yield audio[max(0, int(loud_indices[0]) - preroll_samples) :]
                     else:
                         held_preroll = audio[-preroll_samples:]
+            if carry:
+                raise httpx.RemoteProtocolError(
+                    "speech service ended with an incomplete PCM16 sample",
+                    request=response.request,
+                )
+            else:
+                pass
 
     async def speak_reply(
         self, deltas: AsyncIterator[TimedChunk], turn: int, emit: ChunkEmitter

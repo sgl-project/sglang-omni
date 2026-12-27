@@ -809,6 +809,26 @@ async def test_the_synthesizer_repeats_a_token_budget_cut_on_the_turn_done_it_se
 
 
 @pytest.mark.asyncio
+async def test_an_incomplete_pcm16_sample_fails_the_speech_at_the_last_whole_sentence():
+    """The synthesizer dropped a trailing byte and reported the truncated sentence as spoken."""
+    synthesizer = speech_synthesizer()
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sentence = json.loads(request.content)["input"]
+        audio = b"\x00\x40" if sentence == "One." else b"\x00\xc0\x01"
+        return httpx.Response(200, content=audio, headers={"X-Sample-Rate": "24000"})
+
+    await synthesizer.client.aclose()
+    synthesizer.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    outputs = await drain(synthesizer, [speech_call("One. Two.")])
+    played = b"".join(output.payload for output in outputs if output.format == PCM_F32)
+    assert np.frombuffer(played, dtype="<f4").tolist() == [0.5, -0.5]
+    assert control_type(outputs[-1]) == TURN_DONE
+    assert "incomplete PCM16 sample" in outputs[-1].payload[SPEECH_ERROR]
+    assert outputs[-1].payload[SPOKEN_TEXT_END] == len("One.")
+
+
+@pytest.mark.asyncio
 async def test_a_failed_speech_service_ends_the_speech_with_the_error_instead_of_the_session():
     synthesizer = speech_synthesizer()
 
