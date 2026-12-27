@@ -926,6 +926,18 @@ def test_type_replaces_and_append_adds_at_the_end(
     run_script(monkeypatch, [lines, "done"], check, html)
 
 
+def test_number_field_keeps_both_minus_signs_on_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.input_value("#amount") == "-2e-3"
+        assert await page.evaluate("window.saved") == -0.002
+
+    html = """<input id=amount type=number step=any onchange="window.saved=this.valueAsNumber">
+    <input><script>amount.focus()</script>"""
+    run_script(monkeypatch, ["type −2\nappend e−3\nkey Tab\n", "done"], check, html)
+
+
 @pytest.mark.parametrize(
     "field,command",
     [

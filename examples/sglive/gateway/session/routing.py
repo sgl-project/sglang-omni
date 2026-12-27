@@ -1950,26 +1950,34 @@ class Routing:
                         raise
                     result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
-                if not DESKTOP:
-                    # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
-                    try:
-                        async with asyncio.timeout(0.6):
-                            while self.executor.may_act.is_set():
-                                try:
-                                    focused = await self.executor.read_pressed(
-                                        "e=>[!!e&&!e.matches('body,html')]"
-                                    )
-                                except PlaywrightError:
-                                    focused = []
-                                if focused == [True]:
-                                    break
-                                else:
-                                    await asyncio.sleep(0.02)
-                    except TimeoutError:
+                executor = self.executor
+                try:
+                    if not DESKTOP:
+                        # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+                        try:
+                            async with asyncio.timeout(0.6):
+                                while executor.may_act.is_set():
+                                    try:
+                                        focused = await executor.read_pressed(
+                                            "e=>[!!e&&!e.matches('body,html')]"
+                                        )
+                                    except PlaywrightError:
+                                        focused = []
+                                    if focused == [True]:
+                                        break
+                                    else:
+                                        await asyncio.sleep(0.02)
+                        except TimeoutError:
+                            pass
+                        if executor.stopped.is_set():
+                            return
+                    await executor.enter_text(action["text"])
+                finally:
+                    # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
+                    if executor.handles:
+                        await asyncio.shield(executor.release())
+                    else:
                         pass
-                    if self.executor.stopped.is_set():
-                        return
-                await self.executor.enter_text(action["text"])
             elif kind == "press_key":
                 async with released_on_cancel(page):
                     await press_shortcut(page, action["key"])
