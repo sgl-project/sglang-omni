@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 import unittest
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -257,6 +258,43 @@ class LoopTest(unittest.IsolatedAsyncioTestCase):
 
 CLICK = '<ANSWER>{"action": "CLICK", "point": [500, 300]}</ANSWER>'
 COMPLETE = '<ANSWER>{"action": "COMPLETE"}</ANSWER>'
+
+
+@pytest.mark.parametrize("repaint", [True, False])
+def test_an_old_frame_after_a_tap_costs_at_most_one_tick(repaint: bool) -> None:
+    async def run() -> None:
+        page = AsyncMock(viewport_size={"width": 360, "height": 800})
+        policy = TickPolicy(
+            "https://example.org/v1", "test", TickConfig(tick_s=0.02, late_start_s=1.0)
+        )
+        replies = iter([CLICK, COMPLETE])
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream(next(replies)))
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            episode = policy.episode(page, "Send", client=client)
+            episode.cast = AsyncMock(
+                latest="Send",
+                latest_wall=time.time(),
+                view=(1.0, 0.0, 0.0),
+                frame_revision=0,
+            )
+
+            async def tap(x: float, y: float) -> None:
+                if repaint:
+                    # The new frame may already have arrived before the tap returns.
+                    episode.cast.latest = "Sent"
+                    episode.cast.latest_wall = time.time()
+                else:
+                    pass
+
+            page.touchscreen.tap.side_effect = tap
+            async with asyncio.timeout(5):
+                await episode.play()
+        assert [r["tick"] for r in episode.requests] == [0, 1 if repaint else 2]
+        page.touchscreen.tap.assert_awaited_once()
+
+    asyncio.run(run())
 
 
 class Screencast:

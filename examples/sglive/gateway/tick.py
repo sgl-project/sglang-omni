@@ -363,6 +363,7 @@ class Phone:
         self.page, self.screen = page, config.screen
         self.first_tap: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
         self.page_scale = 1.0
+        self.last_tap_wall: float | None = None
         self.pan = (0.0, 0.0)
 
     def css(self, point) -> tuple[float, float]:
@@ -380,9 +381,12 @@ class Phone:
 
     async def tap(self, x: float, y: float) -> None:
         try:
+            sent = time.time()
             await self.page.touchscreen.tap(x, y)
         except PlaywrightError:
+            sent = time.time()
             await self.page.mouse.click(x, y)
+        self.last_tap_wall = sent
 
     @asynccontextmanager
     async def button_down(self, x: float, y: float) -> AsyncIterator[None]:
@@ -634,6 +638,13 @@ class TickEpisode:
                 elif self.is_paused():
                     pass
                 else:
+                    # A frame from before a tap on Send can make the policy tap its replacement.
+                    # Give the page one tick to repaint. A static page may never send another frame.
+                    tap = self.phone.last_tap_wall
+                    self.phone.last_tap_wall = None
+                    if tap is not None and walls[-1] is not None and walls[-1] < tap:
+                        self.skipped += 1
+                        continue
                     if self.refresh_view:
                         # note (XXXXRT666): after a stale press, the old screen can make the next decision aim at the same old position.
                         while len(window) > 1:
