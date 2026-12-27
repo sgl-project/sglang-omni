@@ -1286,9 +1286,6 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         self.predictor_graph_disabled: set[PredictorGraphKey | FrameGraphKey] = set()
         # Set by the engine builder where the talker samples whole frames on the device.
         self.frame_state: TalkerFrameState | None = None
-        self.frame_signatures: dict[
-            frozenset[tuple[bool, int, float, int]], tuple[PredictorGraphSignature, int]
-        ] = {}
         # note(ratish): None until the startup capture, which runs before the
         # KV pool is sized, or the first decode resolves it.
         self.predictor_graph_enabled: bool | None = None
@@ -1903,11 +1900,6 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             )
             for data in request_data
         )
-        cached = self.frame_signatures.get(sampling_kinds)
-        if cached is not None:
-            return cached
-        else:
-            pass
         sampled_kinds = [kind for kind in sampling_kinds if kind[0]]
         if sampled_kinds:
             signature: PredictorGraphSignature = (
@@ -1921,12 +1913,10 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             )
         else:
             signature = ("argmax", 0, False, False, False)
-        resolved = (
+        return (
             signature,
             semantic_candidate_count(max(kind[3] for kind in sampling_kinds)),
         )
-        self.frame_signatures[sampling_kinds] = resolved
-        return resolved
 
     def compute_frame(
         self,
