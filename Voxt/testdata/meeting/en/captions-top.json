@@ -46,6 +46,11 @@
         "selected": false
       },
       {
+        "id": "auto",
+        "title": "Automatic (now: )",
+        "selected": false
+      },
+      {
         "id": "en",
         "title": "English",
         "selected": false

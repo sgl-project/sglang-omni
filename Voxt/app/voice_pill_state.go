@@ -63,7 +63,8 @@ func (a *app) pillExtras(in *sessionOverlayProjectionInput) {
 	show, recording, switched := a.tabHints.see(s, a.prefs.Setup)
 	in.TabHint = show
 	in.CancelTip = i18n.T("Cancel")
-	if a.hotkeyPlan().Cancel != nil {
+	canSkip := s.State == session.Composing && s.CanSkip // the shortcut then puts the text in as heard
+	if a.hotkeyPlan().Cancel != nil && !canSkip {
 		in.CancelTip = withKeys(i18n.T("Cancel"), tipKeys(a.prefs.Features.Cancel.Keys))
 	}
 	if recording || switched {
@@ -99,18 +100,17 @@ func pillWorkingWord(translator *i18n.Translator, s session.Snapshot) string {
 	return translator.T("Transcribing")
 }
 
-// pillSkipAfter is how long the work runs before "Use transcript" shows: a
-// clean-up takes well under a second, so it shows only when the language
-// model is stuck, most often on a bad network (Esc uses the transcript at
-// any time).
-const pillSkipAfter = 10 * time.Second
+// pillSlowAfter is how long the work runs before × shows: a clean-up takes
+// well under a second, so it shows only when the language model is stuck,
+// most often on a bad network. Esc puts the text in as heard at any time.
+const pillSlowAfter = 10 * time.Second
 
-// pillSkipReady says whether the work has run pillSkipAfter by now, from
+// pillSlow says whether the work has run pillSlowAfter by now, from
 // the recording's end (its start for a selection with none).
-func pillSkipReady(s session.Snapshot, now time.Time) bool {
+func pillSlow(s session.Snapshot, now time.Time) bool {
 	from := s.StoppedAt
 	if from.IsZero() {
 		from = s.StartedAt
 	}
-	return !from.IsZero() && now.Sub(from) >= pillSkipAfter
+	return !from.IsZero() && now.Sub(from) >= pillSlowAfter
 }

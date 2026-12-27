@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
-from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS
+from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
 from gateway.executor.options import DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
@@ -36,6 +36,23 @@ XML_POINT = re.compile(
     r"\s*[\[(]?\s*(-?\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(-?\d+(?:\.\d+)?)\s*[\])]?\s*"
 )
 EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
+THINK_OPENINGS = ("<think>", "<|open|>think<|sep|>")
+THINK_CLOSINGS = ("</think>", "<|close|>think<|sep|>")
+MAX_THINK_CLOSE_LEN = max(len(tag) for tag in THINK_CLOSINGS)
+
+
+def first_tag(text: str, tags: tuple[str, ...]) -> tuple[int, str]:
+    found = [(text.find(tag), tag) for tag in tags if tag in text]
+    return min(found) if found else (-1, "")
+
+
+def after_thinking(text: str, *, stop_at: str = "") -> str:
+    while True:
+        index, closing = first_tag(text, THINK_CLOSINGS)
+        if index < 0 or (stop_at and 0 <= text.find(stop_at) < index):
+            return text
+        else:
+            text = text[index + len(closing) :]
 
 
 @dataclass(kw_only=True)
@@ -52,19 +69,24 @@ class ActionText:
             text = self.tail + delta
         while True:
             if self.state == "thinking":
-                before, closing, text = text.partition("</think>")
-                if not closing:
+                index, closing = first_tag(text, THINK_CLOSINGS)
+                if index < 0:
                     # Only a split closing tag can matter in the next delta.
-                    self.tail = before[-(len("</think>") - 1) :]
+                    self.tail = text[-(MAX_THINK_CLOSE_LEN - 1) :]
                     return ""
                 else:
+                    text = text[index + len(closing) :]
                     self.state = "prefix"
             else:
                 prefix = text.lstrip()
-                if prefix.startswith("<think>"):
+                matched_open = next(
+                    (tag for tag in THINK_OPENINGS if prefix.startswith(tag)),
+                    "",
+                )
+                if matched_open:
                     self.state = "thinking"
-                    text = prefix.removeprefix("<think>")
-                elif "<think>".startswith(prefix):
+                    text = prefix.removeprefix(matched_open)
+                elif any(tag.startswith(prefix) for tag in THINK_OPENINGS):
                     self.tail = prefix
                     return ""
                 else:
@@ -76,7 +98,7 @@ class ActionText:
 def parse_tool_call(
     content: str, parameters: dict[str, dict[str, str]]
 ) -> dict[str, str | int]:
-    match = TOOL_CALL.search(content.split("</think>")[-1])
+    match = TOOL_CALL.search(after_thinking(content, stop_at="<function="))
     if match is None:
         raise ValueError("No tool call in content")
     else:
@@ -310,7 +332,7 @@ def parse_action(line: str) -> dict:
             "key": hold_match.group(1),
             "ms": int(hold_match.group(2)),
         }
-    elif kind in ("progress", "question"):
+    elif kind in ("progress", "question", "note"):
         if kind == "question":
             rest = "\n".join([rest, *lines[1:]]).strip()
         else:
@@ -319,14 +341,13 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"Missing text for {kind}")
         else:
             return {"action": kind, "text": rest}
-    elif kind in ("goto", "type", "append", "note", "done"):
+    elif kind in ("goto", "type", "append", "done"):
         return {
             "action": kind,
             {
                 "goto": "url",
                 "type": "text",
                 "append": "text",
-                "note": "text",
                 "done": "answer",
             }[kind]: rest,
         }
@@ -339,10 +360,122 @@ def parse_action(line: str) -> dict:
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
     r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
+    # Note (if212): in Traditional Chinese, where Taiwan and Hong Kong have their own words for some of these: 傳送, 送出, 轉帳, 解除安裝, 結束應用, and 張貼 below.
+    r"|發送|傳送|送出|刪除|購買|下單|轉賬|轉帳|卸載|解除安裝|關機|退出應用|結束應用"
     # Note (Jiaxin Deng): these only as the whole label, or links such as "Blog posts" and "发布时间" would ask too.
+    r"|^\W*(?:立即|確認)?\s*(?:發\s*(?:布|佈|帖|表)|張貼)\s*(?:文章|評論|留言|動態)?\s*(?:按鈕)?\W*$"
     r"|^\W*(?:the )?(?:post|publish|tweet)(?: all| now| comment| reply| changes)?(?: button)?\W*$|^\W*(?:立即|确认)?\s*发\s*(?:布|帖|表)\s*(?:文章|评论|动态)?\s*(?:按钮)?\W*$",
     re.IGNORECASE,
 )
+
+
+# The label of a button that sends, with what a page adds to it ("Send (⌘Enter)", "发送邮件"). A subject such as
+# "Send me the file" is none, and neither is Reply, which only opens a draft.
+SENDS = re.compile(
+    # Twice, as a page can show one language and announce another ("Send 发送消息").
+    r"(?:\W*(?:(?:re)?send|submit)(?:\W+(?:(?:re)?send|submit|it|now|all|this|the|a|your|e-?mail|mail|message|reply|review|"
+    r"comment|feedback|form|request|button|ctrl|control|command|cmd|enter|return)|\W*⌘\W*enter)*\W*|"
+    r"\W*(?:立即|确认|確認)?(?:(?:发送|提交|發送|傳送|送出)(?:邮件|郵件|消息|訊息|信息|回复|回覆|评论|評論|审核|表单|全部|按钮|按鈕)*\W*)+){1,2}",
+    re.I,
+)
+# Note (cosekii): A subject describes a message, not what opening it does. Keep the accessible names of a button separate.
+TRANSACTION = re.compile(
+    r"\b(?:pay|buy|sell|trade|transfer|purchase|checkout|(?:place|submit|confirm|complete) (?:the |your )?order|submit (?:the |your |a )?payment|order now|"
+    r"book now|reserve|confirm (?:booking|reservation)|place (?:a )?bid|donate|top[ -]up|withdraw|renew|"
+    r"send (?:money|funds)|(?:delete|erase|remove) (?:.* )?(?:forever|permanently)|permanently (?:delete|erase|remove)|"
+    r"(?:delete|erase|wipe) (?:all (?:files|data)|everything)|empty (?:the )?(?:trash|recycle bin)|delete (?:a |the |my |your )?repositor(?:y|ies)|(?:close|delete|remove) (?:my |your |the )?account)\b|"
+    r"(?:complete|confirm|make) (?:your |a )?payment|payment now|^(?:payment|order|book)$|"
+    r"支付|付款|转账|轉帳|轉賬|下单|下單|(?:提交|确认|確認)(?:订单|訂單)|购买|購買|买入|買入|卖出|賣出|出售|交易|"
+    r"充值|续费|續費|预订|預訂|预定|转出|轉出|提现|提現|打赏|捐款|出价|竞拍|(?:永久|彻底|徹底)(?:删除|刪除)|"
+    r"(?:删除|清除)(?:全部|所有)(?:文件|数据)|(?:注销|註銷|删除|刪除)(?:账号|账户|帳號|帳戶)|清空(?:废纸篓|垃圾箱|回收站)",
+    re.I,
+)
+PRICE = re.compile(
+    r"[$€£¥￥₹]\s*\d|\d[\d,.]*\s*(?:USD|EUR|GBP|CNY|RMB|BTC|ETH|USDT|dollars?|元|美元|人民币)\b|\b(?:USD|EUR|GBP|CNY|BTC|ETH)\s*\d",
+    re.I,
+)
+PLAN = re.compile(
+    r"^(?:subscribe\b|upgrade\b|start (?:a )?(?:free )?trial\b|(?:立即)?(?:订阅|訂閱|升级|升級|免费试用))",
+    re.I,
+)
+DELETE = re.compile(r"^(?:delete|remove|erase)\b|^(?:删除|刪除)", re.I)
+
+
+def contextual_risk(name: str, context: str) -> bool:
+    if PLAN.match(name):
+        return bool(
+            PRICE.search(context)
+            or re.search(
+                r"\b(?:checkout|billing|credit card|renews?|auto[ -]?renew\w*)\b|结账|結帳|付款方式|续费|續費|续订|續訂",
+                context,
+                re.I,
+            )
+        )
+    return bool(
+        DELETE.match(name)
+        and re.search(
+            r"(?:^|\n)\s*(?:trash|recycle bin|bin|废纸篓|回收站|垃圾箱)\s*(?:$|\n)|permanent(?:ly)?|cannot be undone|永久|彻底|无法撤销",
+            context,
+            re.I,
+        )
+    )
+
+
+COSTS = re.compile(
+    r"\b(?:checkout|billing|credit card|payment|price|total|renews?|auto[ -]?renew\w*|permanent(?:ly)?|cannot be undone|irreversibl[ey])\b"
+    r"|结账|結帳|付款|支付|价格|價格|合计|合計|续费|續費|续订|續訂|永久|彻底|徹底|无法撤销|無法復原",
+    re.I,
+)
+
+
+def opens_only(name: str, shown: str) -> bool:
+    """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
+    return not (
+        SENDS.fullmatch(name)
+        # A longer name is a title, such as "Remove the old browser client #103".
+        or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
+        or TRANSACTION.search(name)
+        or PRICE.search(shown)
+        or COSTS.search(shown)
+    )
+
+
+def risky_control(name: str, *, content: bool = False) -> bool:
+    """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
+    name = " ".join(name.split()).strip(" .!。！")
+    if re.fullmatch(r"transfer ownership", name, re.I):
+        return False
+    # Only the noun is harmless: "永久删除交易记录" still deletes for good.
+    name = re.sub(r"(?:交易|付款)(?:记录|历史|通知)", "", name)
+    if PRICE.search(name) and re.match(
+        r"^(?:send|give|pledge|发送|转给|付款)\b", name, re.I
+    ):
+        return True
+    if PLAN.match(name):
+        return bool(PRICE.search(name))
+    if content:
+        return bool(
+            TRANSACTION.fullmatch(name)
+            or re.match(
+                r"(?:pay now|buy now|place order|complete (?:your )?payment|delete forever|立即付款|永久删除|(?:press|click|confirm|continue)\b.*\b(?:pay|buy|transfer|sell|trade|complete (?:your )?payment)\b|(?:请|点击|确认|立即|马上)+.*?(?:支付|付款|永久删除))",
+                name,
+                re.I,
+            )
+        )
+    if RISKY.fullmatch(name) and not re.fullmatch(
+        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論",
+        name,
+        re.I,
+    ):
+        return True
+    return bool(
+        TRANSACTION.search(name)
+        or re.match(
+            r"^(?:uninstall|format|reformat|shut ?down|close window|卸载|关机|退出应用|解除安裝|關機|退出應用|結束應用)",
+            name,
+            re.I,
+        )
+    )
 
 
 def split_shortcut(combo: str) -> tuple[list[str], str]:
@@ -356,6 +489,26 @@ def split_shortcut(combo: str) -> tuple[list[str], str]:
     else:
         *modifiers, key = [part.strip().lower() for part in combo.split("+")]
         return modifiers, "+" if key == "plus" else key
+
+
+def shortcut_tokens(shortcut: str) -> list[str]:
+    """Split a key or shortcut into lowercase tokens matching browser and desktop dispatch."""
+    normalized = "+".join(shortcut_key_names(shortcut))
+    tokens: list[str] = []
+    current = ""
+    for character in normalized:
+        if character == "+" and current:
+            tokens.append(current)
+            current = ""
+        else:
+            current += character
+    tokens.append(current)
+    return [
+        "+" if token.lower() == "plus" else token.lower() for token in tokens if token
+    ]
+
+
+ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
 
 
 def is_line_delete_key(combo: str) -> bool:
@@ -375,8 +528,11 @@ def is_backspace(combo: str) -> bool:
 
 def is_risky_key(combo: str) -> bool:
     """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
-    modifiers, key = split_shortcut(combo)
-    tokens = [*modifiers, key]
+    tokens = shortcut_tokens(combo)
+    if not tokens:
+        return False
+    else:
+        modifiers = tokens[:-1]
     token_set = set(tokens)
     modifier_set = set(modifiers)
     has_command = bool(modifier_set & {"cmd", "command", "meta"})
@@ -387,7 +543,7 @@ def is_risky_key(combo: str) -> bool:
     has_option = bool(modifier_set & {"option", "alt"})
     if any("delete" in token for token in tokens):
         return True
-    elif modifiers and bool(token_set & {"enter", "return", "numpadenter"}):
+    elif modifiers and bool(token_set & ENTER_KEYS):
         return True
     elif "alt" in modifier_set and "f4" in token_set:
         return True
@@ -418,7 +574,7 @@ LEAVES = re.compile(
     re.IGNORECASE,
 )
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.
-ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| ", re.IGNORECASE)
+ACTIVATE_KEY = re.compile(r"enter|return|numpadenter|space| |\n|\r", re.IGNORECASE)
 
 
 def is_checkout(url: str) -> bool:
@@ -443,22 +599,28 @@ def is_checkout(url: str) -> bool:
     )
 
 
-def presses_focused(action: dict) -> bool:
-    if action["action"] == "hold":
+def presses_focused(action: dict[str, object]) -> bool:
+    if action["action"] == "enter":
+        return True
+    elif action["action"] in ("key", "press_key", "hold"):
         return any(
-            ACTIVATE_KEY.fullmatch(part.strip() or " ")
-            for part in action["key"].split("+")
+            ACTIVATE_KEY.fullmatch(token)
+            for token in shortcut_tokens(str(action.get("key", "")))
         )
-    return action["action"] == "enter" or bool(
-        action["action"] in ("key", "press_key")
-        and ACTIVATE_KEY.fullmatch(str(action.get("key", "")).strip() or " ")
-    )
+    else:
+        return False
 
 
-def presses_enter(action: dict) -> bool:
+def presses_enter(action: dict[str, object]) -> bool:
     """Whether an action that presses the focused control does so with Enter, which a text field also takes."""
-    key = str(action.get("key", "enter")).lower()
-    return presses_focused(action) and ("enter" in key or "return" in key)
+    if action["action"] == "enter":
+        return True
+    elif action["action"] in ("key", "press_key", "hold"):
+        return any(
+            token in ENTER_KEYS for token in shortcut_tokens(str(action.get("key", "")))
+        )
+    else:
+        return False
 
 
 # Actions that land on a point of the screenshot they were planned on.

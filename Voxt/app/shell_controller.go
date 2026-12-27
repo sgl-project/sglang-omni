@@ -78,6 +78,7 @@ type shellState struct {
 	navState      // shell_nav_controller.go
 	commandsState // shell_commands_controller.go
 	shellUI       shellLocalUI
+	typing        bool // a text field of the window had the focus in the last frame
 	// shellViewModel is the frame's aggregate, reused between frames
 	// (shellModel).
 	shellViewModel shellViewState
@@ -181,7 +182,6 @@ func (a *app) closeShell() {
 // that section, in place of the page, and "/settings" at the section shown last;
 // any other path closes it.
 func (a *app) navigate(path string) {
-	a.fromSettings = settingsReturn{}
 	jump := path != "/settings" && path != "/settings/"
 	if to, ok := movedPaths[path]; ok {
 		path = to
@@ -189,7 +189,7 @@ func (a *app) navigate(path string) {
 	if path == "/settings" || path == "/settings/" {
 		path = "/settings/" + a.lastSettings
 	}
-	if !a.prefs.Features.TasksOn && (path == tasksPath || path == labTasksPath) {
+	if !a.prefs.Features.TasksOn && (path == tasksPath || path == tasksSettingsPath) || path == sglivePath && a.pageHidden(path) {
 		path = "/home"
 	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {
@@ -217,12 +217,6 @@ func (a *app) headerBack() (title string, back func()) {
 			return "", nil
 		}
 		return a.pageName(path), func() { a.settingsOpen = false }
-	}
-	if back := a.fromSettings; back.at == path && back.path != "" {
-		return i18n.T("Settings"), func() {
-			a.navigate(back.path)
-			a.settingsJump = false
-		}
 	}
 	if topLevel(path) || !a.router.CanGoBack() {
 		return "", nil
@@ -298,6 +292,7 @@ func (a *app) openWindow() {
 		opts.AutoHideMenuBar = true
 	}
 	a.win = mygo.NewWindow(opts)
+	a.win.OnFocus(func() { a.post(a.resumeTaskPermissions) })
 	a.life = a.win
 	a.maybeOnboard()        // onboarding.go: the setup guide, on the first start
 	a.offerLegacy()         // legacy_import.go: the previous Voxt's data, for who set up without the guide's card
@@ -323,6 +318,7 @@ func (a *app) shellModel(now time.Time) *shellViewState {
 	model := &a.shellViewModel
 	*model = shellViewState{
 		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale,
+		ReadingFont:   settings.ResolveFont(a.prefs.Appearance.Font),
 		AccentPalette: a.prefs.Appearance.Palette,
 		Transparent:   a.prefs.Appearance.Theme == settings.ThemeTransparent,
 		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,
@@ -375,21 +371,30 @@ func (a *app) view(c *uiContext) {
 	model.Opening = a.openingModel(c.Preferences().ReduceMotion) // opening_controller.go
 	headerNav.title, headerNav.back = a.headerBack()
 	defer func() { headerNav.title, headerNav.back = "", nil }()
+	settings := a.settingsDialogModel(now)
 	shellView(c, model, a, a.shellLocal(), func() {
-		settings := a.settingsDialogModel(now)
 		if !settings.Open {
 			a.storageState.clearTransferPassword()
 			a.pages(c)
 			return
 		}
-		settingsPage(c, settings, a, settingsDialogLocalUI{
+		local := settingsDialogLocalUI{
 			Open: &a.settingsOpen, Router: a.setRouter, Form: &a.settingsForm,
 			HistoryAccess: &a.histAccessUI, Storage: &a.storageState.settingsStorageLocalUI,
 			Updates: &a.updUI, Models: &a.modelsLocalUI,
 			Remote:  remoteLocalUI{dialog: &a.provDlg.providerDialogLocalUI},
 			Feature: a.fui, Meeting: a.meetingUI,
-		})
+			Lab: &a.lab.ui, AppRules: &a.aeUI,
+		}
+		if a.lab.test != nil {
+			local.Test = &a.lab.test.llmDebugUI
+		}
+		settingsPage(c, settings, a, local)
 	}, func() {
+		if settings.Open {
+			settingsSheets(c, settings, a.labSheetModel(), a, &a.lab.ui, &a.aeUI, a) // shell_settings.go
+			a.flushIcons()
+		}
 		// The Speech and Language models sections' dialogs, over Settings.
 		models := a.modelsPageModel()
 		modelDeleteDialogs(c, &models.Delete, a, &a.modelsLocalUI)              // models_delete.go
@@ -413,6 +418,10 @@ func (a *app) view(c *uiContext) {
 		a.legacyReportDialog(c)   // legacy_report.go
 	})
 	a.keysFrame() // key_recorder_controller.go
+	if focused := a.textFocused(); focused != a.typing {
+		a.typing = focused
+		a.syncHotkeys() // cardAwaitsReturn: Return is the field's
+	}
 }
 
 // syncNav makes the sidebar follow the router (Back, deep links, ⌘1…),

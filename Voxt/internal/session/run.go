@@ -126,6 +126,8 @@ type run struct {
 	// opening: the speech model is still starting (wait.go); waitDue:
 	// Config.WaitNote has passed since the start.
 	opening, waitDue atomic.Bool
+	// mic: the microphone's start in the recording's audio (wait.go).
+	mic silentStart
 	// dsp and gainDB are what the sound processing did (noteDSP), for a
 	// retry's entry.
 	dsp    string
@@ -389,7 +391,7 @@ func (r *run) main() {
 			r.write(text, "")
 		case sel == "":
 			// Switched to Translate, nothing said, nothing selected.
-			r.endSilent()
+			r.endWordless()
 		case strings.TrimSpace(text) == "":
 			r.write("", sel) // nothing said: the selection, as Translate's shortcut
 		default:
@@ -452,7 +454,8 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		press := r.press(o.replace) // app enhancement's auto key
 		ctx, cancel := context.WithTimeout(context.Background(), cfg.DeliverTime)
 		dres = deliver.Insert(ctx, cfg.Text, deliver.Request{Text: result, Target: r.req.Target, Press: press, Self: cfg.Self, Activate: cfg.Activate,
-			Replace: o.replace, Over: o.overAt, VerifyMS: deliver.DefaultVerifyMS, Stop: r.ctx, KeepClipboard: r.settings.General.CopyResult})
+			Replace: o.replace, Over: o.overAt, VerifyMS: deliver.DefaultVerifyMS, Stop: r.ctx, KeepClipboard: r.settings.General.CopyResult,
+			Pasting: func() { r.m.update(r, func(s *Snapshot) { s.Pasting = true }) }})
 		cancel()
 		if r.cancelled.Load() && errors.Is(dres.Err, context.Canceled) {
 			// Cancelled before the paste was sent: nothing went in.
@@ -500,18 +503,6 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		s.Delivery = dres.Reason
 		s.Timings.Deliver, s.Timings.Total = dres.Elapsed, total
 	}, func(s Snapshot) { r.keep(s, store.StatusDone) })
-}
-
-// endSilent ends a recording nobody spoke in: nothing is inserted, and
-// the history keeps nothing.
-func (r *run) endSilent() {
-	problem := r.inputProblem()
-	if problem == nil {
-		problem = &Problem{Code: ProblemNoSpeech}
-	}
-	r.logf("info", "nothing heard: %s", problem.Code)
-	total := r.now().Sub(r.m.snapshot(r).StartedAt)
-	r.m.end(r, Done, func(s *Snapshot) { s.Problem, s.Timings.Total = problem, total }, nil)
 }
 
 // fail ends the session failed before it recorded anything worth keeping.

@@ -5,19 +5,19 @@ import (
 	"testing"
 )
 
-// TestMigratePanelPlace: the old default place becomes the new one once; a
-// place the user chose stays, the old default too when chosen since.
+// TestMigratePanelPlace: a document with the default place of a while, 152
+// from the top, gets the default one; a place the user chose stays.
 func TestMigratePanelPlace(t *testing.T) {
 	for _, tc := range []struct {
 		doc, position string
 		margin        float64
 	}{
-		{``, "top", 152},
-		{`{"version":8,"overlay":{"position":"bottom","margin":96}}`, "top", 152},
-		{`{"version":8}`, "top", 152},
+		{``, "bottom", 96},
+		{`{"version":8,"overlay":{"position":"bottom","margin":96}}`, "bottom", 96},
+		{`{"version":8}`, "bottom", 96},
 		{`{"version":8,"overlay":{"position":"bottom","margin":120}}`, "bottom", 120},
 		{`{"version":8,"overlay":{"position":"top","margin":96}}`, "top", 96},
-		{`{"version":8,"overlay":{"position":"top","margin":152}}`, "top", 152},
+		{`{"version":8,"overlay":{"position":"top","margin":152},"panel":{}}`, "bottom", 96},
 		{`{"version":8,"overlay":{"position":"bottom","margin":96},"panel":{}}`, "bottom", 96},
 	} {
 		s, err := Migrate([]byte(tc.doc))

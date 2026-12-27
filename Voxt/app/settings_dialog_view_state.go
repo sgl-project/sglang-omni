@@ -10,15 +10,17 @@ import (
 // settingsSectionCatalogEntry is a section of the settings dialog.
 type settingsSectionCatalogEntry struct{ id, title, en string }
 
-// settingsSections are the sections, without the hidden features'.
+// settingsSections are the sections, without the hidden features' and those this Voxt does not contain.
 func settingsSections(features settings.Features) []settingsSectionCatalogEntry {
 	sections := buildSettingsSections(i18n.CurrentTranslator())
-	return slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool { return features.IsHidden(s.id) })
+	return slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool {
+		return features.IsHidden(s.id) || s.id == "sglive" && !sgliveShipped()
+	})
 }
 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
 	return []settingsSectionCatalogEntry{
-		{"models", translator.T("AI and speech"), "Speech models AI services download delete install recognition"},
+		{"models", translator.T("Models"), "Speech models AI services download delete install recognition"},
 		{"general", translator.T("General"), "General language menu bar login"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"languages", translator.T("Languages"), "Languages language Chinese English"},
@@ -29,10 +31,15 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"permissions", translator.T("Permissions"), "Permissions microphone accessibility privacy"},
 		{"about", translator.X("settings section", "About"), "Diagnostics about version bug report"},
 		{"language-models", translator.T("AI services"), "Language models services providers API"},
-		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word"},
-		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting"},
-		{"rewrite", translator.X("voice feature", "Ask"), "Ask rewrite shortcut review before inserting"},
-		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording"},
+		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
+		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
+		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
+		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},
+		{"sglive", "SGLive", "SGLive voice control screen mouse keyboard microphone model shortcut"},
+		{labTasks, translator.T("Tasks"), "Tasks model folder backup capsule agent"},
+		{"how-it-works", translator.T("How it works"), "How it works Lab changes defaults dictionary about the speech"},
+		{"app-enhancement", translator.T("App rules"), "App rules enhancement instructions websites browsers"},
+		{"experiments", translator.T("Experiments"), "Experiments Lab sessions early"},
 	}
 }
 
@@ -57,7 +64,12 @@ type settingsDialogViewState struct {
 	Feature     *featureViewState                `json:"feature,omitempty"`
 	Choice      *modelChoiceViewState            `json:"choice,omitempty"` // the feature's models
 	Meeting     *settingsMeetingViewState        `json:"meeting,omitempty"`
-	HideLab     bool                             `json:"hide_lab,omitempty"`
+	SGLive      *settingsSGLiveViewState         `json:"sglive,omitempty"`
+	Lab         *labViewState                    `json:"lab,omitempty"`
+	Test        *labTestViewState                `json:"lab_test,omitempty"` // the instructions the section shows
+	Tasks       *settingsTasksViewState          `json:"tasks,omitempty"`
+	Experiments *settingsExperimentalViewState   `json:"experiments,omitempty"`
+	AppRules    *appEnhancementViewState         `json:"app_rules,omitempty"`
 	Appearance  *settingsAppearanceViewState     `json:"appearance,omitempty"`
 	Privacy     *settingsPrivacyViewState        `json:"privacy,omitempty"`
 	Storage     *settingsStorageViewState        `json:"storage,omitempty"`

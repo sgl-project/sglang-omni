@@ -22,7 +22,7 @@ from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
-from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
+from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -33,7 +33,11 @@ if MACOS:
 elif CLIENT:
     pass
 elif DESKTOP and sys.platform == "win32":
-    from gateway.desktop.windows import DesktopPage, on_physical_input
+    from gateway.desktop.windows import (
+        DesktopPage,
+        on_physical_input,
+        system_is_chinese,
+    )
 elif DESKTOP:
     raise RuntimeError("--desktop requires macOS or Windows")
 # Comma-separated: one browser tab per URL.
@@ -42,7 +46,7 @@ START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 STATUS_BAR = settings.status_bar
 HEADED = settings.headed
 BROWSER_PROFILE = settings.browser_profile
-NATIVE_CLIENT = MACOS and settings.native_client
+NATIVE_CLIENT = settings.native_client
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 
@@ -59,6 +63,14 @@ class ShutdownHandler(Protocol):
 
 
 shutdown_server: ShutdownHandler | None = None
+# A supervised gateway knows its port, and the headers with its token, only once it listens.
+native_address: asyncio.Future[tuple[str, dict[str, str]]] | None = None
+
+
+async def run_when_listening(
+    address: asyncio.Future[tuple[str, dict[str, str]]], chinese: bool
+) -> None:
+    await NativeDesktopClient(*await address, chinese=chinese).run()
 
 
 def request_shutdown(failed: bool = False) -> None:
@@ -92,15 +104,7 @@ async def cancel_task(task: asyncio.Task[None] | None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if NATIVE_CLIENT and TTS_BASE_URL:
-        raise RuntimeError(
-            "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
-        )
-    elif NATIVE_CLIENT and FRONT_WS:
-        raise RuntimeError(
-            "Native audio playback is unsupported; use --front-ws off with --native-client."
-        )
-    elif gateway.http.is_closed:
+    if gateway.http.is_closed:
         gateway.http = ModelClient()
         gateway.tts = gateway.build_tts()
     else:
@@ -144,23 +148,32 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 gateway.tabs = Tabs([page])
                 listeners = on_physical_input(notify)
                 page.monitor = listeners
+                page.pointer_bar = gateway.bar
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS
                 else None
             )
             if NATIVE_CLIENT:
-                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow macOS.
-                system_language = Foundation.NSLocale.preferredLanguages()[0]
-                chinese = system_language.startswith("zh")
+                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow the system.
+                if MACOS:
+                    system_language = Foundation.NSLocale.preferredLanguages()[0]
+                    chinese = system_language.startswith("zh")
+                else:
+                    chinese = system_is_chinese()
+                gateway.chinese = chinese
                 if gateway.bar:
                     gateway.bar.send(
                         {"type": "language", "language": "zh" if chinese else "en"}
                     )
-                client = NativeDesktopClient(
-                    settings.native_client_url, chinese=chinese
+                session = (
+                    NativeDesktopClient(
+                        settings.native_client_url, chinese=chinese
+                    ).run()
+                    if native_address is None
+                    else run_when_listening(native_address, chinese)
                 )
-                native_client = watch_native_client(asyncio.create_task(client.run()))
+                native_client = watch_native_client(asyncio.create_task(session))
             else:
                 native_client = None
         else:
@@ -246,6 +259,12 @@ async def index() -> Response:
     return FileResponse(ROOT / "client" / "index.html")
 
 
+@app.get("/metrics/speculation")
+async def speculation_metrics() -> dict:
+    """Session counters. Cancelled streams need not have final usage."""
+    return dict(gateway.speculation)
+
+
 @app.get("/metrics")
 async def metrics() -> dict:
     return gateway.summary()
@@ -312,8 +331,8 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.desktop_ending = False
             gateway.composing = False
             gateway.mic_active = gateway.mic_pending = False
-            gateway.native_controls_active = bool(MACOS and gateway.bar_is_available())
-            if MACOS and gateway.bar is not None and not gateway.native_controls_active:
+            gateway.native_controls_active = gateway.bar_is_available()
+            if gateway.bar is not None and not gateway.native_controls_active:
                 await gateway.close_bar()
             await gateway.broadcast(
                 {
@@ -326,8 +345,7 @@ async def client_socket(socket: WebSocket) -> None:
             await gateway.broadcast(
                 {"type": "mic_state", "active": False, "pending": False}
             )
-        if FRONT_WS and gateway.front_task is None:
-            gateway.front_task = asyncio.create_task(gateway.front_loop())
+        gateway.start_front()
         while True:
             message = await socket.receive()
             if (
@@ -363,10 +381,14 @@ async def client_socket(socket: WebSocket) -> None:
                         gateway.tabs.page.app = str(event.get("app") or "")[
                             :MAX_APP_CHARACTERS
                         ]
-                    await gateway.open_conversation(
-                        valid_request_id(event.get("conversation"))
-                    )
-                    gateway.start_text(event["text"], received, event.get("id"))
+                    if await gateway.open_conversation(
+                        valid_request_id(event.get("conversation")), client=socket
+                    ):
+                        gateway.start_text(event["text"], received, event.get("id"))
+                    elif request := valid_request_id(event.get("id")):
+                        await gateway.broadcast({"type": "ended", "request": request})
+                    else:
+                        pass
                 elif event["type"] == "composing":
                     if event.get("on") is True:
                         gateway.composing_clients.add(socket)
@@ -423,6 +445,12 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.task_progress = None
         else:
             pass
+        closing_front = None
+        if not DESKTOP and not gateway.clients:
+            closing_front = gateway.front_task
+            gateway.cancel_front()
+        else:
+            pass
         if DESKTOP:
             await gateway.stop("disconnect")
             gateway.forget_conversations()
@@ -438,18 +466,24 @@ async def client_socket(socket: WebSocket) -> None:
                 gateway.tabs.page.ready = False
             gateway.desktop_connected = gateway.desktop_ending = False
         elif not gateway.clients:
+            gateway.preroll.clear()
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
             unresolved_speech = (
                 gateway.pending
                 and (gateway.pending_text is None or gateway.checking_stop)
                 and not gateway.speech
             )
-            if (
+            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
+            gateway.forget_conversations()
+            # Nor may its speech still being transcribed be carried into the next client's first utterance.
+            gateway.carried = gateway.pending_audio = b""
+            needs_stop = (
                 gateway.dictating
                 or gateway.pending_question is not None
                 or (gateway.pending_confirm and not gateway.pending_confirm.done())
                 or (unresolved_speech and gateway.task and not gateway.task.done())
-            ):
+            )
+            if needs_stop:
                 await gateway.stop("disconnect")
             elif gateway.speech or unresolved_speech:
                 # Cut off mid-sentence: a running task must not stay held for speech that will never end.
@@ -457,20 +491,28 @@ async def client_socket(socket: WebSocket) -> None:
                 if gateway.pending:
                     gateway.pending.cancel()
                     gateway.pending = None
+                    gateway.pending_asr = None
+                    gateway.checking_stop = False
+                    gateway.pending_text = None
+                    gateway.pending_request = None
+                    gateway.utterance_final = None
+                else:
+                    pass
                 gateway.release()
             else:
                 pass
-            if gateway.tts is not None:
+            if not needs_stop and gateway.tts is not None:
                 await gateway.tts.cancel(
                     "disconnect", emit_stop=False, record_interruption=False
                 )
             else:
                 pass
-            # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
-            gateway.forget_conversations()
-            # Nor may its speech still being transcribed be carried into the next client's first utterance.
-            gateway.carried = gateway.pending_audio = b""
         if sender is not None:
             await sender.stop()
+        else:
+            pass
+        if closing_front is not None and gateway.front_task is closing_front:
+            await gateway.close_front()
+            gateway.start_front()
         else:
             pass

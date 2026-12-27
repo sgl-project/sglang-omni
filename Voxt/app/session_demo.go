@@ -239,6 +239,7 @@ func (host *meetingDemoHost) chooseLanguage(code string) {
 func (host *meetingDemoHost) editAnswer(text string, editing bool) {
 	host.record("editAnswer %q %v", text, editing)
 }
+func (host *meetingDemoHost) addWordFromCard() { host.record("addWordFromCard") }
 func (host *meetingDemoHost) saveAnswerNote()  { host.record("saveAnswerNote") }
 func (host *meetingDemoHost) resetVoicePlace() { host.record("resetVoicePlace") }
 

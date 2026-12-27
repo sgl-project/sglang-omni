@@ -57,8 +57,6 @@ func buildKeyNoticeViewState(translator *i18n.Translator, recording keyRecording
 	switch feature {
 	case hotkey.Note:
 		text = translator.T("Notes has no key yet. Pick one to save a note from any app.")
-	case hotkey.Meeting:
-		text = translator.T("Meetings has no key yet. Pick one to start a meeting from any app.")
 	case hotkey.Task:
 		text = translator.T("Tasks has no key yet. Pick one to speak a task from any app.")
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -72,10 +73,6 @@ func TestMeetingDemoScreenshots(t *testing.T) {
 			}
 			frames(tester)
 			want, _, _ := strings.Cut(meetingDemoSentinel(fixture), "\n\n") // a long result's paragraphs are apart
-			if !tester.HasText(want) {                                      // the try is on the feature's page of Lab
-				host.feature.lab = true
-				frames(tester)
-			}
 			waitLoadingLine(tester, want)
 			if want != "" && !tester.HasText(want) {
 				t.Fatalf("fixture does not show %q; texts %q", want, tester.Texts())
@@ -267,7 +264,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 				}
 			}
 		}
-		return i18n.T("App rules")
+		return i18n.T("Browsers for website rules")
 
 	case "dictionary":
 		dictionary := state.Dictionary
@@ -454,7 +451,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 	case "shell-announcement":
 		return state.Announcement.Title
 	default:
-		return cmpOr(snippetsDemoSentinel(state), voicePrimitivesSentinel(state))
+		return cmp.Or(snippetsDemoSentinel(state), sglivePageDemoSentinel(state), voicePrimitivesSentinel(state))
 	}
 }
 

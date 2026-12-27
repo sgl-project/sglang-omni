@@ -57,3 +57,22 @@ func TestTaskReadsASlowSelection(t *testing.T) {
 		t.Errorf("selection params %+v", p)
 	}
 }
+
+func TestTaskSelectionWithoutCopy(t *testing.T) {
+	for _, selection := range []string{"", "selected text"} {
+		sel := &fakeSelector{text: selection, copyText: "unrelated chat text"}
+		h := newHarness(t, &fakeFile{text: "make a list"}, nil, func(c *Config, s *settings.Settings) { c.Select = sel })
+		id, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: slack, Task: true, SelectionWithoutCopy: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.speak(id, 5)
+		end := h.rec.wait(t)
+		if end.State != Done || end.Selection != selection {
+			t.Fatalf("selection %q, state %s", end.Selection, end.State)
+		}
+		if p := sel.params(); len(p) != 1 || p[0].AllowCopy {
+			t.Fatalf("task must use accessibility only: %+v", p)
+		}
+	}
+}

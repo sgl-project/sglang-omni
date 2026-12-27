@@ -10,6 +10,7 @@ type settingsGeneralActions interface {
 	setDock(on bool)
 	setOpenAtLogin(on bool)
 	openOnboarding()
+	saveBundle()
 }
 
 type settingsAppearanceActions interface {
@@ -17,6 +18,8 @@ type settingsAppearanceActions interface {
 	setInterfaceScale(scale float64)
 	setFont(font string)
 	setReduceMotion(on bool)
+	setNotesOn(on bool)
+	setMeetingsOn(on bool)
 	setPaletteColor(color string) // "#0d9384"
 }
 
@@ -82,9 +85,30 @@ type settingsShortcutsActions interface {
 type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
+	setTaskExtension(on bool)
+	setTaskRememberMail(on bool)
+	setTaskComputer(on bool)
+	showTaskComputerHelper()
+	checkTaskComputer(bool)
+	openPrivacy(services permissionServices, url string)
+	setTaskPermission(mode string)
+	revokeTaskPermissions()
 	setTaskCapsule(on bool)
 	setTaskBackup(on bool)
 	showTaskBackups(versions bool)
+}
+
+type settingsSGLiveActions interface {
+	keyActions
+	privacyActions
+	navigate(path string)
+	setSGLiveOn(on bool)
+	setSGLiveModel(code string)
+	retryPictureCheck()
+	allowSGLiveScreen()
+	allowSGLiveHearing()
+	openSGLiveBar()
+	closeSGLive()
 }
 
 type settingsExperimentalActions interface {

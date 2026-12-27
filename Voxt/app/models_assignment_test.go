@@ -174,6 +174,20 @@ func TestModelAssignmentDialogShowsSavedModel(t *testing.T) {
 	if !has(tt, "Current: Unavailable: temporarily-unavailable") {
 		t.Fatalf("a binding to a gone model shows as automatic: %v", tt.Texts())
 	}
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a.modelsLocalUI.assign = modelAssignmentLocalUI{}
+	a.openModelAssignment(string(local.ASR), a.installed(local.ASR)[0].ID)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Transcribe.ASR = "openai"
+		s.Features.Translate.ASR = "aliyun"
+		s.Providers.ASR = []settings.Provider{{ID: "openai"}}
+	})
+	frames(tt)
+	for _, want := range []string{"Current: Unavailable: OpenAI Transcribe, API key needed", "Current: Unavailable: " + lookupService(local.ASR, "aliyun").name + ", Not set up"} {
+		if !has(tt, want) {
+			t.Errorf("no %q: %v", want, tt.Texts())
+		}
+	}
 }
 
 func TestModelAssignmentBehaviorDoc(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/dsp"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -41,14 +42,16 @@ type WarmupResult struct {
 // StreamStartRequest opens a live streaming ASR session when the chosen speech
 // provider implements asr.Streamer (e.g. Doubao, Aliyun Qwen3-ASR).
 type StreamStartRequest struct {
-	Preset   string `json:"preset,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Key      string `json:"key,omitempty"`
-	AppID    string `json:"appID,omitempty"`
-	Language string `json:"language,omitempty"`
-	Prompt   string `json:"prompt,omitempty"`
-	Terms    []Term `json:"terms,omitempty"`
+	Preset                   string   `json:"preset,omitempty"`
+	Endpoint                 string   `json:"endpoint,omitempty"`
+	Model                    string   `json:"model,omitempty"`
+	Key                      string   `json:"key,omitempty"`
+	AppID                    string   `json:"appID,omitempty"`
+	Language                 string   `json:"language,omitempty"`
+	LanguageHints            []string `json:"languageHints,omitempty"`
+	Prompt                   string   `json:"prompt,omitempty"`
+	Terms                    []Term   `json:"terms,omitempty"`
+	EnableSpeakerDiarization bool     `json:"enableSpeakerDiarization,omitempty"`
 }
 
 type StreamStartResult struct {
@@ -62,8 +65,9 @@ type StreamPushRequest struct {
 }
 
 type StreamPushResult struct {
-	BytesSent int    `json:"bytesSent"`
-	Partial   string `json:"partial,omitempty"`
+	BytesSent int              `json:"bytesSent"`
+	Partial   string           `json:"partial,omitempty"`
+	Segments  []SpeakerSegment `json:"segments,omitempty"`
 }
 
 type StreamFinishRequest struct {
@@ -94,11 +98,14 @@ var sharedHTTPClient = &http.Client{
 
 type activeStream struct {
 	stream   asr.Stream
+	fe       *dsp.AdaptiveFrontEnd
+	feMu     sync.Mutex
 	cancel   context.CancelFunc
 	done     chan struct{}
 	mu       sync.Mutex
 	partial  string
 	piece    string
+	segments []asr.SpeakerSegment
 	finalRes asr.Result
 	hasFinal bool
 	finalErr error
@@ -106,35 +113,86 @@ type activeStream struct {
 
 func (a *activeStream) readLoop() {
 	defer close(a.done)
-	for ev := range a.stream.Events() {
-		a.mu.Lock()
-		switch ev.Kind {
-		case asr.EventPartial, asr.EventCandidate:
-			if strings.TrimSpace(ev.Text) != "" {
-				a.partial = ev.Text
-			}
-		case asr.EventPiece:
-			if strings.TrimSpace(ev.Text) != "" {
-				a.piece = ev.Text
-				a.partial = ev.Text
-			}
-		case asr.EventFinal:
-			a.finalRes = ev.Result
-			if strings.TrimSpace(a.finalRes.Text) == "" {
-				a.finalRes.Text = ev.Text
-			}
-			a.hasFinal = true
-		case asr.EventError:
-			a.finalErr = ev.Err
+	defer func() {
+		if rec := recover(); rec != nil {
+			a.mu.Lock()
+			a.finalErr = fmt.Errorf("internal stream error: %v", rec)
+			a.mu.Unlock()
 		}
-		a.mu.Unlock()
+	}()
+	for ev := range a.stream.Events() {
+		func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			switch ev.Kind {
+			case asr.EventPartial, asr.EventCandidate:
+				if strings.TrimSpace(ev.Text) != "" {
+					a.partial = ev.Text
+				}
+				if len(ev.Result.Segments) > 0 {
+					a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
+				}
+			case asr.EventPiece:
+				if strings.TrimSpace(ev.Text) != "" {
+					a.piece = ev.Text
+					a.partial = ev.Text
+				}
+				if len(ev.Result.Segments) > 0 {
+					a.segments = append([]asr.SpeakerSegment(nil), ev.Result.Segments...)
+				}
+			case asr.EventFinal:
+				a.finalRes = ev.Result
+				if strings.TrimSpace(a.finalRes.Text) == "" {
+					a.finalRes.Text = ev.Text
+				}
+				if len(a.finalRes.Segments) == 0 && len(a.segments) > 0 {
+					a.finalRes.Segments = append([]asr.SpeakerSegment(nil), a.segments...)
+				}
+				a.hasFinal = true
+			case asr.EventError:
+				a.finalErr = ev.Err
+			}
+		}()
 	}
 }
 
-func (a *activeStream) latestPartial() string {
+func (a *activeStream) latestPartial() (string, []SpeakerSegment) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return cmp.Or(a.partial, a.piece)
+	return cmp.Or(a.partial, a.piece), toWireSegments(a.segments, false)
+}
+
+func toWireSegments(in []asr.SpeakerSegment, forceFinal bool) []SpeakerSegment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SpeakerSegment, 0, len(in))
+	for i, seg := range in {
+		txt := strings.TrimSpace(seg.Text)
+		if txt == "" {
+			continue
+		}
+		out = append(out, SpeakerSegment{
+			ID:      fmt.Sprintf("seg-%d", i+1),
+			Speaker: seg.Speaker,
+			StartMS: max(seg.Start.Milliseconds(), int64(0)),
+			EndMS:   max(seg.End.Milliseconds(), seg.Start.Milliseconds()),
+			Text:    txt,
+			Final:   forceFinal || seg.Final,
+		})
+	}
+	return out
+}
+
+func (a *activeStream) salvagedText() string {
+	if s, ok := a.stream.(asr.Salvager); ok {
+		if text := strings.TrimSpace(s.Salvage()); text != "" {
+			return text
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return strings.TrimSpace(cmp.Or(a.piece, a.partial))
 }
 
 var nextStreamSeq atomic.Uint64
@@ -197,11 +255,13 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 	// Honor caller cancellation during the Open handshake.
 	stopWatch := context.AfterFunc(ctx, streamCancel)
 	s, err := streamer.Open(streamCtx, asr.StreamRequest{
-		SampleRate:  asr.SampleRate,
-		Lang:        req.Language,
-		Hints:       hints,
-		Prompt:      req.Prompt,
-		EarlyPieces: true,
+		SampleRate:               asr.SampleRate,
+		Lang:                     req.Language,
+		LanguageHints:            req.LanguageHints,
+		Hints:                    hints,
+		Prompt:                   req.Prompt,
+		EarlyPieces:              true,
+		EnableSpeakerDiarization: req.EnableSpeakerDiarization,
 	})
 	if !stopWatch() {
 		if s != nil {
@@ -217,6 +277,7 @@ func (c *Calls) streamStart(ctx context.Context, req StreamStartRequest) (Stream
 	id := "s" + strconv.FormatUint(nextStreamSeq.Add(1), 10)
 	as := &activeStream{
 		stream: s,
+		fe:     dsp.NewAdaptiveFrontEnd(asr.SampleRate, dsp.AdaptiveDefaults()),
 		cancel: streamCancel,
 		done:   make(chan struct{}),
 	}
@@ -243,11 +304,17 @@ func (c *Calls) streamPush(req StreamPushRequest) (StreamPushResult, error) {
 		return StreamPushResult{}, &Error{Code: CodeParams, Message: err.Error()}
 	}
 	if len(pcm) > 0 {
-		if err := as.stream.Send(pcm); err != nil {
-			return StreamPushResult{}, speechError{err}
+		as.feMu.Lock()
+		cleaned := as.fe.Process(pcm)
+		as.feMu.Unlock()
+		if len(cleaned) > 0 {
+			if err := as.stream.Send(cleaned); err != nil {
+				return StreamPushResult{}, speechError{err}
+			}
 		}
 	}
-	return StreamPushResult{BytesSent: len(pcm), Partial: as.latestPartial()}, nil
+	partial, segs := as.latestPartial()
+	return StreamPushResult{BytesSent: len(pcm), Partial: partial, Segments: segs}, nil
 }
 
 func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (SpeechResult, error) {
@@ -261,8 +328,24 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	defer func() {
 		as.stream.Close()
 		as.cancel()
+		as.feMu.Lock()
+		if as.fe != nil {
+			as.fe.Close()
+		}
+		as.feMu.Unlock()
 	}()
 	start := time.Now()
+	as.feMu.Lock()
+	var tail []byte
+	var audioRep dsp.AdaptiveReport
+	if as.fe != nil {
+		tail = as.fe.Flush()
+		audioRep = as.fe.Report()
+	}
+	as.feMu.Unlock()
+	if len(tail) > 0 {
+		_ = as.stream.Send(tail)
+	}
 	finishErr := as.stream.Finish()
 	select {
 	case <-as.done:
@@ -278,27 +361,35 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	finalErr := as.finalErr
 	as.mu.Unlock()
 
-	// Do not return partial text as success when the stream errored or ended
-	// without a final result: iOS keeps the full recording on disk and falls
-	// back to batch transcription so trailing words are not silently truncated.
-	if finalErr != nil {
-		return SpeechResult{}, speechError{finalErr}
-	}
-	if finishErr != nil {
-		return SpeechResult{}, speechError{finishErr}
-	}
 	if hasFinal && strings.TrimSpace(finalRes.Text) != "" {
 		return SpeechResult{
 			Text:          strings.TrimSpace(finalRes.Text),
 			Language:      finalRes.Lang,
 			Model:         finalRes.Model,
 			LatencyMillis: time.Since(start).Milliseconds(),
+			AudioReport:   &audioRep,
+			Segments:      toWireSegments(finalRes.Segments, true),
 		}, nil
+	}
+	if salvaged := as.salvagedText(); salvaged != "" {
+		_, salvagedSegs := as.latestPartial()
+		return SpeechResult{
+			Text:          salvaged,
+			LatencyMillis: time.Since(start).Milliseconds(),
+			AudioReport:   &audioRep,
+			Segments:      salvagedSegs,
+		}, nil
+	}
+	if finalErr != nil {
+		return SpeechResult{}, speechError{finalErr}
+	}
+	if finishErr != nil {
+		return SpeechResult{}, speechError{finishErr}
 	}
 	return SpeechResult{}, ErrNoText
 }
 
-func (c *Calls) streamCancel(req StreamCancelRequest) StreamCancelResult {
+func (c *Calls) streamCancel(ctx context.Context, req StreamCancelRequest) StreamCancelResult {
 	c.mu.Lock()
 	as := c.streams[req.StreamID]
 	delete(c.streams, req.StreamID)
@@ -308,6 +399,17 @@ func (c *Calls) streamCancel(req StreamCancelRequest) StreamCancelResult {
 	}
 	as.stream.Close()
 	as.cancel()
-	<-as.done
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-as.done:
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	as.feMu.Lock()
+	if as.fe != nil {
+		as.fe.Close()
+	}
+	as.feMu.Unlock()
 	return StreamCancelResult{Closed: true}
 }

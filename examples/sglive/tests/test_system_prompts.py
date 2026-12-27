@@ -14,7 +14,7 @@ from gateway.desktop.system_prompts import (
     windows_system_asks,
 )
 from gateway.executor import browser, checks, executor
-from gateway.session import routing
+from gateway.session import failures
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -220,7 +220,7 @@ def test_the_task_ends_and_says_why(
     with pytest.raises(PlaywrightError) as error:
         asyncio.run(run.run("Save"))
     assert str(error.value) == SYSTEM_PROMPT_MESSAGE
-    assert routing.error_code(error.value) == "screen"
+    assert failures.error_code(error.value) == "screen"
     assert asked == []
 
 
@@ -348,6 +348,7 @@ def windows_desktop_page(monkeypatch: pytest.MonkeyPatch, state: dict) -> tuple:
     mouse_obj.controller = mouse_ctrl
     mouse_obj.size = (1280, 720)
     mouse_obj.guard = page.leave_system_prompts
+    mouse_obj.bar = None
     keyboard_obj = windows_desktop.DesktopKeyboard.__new__(
         windows_desktop.DesktopKeyboard
     )
@@ -476,7 +477,7 @@ def test_windows_task_ends_and_says_why(
     with pytest.raises(PlaywrightError) as error:
         asyncio.run(run.run("Save"))
     assert str(error.value) == WINDOWS_SYSTEM_PROMPT_MESSAGE
-    assert routing.error_code(error.value) == "screen"
+    assert failures.error_code(error.value) == "screen"
     assert asked == []
 
 

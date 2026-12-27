@@ -30,6 +30,7 @@ var (
 
 type settingsFixtureInput struct {
 	section        string
+	sglive         *sgliveFixture
 	preferences    settings.Settings
 	permissions    permissionsStateInput
 	audio          settingsAudioStateInput
@@ -52,6 +53,9 @@ type shortcutPromptFixtureInput struct {
 func settingsFixtureScenarios() []meetingFixtureScenario {
 	var scenarios []meetingFixtureScenario
 	for _, section := range buildSettingsSections(i18n.NewTranslator("en")) {
+		if section.id == "sglive" {
+			continue // sgliveFixtureScenarios has it
+		}
 		scenario := newSettingsFixtureScenario(settingsNormalFixtureName(section.id), section.id)
 		switch section.id {
 		case "general", "languages":
@@ -131,6 +135,9 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	appearance.settings.preferences.Appearance.RailChosen = true
 	appearance.settings.preferences.Appearance.ReduceMotion = true
 	scenarios = append(scenarios, appearance)
+	blackAppearance := newSettingsFixtureScenario("settings-appearance-pure-black", "appearance")
+	blackAppearance.settings.preferences.Appearance.Theme = settings.ThemeBlack
+	scenarios = append(scenarios, blackAppearance)
 	lightAppearance := newSettingsFixtureScenario("settings-appearance-light", "appearance")
 	lightAppearance.settings.preferences.Appearance.Theme = "light"
 	scenarios = append(scenarios, lightAppearance)
@@ -157,6 +164,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	shortcutProblems.settings.shortcuts.Features = settingsFixtureProblemFeatures()
 	shortcutProblems.settings.shortcuts.AccessibilityInstalled = false
 	scenarios = append(scenarios, shortcutProblems)
+	scenarios = append(scenarios, sgliveFixtureScenarios()...)
 
 	offlinePrivacy := newSettingsFixtureScenario("settings-privacy-offline-disabled", "privacy")
 	offlinePrivacy.settings.privacy.Privacy = settings.Privacy{}

@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"time"
 )
@@ -39,4 +41,27 @@ func (s *Session) steer(text string) bool {
 	}
 	got, err := s.p.plugin(3*time.Second, "steer", now.ID, text)
 	return err == nil && got.OK || s.prompt(text)
+}
+
+// prompt gives dsh a turn to do.
+func (s *Session) prompt(text string) bool {
+	if s.Snapshot().State == Stopping {
+		return false
+	}
+	ctx, cancel := context.WithTimeoutCause(context.Background(), s.startWait, errors.New("DeepSeek Harness took no request"))
+	defer cancel()
+	s.prompted = true
+	err := s.p.call(ctx, "session/prompt", map[string]any{
+		"sessionId": s.Snapshot().ID, "contentBlocks": []any{map[string]string{"type": "text", "text": text}},
+	})
+	if err != nil {
+		if said := (*rpcError)(nil); !errors.As(err, &said) {
+			s.giveUp() // it could still take the request, and work unseen
+		}
+		if s.Snapshot().State != Stopping {
+			s.prompted = false
+		}
+		s.fail(err)
+	}
+	return err == nil
 }

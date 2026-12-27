@@ -1,4 +1,4 @@
-"""Connect macOS controls and microphone capture without a browser window."""
+"""Connect the desktop controls and microphone capture without a browser window."""
 
 from __future__ import annotations
 
@@ -9,13 +9,16 @@ import json
 import os
 import platform
 import shutil
+import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from gateway.child_process import child_options
 from gateway.config import settings
+from gateway.native_playback import Playback
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import WebSocketClientProtocol, connect
 
@@ -27,7 +30,9 @@ NATIVE_MIC_VOICE_PROCESSING = settings.native_mic_voice_processing
 
 
 class NativeDesktopClient:
-    def __init__(self, url: str, *, chinese: bool = False) -> None:
+    def __init__(
+        self, url: str, headers: dict[str, str] | None = None, *, chinese: bool = False
+    ) -> None:
         address = urlsplit(url)
         if address.scheme != "ws" or address.hostname not in (
             "127.0.0.1",
@@ -36,6 +41,7 @@ class NativeDesktopClient:
         ):
             raise ValueError("The native client requires a loopback WebSocket URL")
         self.url = url
+        self.connection_options = {"extra_headers": headers} if headers else {}
         self.chinese = chinese
         self.socket: WebSocketClientProtocol | None = None
         self.process: asyncio.subprocess.Process | None = None
@@ -53,6 +59,7 @@ class NativeDesktopClient:
         self.closing = False
         self.helper_protocol = False
         self.capture_started = False
+        self.playback = Playback()
 
     async def report_mic(self, active: bool, message: str = "") -> None:
         if self.socket is not None:
@@ -86,6 +93,16 @@ class NativeDesktopClient:
             self.helper_protocol = True
             return configured
         self.helper_protocol = False
+        if sys.platform == "win32":
+            return sys.executable
+        else:
+            pass
+        # Voxt's build puts it here, signed with the app.
+        built = Path(__file__).with_name("sglive-native-mic")
+        if built.is_file():
+            return str(built)
+        else:
+            pass
         source = Path(__file__).with_name("native_mic.swift")
         manifest = source.with_suffix(".plist")
         cache = Path(tempfile.gettempdir()) / "sglive-native-mic"
@@ -124,6 +141,7 @@ class NativeDesktopClient:
             str(manifest),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
+            **child_options(),
         )
         try:
             try:
@@ -297,11 +315,17 @@ class NativeDesktopClient:
         self.audio_ready.clear()
         self.capture_stopped.clear()
         self.ready = asyncio.get_running_loop().create_future()
-        arguments = (
-            []
-            if self.helper_protocol or NATIVE_MIC_VOICE_PROCESSING
-            else ["--no-voice-processing"]
-        )
+        if self.helper_protocol:
+            arguments = []
+        elif sys.platform == "win32":
+            arguments = [
+                str(Path(__file__).with_name("native_mic_windows.py")),
+                *(["--chinese"] if self.chinese else []),
+            ]
+        elif NATIVE_MIC_VOICE_PROCESSING:
+            arguments = []
+        else:
+            arguments = ["--no-voice-processing"]
         self.process = await asyncio.create_subprocess_exec(
             executable,
             *arguments,
@@ -312,6 +336,7 @@ class NativeDesktopClient:
                 if self.helper_protocol
                 else asyncio.subprocess.PIPE
             ),
+            **child_options(),
         )
         if self.helper_protocol:
             await self.helper_request(
@@ -346,6 +371,17 @@ class NativeDesktopClient:
                 if self.chinese
                 else "The microphone was disconnected. Turn it on again."
             )
+
+    async def wait_or_kill(self, process: asyncio.subprocess.Process) -> None:
+        try:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
+        except TimeoutError:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                # Note (Jinyan): Exit may race with the shutdown timeout.
+                pass
+            await process.wait()
 
     async def tear_down_capture(self) -> None:
         self.stopping = True
@@ -391,15 +427,13 @@ class NativeDesktopClient:
             raise
         finally:
             if process is not None:
+                ending = asyncio.create_task(self.wait_or_kill(process))
                 try:
-                    await asyncio.wait_for(process.wait(), STOP_SECONDS)
-                except TimeoutError:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        # Note (Jinyan): Exit may race with the shutdown timeout.
-                        pass
-                    await process.wait()
+                    await asyncio.shield(ending)
+                except asyncio.CancelledError:
+                    # The gateway ends while the microphone does; one that hangs must not outlive it.
+                    await ending
+                    raise
             for task in (self.reader, self.status_reader):
                 if task is not None:
                     task.cancel()
@@ -467,7 +501,9 @@ class NativeDesktopClient:
         try:
             while True:
                 try:
-                    self.socket = await connect(self.url, max_size=None)
+                    self.socket = await connect(
+                        self.url, max_size=None, **self.connection_options
+                    )
                     break
                 except OSError:
                     if time.monotonic() >= deadline:
@@ -475,6 +511,11 @@ class NativeDesktopClient:
                             "The native desktop session could not connect"
                         )
                     await asyncio.sleep(0.1)
+            if settings.front_ws:
+                # The front sees the screen, but the capsule shows no preview of it.
+                await self.socket.send(json.dumps({"type": "hello", "frames": False}))
+            else:
+                pass
             async for message in self.socket:
                 if not isinstance(message, str):
                     continue
@@ -499,13 +540,14 @@ class NativeDesktopClient:
                 ):
                     break
                 else:
-                    pass
+                    self.playback.handle(event)
         except ConnectionClosed:
             # Note (Jinyan): Normal disconnects use the same final capture cleanup.
             pass
         finally:
             self.closing = True
             self.stopping = True
+            self.playback.close()
             if self.failure_cleanup is not None and not self.failure_cleanup.done():
                 self.failure_cleanup.cancel()
             if self.transition is not None:

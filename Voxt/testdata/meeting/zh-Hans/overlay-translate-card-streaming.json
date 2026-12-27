@@ -32,7 +32,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -101,12 +100,13 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

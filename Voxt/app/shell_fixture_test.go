@@ -39,9 +39,10 @@ type shellFixtureScenario struct {
 	notices         []core.Notification
 	problem         string // "models-both", "models-asr", "models-llm", "models-pending", "helper-<reason>"
 	announcement    *core.Notification
-	noHotkeys       bool   // the features have no shortcuts (the sheet's "—")
-	updateAvailable string // sidebar update control: version available
-	updateInstalled string // sidebar update control: version installed, waiting to restart
+	noHotkeys       bool           // the features have no shortcuts (the sheet's "—")
+	sglive          *sgliveFixture // its page in the sidebar
+	updateAvailable string         // sidebar update control: version available
+	updateInstalled string         // sidebar update control: version installed, waiting to restart
 }
 
 // shellFixtureScenarios are the shell's fixtures, one per state the
@@ -55,6 +56,7 @@ func shellFixtureScenarios() []meetingFixtureScenario {
 	add("shell-nav", "nav-sidebar", shellFixtureScenario{readyLocal: true})
 	add("shell-nav", "nav-rail", shellFixtureScenario{readyLocal: true, rail: true})
 	add("shell-nav", "nav-badge-sections", shellFixtureScenario{readyLocal: true, suggestions: 2, hidden: []string{"notes"}, sidebarWidth: 240})
+	add("shell-nav", "nav-sglive", shellFixtureScenario{readyLocal: true, sglive: &sgliveFixture{view: sgliveView{Phase: sgliveOpen}}})
 	add("shell-nav", "nav-notices", shellFixtureScenario{readyLocal: true, notices: shellFixtureNotices(2)})
 	add("shell-nav", "nav-settings-open", shellFixtureScenario{readyLocal: true, settingsOpen: true, current: "/dictionary"})
 
@@ -191,6 +193,9 @@ func shellFixtureApply(t *testing.T, a *app, in shellFixtureScenario) {
 	})
 	for i := 0; i < in.suggestions; i++ {
 		a.suggestions = append(a.suggestions, learn.Suggestion{})
+	}
+	if in.sglive != nil {
+		in.sglive.apply(t, a)
 	}
 	a.settingsOpen = in.settingsOpen
 	if in.current != "" {

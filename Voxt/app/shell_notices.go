@@ -124,7 +124,7 @@ func noticePopover(c *ui.Context, notices []noticeViewState, actions noticeActio
 		b.Children(func() {
 			ui.Icon(c, icons.Settings.Linear).Size(px(t, 16), px(t, 16)).TextColor(tok(t).Text70)
 			ui.Text(c, i18n.T("Settings")).SingleLine().Grow(1)
-			ui.Text(c, "⌘,").FontSize(px(t, fsMicro)).TextColor(tok(t).Text3)
+			ui.Text(c, i18n.Keys("⌘,")).FontSize(px(t, fsMicro)).TextColor(tok(t).Text3)
 		})
 		if b.Clicked() {
 			actions.openMainSettings()

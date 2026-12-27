@@ -338,7 +338,7 @@ func TestMeetingDetailExplainsSpeakerLabelsWithoutMTD(t *testing.T) {
 				}
 			}
 			if tc.want {
-				if err := tt.ClickControl("Open AI and speech"); err != nil {
+				if err := tt.ClickControl("Open Models"); err != nil {
 					t.Fatal(err)
 				}
 				frames(tt)

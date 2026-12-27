@@ -6,11 +6,13 @@ import asyncio
 import re
 import time
 import unicodedata
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import EllipsisType
+from typing import Protocol
 
 import AppKit
 import ApplicationServices as AX
@@ -35,18 +37,23 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
+from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
+    DELETE,
     LEAVES,
-    RISKY,
+    PLAN,
+    contextual_risk,
     is_checkout,
     presses_enter,
     presses_focused,
+    risky_control,
     split_shortcut,
 )
 from gateway.executor.browser import check_hold_time
 from gateway.executor.checks import Unanswered
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
+from gateway.executor.targets import CHINESE_ROLES
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -85,6 +92,8 @@ CHROMIUM_PREFIXES = (
 PAGE_WAIT_S = 3
 # Long enough for the gateway to read a stop that is already in its socket.
 READ_STOP_S = 0.001
+# The fields that had the focus lately; an approval reads the focus again before the text is typed.
+FOCUSED_FIELDS = 8
 
 
 TARGET_ROLE_MAP = {
@@ -99,19 +108,9 @@ TARGET_ROLE_MAP = {
     "textarea": {"text", "field"},
     "menu": {"menu"},
     "tab": {"tab", "tabs"},
-    "按钮": {"button", "link", "menu", "tab", "item"},
-    "链接": {"link"},
-    "复选框": {"checkbox"},
-    "单选框": {"radio"},
-    "下拉框": {"dropdown"},
-    "输入框": {"field", "text"},
-    "文本框": {"text", "field"},
-    "菜单": {"menu"},
-    "标签页": {"tab", "tabs"},
 }
-CHINESE_ROLE_SUFFIX = re.compile(
-    r"(按钮|链接|复选框|单选框|下拉框|输入框|文本框|菜单|标签页)(?=\W*$)"
-)
+TARGET_ROLE_MAP |= {word: TARGET_ROLE_MAP[role] for word, role in CHINESE_ROLES.items()}
+CHINESE_ROLE_SUFFIX = re.compile(rf"({'|'.join(CHINESE_ROLES)})(?=\W*$)")
 ROLE_SUFFIX = re.compile(rf"(.*?)\s*\b({'|'.join(TARGET_ROLE_MAP)})\W*")
 CONTROL_WORD = re.compile(r"[a-z0-9]+|[\u4e00-\u9fff]+")
 # These can be all that tells two controls apart, as in C# and C++ or A+ and A-. The hyphen of Sign-in is not one.
@@ -443,6 +442,10 @@ async def open_app(name: str, still_ours: Callable[[], Awaitable[None]]) -> None
     raise Unanswered(f"{name} is open but has not come to the front yet")
 
 
+class CheckInput(Protocol):
+    def __call__(self) -> None: ...
+
+
 class DesktopPage:
     url = "desktop://macos"
     pointer_bar: BarProcess | None = None
@@ -453,6 +456,8 @@ class DesktopPage:
         self.hidden_process_id = hidden_process_id
         self.asked: set[int] = set()
         self.building: set[int] = set()
+        self.focused_fields: deque[ax.TextFieldPlace] = deque(maxlen=FOCUSED_FIELDS)
+        self.clicked: dict[int, ClickedPage] = {}
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -584,13 +589,36 @@ class DesktopPage:
                 return image
 
     async def elements(self, target: Target) -> list[ax.Control]:
+        if target.pid in self.clicked:
+            self.clicked[target.pid].seen = True
         return await asyncio.to_thread(ax.controls, target.pid, target.display)
 
     def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
         return ax.in_place(control, *target.point(action["x"], action["y"]))
 
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
-        return ax.focus(target.pid)
+        element = ax.focus(target.pid)
+        place = ax.text_field_place(element) if element is not None else None
+        if place is not None:
+            self.focused_fields.append(place)
+        else:
+            pass
+        return element
+
+    def is_rebuilt_focus(
+        self, before: AX.AXUIElementRef | None, now: AX.AXUIElementRef | None
+    ) -> bool:
+        """Whether the focus is another element only because the page rebuilt the text field that focus() found."""
+        # The latest read of the field has the text that was in it before the page replaced it.
+        place = next(
+            (
+                place
+                for place in reversed(self.focused_fields)
+                if place.element == before
+            ),
+            None,
+        )
+        return now is not None and place is not None and ax.is_rebuilt_field(place, now)
 
     def is_text_field(self, element: AX.AXUIElementRef | None) -> bool:
         return ax.is_text_field(element)
@@ -634,9 +662,25 @@ class DesktopPage:
             return None
         if element is None:
             return None
+        return element, self.pressed_label(element)
+
+    @staticmethod
+    def pressed_label(element: AX.AXUIElementRef) -> str:
         labels = ax.pressed_labels(element)
-        risky = (text for text in labels if RISKY.search(text))
-        return element, next(risky, labels[0] if labels else "")
+        role, control = ax.control_around(element)
+        if role in ("row", "checkbox"):
+            return next((text for text in labels if not risky_control(text)), "")
+        if role == "link":
+            return next(
+                (text for text in labels if risky_control(text, content=True)), ""
+            )
+        if role == "button":
+            labels.extend(
+                str(ax.attribute(control, key) or "")
+                for key in ("AXTitle", "AXDescription", "AXHelp")
+            )
+        risky = (text for text in labels if risky_control(text))
+        return next(risky, labels[0] if labels else "")
 
     @staticmethod
     def presses_checkout(
@@ -646,6 +690,25 @@ class DesktopPage:
         if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
             return any(map(is_checkout, ax.page_urls(hit[0])))
         button = ax.pressed_button(hit[0])
+        if button is not None and (PLAN.match(hit[1]) or DELETE.match(hit[1])):
+            parent = ax.attribute(button, "AXParent")
+            nearby = (
+                [
+                    (
+                        str(ax.attribute(child, "AXValue") or ax.label(child))
+                        if ax.role_of(child) == "AXStaticText"
+                        else ax.label(child)
+                    )
+                    for child in ax.visible_children(parent)[:24]
+                ]
+                if parent
+                else []
+            )
+            window = ax.attribute(button, "AXWindow")
+            if window:
+                nearby.append(ax.label(window))
+            if contextual_risk(hit[1], "\n".join(nearby)):
+                return True
         return (
             button is not None
             and not LEAVES.search(ax.label(button))
@@ -788,15 +851,26 @@ class DesktopPage:
         target: Target,
         text: str,
         expected_text_focus: AX.AXUIElementRef | None = None,
-    ) -> None:
+        accept_rebuilt_field: bool = False,
+        *,
+        check_input: CheckInput,
+    ) -> bool:
+        """Whether the text went into a field that the page rebuilt after the approval."""
         element = ax.focus(target.pid)
         ax.check_input(element, for_typing=True)
-        if expected_text_focus is not None and element != expected_text_focus:
+        if expected_text_focus is None:
+            approved_focus = element
+        else:
+            approved_focus = expected_text_focus
+        if element != approved_focus and not (
+            accept_rebuilt_field and self.is_rebuilt_focus(approved_focus, element)
+        ):
             raise PlaywrightError("Keyboard focus changed; action cancelled")
         elif element is None or not target.window:
             raise PlaywrightError("No focused text target")
         else:
             chromium = is_chromium(target.pid)
+        pending_insert = None
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -813,27 +887,67 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
-        elif not chromium:
+        elif not chromium and not ax.is_in_page(element):
+            # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
+            original = (
+                ax.attribute(element, "AXValue") if state != (None, None) else None
+            )
             if ax.insert(element, text):
-                await ax.wait_for_insert(element, state)
-                return
+                pending_insert = ax.PendingInsert(
+                    element=element,
+                    state=state,
+                    text=original if isinstance(original, str) else None,
+                )
+                if await ax.wait_for_insert(pending_insert):
+                    return element != approved_focus
+                else:
+                    check_input()
+                    self.check(target)
+                if not pending_insert.needs_paste(ax.focus(target.pid), text):
+                    return element != approved_focus
+                else:
+                    pass
             else:
                 pass
         else:
             pass
-        before = ax.selection(element)
-        if before is None and ARITHMETIC.fullmatch(text):
+        if (
+            pending_insert is None
+            and ax.selection(element) is None
+            and ARITHMETIC.fullmatch(text)
+        ):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
             self.check(target)
             type_characters(text)
-            return
+            return element != approved_focus
+        else:
+            pass
         with ax.Paste(text) as paste:
+            if pending_insert is not None:
+                await asyncio.sleep(READ_STOP_S)
+                check_input()
+            else:
+                pass
             self.check(target)
-            ax.check_input(element, for_typing=True)
-            if ax.focus(target.pid) != element:
-                raise PlaywrightError("Text focus changed before paste")
-            elif not paste.owns_clipboard():
+            element = ax.focus(target.pid)
+            if pending_insert is not None:
+                # Note (ethanzhao): A slow app can finish the write while we prepare the paste.
+                if not pending_insert.needs_paste(element, text):
+                    return element != approved_focus
+                else:
+                    before = pending_insert.state[1]
+                    check_input()
+            else:
+                ax.check_input(element, for_typing=True)
+                if element != approved_focus and not (
+                    accept_rebuilt_field
+                    and self.is_rebuilt_focus(approved_focus, element)
+                ):
+                    raise PlaywrightError("Text focus changed before paste")
+                else:
+                    before = ax.selection(element)
+            if not paste.owns_clipboard():
                 raise PlaywrightError("Clipboard changed before paste")
             else:
                 keypress("Command+v")
@@ -844,6 +958,7 @@ class DesktopPage:
                 # once would have it paste the user's own clipboard into the page.
                 await asyncio.sleep(PASTE_GRACE_S)
                 raise
+        return element != approved_focus
 
     async def press_listed(
         self,
@@ -856,14 +971,15 @@ class DesktopPage:
     ) -> bool:
         """Press a listed control, reading its place once more when it moved since the screenshot."""
         chromium = is_chromium(target.pid)
+        point = target.point(action["x"], action["y"])
         try:
-            return ax.press_control(
-                control,
-                *target.point(action["x"], action["y"]),
-                double,
-                held,
-                chromium=chromium,
-            )
+            if chromium:
+                if not ax.press_control(
+                    control, *point, double, held, chromium=True, check_only=True
+                ):
+                    return False
+                await still_ours()
+            return ax.press_control(control, *point, double, held, chromium=chromium)
         except ax.ControlMoved:
             found = await asyncio.to_thread(ax.controls, target.pid, target.display)
             # Note (Jiaxin Deng): only the same element counts. Another one of that role and name can be the Delete of the
@@ -979,7 +1095,7 @@ class DesktopPage:
                 return True
             if not (a and b) or self.is_page(a) or self.is_page(b):
                 return False
-            if RISKY.search(b[1]) and not RISKY.search(a[1]):
+            if risky_control(b[1]) and not risky_control(a[1]):
                 return False
             if self.presses_checkout(b) and not self.presses_checkout(a):
                 return False
@@ -1024,7 +1140,8 @@ class DesktopPage:
         stopped: asyncio.Event | None = None,
         expected_hits: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
         expected_text_focus: AX.AXUIElementRef | None | EllipsisType = ...,
-    ) -> dict[str, str | tuple[float, float] | None] | None:
+        accept_rebuilt_field: bool = False,
+    ) -> dict[str, str | bool | tuple[float, float] | None] | None:
         kind = action["action"]
         is_typing = kind in ("type", "type_text")
         if expected_text_focus is ...:
@@ -1042,6 +1159,14 @@ class DesktopPage:
                     else "Action interrupted by user input"
                 )
             self.check(target)
+
+        def check_input() -> None:
+            if (
+                target.generation != self.monitor.generation
+                or (stopped is not None and stopped.is_set())
+                or (may_act is not None and not may_act.is_set())
+            ):
+                raise PlaywrightError("Action interrupted by user input")
 
         async def still_ours() -> None:
             check_target()
@@ -1061,12 +1186,26 @@ class DesktopPage:
                 pass
             # The checks above block the event loop. A stop that came in meanwhile is unread until the loop runs.
             await asyncio.sleep(READ_STOP_S)
-            if (
-                target.generation != self.monitor.generation
-                or (stopped is not None and stopped.is_set())
-                or (may_act is not None and not may_act.is_set())
-            ):
-                raise PlaywrightError("Action interrupted by user input")
+            check_input()
+
+        async def page_is_ours() -> None:
+            """The last check before a click. A page of Chromium must have answered since the click before."""
+            if is_chromium(target.pid):
+                page = self.clicked.setdefault(target.pid, ClickedPage())
+                point = target.point(action["x"], action["y"])
+                answers = await page_answers(target.pid, point, page, check_input)
+                if (
+                    answers is False
+                    and page.pressed_at < time.monotonic() - PAGE_HANG_S
+                ):
+                    answers = page.telling = None
+                if not (answers or (answers is None and seen)):
+                    raise PlaywrightError(
+                        "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
+                    )
+                # Before the press, as the app may not confirm one that it did.
+                page.pressed_at, page.seen = time.monotonic(), False
+            await still_ours()
 
         async with self.pointer_guard(target, action):
             await still_ours()
@@ -1074,8 +1213,15 @@ class DesktopPage:
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif is_typing:
-                await self.type_text(target, action["text"], expected_text_focus)
+                was_rebuilt = await self.type_text(
+                    target,
+                    action["text"],
+                    expected_text_focus,
+                    accept_rebuilt_field,
+                    check_input=check_input,
+                )
                 await asyncio.sleep(KEY_SETTLE_S)
+                return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
                 current_focus = ax.focus(target.pid)
                 ax.check_input(current_focus)
@@ -1095,6 +1241,8 @@ class DesktopPage:
                 await hold(action["key"], action["ms"], check_target)
                 await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("click", "double_click"):
+                # From before this click, which can check twice.
+                seen = target.pid not in self.clicked or self.clicked[target.pid].seen
                 double = kind == "double_click"
                 # Control means "add this one" as in the browser: a real Control-click is a right click on a Mac.
                 held = [
@@ -1213,7 +1361,7 @@ class DesktopPage:
                 else:
                     pass
                 if control is None or not await self.press_listed(
-                    target, action, control, double, bool(held), still_ours
+                    target, action, control, double, bool(held), page_is_ours
                 ):
                     if target.generation != self.monitor.generation:
                         raise PlaywrightError("User took control before click")
@@ -1221,7 +1369,7 @@ class DesktopPage:
                     await click(
                         *target.point(action["x"], action["y"]),
                         double,
-                        still_ours,
+                        page_is_ours,
                         modifier_flags(held),
                     )
                     execution_method = "pointer"

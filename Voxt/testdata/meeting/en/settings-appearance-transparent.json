@@ -8,7 +8,7 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI and speech",
+        "title": "Models",
         "english": "Speech models AI services download delete install recognition"
       },
       {
@@ -64,33 +64,53 @@
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
         "title": "Translate",
-        "english": "Translate shortcut target language review before inserting"
+        "english": "Translate shortcut target language review before inserting instructions rules test"
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
         "title": "Meetings",
-        "english": "Meetings speakers summary captions translation detect recording"
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "Tasks",
+        "english": "Tasks model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "How it works",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "App rules",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "Experiments",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "overlay": {
-      "position": 1,
+      "position": 0,
       "position_options": [
         "Bottom",
         "Top"
       ],
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
       "live_text": true,
       "live_layout": 1,
@@ -109,20 +129,23 @@
         "Centred",
         "Left"
       ],
-      "palette": "#b25280"
+      "palette": "#b25280",
+      "font": "Charter, Songti SC"
     },
     "appearance": {
-      "theme": 3,
+      "theme": 4,
       "theme_options": [
         "Automatic",
         "Light",
         "Dark",
+        "Pure black",
         "Translucent"
       ],
       "theme_values": [
         "system",
         "light",
         "dark",
+        "black",
         "transparent"
       ],
       "scale": 1,
@@ -138,7 +161,7 @@
         1.1,
         1.25
       ],
-      "font": 0,
+      "font": 1,
       "font_options": [
         "Sans",
         "Serif",
@@ -150,6 +173,8 @@
         "mono"
       ],
       "reduce_motion": false,
+      "notes": true,
+      "meetings": true,
       "palette": "#b25280",
       "default_palette": "#0d9384"
     }

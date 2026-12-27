@@ -151,6 +151,28 @@ func TestBuildDefaults(t *testing.T) {
 	}
 }
 
+// TestBuildSGLive: its shortcut is a tap while it is on, and no other feature
+// loses its keys to it.
+func TestBuildSGLive(t *testing.T) {
+	f := settings.Defaults().Features
+	before := Build(f, Features).Bindings
+	f.SGLive.Shortcut = settings.Hotkey{Keys: "Control+Option+S"}
+	if got := Build(f, Features).Bindings; len(got) != len(before) || HotkeysOf(f, SGLive) != nil {
+		t.Errorf("off: %+v", got)
+	}
+	f.SGLive.On = true
+	got := Build(f, Features).Bindings
+	if len(got) != len(before)+1 || !slices.ContainsFunc(got, func(b proto.HotkeyBinding) bool { return b.ID == SGLive && b.Behavior == proto.BehaviorTap }) || len(HotkeysOf(f, SGLive)) != 1 {
+		t.Errorf("on: %+v", got)
+	}
+	f.SGLive.Shortcut = f.Transcribe.Hotkeys[0]
+	for _, b := range Build(f, Features).Bindings {
+		if b.ID == SGLive {
+			t.Errorf("it took the keys of Transcribe: %+v", b)
+		}
+	}
+}
+
 // TestBuildLeavesOutAHiddenNotes: hiding Notes in Settings → General
 // stops its shortcut, as hiding Translate stops Translate's (#4224).
 func TestBuildLeavesOutAHiddenNotes(t *testing.T) {
@@ -654,5 +676,23 @@ func TestRoutePasteLastRoute(t *testing.T) {
 	}
 	if got := Route(e, Busy, "", "", Switching{}, false); got != (Decision{}) {
 		t.Errorf("busy: %+v", got)
+	}
+}
+
+// TestCheckSGLive: SGLive's shortcut clashes with the others like any tap,
+// and only while SGLive is on.
+func TestCheckSGLive(t *testing.T) {
+	f := settings.Features{Task: settings.Hotkey{Keys: "Option+J"}, TasksOn: true}
+	f.SGLive = settings.SGLive{On: true, Shortcut: settings.Hotkey{Keys: "Option+J"}}
+	if p := Check(f); len(p) != 1 || p[0].Feature != SGLive || p[0].Code != ProblemConflict || p[0].Other != Task {
+		t.Fatalf("%+v", p)
+	}
+	f.Task.Keys, f.SessionsOn, f.Sessions[0] = "", true, f.SGLive.Shortcut
+	if p := Check(f); len(p) != 1 || p[0].Feature != SGLive || p[0].Other != Session1 {
+		t.Fatalf("a session's keys: %+v", p)
+	}
+	f.SGLive.On = false
+	if p := Check(f); len(p) != 0 {
+		t.Fatalf("SGLive is off: %+v", p)
 	}
 }

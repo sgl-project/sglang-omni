@@ -80,12 +80,11 @@ type General struct {
 
 // Appearance: the main window's visual settings.
 type Appearance struct {
-	HideLab            bool    `json:"hideLab,omitempty"`
 	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
 	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
 	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
 	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
-	Font               string  `json:"font,omitempty"`     // "" (default) | "serif" | "mono"
+	Font               string  `json:"font,omitempty"`     // "serif" (fresh default) | "" (sans) | "mono"
 	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
 	// Opening plays Voxt's mark at each start of the app (on by default),
 	// in OpeningMillis: one of OpeningLengths.
@@ -141,10 +140,8 @@ type Audio struct {
 	DeviceNames map[string]string `json:"deviceNames,omitempty"`
 	// MuteOutput mutes the default output device while recording (after
 	// the start cue, until the recording stops), unmuting only what
-	// VoxtNew muted (internal/outmute, Auralink's, 10-17). Nil until the
-	// user chooses: on (MuteOn), for older documents too, without a
-	// migration (no version wrote it: the P1 placeholder's false was
-	// omitted). Sounds plays a cue when recording starts and another when
+	// Voxt muted. Leave other apps audible unless the user opts in.
+	// Sounds plays a cue when recording starts and another when
 	// it stops. StartSound and StopSound are those cues, as choices of
 	// actnowkit's sounds package: "" the default (one of the ActNow
 	// family's sounds), "none", "system:<name>" for a macOS system sound,
@@ -180,8 +177,8 @@ type Audio struct {
 }
 
 // MuteOn reports whether recordings mute the system's output: the user's
-// choice, else on.
-func (a Audio) MuteOn() bool { return a.MuteOutput == nil || *a.MuteOutput }
+// choice, else off.
+func (a Audio) MuteOn() bool { return a.MuteOutput != nil && *a.MuteOutput }
 
 // Clean tunes the sound processing of what a speech model gets of a
 // recording (internal/dsp, pure DSP, no model): a high-pass filter (80
@@ -384,12 +381,12 @@ func Defaults() Settings {
 	return Settings{
 		Version:    Version,
 		General:    General{MenuBar: true, CloseToTray: true},
-		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Opening: true, OpeningMillis: DefaultOpeningMillis},
+		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Font: FontSerif, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
-		Overlay:    Overlay{Position: "top", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 152, LiveLines: true},
+		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
 		Features: Features{
-			TasksOn: true, TaskAsk: true,
+			TasksOn: true, TaskPermission: TaskAutomatic,
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
 			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
@@ -402,6 +399,22 @@ func Defaults() Settings {
 		AppEnhancement: AppEnhancement{Enabled: true},
 		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
 		Setup:          Setup{PicksHoldOnce: true},
+	}
+}
+
+// migrateReadingFont keeps the old system-sans choice in stored documents.
+// Fresh installs start with serif; an existing empty or absent value stays
+// sans even when it used to be only the implicit default.
+func migrateReadingFont(data []byte, s *Settings) {
+	var doc struct {
+		Appearance struct {
+			Font string `json:"font"`
+		} `json:"appearance"`
+	}
+	// Migrate has already decoded data successfully.
+	_ = json.Unmarshal(data, &doc)
+	if doc.Appearance.Font == "" {
+		s.Appearance.Font = FontDefault
 	}
 }
 
@@ -430,10 +443,12 @@ func Migrate(data []byte) (Settings, error) {
 	if s.Version < 4 {
 		migrateShortcuts(&s.Features)
 	}
+	s.Features.TaskPermission = TaskMode(s.Features.TaskPermission)
 	migrateNoteKeys(data, &s.Features)
 	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
-	migratePanelPlace(data, &s)
+	migratePanelPlace(&s)
+	migrateReadingFont(data, &s)
 	migrateReturnFinishes(data, &s.Features)
 	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
@@ -537,8 +552,8 @@ func oldDefault(h Hotkey, keys string) bool {
 }
 
 // migrateNoteKeys gives a document from before the note shortcut the
-// default, or right Option when another shortcut already taps those keys;
-// both taken, the note stays off, and the Notes page asks for a shortcut. Such a document has
+// default, unless another shortcut already taps those keys: the note then
+// stays off, and the Notes page asks for a shortcut. Such a document has
 // no note key; one that has it is the user's.
 func migrateNoteKeys(data []byte, f *Features) {
 	var doc struct {
@@ -551,9 +566,6 @@ func migrateNoteKeys(data []byte, f *Features) {
 	}
 	if tapsKeys(*f, DefaultNote) {
 		f.Note = Hotkey{}
-		if !tapsKeys(*f, CommandNote) {
-			f.Note = Hotkey{Keys: CommandNote, Trigger: TriggerTap}
-		}
 	}
 }
 

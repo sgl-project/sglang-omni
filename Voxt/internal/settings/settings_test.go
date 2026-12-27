@@ -396,9 +396,8 @@ func TestNoteShortcut(t *testing.T) {
 }
 
 // TestNoteShortcutYieldsToTaken: a document from before the note shortcut
-// whose shortcut already taps right Command gets right Option for the note,
-// or none when that is taken too, rather than the note's keys going silently
-// to that shortcut.
+// whose shortcut already taps right Command gets no key for the note: the
+// Notes page asks for one.
 func TestNoteShortcutYieldsToTaken(t *testing.T) {
 	tapNote := Hotkey{Keys: DefaultNote, Trigger: TriggerTap}
 	for _, tc := range []struct {
@@ -406,7 +405,7 @@ func TestNoteShortcutYieldsToTaken(t *testing.T) {
 		doc  string
 		want Hotkey
 	}{
-		{"transcribe taps it", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"tap"}]}}}`, Hotkey{Keys: CommandNote, Trigger: TriggerTap}},
+		{"transcribe taps it", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"tap"}]}}}`, Hotkey{}},
 		{"rewrite taps it, no trigger", `{"version":4,"features":{"rewrite":{"hotkeys":[{"keys":"RightCommand"}]}}}`, Hotkey{}},
 		{"transcribe double taps it", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"double"}]}}}`, tapNote},
 		{"the note has its own keys", `{"version":4,"features":{"transcribe":{"hotkeys":[{"keys":"RightCommand","trigger":"tap"}]},"note":{"keys":"RightCommand","trigger":"tap"}}}`, tapNote},
@@ -502,12 +501,10 @@ func TestBetaUpdates(t *testing.T) {
 	}
 }
 
-// TestMuteOutput: recordings mute the output unless the user turned it
-// off; older documents (none, or the P1 placeholder's false that was
-// never written) read as on, and a choice either way stays.
+// Mute is opt-in for new and existing installations. Preserve explicit choices.
 func TestMuteOutput(t *testing.T) {
 	s, err := Migrate([]byte(`{"version":4}`))
-	if err != nil || s.Audio.MuteOutput != nil || !s.Audio.MuteOn() || !Defaults().Audio.MuteOn() {
+	if err != nil || s.Audio.MuteOutput != nil || s.Audio.MuteOn() || Defaults().Audio.MuteOn() {
 		t.Fatalf("older document: %+v %v", s.Audio, err)
 	}
 	if data, _ := json.Marshal(Defaults()); strings.Contains(string(data), "muteOutput") {
@@ -529,17 +526,19 @@ func TestMuteOutput(t *testing.T) {
 	}
 }
 
-// TestMigrateShowCard: the card switches have left the settings window. A
-// document of before that starts at the default, whatever it had; one
-// written since keeps what the settings file says.
+// TestMigrateShowCard: the card switches of a document from before Panel stay
+// as they were, Translate's own included, and 2.0.3 betas' one switch for the
+// three turns each on.
 func TestMigrateShowCard(t *testing.T) {
 	type cards struct{ transcribe, translate, rewrite bool }
 	for _, tc := range []struct {
 		doc  string
 		want cards
 	}{
-		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, false, true}},
-		{`{"version":8,"features":{"showCard":true,"rewrite":{"showCard":false}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
+		{`{"version":8,"features":{"translate":{"cleanup":true}}}`, cards{false, false, true}},
+		{`{"version":8,"features":{"showCard":true,"translate":{}}}`, cards{true, true, true}},
+		{`{"version":8,"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 		{`{"version":8,"panel":{},"features":{"translate":{"showCard":true}}}`, cards{false, true, true}},
 		{`{"version":8,"panel":{},"features":{"transcribe":{"showCard":true},"rewrite":{"showCard":false}}}`, cards{true, false, false}},
 	} {

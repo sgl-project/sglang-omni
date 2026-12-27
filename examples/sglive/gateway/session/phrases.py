@@ -6,6 +6,19 @@ import re
 
 from gateway.session.options import VOCABULARY
 
+# A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
+# one, so that offsets in the copy still index the original.
+TO_SIMPLIFIED = str.maketrans(
+    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録繼續剛",
+    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录继续刚",
+)
+
+
+def in_simplified(text: str) -> str:
+    """A copy to match the phrases of this module on. What is typed or sent to a model stays as it was said."""
+    return text.translate(TO_SIMPLIFIED)
+
+
 STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
     re.IGNORECASE,
@@ -95,11 +108,12 @@ DICTATION_OFF = re.compile(
 
 def match_dictation_start(text: str) -> re.Match[str] | None:
     """Match on a copy whose character offsets still index the original text."""
-    return DICTATION_ON.match(text.replace("\u00a0", " "))
+    return DICTATION_ON.match(in_simplified(text).replace("\u00a0", " "))
 
 
 def only_vocabulary(text: str) -> bool:
     """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
+    text = re.sub(r"^\s*Keywords\s*[:：]\s*", "", text, flags=re.IGNORECASE)
     terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}
     parts = [
         part.strip().casefold()
@@ -111,6 +125,7 @@ def only_vocabulary(text: str) -> bool:
 
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
+    text = in_simplified(text)
     sentences = [
         part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
     ]
@@ -119,3 +134,33 @@ def is_stop(text: str) -> bool:
         or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
         for sentence in [text, *sentences[-1:]]
     )
+
+
+RESUME_PREVIOUS_TASK = re.compile(
+    r"(?:resume (?:the )?(?:previous|original) task|continue (?:the )?(?:previous|original) task|"
+    r"继续(?:原来|之前|刚才)的任务|继续原任务)[.!?。！？ ]*",
+    re.IGNORECASE,
+)
+
+# Note (rickymao-apple): a bare no cancels only in response to the recovery question.
+RESUME_NO_WORDS = re.compile(
+    r"\s*(?:no(?: thanks)?|don't resume|do not resume|不|不要|不用|不必|不继续|否|不用了)[\s。.!！]*",
+    re.IGNORECASE,
+)
+RESUME_YES_WORDS = re.compile(
+    r"\s*(?:yes,? (?:continue|resume)|是|好|继续)[\s。.!！]*", re.IGNORECASE
+)
+
+
+def resume_answer(text: str) -> bool | None:
+    text = in_simplified(text.strip())
+    if (
+        RESUME_PREVIOUS_TASK.fullmatch(text)
+        or YES_WORDS.fullmatch(text)
+        or RESUME_YES_WORDS.fullmatch(text)
+    ):
+        return True
+    elif RESUME_NO_WORDS.fullmatch(text):
+        return False
+    else:
+        return None

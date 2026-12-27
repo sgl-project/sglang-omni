@@ -75,7 +75,6 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 	})
 	if state.Read && state.Error == "" && state.MeetingCount == 0 {
 		pageColumn(c).Grow(1).Children(func() {
-			keyNotice(c, state.KeyNotice, actions)
 			meetingsEmpty(c, state, local, actions)
 		})
 		return
@@ -89,7 +88,6 @@ func meetingsPage(c *ui.Context, state *meetingsViewState, actions meetingsActio
 					}
 				}, nil)
 			}
-			keyNotice(c, state.KeyNotice, actions)
 			meetingContextRow(c, i18n.T("Context for the next meeting"), i18n.T("Context for the next meeting"), i18n.T("Topic, names and terms to listen for"), state.NextContext, func() { local.context.edit(nextMeetingContextID) })
 			for from := 0; from < len(state.Items); {
 				to := from + 1

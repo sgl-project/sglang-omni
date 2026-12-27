@@ -98,6 +98,8 @@ func textLines(s, font string, size float32, weight int, width float32) float32 
 func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, over bool, room int) meetingOverlayModel {
 	model := meetingOverlayModel{FaceW: meetingCardW, Radius: meetingCardRadius}
 	switch state.Shape {
+	case meetingShapeChat:
+		model.FaceW = max(model.FaceW, state.Size.W)
 	case meetingShapeMemo, meetingShapePill:
 		over = over || menu != meetingMenuNone
 		model.FaceW, model.Radius = meetingPillWidth(state, over), meetingPillRadius
@@ -128,7 +130,7 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 	case state.Note != "":
 		body = meetingCardTitleH + meetingCardPadX
 	default:
-		width := float32(meetingCardW - 2*meetingCardPadX)
+		width := float32(model.FaceW - 2*meetingCardPadX)
 		if !state.NoSpeakers {
 			width -= meetingCardBarW + meetingCardBarGap
 		}
@@ -147,6 +149,9 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 		}
 	}
 	model.FaceH = min(meetingCardRowH+int(math.Ceil(float64(body))), meetingCardMaxH)
+	if state.resizes() && state.Size.H > 0 {
+		model.FaceH = max(state.Size.H, meetingCardMinH+model.NoticeH)
+	}
 	model.MenuW, model.MenuH = meetingMenuSize(state, menu)
 	model.Width = max(model.FaceW, model.MenuW+meetingCardPadX) + 2*layout.Pad
 	model.Height = model.FaceH + model.MenuH + 2*layout.Pad

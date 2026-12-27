@@ -63,7 +63,7 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 		sessionProblemFixture("session-error-failed", session.ProblemInternal, nil),
 		sessionFixtureScenario{name: "session-state-delivering", source: sessionFixtureCustom, apply: func(a *app) {
 			snap(a, session.Snapshot{ID: "session-delivering", State: session.Recording})
-			snap(a, session.Snapshot{ID: "session-delivering", State: session.Delivering, Result: "Delivery in progress"})
+			snap(a, session.Snapshot{ID: "session-delivering", State: session.Delivering, Result: "Delivery in progress", Pasting: true})
 		}},
 		sessionFixtureScenario{name: "session-state-cancelled", source: sessionFixtureCustom, apply: func(a *app) {
 			snap(a, session.Snapshot{ID: "session-cancelled", State: session.Recording})
@@ -80,6 +80,7 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 			snap(a, session.Snapshot{ID: "session-problem", State: session.Failed, Problem: problem})
 		}},
 		sessionProblemFixture("session-problem-microphone", session.ProblemMicrophone, nil),
+		sessionProblemFixture("session-problem-mic-busy", session.ProblemMicBusy, nil),
 		sessionProblemFixture("session-problem-device", session.ProblemDevice, nil),
 		sessionProblemFixture("session-problem-helper", session.ProblemHelper, nil),
 		sessionProblemFixture("session-problem-asr", session.ProblemASR, func(snapshot *session.Snapshot) {
@@ -116,9 +117,6 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 		}),
 		sessionProblemFixture("session-problem-mic-muted", session.ProblemMicMuted, func(snapshot *session.Snapshot) {
 			snapshot.State = session.Done
-		}),
-		sessionProblemFixture("session-problem-mic-quiet", session.ProblemMicQuiet, func(snapshot *session.Snapshot) {
-			snapshot.State, snapshot.Problem.Device = session.Done, "MacBook Pro Microphone"
 		}),
 		sessionProblemFixture("session-problem-too-short", session.ProblemTooShort, func(snapshot *session.Snapshot) {
 			snapshot.State = session.Cancelled

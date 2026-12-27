@@ -45,6 +45,11 @@
         "selected": false
       },
       {
+        "id": "auto",
+        "title": "自动（现在用：）",
+        "selected": false
+      },
+      {
         "id": "en",
         "title": "英语",
         "selected": false

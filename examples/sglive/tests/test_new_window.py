@@ -5,11 +5,14 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
 import pytest
+from gateway.executor import browser as executor_browser
 from gateway.executor import options
+from gateway.executor import tabs as executor_tabs
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 OPENER = """<title>opener</title><style>button {position:absolute; left:0; width:640px; height:200px}</style>
@@ -129,6 +132,8 @@ def test_the_model_is_told_that_a_window_is_still_opening(
         return texts[-1]
 
     monkeypatch.setattr(Executor, "step_text", seen)
+    # A draft reads the text of a step once more.
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
 
     async def scenario() -> None:
         answer = asyncio.Event()
@@ -158,6 +163,43 @@ def test_the_model_is_told_that_a_window_is_still_opening(
             assert "new tab is still opening" in texts[1]
             assert await tabs.page.title() == "slow"
             assert "still opening" not in texts[-1].splitlines()[-1]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("missing", ["/", "/image.png"])
+def test_a_window_that_never_loads_is_not_waited_for_in_later_requests(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """The model was told in every later request that a new tab was still opening, and never got to see a window that lacked only a picture."""
+    monkeypatch.setattr(executor_tabs, "OPENING_LIMIT_S", 0.5)
+
+    async def scenario() -> None:
+        async def serve(reader, writer) -> None:
+            if (await reader.readline()).split()[1].decode() == missing:
+                await asyncio.Event().wait()
+            else:
+                pass
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                b"<title>window</title><img src=/image.png>"
+            )
+            writer.close()
+
+        web = await asyncio.start_server(serve, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}/"
+        async with browsing(monkeypatch) as (tabs, run):
+            await tabs.page.set_content(
+                f'<title>opener</title><a href="{url}" target="_blank" style="position:absolute;inset:0">Open</a>'
+            )
+            await run("click 250 125 Open")
+            assert tabs.opening
+            async with asyncio.timeout(10):
+                while tabs.opening or (missing != "/" and not tabs.opened):
+                    await asyncio.sleep(0.02)
+            await run("done ok")
+            shown = "opener" if missing == "/" else "window"
+            assert await tabs.page.title() == shown
 
     asyncio.run(scenario())
 
@@ -268,5 +310,34 @@ def test_a_window_opened_by_a_window_outlives_it(
             tabs.follow()
             assert tabs.page is first
             assert tabs.pages == [first, tabs.pages[1]] and not tabs.openers
+
+    asyncio.run(scenario())
+
+
+def test_a_form_sent_to_a_window_that_never_comes_is_forgotten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A form answered with no content opens no window, and its request stayed remembered for good."""
+
+    class Sent:
+        method = "POST"
+
+        def is_navigation_request(self) -> bool:
+            return True
+
+        @property
+        def frame(self):
+            raise PlaywrightError("Frame for this navigation request is not available")
+
+    monkeypatch.setattr(executor_tabs, "OPENING_LIMIT_S", 0.05)
+
+    async def scenario() -> None:
+        tabs, request = Tabs([]), Sent()
+        tabs.expect(request)
+        assert tabs.windows == {request: True}
+        tabs.finish_request(request)
+        assert tabs.windows == {request: True}
+        await asyncio.sleep(0.2)
+        assert tabs.windows == {}
 
     asyncio.run(scenario())

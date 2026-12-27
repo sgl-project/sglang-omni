@@ -33,7 +33,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -44,7 +43,7 @@
       "language": "zh-Hans",
       "language_label": "Simplified Chinese",
       "thinking": {},
-      "follow_tooltip": "Ask about this ⌃ Right ⌥",
+      "follow_tooltip": "Ask about this R",
       "close_key": "Esc",
       "problem_code": "empty",
       "size_step": 0,
@@ -119,12 +118,13 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

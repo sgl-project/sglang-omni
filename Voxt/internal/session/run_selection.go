@@ -77,7 +77,7 @@ func (r *run) readSelectionIn(source proto.App, settleMS int, listened <-chan st
 	}
 	cfg := r.m.cfg
 	timeout, params := cfg.ReadTimeout, proto.SelectionParams{
-		AllowCopy:      AllowCopy(source.BundleID),
+		AllowCopy:      !r.req.SelectionWithoutCopy && AllowCopy(source.BundleID),
 		CopyTimeoutMS:  selectionCopyMS,
 		CaretSettleMS:  intp(settleMS),
 		CaretPollMS:    intp(selectionPollMS),

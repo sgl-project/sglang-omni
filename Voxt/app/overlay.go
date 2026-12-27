@@ -38,7 +38,7 @@ type sessionOverlayLocalUI struct {
 	face          sheetFace // the card's, on its way to its size
 	cardThumbs    []*ui.Bitmap
 	cardPreviews  []answerInputPreview
-	cardResizing  bool // a resize handle of the answer card is held
+	cardResizing  bool // a resize handle of the answer card or the recording bar is held
 	langScroll    ui.ScrollState
 	// mdCard and mdBubble are how the card's and its bubbles' Markdown
 	// renders (overlay_card_markdown.go).
@@ -56,6 +56,7 @@ type sessionOverlayLayout struct {
 	Palette       string
 	ReadingFont   string
 	DarkFace      bool // note (luojiaxuan): settings.Overlay.Dark
+	BlackFace     bool // settings.Appearance.Theme == black
 	ShowTime      bool
 	LiveLines     bool
 	AlignLeft     bool // settings.Overlay.Align
@@ -65,6 +66,8 @@ type sessionOverlayLayout struct {
 	Exact         bool
 	LiveID        string
 	LiveWidth     int
+	LiveHeight    int
+	LiveFaceW     int
 	StreamHeight  float32
 	// CardScrolls is whether the answer card's body is as high as the
 	// screen's room lets it be: below that the card grows to its text,
@@ -113,7 +116,9 @@ func sessionOverlayView(
 	onReveal func(),
 ) {
 	theme := overlayTheme(layoutState.Palette, layoutState.DarkFace)
-	theme.Scrollbar = ui.Transparent // a text that goes on fades at its foot (cardFade)
+	if state.Mode == ovAnswer {
+		theme.Scrollbar = ui.Transparent // long answers fade at the foot (cardFade)
+	}
 	context.SetTheme(theme)
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
@@ -126,12 +131,18 @@ func sessionOverlayView(
 	switch {
 	case animation.Motion && (state.Mode == ovRecording || state.Mode == ovWorking || state.Mode == ovAnswer && state.Card != nil && (state.Card.Recording || state.Card.Busy && !state.Card.Conversation)):
 		context.After(layout.Tick)
-	case state.Mode == ovWorking && state.Pill.CanSkip && !state.Pill.SkipReady:
-		context.After(250 * time.Millisecond) // Use transcript shows after pillSkipAfter, with less motion too
+	case state.Mode == ovWorking && !state.Pill.Slow:
+		context.After(250 * time.Millisecond) // × shows after pillSlowAfter, with less motion too
 	}
 	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
-	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
+	look.linesW, look.linesH = linesRoom(&state.Pill, layoutState.Width, layoutState.Height)
+	local.Overlay.face.liveLines = layoutState.LiveLines && (state.Mode == ovRecording || state.Mode == ovWorking)
+	root := ui.Column(context).Fill().Padding(layout.Pad)
+	if local.Overlay.face.up = !layoutState.Top; !layoutState.Top {
+		root.Justify(ui.End)
+	}
+	root.Children(func() {
 		switch state.Mode {
 		case ovAnswer:
 			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha)
@@ -147,8 +158,15 @@ func sessionOverlayView(
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:
 			local.Overlay.face.pillFor = state.SessionID // the card that comes next rises from here (sheetFace)
-			voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
+			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace))
+			if layoutState.LiveLines { // it grows by a line as the cards do
+				paperFace(context, face, &local.Overlay.face, "bar "+state.SessionID, layoutState.Width, layoutState.Height, false, local.Overlay.cardResizing, animation.Motion)
+			}
+			face.Children(func() {
 				overlayPill(context, state, look, actions)
+				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) {
+					cardResizeEdges(context, cardEdgesAll, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
+				}
 			})
 		}
 	})
@@ -157,10 +175,14 @@ func sessionOverlayView(
 // overlayTheme is the overlays' theme, whatever the window's: the same
 // colours (ui_tokens.go), in the appearance dark says (settings.Overlay.Dark).
 func overlayTheme(palette string, dark bool) *ui.Theme {
+	return overlayThemeMode(palette, dark, false)
+}
+
+func overlayThemeMode(palette string, dark, black bool) *ui.Theme {
 	theme := *ui.LightTheme()
-	if dark {
+	if dark || black {
 		theme = *ui.DarkTheme()
 	}
-	styleTheme(&theme, palette)
+	styleThemeMode(&theme, palette, black)
 	return &theme
 }

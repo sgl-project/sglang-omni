@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
 
@@ -11,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    JsonValue,
     ValidationError,
     field_validator,
     model_validator,
@@ -43,6 +45,16 @@ LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 WILDCARD_TO_LOOPBACK = {"0.0.0.0": "127.0.0.1", "::": "::1"}
 
 
+class RequestShape(BaseModel):
+    """How one model service wants a Chat Completions request, from a supervisor that knows the service."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
+    # A JSON merge patch for every request: an object is merged into, and null takes a field out.
+    extra_body: dict[str, JsonValue] = {}
+
+
 class Settings(BaseModel):
     """Each field is a launch argument (max_steps is --max-steps) and a field of the YAML file."""
 
@@ -50,6 +62,16 @@ class Settings(BaseModel):
 
     host: str = option("127.0.0.1", "server", "address to listen on")
     port: int = option(8900, "server", "port to listen on", ge=0, le=65535)
+    supervised: bool = option(
+        False,
+        "server",
+        "for a program that starts the gateway: key and token on standard input, and exit when that ends",
+    )
+    permissions: bool = option(
+        False,
+        "server",
+        "print which macOS permissions --desktop has, as JSON, and exit without asking for them",
+    )
 
     executor_base_url: str = option(
         "http://127.0.0.1:28903/v1", "models", "router and fast path endpoint"
@@ -84,6 +106,9 @@ class Settings(BaseModel):
     )
     front_ws: str = option(
         "", "models", "full-duplex front WebSocket URL (default: off)"
+    )
+    front_hooks: str = option(
+        "", "models", "module:Class of hooks for a front that does more than talk"
     )
 
     vocabulary: str = option(
@@ -120,7 +145,7 @@ class Settings(BaseModel):
     draft_steps: bool = option(
         True,
         "executor",
-        "write the next reply while a click settles, on a server of your own",
+        "write the next reply while a click settles",
     )
     executor_notes: bool = option(
         False, "executor", "keep notes across pages or windows, in line style"
@@ -140,7 +165,18 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
-    native_client: bool = option(False, "screen", "macOS desktop without a web page")
+    reply_seconds: float | None = option(
+        None,
+        "screen",
+        "seconds a finished reply stays beside the pointer or over the status bar (default: until the next reply)",
+        gt=0,
+        allow_inf_nan=False,
+    )
+    native_client: bool = option(
+        False,
+        "screen",
+        "desktop without a web page; --desktop turns it on unless another setting needs the page",
+    )
     native_capture_helper: str | None = option(
         None, "screen", "microphone program to use instead of the included one"
     )
@@ -221,26 +257,60 @@ class Settings(BaseModel):
             return self
 
     @model_validator(mode="after")
+    def validate_permissions(self) -> Settings:
+        if self.permissions and sys.platform != "darwin":
+            raise ValueError("--permissions requires macOS")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_supervised(self) -> Settings:
+        if not self.supervised:
+            return self
+        elif not (self.desktop or self.client_screen):
+            raise ValueError("--supervised requires --desktop or --client-screen")
+        elif self.model_fields_set & {"host", "port"}:
+            raise ValueError(
+                "--supervised chooses the address; leave out --host --port"
+            )
+        elif self.native_client and sys.platform != "darwin":
+            # Otherwise the supervisor hears that a gateway without a microphone is ready.
+            raise ValueError("--native-client requires macOS")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def default_native_client(self) -> Settings:
+        """A desktop needs no web page, except for a Voxt client or a setup that the native client refuses."""
+        if (
+            "native_client" not in self.model_fields_set
+            and self.desktop
+            and self.status_bar
+            and self.port != 0
+            and self.has_loopback_name()
+            and not self.client_screen
+            # Voxt starts this mode, and connects itself unless it asks for the native client.
+            and not self.supervised
+        ):
+            return self.model_copy(update={"native_client": True})
+        else:
+            return self
+
+    def has_loopback_name(self) -> bool:
+        host = WILDCARD_TO_LOOPBACK.get(self.host, self.host)
+        return host.lower() in LOOPBACK_HOSTS
+
+    @model_validator(mode="after")
     def validate_native_client(self) -> Settings:
         if not self.native_client:
             return self
-        elif self.tts_base_url:
-            raise ValueError(
-                "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
-            )
         elif not self.desktop:
             raise ValueError("--native-client requires --desktop")
         elif not self.status_bar:
             raise ValueError("--native-client requires --status-bar")
         elif self.port == 0:
             raise ValueError("--native-client requires a nonzero --port")
-        elif self.front_ws:
-            raise ValueError(
-                "Native audio playback is unsupported; use --front-ws off with --native-client."
-            )
-        elif (
-            WILDCARD_TO_LOOPBACK.get(self.host, self.host).lower() not in LOOPBACK_HOSTS
-        ):
+        elif not self.has_loopback_name():
             raise ValueError(
                 "--native-client requires a loopback or wildcard --host "
                 "(127.0.0.1, localhost, ::1, 0.0.0.0, or ::)"
@@ -339,3 +409,5 @@ def read_file(path: str) -> dict[str, object]:
 
 # python -m gateway replaces this before it imports the modules that read it.
 settings = Settings()
+# None leaves the requests as they are, with the fields of an SGLang server.
+request_shape: RequestShape | None = None

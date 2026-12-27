@@ -146,7 +146,7 @@ func (a *app) pillThinks(mode overlayMode) bool {
 }
 
 func (a *app) pillThinkText() ovSized {
-	return ovSized{thinkButtonText(a.sess.Thinking, a.llmGeneration(a.sess.LLM.ID)), 11, 600, 0, ""}
+	return ovSized{thinkButtonText(a.sess.Thinking, a.llmGeneration(a.sess.LLM.ID)), 11, 600, 0, "", 0}
 }
 
 func settingLevel(generation settings.Generation) *llm.Thinking {
@@ -225,7 +225,7 @@ func sameThinking(first, second *llm.Thinking) bool {
 }
 
 func resultMenu(card *sessionCardViewState) sessionMenuViewState {
-	options := []sessionMenuOption{{Label: i18n.T("Save as note")}}
+	options := []sessionMenuOption{{Label: i18n.T("Save as note")}, {Label: i18n.T("Add a word to Dictionary…")}}
 	if card.CanThink {
 		options = append(options, sessionMenuOption{Label: i18n.T("Thinking level")})
 	}

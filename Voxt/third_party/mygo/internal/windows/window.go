@@ -130,7 +130,7 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	// style is the window's for life: Windows neither adds it nor removes it
 	// later.
 	w.noRedirect = o.Vibrancy != "" && systemBackdrops() && (!w.hiddenTitleBar && !o.Surface || b.composition() != nil)
-	if o.Flyout != nil {
+	if o.Flyout != nil || seeThrough(o) {
 		// What the content leaves transparent shows what is behind.
 		w.noRedirect = b.composition() != nil
 	}
@@ -219,6 +219,13 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 		b.whenEnvironment(w.createWebView)
 	}
 	return w, nil
+}
+
+// seeThrough tells whether the window shows what is behind it wherever its
+// native UI draws nothing. Through a redirection bitmap that would be black,
+// also where Windows has no material to show.
+func seeThrough(o *platform.WindowOptions) bool {
+	return o.Surface && o.Frameless && o.Transparent
 }
 
 func (w *window) styles() (style, ex uint32) {

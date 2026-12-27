@@ -84,13 +84,14 @@ func BenchmarkW0Pages(b *testing.B) {
 		"/home": "Today", "/history": "Benchmark history result",
 		"/transcribe": "Models", "/translate": "Models", "/rewrite": "Models",
 		"/app-enhancement": "Team chat", modelsPath: "Speech models", remotePath: "On this Mac",
-		"/dictionary": "BenchmarkTerm", "/notes": "Keys to record a note", "/meetings": "Benchmark meeting title", "/logs": "benchmark log line",
+		"/dictionary": "BenchmarkTerm", "/notes": "Keys to record a note", "/meetings": "Benchmark meeting title", "/logs": "benchmark log line", sglivePath: "What you can say",
 	}
 	for _, page := range pages {
 		b.Run(strings.TrimPrefix(page.path, "/"), func(b *testing.B) {
 			a, _, tt := newRenderBenchmarkApp(b)
 			seedRenderBenchmarkFixtures(b, a)
-			a.prefs.Features.TasksOn = true
+			shipSGLive(b)
+			a.prefs.Features.TasksOn, a.prefs.Features.SGLive.On = true, true
 			a.navigate(page.path)
 			benchmarkRenderFrames(b, tt, sentinels[page.path])
 		})

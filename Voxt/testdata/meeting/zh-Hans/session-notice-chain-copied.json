@@ -33,7 +33,6 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
       "can_think": false
     },
     "card": {
@@ -42,7 +41,7 @@
       "title": "转录结果",
       "target_name": "Slack",
       "thinking": {},
-      "follow_tooltip": "就此提问 ⌃ 右 ⌥",
+      "follow_tooltip": "就此提问 R",
       "read_only": true,
       "copy_tooltip": "复制 C",
       "main_key": "C",
@@ -112,12 +111,13 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

@@ -415,10 +415,12 @@ func (a *app) insertAnswer() {
 				a.markCopied()
 				a.answer.msg = i18n.T("The selection has changed. Copied.")
 				a.overlaySync()
+				a.boxSync()
 				return
 			}
 			a.answer.msg = uitext.DeliveryText(res, card.target)
 			a.overlaySync()
+			a.boxSync()
 		})
 	})
 }

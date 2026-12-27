@@ -99,17 +99,23 @@ func (a *app) meetingSwitch(s meeting.Snapshot, mode meeting.Mode, translate boo
 }
 
 // meetingSetTargetID translates each line into code, "" for none, from now
-// on and in the next meetings.
+// on and in the next meetings; meetingTargetAuto follows Translate's target.
 func (a *app) meetingSetTargetID(code string) {
 	a.meetOvUI.menu = meetingMenuNone
 	s := a.meetSnap
 	if a.meetMgr == nil || s.ID == "" {
 		return
 	}
-	if code != "" {
+	main := ""
+	switch code {
+	case "":
+	case meetingTargetAuto:
+		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = "" })
+		code, main = a.automaticMeetingTarget()
+	default:
 		a.updateSettings(func(current *settings.Settings) { current.Features.Meeting.TranslateTarget = code })
 	}
-	if err := a.meetMgr.SetTranslate(s.ID, code, ""); err != nil {
+	if err := a.meetMgr.SetTranslate(s.ID, code, main); err != nil {
 		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
 	} else if s.Mode == meeting.ModeMeeting {
 		a.saveMeetingTranslate(code != "")

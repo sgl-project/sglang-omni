@@ -297,6 +297,17 @@ def test_front_ws_off_is_case_insensitive(
     assert loaded.front_ws == ""
 
 
+def test_reply_seconds_is_unset_or_a_positive_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert config.from_command_line([]).reply_seconds is None
+    assert config.from_command_line(["--reply-seconds", "20"]).reply_seconds == 20
+    for value in ("0", "-1", "inf"):
+        with pytest.raises(SystemExit):
+            config.from_command_line([f"--reply-seconds={value}"])
+        assert "reply_seconds" in capsys.readouterr().err
+
+
 def test_front_ws_url_is_preserved() -> None:
     url = "ws://127.0.0.1:28900/v1/realtime"
     assert config.from_command_line(["--front-ws", url]).front_ws == url
@@ -315,26 +326,6 @@ def test_front_ws_url_is_preserved() -> None:
         (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
         (["--desktop", "--native-client", "--host", "hunter2"], None, "--host"),
-        (
-            ["--desktop", "--native-client", "--tts-base-url", "http://speech/v1"],
-            None,
-            "leave --tts-base-url unset with --native-client",
-        ),
-        (
-            [
-                "--desktop",
-                "--native-client",
-                "--front-ws",
-                "ws://hunter2@127.0.0.1:28900/v1/realtime",
-            ],
-            None,
-            "--front-ws off",
-        ),
-        (
-            ["--desktop", "--native-client"],
-            "front_ws: ws://127.0.0.1:28900/v1/realtime\n",
-            "--front-ws off",
-        ),
     ],
 )
 def test_native_client_rejects_incompatible_settings(
@@ -358,6 +349,28 @@ def test_native_client_rejects_incompatible_settings(
     assert "hunter2" not in error
     assert "error: :" not in error
     assert "Value error, " not in error
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (["--desktop"], True),
+        (["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
+        ([], False),
+        (["--desktop", "--no-native-client"], False),
+        (["--desktop", "--client-screen"], False),
+        (["--desktop", "--supervised"], False),
+        (["--desktop", "--no-status-bar"], False),
+        (["--desktop", "--port", "0"], False),
+        (["--desktop", "--host", "192.168.1.5"], False),
+        (["--desktop", "--tts-base-url", "http://speech/v1"], True),
+        (["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], True),
+    ],
+)
+def test_desktop_needs_no_web_page_unless_a_setting_does(
+    arguments: list[str], expected: bool
+) -> None:
+    assert config.from_command_line(arguments).native_client is expected
 
 
 @pytest.mark.parametrize(

@@ -93,6 +93,7 @@ jobs:
             xpu:
               - 'sglang_omni/**'
               - 'tests/unit_test/xpu/**'
+              - 'tests/unit_test/qwen3_omni/test_thinker_weight_loading.py'
               - 'tests/unit_test/miburi/**'
               - 'tests/unit_test/personaplex/test_depformer.py'
               - 'tests/unit_test/fixtures/miburi.py'
@@ -391,7 +392,8 @@ jobs:
               tests/unit_test/voxcpm/test_model_core.py::test_fractional_guidance_survives_graph_replay \
               tests/unit_test/voxcpm/test_model_core.py::test_audio_vae_graph_replay_matches_eager_decode \
               tests/unit_test/voxcpm/test_runtime.py::test_one_patch_window_excludes_reference_from_offline_audio \
-              tests/unit_test/magenta_rt3/test_engine_rows.py -v -x
+              tests/unit_test/magenta_rt3/test_engine_rows.py \
+              tests/unit_test/qwen3_omni/test_thinker_weight_loading.py -v -x
           docker exec -w /workspace/sglang-omni-pr "${CONTAINER_NAME}" \
             pytest tests/unit_test/nemotron_voicechat/test_duplex_ar.py \
               tests/unit_test/nemotron_voicechat/test_duplex_hooks.py \

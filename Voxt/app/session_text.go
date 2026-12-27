@@ -5,7 +5,6 @@ package main
 // area.
 
 import (
-	"cmp"
 	"errors"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -31,6 +30,8 @@ func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (tex
 		return p.Err.Error(), "", actionModels
 	case session.ProblemMicrophone:
 		return translator.T("Voxt does not have microphone access."), errText(p.Err), actionPermissions
+	case session.ProblemMicBusy:
+		return translator.T("The microphone is busy. Try again in a moment."), errText(p.Err), actionNone
 	case session.ProblemDevice:
 		return translator.T("No sound came from any microphone."), errText(p.Err), actionNone
 	case session.ProblemHelper:
@@ -67,8 +68,6 @@ func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (tex
 		return translator.T("Didn’t hear anything"), "", actionNone
 	case session.ProblemMicMuted:
 		return translator.T("Your microphone is muted"), "", actionSound
-	case session.ProblemMicQuiet:
-		return translator.T("%s is very quiet", cmp.Or(p.Device, translator.T("Your microphone"))), "", actionSound
 	case session.ProblemNoWords:
 		return translator.T("Nothing came through"), "", actionNone
 	case session.ProblemUnsupported:
@@ -130,9 +129,9 @@ func noticeActionLabelFor(translator *i18n.Translator, action string) string {
 	case actionUsage:
 		return translator.T("Manage usage")
 	case actionModels:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case actionLanguage:
-		return translator.T("Open AI and speech")
+		return translator.T("Open Models")
 	case actionPermissions:
 		return translator.T("Open Permissions")
 	case actionHelper:
@@ -145,6 +144,10 @@ func noticeActionLabelFor(translator *i18n.Translator, action string) string {
 		return translator.T("Sound settings…")
 	case actionMeeting:
 		return translator.T("View meeting")
+	case actionSGLive:
+		return translator.T("SGLive settings")
+	case actionSGLiveAgain:
+		return translator.T("Start SGLive again")
 	}
 	return ""
 }

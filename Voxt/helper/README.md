@@ -46,6 +46,8 @@ helper/
     ScreenLook.swift              screen.look: the controls (AX) and the display's picture
     ScreenAct.swift               screen.target and screen.act: the checks, the press action and the mouse click
     InputWatch.swift              screen.watch: the user's own input
+    InputFollow.swift             screen.follow: what another process holds down
+    PassingTap.swift              the event tap of both
     ClipboardImage.swift          clipboard.image: the copied image as a JPEG
     Permissions.swift             Microphone, Accessibility, Speech Recognition, Screen Recording, System Audio Recording
     Output.swift                  Core Audio's output devices, their listeners, undoing on exit and sleep

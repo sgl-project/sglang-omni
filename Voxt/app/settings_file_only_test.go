@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 )
 
 // Each setting that is in the settings file only is named by its path there, starts at the default,
-// shows in Lab once it is not, and goes back.
+// shows in How it works once it is not, and goes back.
 func TestFileOnlySettings(t *testing.T) {
 	translator := i18n.NewTranslator("en")
 	if changes := fileOnlyChanges(translator, settings.Defaults()); len(changes) != 0 {
@@ -26,7 +27,9 @@ func TestFileOnlySettings(t *testing.T) {
 		{"audio.vad", `{"off":true}`, "Skip silence: Off"},
 		{"audio.vad", `{"leadMS":300}`, "Skip silence"},
 		{"overlay.radius", "4", "Corner radius: 4"},
-		{"features.hidden", `["notes"]`, "Left out of the sidebar: [notes]"},
+		{"features.cardSizes", `{"translate":2}`, "Size a card opens at: map[translate:2]"},
+		{"features.meeting.powerSavingLiveOnly", "true", "Power-saving meetings keep the live transcript: On"},
+		{"features.sessions", `[{"keys":"F6"}]`, "Shortcuts of sessions 1 to 3"},
 		{"general.copyResult", "true", "Also copy the result to the clipboard: On"},
 		{"history.keepCount", "50", "Most entries kept for each feature: 50"},
 		{"models.hidden", `["asr.fast"]`, "Speech models left out of the menus: [asr.fast]"},
@@ -54,9 +57,25 @@ func TestFileOnlySettings(t *testing.T) {
 	}
 }
 
-// Lab lists a setting changed in the file, and puts it back.
+// docs/settings.md, "Settings without a control", names each of them.
+func TestFileOnlySettingsAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("docs/settings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(doc), "## Settings without a control\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	prefs := settings.Defaults()
+	for _, setting := range fileOnlySettings(i18n.NewTranslator("en"), &prefs) {
+		if !strings.Contains(section, "`"+setting.path+"`") {
+			t.Errorf("not listed: %s", setting.path)
+		}
+	}
+}
+
+// How it works lists a setting changed in the file, and puts it back.
 func TestLabPutsBackAFileSetting(t *testing.T) {
-	a, tt := pageTester(t, "/lab")
+	a, tt := pageTester(t, "/settings/how-it-works")
 	a.updateSettings(func(s *settings.Settings) { s.Tuning.Clean.HeadAsks = 7 })
 	frames(tt)
 	a.lab.ui.changes = true

@@ -145,7 +145,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 		})
 	}
 	row("perm-mic", i18n.T("Microphone"), "", privacyMicrophone, state.Microphone)
-	row("perm-access", i18n.T("Accessibility"), i18n.T("Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right ⌥ as shortcuts."), privacyAccessibility, state.Access)
+	row("perm-access", i18n.T("Accessibility"), i18n.Platform("Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right ⌥ as shortcuts.", "Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right Alt as shortcuts."), privacyAccessibility, state.Access)
 	sectionTitle(c, i18n.T("Optional"))
 	row("perm-system-audio", i18n.T("System audio recording"), i18n.Platform("Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio.", "Lets Voxt record sound from other apps during a meeting. No permission is needed on Windows."), privacyAudioCapture, state.SystemAudio)
 	row("perm-speech", i18n.T("Speech Recognition"), i18n.T("Needed only for System dictation."), privacySpeech, state.Speech)
@@ -231,7 +231,7 @@ func obMoreStep(c *ui.Context, state onboardingMoreViewState, actions onboarding
 	}
 	feature("ob-ae", appEnhancementIcon, i18n.T("App enhancement"),
 		i18n.T("Rules for each app or website: a casual tone in chats, a formal one in mail, or pressing Return after inserting in a messenger. The overlay shows which group applies."),
-		i18n.T("Open App enhancement"), "/app-enhancement")
+		i18n.T("Open App enhancement"), appRulesPath)
 	feature("ob-dict", dictionaryIcon, i18n.T("Dictionary"),
 		i18n.T("Names and jargon the speech model should expect and the language model should keep as written."),
 		i18n.T("Open Dictionary"), "/dictionary")

@@ -7,18 +7,24 @@ import time
 
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS
+from gateway.session.failures import paused_task_instruction
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
-from gateway.session.phrases import QUESTION_REPLACEMENT, is_stop
+from gateway.session.phrases import (
+    QUESTION_REPLACEMENT,
+    in_simplified,
+    is_stop,
+    resume_answer,
+)
 
 
 def question_replacement(text: str) -> str | None:
     """Recognize only explicit switches; cancellation words can also begin a preference answer."""
-    replacement = QUESTION_REPLACEMENT.fullmatch(text)
+    replacement = QUESTION_REPLACEMENT.fullmatch(in_simplified(text))
     if replacement is None:
         return None
     else:
-        request = replacement["request"].strip()
+        request = text[replacement.start("request") :].strip()
         if not request or replacement["task_switch"]:
             return request
         else:
@@ -38,13 +44,18 @@ class Questions:
             raise RuntimeError("A clarification reply is already pending")
         if not DESKTOP and not self.clients:
             return False
-        self.pending_confirm = asyncio.get_running_loop().create_future()
+        pending = self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
         monitor = self.input_monitor()
-        if monitor is not None:
-            # The question is answered with a click on the client's own window, which is not a takeover.
-            monitor.client_process_id = self.client_process_id
         try:
+            await self.hooks.on_confirm_request(action)
+            if self.pending_confirm is not pending:
+                return False
+            elif monitor is not None:
+                # The question is answered with a click on the client's own window, which is not a takeover.
+                monitor.client_process_id = self.client_process_id
+            else:
+                pass
             await self.broadcast(
                 {
                     "type": "confirm_request",
@@ -53,14 +64,21 @@ class Questions:
                     "desktop": DESKTOP,
                 }
             )
-            result = await self.pending_confirm
-            if not result:
+            result = await pending
+            if result:
+                self.resume_unheard()
+            else:
                 self.confirm_declined = True
             return result
         finally:
-            self.pending_confirm = None
-            if monitor is not None:
-                monitor.client_process_id = None
+            if self.pending_confirm is pending:
+                self.pending_confirm = None
+                if monitor is not None:
+                    monitor.client_process_id = None
+                else:
+                    pass
+            else:
+                pass
 
     def current_question_id(self) -> int | None:
         if self.pending_question is not None and not self.pending_question.done():
@@ -71,6 +89,15 @@ class Questions:
         pending, self.pending_question = self.pending_question, None
         self.question_owner = None
         self.question_replying = None
+        if self.resume_question:
+            self.resume_question = False
+            monitor = self.input_monitor()
+            if monitor is not None:
+                monitor.client_process_id = None
+            else:
+                pass
+        else:
+            pass
         if pending is not None and not pending.done():
             pending.cancel()
 
@@ -87,6 +114,47 @@ class Questions:
             and self.question_owner[1] is self.task
             and not self.question_owner[1].done()
         )
+
+    async def ask_resume_previous_task(self) -> None:
+        owner = self.locked_task()
+        if (
+            not self.paused_change
+            or owner is None
+            or self.executor is None
+            or self.executor.stopped.is_set()
+            or not self.clients
+            or self.pending_confirm is not None
+            or self.pending_question is not None
+        ):
+            return
+        else:
+            pass
+        self.question_id += 1
+        self.pending_question = asyncio.get_running_loop().create_future()
+        self.question_owner = self.executor, owner
+        self.question_request = self.task_request
+        self.resume_question = True
+        monitor = self.input_monitor()
+        if monitor is not None:
+            monitor.client_process_id = self.client_process_id
+        else:
+            pass
+        await self.broadcast_resume_question_event(
+            {
+                "type": "assistant_message",
+                "kind": "question",
+                "text": paused_task_instruction(self.chinese),
+                "id": self.question_id,
+            }
+        )
+
+    async def broadcast_resume_question_event(self, event: dict[str, object]) -> None:
+        # Note (rickymao-apple): the failed request will end, so the recovery question belongs to the still-running task.
+        token = REQUEST_ID.set(self.task_request)
+        try:
+            await self.broadcast(event)
+        finally:
+            REQUEST_ID.reset(token)
 
     async def ask_user(self, question: str, owner: Executor) -> str:
         if owner.stopped.is_set() or not self.clients:
@@ -140,6 +208,7 @@ class Questions:
         *,
         publish_text: bool = True,
         request_id: object = None,
+        resume_decision: bool | None = None,
     ) -> None:
         pending = self.pending_question
         if (
@@ -157,6 +226,57 @@ class Questions:
             return
         if self.question_replying is pending:
             return
+        if self.resume_question:
+            answer = resume_answer(text) if resume_decision is None else resume_decision
+            if answer is None or (publish_text and self.pending_change is not None):
+                # Note (rickymao-apple): an unnamed reply may answer a named task's question, but cannot start a replacement.
+                request = valid_request_id(request_id)
+                self.start_text(
+                    text,
+                    time.perf_counter(),
+                    request,
+                    answer_only=request is None and self.question_request is not None,
+                )
+                return
+            else:
+                pass
+            self.question_replying = pending
+            try:
+                if publish_text:
+                    await self.broadcast(
+                        {"type": "user_text", "text": text, "partial": False}
+                    )
+                else:
+                    pass
+                if not self.owns_question(question_id, pending):
+                    return
+                else:
+                    pass
+                await self.broadcast_resume_question_event(
+                    {
+                        "type": "question_answered",
+                        "id": question_id,
+                        "text": text,
+                    }
+                )
+                if not self.owns_question(question_id, pending):
+                    return
+                else:
+                    pass
+                self.cancel_held_change()
+                self.cancel_question()
+                if answer:
+                    self.resume_unheard()
+                else:
+                    await self.stop("voice")
+            finally:
+                if self.question_replying is pending:
+                    self.question_replying = None
+                else:
+                    pass
+            return
+        else:
+            pass
         if question_replacement(text) and valid_request_id(request_id):
             self.start_text(text, time.perf_counter(), request_id)
             return
@@ -199,6 +319,7 @@ class Questions:
             if self.owns_question(question_id, pending):
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
+                self.resume_unheard()
         finally:
             if self.question_replying is pending:
                 self.question_replying = None

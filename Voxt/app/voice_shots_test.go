@@ -43,7 +43,7 @@ func pillShots(now time.Time) []voiceShot {
 		{"pill-starting", session.Snapshot{Kind: store.KindTranscribe, State: session.Recording, StartedAt: now, Waiting: session.WaitMic}, nil},
 		{"pill-cleaning-up", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, HeardAt: now.Add(-3 * time.Second), StoppedAt: now,
 			Partial: "So the plan for the release is to finish the onboarding first", Spoken: "So the plan for the release is to finish the onboarding first", CanSkip: true}, nil},
-		{"pill-cleaning-up-slow", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, HeardAt: now.Add(-5 * time.Second), StoppedAt: now.Add(-pillSkipAfter - time.Second),
+		{"pill-cleaning-up-slow", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, HeardAt: now.Add(-5 * time.Second), StoppedAt: now.Add(-pillSlowAfter - time.Second),
 			Partial: "So the plan for the release is to finish the onboarding first", Spoken: "So the plan for the release is to finish the onboarding first", CanSkip: true}, nil},
 		{"pill-translating", session.Snapshot{Kind: store.KindTranslate, State: session.Composing, HeardAt: now.Add(-3 * time.Second)}, nil},
 		{"pill-notice-no-speech", session.Snapshot{Kind: store.KindTranscribe, State: session.Done, Problem: &session.Problem{Code: session.ProblemNoSpeech}}, nil},

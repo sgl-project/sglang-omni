@@ -37,6 +37,7 @@ const (
 	ThemeSystem      = "system"
 	ThemeLight       = "light"
 	ThemeDark        = "dark"
+	ThemeBlack       = "black"
 	ThemeTransparent = "transparent"
 	DefaultPalette   = "#0d9384"
 
@@ -47,7 +48,7 @@ const (
 )
 
 // Themes are the choices in the appearance picker.
-var Themes = []string{ThemeSystem, ThemeDark, ThemeLight, ThemeTransparent}
+var Themes = []string{ThemeSystem, ThemeDark, ThemeBlack, ThemeLight, ThemeTransparent}
 
 // Sidebar width bounds, DIPs at 100 %.
 const (
@@ -243,6 +244,10 @@ func normalize(s Settings) Settings {
 	}
 	if f.Task.Keys != "" {
 		f.Task = normalizeHotkey(f.Task)
+	}
+	if f.SGLive.Shortcut.Keys != "" {
+		f.SGLive.Shortcut = normalizeHotkey(f.SGLive.Shortcut)
+		f.SGLive.Shortcut.Trigger = TriggerTap
 	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {

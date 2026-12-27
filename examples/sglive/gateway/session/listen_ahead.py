@@ -156,6 +156,7 @@ class ListenAhead:
         if self.job and not self.job.done():
             self.pending_partial = text
             return
+        gateway.close_screen()
         self.job = asyncio.create_task(self.plan_partials(text))
 
     def can_draft(self, text: str) -> bool:
@@ -163,6 +164,7 @@ class ListenAhead:
         return not (
             gateway.dictating
             or gateway.held_progress is not None
+            or gateway.locked_task() is not None
             or phrases.match_dictation_start(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
@@ -316,7 +318,9 @@ class ListenAhead:
         try:
             reply = await self.gateway.http.post(
                 f"{options.EXECUTOR_URL}/chat/completions",
-                json=with_reasoning(body, options.EXECUTOR_REASONING),
+                json=with_reasoning(
+                    body, options.EXECUTOR_REASONING, options.EXECUTOR_URL
+                ),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]

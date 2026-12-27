@@ -230,8 +230,6 @@ func TestSessionProblemTexts(t *testing.T) {
 		{session.Problem{Code: session.ProblemHelper}, "The helper stopped. Try again in a moment.", actionHelper},
 		{session.Problem{Code: session.ProblemNoSpeech}, "Didn’t hear anything", actionNone},
 		{session.Problem{Code: session.ProblemMicMuted}, "Your microphone is muted", actionSound},
-		{session.Problem{Code: session.ProblemMicQuiet, Device: "MacBook microphone"}, "MacBook microphone is very quiet", actionSound},
-		{session.Problem{Code: session.ProblemMicQuiet}, "Your microphone is very quiet", actionSound},
 		{session.Problem{Code: session.ProblemNoWords}, "Nothing came through", actionNone},
 		{session.Problem{Code: session.ProblemTooShort}, "", actionNone},
 		{session.Problem{Code: session.ProblemInternal, Err: errors.New("boom")}, "Something went wrong: boom", actionNone},
@@ -348,7 +346,7 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-live-text-zh", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-20 * time.Second), Levels: wave(),
 			Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完"}, nil, nil},
 		// Live text layout → Lines (FB5): wide from the first word, wrapped,
-		// then the newest ten lines.
+		// then the newest eight lines.
 		{"overlay-lines-start", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-1 * time.Second), Levels: wave()},
 			func() { a.prefs.Overlay.LiveLines = true }, nil}, // wide before any text
 		{"overlay-live-lines", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-47 * time.Second), Levels: wave(),
@@ -357,13 +355,16 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-live-lines-long-zh", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-90 * time.Second), Levels: wave(),
 			Partial: strings.Repeat("那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完。", 8)},
 			func() { a.prefs.Overlay.LiveLines = true }, nil},
+		{"overlay-live-lines-working-zh", session.Snapshot{State: session.Recognizing,
+			Partial: strings.Repeat("那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完。", 8)},
+			func() { a.prefs.Overlay.LiveLines = true }, nil},
 		{"overlay-recording-scene", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-5 * time.Second), Levels: wave(),
 			Target: proto.App{Name: "Slack"}, Scene: sceneMatch("Team chat", appctx.SourceApp, "")}, nil, nil},
 		{"overlay-working-scene", session.Snapshot{State: session.Composing, Target: proto.App{Name: "Google Chrome"},
 			Scene: sceneMatch("Code review", appctx.SourceURL, "github.com")}, nil, nil},
 		{"overlay-recognizing", session.Snapshot{State: session.Recognizing}, nil, nil},
 		{"overlay-composing", session.Snapshot{State: session.Composing, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil},
-		{"overlay-composing-skip", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSkipAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil}, // Use transcript (#3821)
+		{"overlay-composing-skip", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, StoppedAt: now.Add(-pillSlowAfter - time.Second), Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"}, nil, nil}, // Use transcript (#3821)
 		{"overlay-composing-think", session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, CanSkip: true, LLM: session.Model{ID: "zhipu"},
 			Thinking: &llm.Thinking{Mode: llm.ThinkOff}, Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划"},
 			func() { a.prefs.Providers.LLM = []settings.Provider{{ID: "zhipu"}} }, nil}, // the thinking level (#3940)
@@ -576,7 +577,7 @@ func TestOverlayHidesWhileInserting(t *testing.T) {
 	if a.ov.mode != ovWorking || !a.ov.shown {
 		t.Fatalf("composing: %s, shown %v", a.ov.mode, a.ov.shown)
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three."})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three.", Pasting: true})
 	if a.ov.shown {
 		t.Fatalf("delivering: still shown (%s)", a.ov.mode)
 	}
@@ -621,7 +622,7 @@ func TestOverlayGoesAway(t *testing.T) {
 	if !a.ov.visible {
 		t.Fatal("recording: not on screen")
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Pasting: true})
 	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Hello.", Inserted: true})
 	gone("inserted")
 	// Escape.

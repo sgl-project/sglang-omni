@@ -159,6 +159,16 @@ func TestModeMenuSwitchesTheMeetingsView(t *testing.T) {
 	if s.meetSnap = s.meetMgr.Current(); s.meetSnap.Translate != "ja" || saved() != "meeting" || !lines() || s.prefs.Features.Meeting.TranslateTarget != "ja" {
 		t.Fatalf("Japanese: into %q, saved %+v", s.meetSnap.Translate, s.prefs.Features.Meeting)
 	}
+	auto, _ := s.automaticMeetingTarget()
+	s.meetingSetTargetID(meetingTargetAuto)
+	if s.meetSnap = s.meetMgr.Current(); s.meetSnap.Translate != auto || !s.meetSnap.AutomaticTarget || !lines() || s.prefs.Features.Meeting.TranslateTarget != "" {
+		t.Fatalf("Automatic: into %q, want %q, saved %+v", s.meetSnap.Translate, auto, s.prefs.Features.Meeting)
+	}
+	s.rebuildMeetingOverlay()
+	if targets := s.meetOvView.Targets; targets[0].Selected || !targets[1].Selected || targets[1].ID != meetingTargetAuto {
+		t.Fatalf("the menu: %+v", targets)
+	}
+	s.meetingSetTargetID("ja")
 	s.meetingSetModeID("recording")
 	s.pump("the microphone alone, not translated", func() bool {
 		return s.meetSnap.Mode == meeting.ModeRecording && s.meetSnap.Translate == "" && saved() == "recording"
@@ -215,8 +225,8 @@ func TestSubtitlesSavedBeforeCaptionsStaySystemOnly(t *testing.T) {
 }
 
 // A call that is detected is a Meeting whatever was last picked by hand,
-// which stays; one started by hand is a voice memo before the first pick.
-func TestDetectedCallIsNoVoiceMemo(t *testing.T) {
+// which stays; one started by hand is a Meeting too before the first pick.
+func TestMeetingIsNoVoiceMemoUnasked(t *testing.T) {
 	s := meetingOfWords(t, "let us begin the weekly meeting now", func(st *settings.Settings) { st.Features.Meeting.Mode = "" })
 	s.startMeetingFor("us.zoom.xos")
 	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
@@ -226,8 +236,8 @@ func TestDetectedCallIsNoVoiceMemo(t *testing.T) {
 	s.meetingDiscard()
 	s.pump("discarded", func() bool { return s.meetSnap.State == meeting.StateIdle })
 	s.startMeeting()
-	s.pump("the voice memo", func() bool { return s.meetSnap.State == meeting.StateRecording })
-	if s.meetSnap.Mode != meeting.ModeRecording {
+	s.pump("the meeting by hand", func() bool { return s.meetSnap.State == meeting.StateRecording })
+	if s.meetSnap.Mode != meeting.ModeMeeting {
 		t.Fatalf("started by hand: records %q", s.meetSnap.Mode)
 	}
 	s.meetingDiscard()

@@ -6,6 +6,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // The card's dot.
@@ -102,6 +103,13 @@ type meetingOverlayViewState struct {
 	Rows             []meetingOverlayTranscriptRow `json:"rows"`                  // of captions, the newest pair; of a voice memo, seen under the pointer
 	Levels           []float64                     `json:"levels,omitempty"`      // a voice memo's waveform, oldest first
 	Font             string                        `json:"-"`                     // the reading font
+	Size             settings.CardFrame            `json:"-"`                     // the open card's; H 0: as high as its lines
+}
+
+// resizes says whether the card has edges to drag: open, its lines or the
+// wait for them on it.
+func (s meetingOverlayViewState) resizes() bool {
+	return s.Controls && s.Shape == meetingShapeChat
 }
 
 // meetingCardInput is what the card shows a meeting with, besides its snapshot.
@@ -115,9 +123,16 @@ type meetingCardInput struct {
 	After, Saved bool
 	Stopped      bool // it can still go on (meetingStop)
 	Font         string
+	// AutoTarget is the language Automatic translates into now.
+	AutoTarget string
+	Size       settings.CardFrame
 }
 
-// meetingCardLines is how many of the last lines the card shows.
+// meetingTargetAuto is the language list's Automatic.
+const meetingTargetAuto = "auto"
+
+// meetingCardLines is how many of the last lines the card shows, but for one
+// the user made higher: it has as many as fit.
 const meetingCardLines = 3
 
 // meetingMemoLines is how many a voice memo shows under the pointer.
@@ -132,7 +147,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		Visible: snapshot.State.Active() || input.After, ID: snapshot.ID, State: string(snapshot.State), Mode: string(snapshot.Mode),
 		Shape: meetingShapeChat, AtEdge: captions && !folded, CaptionsTop: input.CaptionsTop && captions, OnlyTranslation: input.OnlyTranslation && captions,
 		Dot: meetingDotOff, ElapsedText: formatMeetingOverlayElapsed(snapshot.Elapsed),
-		Collapsed: folded, Starting: starting, Paused: paused, Font: input.Font,
+		Collapsed: folded, Starting: starting, Paused: paused, Font: input.Font, Size: input.Size,
 		ModeTitle: meetingOverlayModeTitle(translator, snapshot.Mode),
 	}
 	if live || starting {
@@ -187,9 +202,10 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if snapshot.Translate != "" {
 		state.TargetTitle = compose.LanguageName(snapshot.Translate, translator.Locale())
 	}
-	state.Targets = append(state.Targets, meetingModeOptionState{Title: translator.T("Don’t translate"), Selected: snapshot.Translate == ""})
+	state.Targets = append(state.Targets, meetingModeOptionState{Title: translator.T("Don’t translate"), Selected: snapshot.Translate == ""},
+		meetingModeOptionState{ID: meetingTargetAuto, Title: translator.T("Automatic (now: %s)", compose.LanguageName(input.AutoTarget, translator.Locale())), Selected: snapshot.Translate != "" && snapshot.AutomaticTarget})
 	for _, code := range compose.TargetLanguages {
-		state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate})
+		state.Targets = append(state.Targets, meetingModeOptionState{ID: code, Title: compose.LanguageName(code, translator.Locale()), Selected: code == snapshot.Translate && !snapshot.AutomaticTarget})
 	}
 	if state.Shape == meetingShapeStrip && state.TargetTitle != "" {
 		state.MoreItems = append(state.MoreItems, meetingMoreOptionState{ID: "only-translation", Label: translator.T("Only show the translation"), Checked: input.OnlyTranslation})
@@ -219,6 +235,8 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	lines := meetingCardLines
 	if memo {
 		lines = meetingMemoLines
+	} else if !captions && input.Size.H > 0 {
+		lines = max(lines, int(float32(input.Size.H-meetingCardRowH)/(meetingCardLineH+meetingCardGap))+1)
 	}
 	state.NoSpeakers = memo || !captions && !meetingOverlayOthersSpoke(snapshot)
 	state.Rows = meetingOverlayTranscriptRows(translator, snapshot)

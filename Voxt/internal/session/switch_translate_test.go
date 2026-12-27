@@ -27,7 +27,7 @@ func TestSwitchToTranslateWithASelection(t *testing.T) {
 	}{
 		{name: "nothing said: the selection", said: "  ", sel: "Good morning", source: "Good morning", selected: "Good morning"},
 		{name: "words said: the words", said: "see you at five", sel: "Good morning", source: "see you at five"},
-		{name: "nothing said, nothing selected", said: "  ", problem: ProblemNoSpeech},
+		{name: "nothing said, nothing selected", said: "  ", problem: ProblemNoWords},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := &fakeLLM{text: "早上好"}

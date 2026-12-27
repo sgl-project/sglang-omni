@@ -82,7 +82,8 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if got := a.router.Path(); got != "/home" {
 		t.Fatalf("starts at %s", got)
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn = true })
+	shipSGLive(t)
+	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.SGLive.On = true, true })
 	// Every page of the sidebar shows (no card under the list: 520 tall,
 	// the list then scrolls).
 	frames(tt)
@@ -98,20 +99,14 @@ func TestSidebarAndShortcuts(t *testing.T) {
 		switch {
 		case p.path == "/logs": // a link's
 			a.openURL("voxtnew://logs")
-		case inLab(p.path):
-			click(t, tt, "Lab")
-			click(t, tt, pageTitle(p.path))
 		default:
 			click(t, tt, pageTitle(p.path))
 		}
 		if a.router.Path() != p.path {
 			t.Fatalf("clicking %s went to %s", p.title, a.router.Path())
 		}
-		if inLab(p.path) {
-			a.navigate("/home") // the everyday sidebar again
-		}
 	}
-	// ⌘1…⌘6.
+	// ⌘1…⌘5.
 	for i, path := range shortcutPages {
 		tt.Key(ui.Cmd, ui.Key1+ui.Key(i))
 		frames(tt)
@@ -119,18 +114,18 @@ func TestSidebarAndShortcuts(t *testing.T) {
 			t.Errorf("⌘%d went to %s, want %s", i+1, a.router.Path(), path)
 		}
 	}
-	if len(shortcutPages) != 6 {
+	if len(shortcutPages) != 5 {
 		t.Errorf("%d shortcut pages", len(shortcutPages))
 	}
 	// Settings, the System section's last item, opens the dialog over the
 	// page, and is the chosen item while it shows.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	frames(tt)
-	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/lab" || a.nav != settingsPath {
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/dictionary" || a.nav != settingsPath {
 		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
 	}
 	clickControl(t, tt, "Close")
-	if a.nav != "/lab" {
+	if a.nav != "/dictionary" {
 		t.Errorf("the sidebar chose %s once the settings closed", a.nav)
 	}
 	if a.settingsOpen {
@@ -141,7 +136,6 @@ func TestSidebarAndShortcuts(t *testing.T) {
 	if !a.prefs.Appearance.Rail {
 		t.Fatal("rail not on")
 	}
-	a.navigate("/home") // App rules, the last shortcut's page, shows Lab's sidebar
 	click(t, tt, "History")
 	if a.router.Path() != "/history" {
 		t.Errorf("rail: %s", a.router.Path())
@@ -227,7 +221,7 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 		"voxtnew:///translate":        "/settings/translate",
 		"voxtnew://settings/audio":    "/settings/audio",
 		"/settings/privacy":           "/settings/privacy",
-		"VOXTNEW://app-enhancement/x": "/app-enhancement",
+		"VOXTNEW://app-enhancement/x": appRulesPath,
 	} {
 		a.settingsOpen = false
 		a.openURL(link)
@@ -253,7 +247,7 @@ func TestSettingsPersistAndApply(t *testing.T) {
 	a, _, tt := newTestAppIn(t, dir)
 	a.navigate("/settings/general")
 	frames(tt)
-	for _, title := range []string{"Open Voxt at login", "Show Voxt in", "Lab"} {
+	for _, title := range []string{"Open Voxt at login", "Show Voxt in"} {
 		if !has(tt, title) {
 			t.Errorf("general lacks %q", title)
 		}
@@ -319,7 +313,7 @@ func TestProblemCards(t *testing.T) {
 	if hasExact(tt, i18n.DateTime(a.notices[0].Time)) {
 		t.Fatal("hovering the problem card shows its timestamp over the sidebar navigation")
 	}
-	click(t, tt, "Open AI and speech")
+	click(t, tt, "Open Models")
 	if a.shownPath() != modelsPath {
 		t.Errorf("its action: %s", a.shownPath())
 	}
@@ -356,7 +350,7 @@ func TestProblemCards(t *testing.T) {
 	// Solved, then wrong again: it shows again, with the new text.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 	a.checkModels() // as installing a model does
-	if !hasExact(tt, "No language model") || !has(tt, "Open AI and speech") {
+	if !hasExact(tt, "No language model") || !has(tt, "Open Models") {
 		t.Errorf("language model card: %+v", a.notices)
 	}
 	// The card follows the language.
@@ -558,18 +552,22 @@ func TestModelsMovedToSettings(t *testing.T) {
 }
 
 // TestPrivacyNamesSpeechServices: a remote speech service gets the
-// recordings, so the microphone prompts (the app's and the
-// helper's) say so instead of "the audio never leaves the Mac".
+// recordings, so the microphone prompts (the app's in both languages and the
+// helper's) say so instead of "the audio never leaves the Mac". They name
+// SGLive too, whose microphone stays on.
 func TestPrivacyNamesSpeechServices(t *testing.T) {
-	for file, next := range map[string]int{"mygo.json": 0, "helper/Support/Info.plist": 1} {
+	for file, prompt := range map[string]struct {
+		next    int
+		service string
+	}{"mygo.json": {0, "speech service"}, "helper/Support/Info.plist": {1, "speech service"}, "resources/darwin/zh-Hans.lproj/InfoPlist.strings": {0, "语音服务"}} {
 		b, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(string(b), "\n")
 		i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "NSMicrophoneUsageDescription") })
-		if i < 0 || i+next >= len(lines) || !strings.Contains(lines[i+next], "speech service") {
-			t.Errorf("%s: the microphone prompt does not name the speech service", file)
+		if i += prompt.next; i < prompt.next || i >= len(lines) || !strings.Contains(lines[i], prompt.service) || !strings.Contains(lines[i], "SGLive") {
+			t.Errorf("%s: the microphone prompt does not name the speech service and SGLive", file)
 		}
 	}
 }
@@ -643,7 +641,9 @@ func TestAboutAndBundle(t *testing.T) {
 	}
 	bundleDir = t.TempDir()
 	t.Cleanup(func() { bundleDir = "" })
-	a.saveBundle()
+	a.navigate("/settings/general")
+	frames(tt)
+	clickControl(t, tt, "Save diagnostics…")
 	if ents, _ := os.ReadDir(bundleDir); len(ents) != 1 || !strings.HasSuffix(ents[0].Name(), ".zip") {
 		t.Errorf("bundle: %v", ents)
 	}
