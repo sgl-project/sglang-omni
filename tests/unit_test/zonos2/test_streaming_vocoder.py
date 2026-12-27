@@ -16,6 +16,7 @@ reordered tail is detectable by length and (with overlap=0) by content.
 from __future__ import annotations
 
 import queue
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -343,6 +344,41 @@ def test_on_stream_done_tops_up_dropped_tail(emit):
     sch = make_scheduler(steady=32, initial=5, overlap=2)
     pcm = drive(sch, codes, eos, emit=emit, stream_first_n=120)  # drop ~half the tail
     assert len(pcm) == aligned_len(codes, eos)
+
+
+def test_stream_releases_consumed_codes_before_recovering_a_missing_tail() -> None:
+    """A live stream retained every input batch even after its last overlap was emitted."""
+    scheduler = make_scheduler(steady=32, initial=32, overlap=2)
+    codes = make_codes(260)
+    eos_frame = 240
+    scheduler.stream_payloads["req"] = make_payload(codes, eos_frame)
+    first_batch = codes[:64].clone()
+    first_storage = weakref.ref(first_batch.untyped_storage())
+    messages = scheduler.on_stream_chunk(
+        "req",
+        StreamItem(
+            chunk_id=0, data=first_batch, from_stage="tts_engine", metadata=make_meta()
+        ),
+    )
+    del first_batch
+    messages.extend(
+        scheduler.on_stream_chunk(
+            "req",
+            StreamItem(
+                chunk_id=1,
+                data=codes[64:160].clone(),
+                from_stage="tts_engine",
+                metadata=make_meta(),
+            ),
+        )
+    )
+    assert first_storage() is None
+    messages.extend(scheduler.on_stream_done("req"))
+    np.testing.assert_allclose(
+        pcm_from_messages(messages, "req"),
+        fake_decode(codes, eos_frame).numpy(),
+        rtol=np.finfo(np.float32).eps,
+    )
 
 
 def test_nothing_streamed_falls_back_to_full_decode():

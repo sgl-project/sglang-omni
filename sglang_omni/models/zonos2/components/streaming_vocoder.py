@@ -128,6 +128,10 @@ class Zonos2OLADecoder:
     def add(self, rows: list[torch.Tensor]) -> None:
         self.rows.extend(rows)
 
+    @property
+    def received_rows(self) -> int:
+        return self.emitted + len(self.rows)
+
     @staticmethod
     def ramps(n: int) -> tuple[torch.Tensor, torch.Tensor]:
         i = torch.arange(n, dtype=torch.float32)
@@ -151,7 +155,7 @@ class Zonos2OLADecoder:
             if flush
             else _STREAM_WITHHOLD_TAIL + _STREAM_EOS_GUARD_FRAMES
         )
-        max_frame = len(self.rows) - trail
+        max_frame = self.received_rows - trail
         if eos_frame is not None:
             max_frame = min(max_frame, int(eos_frame))
         else:
@@ -160,6 +164,7 @@ class Zonos2OLADecoder:
             return chunks
         else:
             pass
+        first_frame = self.emitted
         while True:
             hi = max_frame if flush else self.decoded_to + chunk_frames
             if not flush and hi > max_frame:
@@ -171,7 +176,10 @@ class Zonos2OLADecoder:
                 break
             else:
                 pass
-            block = torch.stack(self.rows[lo : hi + _STREAM_WITHHOLD_TAIL], dim=0)
+            block = torch.stack(
+                self.rows[lo - first_frame : hi - first_frame + _STREAM_WITHHOLD_TAIL],
+                dim=0,
+            )
             pcm = vocoder.decode(block)  # aligned PCM for frames [lo, hi)
             if pcm.numel() == 0:
                 break
@@ -203,6 +211,8 @@ class Zonos2OLADecoder:
             self.tail = pcm[pcm.numel() - hold :] if hold > 0 else None
             self.emitted = hi - ovl
             self.decoded_to = hi
+        # note (shichangs): Trim once per pull, keeping the overlap and lookahead for the next window.
+        del self.rows[: self.emitted - first_frame]
         return chunks
 
 
@@ -389,7 +399,7 @@ class Zonos2StreamingVocoderScheduler(StreamingVocoderBase[Zonos2StreamState, No
                     )
                 else:
                     pass
-                have = len(state.decoder.rows)
+                have = state.decoder.received_rows
                 if full.shape[0] > have:
                     state.decoder.add([full[i] for i in range(have, full.shape[0])])
                 else:
