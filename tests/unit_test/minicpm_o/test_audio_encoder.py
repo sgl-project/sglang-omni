@@ -18,6 +18,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.models.minicpm_o.audio_encoder_batching import (
     batch_audio_encoder_payloads,
 )
@@ -34,8 +35,13 @@ from sglang_omni.models.minicpm_o.components.whisper_encoder import (
     AudioEncoderState,
     MiniCPMWhisperEncoder,
 )
+from sglang_omni.models.minicpm_o.config import (
+    MiniCPMOPipelineConfig,
+    MiniCPMOSpeechPipelineConfig,
+)
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.stages import create_encoder_executor
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.stage_cache import StageOutputCache
@@ -473,8 +479,15 @@ def graph_audio_encoder(
     return encoder, eager
 
 
+def eager_forward_is_an_error() -> Mock:
+    """Stand in for encode_padded after capture, so only a graph replay can produce the output."""
+    return Mock(side_effect=AssertionError("the encoder ran eager"))
+
+
 @pytest.mark.accelerator
-def test_graph_replay_matches_eager_on_padded_mixed_lengths() -> None:
+def test_graph_replay_matches_eager_on_padded_mixed_lengths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     device = require_device_streams()
     encoder, eager = graph_audio_encoder(device, max_batch_size=4)
     torch.manual_seed(3)
@@ -482,9 +495,7 @@ def test_graph_replay_matches_eager_on_padded_mixed_lengths() -> None:
     mel = torch.randn(3, 80, 1234, device=device)
     mel[2, :, 99:] = torch.nan
     counts = torch.tensor([1234, 1001, 100])
-    assert (
-        encoder.graph_runner.run(mel, lens.to(device), counts) is not None
-    ), "no graph replayed for 3 rows of 1234 frames"
+    monkeypatch.setattr(encoder, "encode_padded", eager_forward_is_an_error())
 
     with torch.no_grad():
         graph_out = encoder(
@@ -504,16 +515,16 @@ def test_graph_replay_matches_eager_on_padded_mixed_lengths() -> None:
 
 
 @pytest.mark.accelerator
-def test_graph_replay_matches_eager_without_frame_counts() -> None:
+def test_graph_replay_matches_eager_without_frame_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     device = require_device_streams()
     encoder, eager = graph_audio_encoder(device, max_batch_size=4)
     torch.manual_seed(5)
     # note (Jiaxuan Huang): 1235 frames make conv2's last kept window read one frame past the audio, so a wrong inferred frame count changes the output.
     lens = torch.tensor([1235])
     mel = torch.randn(1, 80, 1235, device=device)
-    assert (
-        encoder.graph_runner.run(mel, lens.to(device), None) is not None
-    ), "no graph replayed for 1 row of 1235 frames"
+    monkeypatch.setattr(encoder, "encode_padded", eager_forward_is_an_error())
 
     with torch.no_grad():
         graph_out = encoder(audio_features=mel, audio_feature_lens=lens)
@@ -525,18 +536,45 @@ def test_graph_replay_matches_eager_without_frame_counts() -> None:
 
 
 @pytest.mark.accelerator
-def test_batches_outside_the_frame_budget_or_row_buckets_stay_eager() -> None:
+def test_batches_outside_the_frame_budget_or_row_buckets_stay_eager(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     device = require_device_streams()
     encoder, eager = graph_audio_encoder(device, max_batch_size=2)
+    eager_forward = Mock(wraps=encoder.encode_padded)
+    monkeypatch.setattr(encoder, "encode_padded", eager_forward)
     torch.manual_seed(4)
     over_budget = torch.randn(2, 80, 3000, device=device)
     too_many_rows = torch.randn(3, 80, 400, device=device)
     for mel in (over_budget, too_many_rows):
         lens = torch.full((mel.shape[0],), mel.shape[-1])
-        assert encoder.graph_runner.run(mel, lens.to(device), None) is None
+        eager_forward.reset_mock()
         with torch.no_grad():
             result = encoder(audio_features=mel, audio_feature_lens=lens)
+        eager_forward.assert_called_once()
+        with torch.no_grad():
             reference = eager(audio_features=mel, audio_feature_lens=lens)
         torch.testing.assert_close(
             result["audio_embeds"], reference["audio_embeds"], rtol=0, atol=0
         )
+
+
+@pytest.mark.parametrize(
+    "config_cls", [MiniCPMOPipelineConfig, MiniCPMOSpeechPipelineConfig]
+)
+@pytest.mark.parametrize("is_cuda", [True, False])
+def test_encoder_graphs_default_to_cuda_and_yield_to_the_stage_setting(
+    monkeypatch: pytest.MonkeyPatch,
+    config_cls: type[MiniCPMOPipelineConfig],
+    is_cuda: bool,
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
+    config = config_cls(model_path="unused")
+    stage = config.stage_named("audio_encoder")
+
+    def enabled() -> object:
+        return resolve_stage_factory_args(stage, config)["enable_encoder_cuda_graph"]
+
+    assert enabled() is is_cuda
+    stage.factory.enable_encoder_cuda_graph = not is_cuda
+    assert enabled() is not is_cuda

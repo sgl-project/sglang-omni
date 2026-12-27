@@ -12,8 +12,9 @@ import torch
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import (
     DeviceGraphBackend,
-    DeviceGraphPool,
+    DeviceGraphBatchCapture,
     ReplayableGraph,
+    batch_capture,
 )
 from sglang_omni.utils.device import has_device_streams
 
@@ -118,35 +119,22 @@ class MiniCPMOAudioEncoderCudaGraphRunner:
         return tuple(sorted(self.graphs))
 
     def capture(
-        self, rows: int, frames: int, pool: DeviceGraphPool, warmup: torch.Stream
+        self, rows: int, frames: int, capture_batch: DeviceGraphBatchCapture
     ) -> CapturedGraph:
-        assert self.graph_backend is not None
-        device_module = torch.get_device_module(self.device)
         static_mel = torch.zeros(
             rows, self.num_mel_bins, frames, device=self.device, dtype=self.dtype
         )
         static_lens = torch.full((rows,), frames, device=self.device, dtype=torch.long)
         static_mel_frame_counts = static_lens.clone()
         chunk_mask = self.chunk_masks[(frames - 1) // 2 + 1]
-
-        warmup.wait_stream(device_module.current_stream(self.device))
-        with device_module.stream(warmup):
-            for _ in range(CAPTURE_WARMUP_ITERATIONS):
-                self.encode_padded(
-                    static_mel, static_lens, static_mel_frame_counts, chunk_mask
-                )
-        warmup.synchronize()
-
-        capture_entry_stream = device_module.current_stream(self.device)
-        try:
-            with self.graph_backend.capture(
-                pool=pool, thread_local_errors=True
-            ) as graph:
-                static_out = self.encode_padded(
-                    static_mel, static_lens, static_mel_frame_counts, chunk_mask
-                )
-        finally:
-            device_module.set_stream(capture_entry_stream)
+        for _ in range(CAPTURE_WARMUP_ITERATIONS):
+            self.encode_padded(
+                static_mel, static_lens, static_mel_frame_counts, chunk_mask
+            )
+        with capture_batch.capture() as graph:
+            static_out = self.encode_padded(
+                static_mel, static_lens, static_mel_frame_counts, chunk_mask
+            )
         return CapturedGraph(
             graph=graph,
             static_mel=static_mel,
@@ -163,8 +151,6 @@ class MiniCPMOAudioEncoderCudaGraphRunner:
         else:
             pass
         device_module = torch.get_device_module(self.device)
-        pool = self.graph_backend.graph_pool_handle()
-        warmup = device_module.Stream(device=self.device)
         # note (Jiaxuan Huang): largest first, so every later capture fits in the shared pool the first one sized.
         keys = [
             (rows, frames)
@@ -174,7 +160,9 @@ class MiniCPMOAudioEncoderCudaGraphRunner:
             or rows * frames <= self.max_batch_mel_frames
         ]
         skipped: list[tuple[int, int]] = []
-        with device_module.device(self.device):
+        with batch_capture(
+            self.graph_backend, device=self.device, thread_local_errors=True
+        ) as capture_batch:
             for rows, frames in keys:
                 free_bytes, _ = device_module.mem_get_info(self.device)
                 if free_bytes < CAPTURE_MIN_FREE_BYTES:
@@ -184,13 +172,15 @@ class MiniCPMOAudioEncoderCudaGraphRunner:
                     pass
                 try:
                     self.graphs[(rows, frames)] = self.capture(
-                        rows, frames, pool, warmup
+                        rows, frames, capture_batch
                     )
                 except torch.OutOfMemoryError as exc:
                     logger.warning(
                         f"MiniCPM-o audio encoder graph rows={rows} frames={frames} ran out of memory during capture and stays eager: {exc}"
                     )
                     skipped.append((rows, frames))
+            # note (Jiaxuan Huang): later warmups reuse the first one's cached blocks, so one flush at the end returns them all.
+            capture_batch.flush_allocator()
         logger.info(
             f"MiniCPM-o audio encoder graphs: {len(self.graphs)} captured, {len(skipped)} eager {skipped} (rows={self.batch_buckets}, frames={self.mel_frame_buckets})"
         )
