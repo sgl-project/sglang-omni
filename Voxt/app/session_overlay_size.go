@@ -30,7 +30,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		WorkArea: a.ov.area,
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
+			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
 			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
 		Memory: sessionOverlayLayoutMemory{
