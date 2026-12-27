@@ -197,7 +197,9 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
     assert events.index(reports[-1]) < kinds.index(first)
     assert ("action" in kinds) == replies[0].startswith("click")
     expected = "Sent." if replies[0].startswith("click") else "还没有，当前没有发送。"
-    assert [event["answer"] for event in events if event["type"] == "done"] == [expected]
+    assert [event["answer"] for event in events if event["type"] == "done"] == [
+        expected
+    ]
 
 
 async def greet(client: Client) -> None:
