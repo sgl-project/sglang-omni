@@ -1099,6 +1099,14 @@ class Routing:
                 and self.held_change is None
                 and recovery is None
                 and (check := MIC_CHECK.fullmatch(in_simplified(text)))
+                # “听到了吗” can be a follow-up to someone else. It needs a name even while idle.
+                and (
+                    check["name"]
+                    or (
+                        not check["followup"]
+                        and (self.task is None or self.task.done())
+                    )
+                )
             ):
                 # Only acknowledge the final words. A longer utterance can still be a request.
                 await final.wait()

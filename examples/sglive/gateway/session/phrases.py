@@ -38,9 +38,10 @@ STOP_SENTENCE = re.compile(
 # "打开第一首歌。听一下。" ends in a real request.
 MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
 MIC_CHECK = re.compile(
-    r"\s*(?:s\.?[ \t]*g\.?[ \t]*live|小助手)[\s,，、。.!！:：]*"
-    r"(?:(?P<chinese>你?(?:能|可以)?听(?:到|见|得到|得见)(?:我(?:说话|讲话|的声音)?)?了?吗)"
-    r"|can you hear (?:me|my voice)|is my mic(?:rophone)? working)[\s?？。.!！]*",
+    r"\s*(?:(?P<name>s\.?[ \t]*g\.?[ \t]*live|小助手)[\s,，、。.!！:：]*)?"
+    r"(?:(?P<chinese>你?(?:还?在|(?:能|可以)?听得?[到见]"
+    r"(?:我(?:说话|讲话|的声音)?了?|(?P<followup>了))?)吗)"
+    r"|can you hear (?:me|my voice)|is my mic(?:rophone)? working|are you (?:still )?there)[\s?？。.!！]*",
     re.IGNORECASE,
 )
 YES_WORD = (
