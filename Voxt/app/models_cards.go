@@ -21,14 +21,7 @@ type modelsLocalUI struct {
 	modelOpen    string // the speech model whose details show
 	orderOpen    bool   // If one fails shows its list
 	order        ui.ListState
-	onlineOpen   bool // the online speech services show
 	assign       modelAssignmentLocalUI
-
-	// M082 prototype only: the selected card's inline editor.
-	prototypeProvider string
-	prototypeEndpoint string
-	prototypeModel    string
-	prototypeKey      string
 }
 
 func modelCards(c *ui.Context, cards []modelCardViewState, actions modelsActions, local *modelsLocalUI) {

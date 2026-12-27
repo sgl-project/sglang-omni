@@ -375,6 +375,7 @@ func TestDragFallbackOrder(t *testing.T) {
 	a.navigate(modelsPath)
 	a.orderOpen = true
 	frames(tt)
+	scrollSettingsToText(tt, "Move m3 up")
 	arrow := func(label string) ui.Rect { // in the middle of its row
 		r, ok := tt.Find(label)
 		if !ok {

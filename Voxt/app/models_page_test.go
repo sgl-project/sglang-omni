@@ -53,7 +53,7 @@ func TestModelsPage(t *testing.T) {
 	frames(tt)
 	texts := tt.Texts()
 	localModelTexts := texts
-	if online := slices.Index(texts, "Online speech services"); online >= 0 {
+	if online := slices.Index(texts, "Online services"); online >= 0 {
 		localModelTexts = texts[:online]
 	}
 	for _, model := range []string{"Qwen3-ASR 1.7B (8bit)", "Whisper Large v3 Turbo"} {
