@@ -40,7 +40,7 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 		})
 		sgliveStatus(c, state, actions)
 	})
-	settingGroup(c, i18n.T("Tasks"), func() {
+	settingGroup(c, i18n.T("Vocode"), func() {
 		sglivePolish(c, state, actions)
 		sgliveApproveAll(c, state, actions)
 		sgliveSteps(c, state, actions)

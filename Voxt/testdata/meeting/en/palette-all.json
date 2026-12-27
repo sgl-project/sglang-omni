@@ -33,7 +33,7 @@
       {
         "id": "go/tasks",
         "group": "Go to",
-        "title": "Tasks"
+        "title": "Vocode"
       },
       {
         "id": "go/dictionary",
@@ -135,7 +135,7 @@
       {
         "id": "go/settings/tasks",
         "group": "Settings",
-        "title": "Tasks"
+        "title": "Vocode"
       },
       {
         "id": "go/settings/how-it-works",

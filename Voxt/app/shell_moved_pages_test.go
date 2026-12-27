@@ -46,7 +46,7 @@ func TestMovedPages(t *testing.T) {
 func TestSidebarItems(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
-	for _, name := range []string{"Home", "History", "Features", "Notes", "Meetings", "Tasks", "Across features", "Dictionary", "Snippets", "Settings"} {
+	for _, name := range []string{"Home", "History", "Features", "Notes", "Meetings", "Vocode", "Across features", "Dictionary", "Snippets", "Settings"} {
 		if !hasExact(tt, name) {
 			t.Errorf("no %s: %q", name, tt.Texts())
 		}

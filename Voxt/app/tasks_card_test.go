@@ -486,7 +486,7 @@ func TestTaskComputerSetting(t *testing.T) {
 		t.Fatal("computer tool must be opt-in")
 	}
 	tt.SetSize(windowWidth, 1700)
-	click(t, tt, "Task settings")
+	click(t, tt, "Vocode settings")
 	if err := tt.ClickControl("Control Mac apps and browsers"); err != nil {
 		t.Fatal(err)
 	}

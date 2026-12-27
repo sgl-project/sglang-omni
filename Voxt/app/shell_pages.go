@@ -34,7 +34,7 @@ var navGroups = []navGroup{
 	{"Features", []navPage{
 		{"/notes", "Notes", notesIcon},
 		{"/meetings", "Meetings", meetingIcon},
-		{tasksPath, "Tasks", tasksIcon},
+		{tasksPath, "Vocode", tasksIcon},
 		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Resources", []navPage{
@@ -152,7 +152,7 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 	case "/notes":
 		return translator.T("Notes")
 	case tasksPath:
-		return translator.T("Tasks")
+		return translator.T("Vocode")
 	case "/meetings":
 		return translator.T("Meetings")
 	case modelsPath:

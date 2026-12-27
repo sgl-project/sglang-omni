@@ -33,7 +33,7 @@
       {
         "id": "go/tasks",
         "group": "前往",
-        "title": "任务"
+        "title": "Vocode"
       },
       {
         "id": "go/dictionary",
@@ -135,7 +135,7 @@
       {
         "id": "go/settings/tasks",
         "group": "设置",
-        "title": "任务"
+        "title": "Vocode"
       },
       {
         "id": "go/settings/how-it-works",
