@@ -666,7 +666,10 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#docker">Docker</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#manual-install">Manual install</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#manual-install">Manual install</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preload-tcmalloc-and-intel-openmp">Preload tcmalloc and Intel OpenMP</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#verify-the-installation">Verify the installation</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audio-decoding-fails-with-libtorchcodec-core-so">Audio decoding fails with <code class="docutils literal notranslate"><span class="pre">libtorchcodec_core*.so</span></code></a></li>
 </ul>
@@ -761,7 +764,16 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 bash<span class="w"> </span>scripts/cpu/install_cpu.sh
 </pre></div>
 </div>
+<p><a id="preload"></a></p>
+<section id="preload-tcmalloc-and-intel-openmp">
+<h3>Preload tcmalloc and Intel OpenMP<a class="headerlink" href="#preload-tcmalloc-and-intel-openmp" title="Link to this heading">#</a></h3>
+<p>Set this for every server in a manual install, as SGLang’s CPU server guide does. The Docker image already sets it. On Ubuntu 24.04 and later, install <code class="docutils literal notranslate"><span class="pre">libtcmalloc-minimal4t64</span></code> and <code class="docutils literal notranslate"><span class="pre">libtbbmalloc2</span></code>; <code class="docutils literal notranslate"><span class="pre">libiomp5.so</span></code> comes with SGLang’s CPU install.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">LIB</span><span class="o">=</span>/usr/lib/x86_64-linux-gnu
+<span class="nb">export</span><span class="w"> </span><span class="nv">LD_PRELOAD</span><span class="o">=</span><span class="nv">$LIB</span>/libtcmalloc_minimal.so.4:<span class="nv">$LIB</span>/libtbbmalloc.so.2:<span class="nv">$VIRTUAL_ENV</span>/lib/libiomp5.so
+</pre></div>
+</div>
 <p><a id="verify"></a></p>
+</section>
 </section>
 <section id="verify-the-installation">
 <h2>Verify the installation<a class="headerlink" href="#verify-the-installation" title="Link to this heading">#</a></h2>
@@ -985,7 +997,10 @@ Tensor-parallel ranks still use the smallest result.</p>
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#docker">Docker</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#manual-install">Manual install</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#manual-install">Manual install</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#preload-tcmalloc-and-intel-openmp">Preload tcmalloc and Intel OpenMP</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#verify-the-installation">Verify the installation</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audio-decoding-fails-with-libtorchcodec-core-so">Audio decoding fails with <code class="docutils literal notranslate"><span class="pre">libtorchcodec_core*.so</span></code></a></li>
 </ul>
