@@ -34,6 +34,9 @@ type settingsSGLiveViewState struct {
 	Steps    int                `json:"steps"`    // the most in one task
 	// ApproveAll is that only what costs money or cannot be undone asks.
 	ApproveAll bool `json:"approve_all,omitempty"`
+	// Polish is that a spoken request is cleaned up first.
+	Polish        bool   `json:"polish,omitempty"`
+	PolishProblem string `json:"polish_problem,omitempty"`
 
 	Status string `json:"status"`
 	// Problem is SGLive's own; Next is what still has to be done here first.
@@ -69,6 +72,7 @@ type settingsSGLiveStateInput struct {
 	Cloud, RecognizerReady        bool
 	ScreenAgreed, HearingAgreed   bool
 	Recording                     keyRecording
+	CanPolish                     bool // a model for the text clean-up is ready
 }
 
 func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLiveStateInput) settingsSGLiveViewState {
@@ -76,7 +80,10 @@ func buildSettingsSGLiveViewState(translator *i18n.Translator, in settingsSGLive
 	state := settingsSGLiveViewState{
 		On: s.On, Models: in.Models, Model: translator.T("Choose a model"), Check: buildSGLiveCheckViewState(translator, in.Check),
 		Problems: uitext.HotkeyProblemsFor(translator, in.Features, hotkey.SGLive)[0],
-		Steps:    s.Steps(), ApproveAll: s.ApproveAll,
+		Steps:    s.Steps(), ApproveAll: s.ApproveAll, Polish: s.Polish,
+	}
+	if s.Polish && !in.CanPolish {
+		state.PolishProblem = translator.T("No model for text clean-up is ready, so SGLive acts on your words as you say them.")
 	}
 	keys := translator.T("Not set")
 	if s.Shortcut.Keys != "" {

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -132,6 +133,10 @@ func (a *app) setSGLiveApproveAll(on bool) {
 	a.updateSGLive(func(s *settings.SGLive) { s.ApproveAll = on })
 }
 
+func (a *app) setSGLivePolish(on bool) {
+	a.updateSGLive(func(s *settings.SGLive) { s.Polish = on })
+}
+
 func (a *app) openSGLiveBar() {
 	if a.sgliveSettingsModel().CanOpen {
 		sgliveBarOpen(a, false)
@@ -143,7 +148,7 @@ func (a *app) sgliveSettingsModel() settingsSGLiveViewState {
 	s := a.prefs.Features.SGLive
 	input := settingsSGLiveStateInput{
 		Features: a.prefs.Features, View: sgliveBarNow(a), Check: a.pictureCheck, Stands: a.pictureModelStands(s.Model),
-		Recording: a.keyRec.keyRecording,
+		Recording: a.keyRec.keyRecording, CanPolish: len(local.ForFeature(a.installed(local.LLM), hotkey.Transcribe)) > 0,
 	}
 	for _, m := range a.pictureModels() {
 		input.Models = append(input.Models, settingsLanguageViewState{Code: pictureModelCode(m), Label: pictureModelLabel(m)})
