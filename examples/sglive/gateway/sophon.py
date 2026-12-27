@@ -733,6 +733,10 @@ class SophonFront(FrontHooks):
                 args = json.loads(args)
             except ValueError:
                 args = {"instruction": args}
+        if not isinstance(args, dict):
+            args = {}
+        else:
+            pass
         await gateway.broadcast(
             {"type": "sophon_call", "name": name, "arguments": args}
         )
@@ -750,8 +754,11 @@ class SophonFront(FrontHooks):
             self.decide_timer.cancel()
             self.decide_timer = None
         if name == "computer_task":
+            instruction = args.get("instruction")
             try:
-                await self.run_task(call_id, str(args.get("instruction", "")).strip())
+                await self.run_task(
+                    call_id, instruction.strip() if isinstance(instruction, str) else ""
+                )
             except asyncio.CancelledError:
                 pass
             return
