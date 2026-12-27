@@ -7,17 +7,14 @@
 set -euo pipefail
 
 output="${1:?usage: build_runtime.sh <output-directory> [<work-directory>]}"
-work="${2:-}"
-native_dir="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
+# Note (XXXXRT666): absolute, since CMake finds no MLX through a relative MLX_DIR.
+[[ "$output" == /* ]] || output="$PWD/$output"
+work="${2:-$output/.build}"
+[[ "$work" == /* ]] || work="$PWD/$work"
+native_dir="$(cd "$(dirname "$0")/.." && pwd)"
 
 test "$(uname -m)" = arm64 || { echo "Apple Silicon is required" >&2; exit 1; }
 command -v uv >/dev/null || { echo "uv is required" >&2; exit 1; }
-
-mkdir -p -- "$output"
-output="$(CDPATH= cd -- "$output" && pwd)"
-work="${work:-$output/.build}"
-mkdir -p -- "$work"
-work="$(CDPATH= cd -- "$work" && pwd)"
 
 deployment_target="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 mlx_commit=fc344c986c4169d99f76b5d95ae6b4a58a359a63
@@ -31,17 +28,10 @@ else
 fi
 mlx_prefix="$work/mlx/$mlx_commit-$mlx_patch_set-macos$deployment_target"
 mlx_config="$mlx_prefix/share/cmake/MLX/MLXConfig.cmake"
+[[ -f "$mlx_config" ]] || xcrun -sdk macosx metal --version >/dev/null || {
+  echo "Building MLX needs the Metal compiler: install Xcode, then run xcodebuild -downloadComponent MetalToolchain" >&2; exit 1; }
 
-if [[ ! -f "$mlx_config" ]]; then
-  if ! metal_error="$(xcrun -sdk macosx metal --version 2>&1)"; then
-    echo "Metal compiler is required to build MLX (install Xcode and run: xcodebuild -downloadComponent MetalToolchain)" >&2
-    if [[ -n "$metal_error" ]]; then
-      echo "$metal_error" >&2
-    fi
-    exit 1
-  fi
-fi
-
+mkdir -p "$work"
 uv venv -q -p 3.12 --allow-existing "$work/venv"
 VIRTUAL_ENV="$work/venv" uv pip install -q --python-platform aarch64-apple-darwin \
   -r "$native_dir/scripts/build-tools.lock"
