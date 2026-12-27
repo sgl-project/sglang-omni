@@ -54,6 +54,8 @@ class Tabs:
     # The pages that show the answer to a form they sent, which a reload sends again.
     posted: set[Page] = field(default_factory=set, init=False)
     navigations: dict[Frame, Request] = field(default_factory=dict, init=False)
+    # The requests of windows that Playwright has not reported yet, in the order sent, and whether each sends a form.
+    windows: dict[Request, bool] = field(default_factory=dict, init=False)
     # When each request that has no answer yet was sent.
     requests: dict[Request, float] = field(default_factory=dict, init=False)
     # The tabs that have not said their title in time, until they do.
@@ -122,6 +124,13 @@ class Tabs:
             self.navigations.pop(request.frame)
         else:
             pass
+        if request in self.windows:
+            # A window still comes after a request that failed, with an error page, but never after one answered with no content.
+            asyncio.get_running_loop().call_later(
+                OPENING_LIMIT_S, self.windows.pop, request, None
+            )
+        else:
+            pass
         self.opening.discard(request)
         self.requests.pop(request, None)
 
@@ -144,6 +153,7 @@ class Tabs:
             frame = request.frame
         except PlaywrightError:
             self.expect_window(request)
+            self.windows[request] = request.method == "POST"
             return
         if frame.parent_frame is not None:
             return
@@ -175,6 +185,22 @@ class Tabs:
     async def add(self, page: Page) -> None:
         page.on("crash", self.crashed.add)
         page.on("framenavigated", self.navigated)
+        # F5 on the answer to a form with target=_blank sent the form again unasked: its request came before the page.
+        # Only the last request counts, as a form answered with a redirect is not sent again.
+        resends = False
+        for request in list(self.windows):
+            try:
+                if request.frame is page.main_frame:
+                    resends = self.windows.pop(request)
+                else:
+                    pass
+            except PlaywrightError:
+                # The request of another window that is not reported yet.
+                pass
+        if resends:
+            self.posted.add(page)
+        else:
+            pass
         # A window whose link downloaded a file has no address and never loads.
         if page.url:
             self.expect_window(page)
