@@ -33,6 +33,19 @@ def test_subtitle_serializers_render_golden_strings() -> None:
     )
 
 
+def test_vtt_preserves_literal_transcript_text() -> None:
+    """WebVTT players dropped text after < and decoded literal entities."""
+    segments = [segment(0, 0.0, 1.0, "Type &amp; when x < 5 and y > 0")]
+
+    assert segments_to_vtt(segments) == (
+        "WEBVTT\n\n00:00.000 --> 00:01.000\n"
+        "Type &amp;amp; when x &lt; 5 and y > 0\n\n"
+    )
+    assert segments_to_srt(segments) == (
+        "1\n00:00:00,000 --> 00:00:01,000\nType &amp; when x < 5 and y > 0\n\n"
+    )
+
+
 def test_subtitle_serializers_handle_empty_segments() -> None:
     assert segments_to_srt([]) == ""
     assert segments_to_vtt([]) == "WEBVTT\n\n"

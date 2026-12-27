@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Subtitle serialization for timestamped transcription segments.
 
-Timestamp and cue-text semantics match the reference openai/whisper
-WriteSRT/WriteVTT writers byte for byte.
+Timestamps and SRT text follow Whisper. WebVTT escapes literal & and <.
 """
 
 from __future__ import annotations
@@ -48,5 +47,6 @@ def segments_to_vtt(segments: list[TranscriptionSegment]) -> str:
         end = format_timestamp(
             segment.end, always_include_hours=False, decimal_marker="."
         )
-        cues.append(f"{start} --> {end}\n{cue_text(segment.text)}\n\n")
+        text = cue_text(segment.text).replace("&", "&amp;").replace("<", "&lt;")
+        cues.append(f"{start} --> {end}\n{text}\n\n")
     return "WEBVTT\n\n" + "".join(cues)
