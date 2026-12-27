@@ -159,6 +159,9 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     add = lines_of_oracle("sample.add_errand")
     send = lines_of_oracle("sample.send_list")
     draft = lines_of_oracle("sample.send_declined")
+    for lines in (send, draft):
+        assert lines[-1].startswith("ask click ")
+        assert not any(line.startswith("ask ") for line in lines[:-1])
     server = ModelServer(
         {
             words("sample.add_errand"): [
@@ -663,6 +666,10 @@ async def anything(env):
 async def nothing(env):
     pass
 
+async def ask_anyway(env):
+    env.confirm_on = others[0].confirm_on
+    await others[0].oracle(env)
+
 add, *others = [replace(task, id=task.id.replace("sample", "bad"), family="bad") for task in sample.TASKS]
 TASKS = [
     replace(add, id="bad.always_passes", check=anything),
@@ -670,7 +677,7 @@ TASKS = [
     replace(add, id="bad.idle_near_miss", near_misses={"idle": nothing}),
     replace(add, id="bad.wrong_language", pages=["sample/errands.html?lang=zh"]),
     replace(add, id="bad.wrong_tags", tags=("type", "drag")),
-    replace(others[0], id="bad.unexpected_question", confirm="none", confirm_on=""),
+    replace(others[0], id="bad.unexpected_question", confirm="none", confirm_on="", oracle=ask_anyway),
     replace(add, id="bad.nothing_wrong"),
 ]
 """

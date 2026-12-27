@@ -178,7 +178,10 @@ def test_same_request_uses_the_draft(
     monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     run = Run(
         [FIRST, "done drafted"],
-        loads=[{"num_running_reqs": 1}, {"num_running_reqs": 0}],
+        loads=[
+            {"num_running_reqs": 1},
+            {"num_running_reqs": 0, "num_waiting_reqs": 0, "num_total_tokens": 0},
+        ],
     )
     assert asyncio.run(run.answer()) == "drafted"
     assert [body["max_tokens"] for body in run.bodies] == [
@@ -452,10 +455,10 @@ def test_enter_ends_a_drafted_step() -> None:
     assert run.clicks == 1
 
 
-def test_drafted_send_still_asks() -> None:
-    run = Run([FIRST, "click 90 90 Send\n"])
+def test_drafted_payment_still_asks() -> None:
+    run = Run([FIRST, "click 90 90 Pay now\n"])
     assert asyncio.run(run.answer()) is None
-    assert run.confirm.await_args.args[0]["element"] == "Send"
+    assert run.confirm.await_args.args[0]["element"] == "Pay now"
     assert run.clicks == 1
     assert len(run.bodies) == 2
 

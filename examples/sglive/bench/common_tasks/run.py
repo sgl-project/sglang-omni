@@ -28,6 +28,7 @@ from common_tasks.core import (  # noqa: E402
     HERE,
     Env,
     Task,
+    action_text,
     digest,
     gateway_root,
     judge,
@@ -416,14 +417,9 @@ async def run_once(
 
 def action_line(event: dict) -> str:
     action = event["action"]
-    values = [
-        str(value)
-        for name, value in action.items()
-        if name not in ("target", "disabled") and value != ""
-    ]
     status = event.get("status", "succeeded")
     message = event.get("message") or ""
-    return " ".join(values) + (
+    return action_text(action) + (
         "" if status == "succeeded" else f"   {status.upper()}: {message}"
     )
 

@@ -2352,3 +2352,101 @@ def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) 
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
 
     asyncio.run(run())
+
+
+DIALOG_PAGE = (
+    CENTERED
+    + """<button id=go class=at style="left:30vw;top:30vh">Go</button><p id=answer></p>
+<script>go.onclick=()=>{answer.textContent=String(CALL)}</script>"""
+)
+
+
+@pytest.mark.parametrize(
+    ("call", "answer", "note"),
+    [
+        (
+            "alert('Could not save')",
+            "undefined",
+            'THE PAGE SAID in a message box, now closed: "Could not save"',
+        ),
+        (
+            "confirm('Delete the draft?')",
+            "false",
+            'THE PAGE ASKED in a box with OK and Cancel: "Delete the draft?"',
+        ),
+        (
+            "prompt('New name?')",
+            "null",
+            'THE PAGE ASKED for text in a box: "New name?"',
+        ),
+    ],
+)
+def test_browser_tells_the_model_what_a_dialog_of_the_page_said(
+    monkeypatch: pytest.MonkeyPatch, call: str, answer: str, note: str
+) -> None:
+    """The dialog was closed without a word, the click looked as if it had done nothing, and the model clicked again."""
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", call)) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == answer
+            assert note not in prompts[0]
+            assert note in prompts[1]
+            assert gateway.tabs.dialogs == []
+
+    asyncio.run(run())
+
+
+def test_browser_leaves_out_a_dialog_from_before_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", "'pressed'")) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await page.evaluate("alert('Your session ends soon')")
+            assert gateway.tabs.dialogs == [("alert", "Your session ends soon")]
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == "pressed"
+            assert len(prompts) == 2
+            assert not any("Your session ends soon" in prompt for prompt in prompts)
+
+    asyncio.run(run())
+
+
+def test_dialogs_are_quoted_once_in_one_line_and_cut_when_long() -> None:
+    tabs = Tabs([])
+    tabs.dialogs = [
+        ("alert", "Saved\n  twice"),
+        ("alert", "Saved twice"),
+        ("confirm", "x" * 400),
+    ]
+    first, second = tabs.dialog_note().split("   ")
+    assert first.startswith(
+        'THE PAGE SAID in a message box, now closed: "Saved twice".'
+    )
+    assert f'"{"x" * 300}..."' in second
+    assert tabs.dialog_note() == ""

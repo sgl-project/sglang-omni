@@ -474,6 +474,15 @@ def scripted_model(
         server.shutdown()
 
 
+@pytest.mark.parametrize("control, noted", [("#3", True), ("#2", False)])
+def test_a_send_the_client_did_not_ask_about_is_noted(
+    monkeypatch: pytest.MonkeyPatch, control: str, noted: bool
+) -> None:
+    voxt = Voxt({"result": "done", "change": "seen"})
+    _, _, texts = asyncio.run(work(monkeypatch, voxt, f"click {control}", "done"))
+    assert ("cannot be undone" in texts[1]) is noted
+
+
 def test_a_real_gateway_works_on_the_clients_screen(tmp_path: Path) -> None:
     async def play(url: str) -> list[dict]:
         async with websockets.connect(url) as connection:

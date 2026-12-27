@@ -37,6 +37,7 @@
       "starting": false,
       "waiting": "",
       "can_think": true,
+      "can_skip": true,
       "cancel_tip": "取消"
     },
     "menu": {
