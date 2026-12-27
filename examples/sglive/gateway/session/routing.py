@@ -1347,6 +1347,7 @@ class Routing:
                                 "type": "assistant_message",
                                 "kind": "progress",
                                 "requested": True,
+                                "snapshot": True,
                                 "text": state.answer(
                                     chinese=bool(CJK_CHARACTER.search(text))
                                 ),

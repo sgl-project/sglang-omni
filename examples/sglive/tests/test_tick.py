@@ -622,6 +622,31 @@ def test_two_sends_compare_the_buttons_until_the_task_ends(same: bool) -> None:
     )
 
 
+def test_a_send_dropped_before_the_tap_is_not_a_repeat() -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        asked = []
+
+        async def approve(action: dict) -> bool:
+            if not asked:
+                await page.evaluate("target.replaceWith(target.cloneNode(true))")
+            else:
+                pass
+            asked.append(action.get("again", False))
+            return True
+
+        await run_on_phone(
+            page, "Send once", [CLICK, CLICK], AsyncMock(side_effect=approve)
+        )
+        assert await page.evaluate("hits") == 1
+        assert asked == [False, False]
+
+    on_a_phone(
+        "<script>window.hits=0</script>"
+        '<button id=target style="position:fixed;inset:0" onclick="hits++">Send</button>',
+        check,
+    )
+
+
 @pytest.mark.parametrize("after", ["Review", "Next", "Pay", "Send"])
 def test_a_double_tap_checks_the_second_button(after: str) -> None:
     async def check(phone: Phone, page: Page) -> None:

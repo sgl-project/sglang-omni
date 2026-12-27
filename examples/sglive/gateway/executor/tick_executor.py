@@ -88,6 +88,10 @@ class TickExecutor(Executor):
             return await self.allowed(judged, None)
 
         async def on_action(action: dict, rec: dict) -> None:
+            if rec["kind"] == "dropped":
+                self.forget_press(judged)
+            else:
+                pass
             point = action.get("point") or action.get("point1")
             metric = StepMetric(
                 step=rec["tick"],
