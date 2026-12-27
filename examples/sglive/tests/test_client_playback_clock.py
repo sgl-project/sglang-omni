@@ -1455,7 +1455,20 @@ assert.equal(getElement("taskState").textContent, "听写中");
 assert.match(voice(), /^听写中/);
 assert.equal(vm.runInNewContext("pendingSpeech", sandbox), false);
 
-const next = begin(2, "新句。");
+begin(2, "第一句。");
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+emit({ type: "user_text", text: "第二句。", partial: false });
+emit({ type: "stopped", reason: "superseded" });
+const joined = { action_id: 3, action: { action: "type_text", text: "第一句。第二句。" } };
+emit({ type: "action_started", ...joined });
+emit({ type: "action", ...joined, status: "succeeded" });
+emit({ type: "done", dictation: true, status: "completed" });
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+assert.equal(getElement("taskState").textContent, "听写中");
+assert.match(voice(), /^听写中/);
+
+const next = begin(4, "新句。");
 emit({ type: "speech_started" });
 emit({ type: "action", ...next, status: "succeeded" });
 assert.equal(getElement("taskState").textContent, "听写中");
@@ -1464,6 +1477,9 @@ emit({ type: "assistant_message", kind: "question", id: 1, text: "继续吗？" 
 emit({ type: "done", dictation: true, status: "completed" });
 assert.equal(voice(), "正在识别语音…");
 assert.equal(getElement("subtitleText").textContent, "继续吗？");
+emit({ type: "stopped", reason: "superseded" });
+assert.equal(vm.runInNewContext("pendingQuestionId", sandbox), null);
+assert.equal(getElement("subtitle").hidden, true);
 console.log(JSON.stringify({ passed: true }));
 """
             ),

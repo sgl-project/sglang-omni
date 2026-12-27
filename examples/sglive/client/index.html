@@ -1016,12 +1016,17 @@ ws.onmessage = (message) => {
   }
   if (e.type === "stopped") {
     clearSubtitle();
-    subtitlesBlocked = true;
     stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
+    showMetrics(e.summary);
+    // The next phrase takes over unsent words without ending dictation.
+    if (e.reason === "superseded" && dictating && taskActive && taskRoute === "dictation") {
+      finishPending("cancelled");
+      return;
+    }
+    subtitlesBlocked = true;
     if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped);
     showText($("voiceState"), () => texts.waitingForCommand);
-    showMetrics(e.summary);
   }
   if (e.type === "done") {
     const answer = friendlyMessage(e.answer);
