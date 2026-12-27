@@ -892,6 +892,9 @@ def test_confirming_keeps_the_stop_button_in_place(monkeypatch, scale, top):
 
         def positions():
             stop = capsule.subviews()[-1].frame()
+            assert not AppKit.NSIntersectsRect(
+                capsule.convertRect_toView_(stop, session.content), close.frame()
+            )
             x, y = session.origin()
             y += capsule.frame().origin.y
             return (
@@ -1398,10 +1401,21 @@ def test_listening_and_stopped_share_the_same_compact_frame(
         session.event({"type": "session_state", "connected": True})
         session.event({"type": "mic_state", "active": True})
         capsule = session.content.subviews()[1]
+        close = session.content.subviews()[2]
+
+        def check_action_clearance() -> None:
+            action = capsule.subviews()[-1]
+            assert not AppKit.NSIntersectsRect(
+                capsule.convertRect_toView_(action.frame(), session.content),
+                close.frame(),
+            )
+
+        check_action_clearance()
         compact = capsule.frame()
         assert compact.size == (96, 32)
         session.event({"type": "speech_started"})
         assert capsule.frame().size == (244, 40)
+        check_action_clearance()
         assert AppKit.NSMidY(capsule.frame()) == AppKit.NSMidY(compact)
         session.event({"type": "stopped", "reason": "bar"})
         assert capsule.frame() == compact

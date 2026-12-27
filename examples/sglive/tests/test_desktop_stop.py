@@ -110,6 +110,9 @@ class Desktop:
     async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))
 
+    async def surrounding_text(self, action: dict) -> None:
+        return None
+
 
 def scripted(line: str, gate: asyncio.Event | None = None, started: list | None = None):
     class Scripted(Executor):

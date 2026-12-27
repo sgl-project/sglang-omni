@@ -69,6 +69,7 @@ ACTION_SIZE = 28
 STATUS_INSET_POINTS = ACTION_SIZE + 34
 CLOSE_SIZE = 18
 CLOSE_OVERHANG = 7
+ACTION_RIGHT_INSET = CLOSE_SIZE - CLOSE_OVERHANG
 DRAG_THRESHOLD_POINTS = 4
 LIMIT_NOTICE_SECONDS = 4.0
 Frame = tuple[tuple[float, float], tuple[float, float]]
@@ -695,7 +696,7 @@ def main() -> None:
     command_field.cell().setSendsActionOnEndEditing_(False)
     command_field.setHidden_(True)
     action_button = button(
-        ((width - ACTION_SIZE - 10, 8), (ACTION_SIZE, ACTION_SIZE)),
+        ((width - ACTION_SIZE - ACTION_RIGHT_INSET, 8), (ACTION_SIZE, ACTION_SIZE)),
         controls,
         "performAction:",
         "",
@@ -780,9 +781,9 @@ def main() -> None:
     def place_status() -> None:
         """The name of the task moves up while there is a step to show under it."""
         if width < WIDTH:
-            inset = 10 if width < SPEECH_WIDTH_POINTS else 14
+            inset = 8 if width < SPEECH_WIDTH_POINTS else 14
             room = max(
-                0, width - inset - (63 if destination == SPEECH_WIDTH_POINTS else 31)
+                0, width - inset - (68 if destination == SPEECH_WIDTH_POINTS else 35)
             )
         else:
             inset, room = 12, width - STATUS_INSET_POINTS
@@ -1035,9 +1036,7 @@ def main() -> None:
             part.layer().setCornerRadius_(height / 2)
         place_status()
         command_field.setFrame_(((16, 10), (max(0, width - ACTION_SIZE - 38), 24)))
-        right = (
-            width - (height + side) / 2 if width < WIDTH else width - ACTION_SIZE - 10
-        )
+        right = width - side - ACTION_RIGHT_INSET
         action_button.setFrame_(((right, (height - side) / 2), (side, side)))
         action_button.layer().setCornerRadius_(side / 2)
         voice_button.setFrameOrigin_((right - 31, (height - 26) / 2))
@@ -1198,7 +1197,7 @@ def main() -> None:
             status_button,
             name,
             None,
-            11.5 if destination == COMPACT_WIDTH_POINTS else STATUS_FONT_POINTS,
+            11 if destination == COMPACT_WIDTH_POINTS else STATUS_FONT_POINTS,
             CAPSULE_INK,
         )
         style_button(step_button, step_text, None, 11, "#304d69")
