@@ -197,6 +197,29 @@ def test_same_request_uses_the_draft(
     assert run.clicks == 1
 
 
+@pytest.mark.parametrize("event_driven", [False, True])
+@pytest.mark.parametrize("skipped", [False, True])
+def test_draft_keeps_history_after_the_last_screen_action(
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool, skipped: bool
+) -> None:
+    """Dropping progress or a skipped click made the step send the same image twice."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
+    tail = "click 90 90 next\n" if skipped else "progress Checking the field\n"
+    run = Run([FIRST + tail, "done fresh"], draft="done drafted")
+    if skipped:
+        run.agent.place = AsyncMock(side_effect=[(True, False), (False, False)])
+    else:
+        pass
+    assert asyncio.run(run.answer()) == "drafted"
+    assert run.clicks == 1
+    assert len(run.bodies) == 2
+    text = run.bodies[1]["messages"][-1]["content"][1]["text"]
+    click, update = text.splitlines()[-2:]
+    assert click.startswith("click 10 10 field   NO EFFECT:")
+    assert update.startswith("SKIPPED:" if skipped else tail.strip())
+    assert [event["drafted"] for event in run.events("done")] == [True]
+
+
 @pytest.mark.parametrize("drafted", [False, True])
 def test_compact_stream_keeps_the_last_answer_fragment(drafted: bool) -> None:
     """A missing space after the SSE colon dropped text or discarded a finished draft."""
