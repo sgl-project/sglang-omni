@@ -1457,16 +1457,17 @@ def test_releasing_frame_is_handed_to_next_decision_once(
 
 
 @pytest.mark.parametrize(
-    "event_driven,desktop,style,draft_resolved,eligible",
+    "event_driven,desktop,style,draft_resolved,eligible,wait_instruction_expected",
     [
-        (True, False, "line", None, True),
-        (False, False, "line", None, False),
-        (True, True, "line", None, False),
-        (False, True, "line", None, False),
-        (True, False, "tools", None, False),
-        (False, False, "tools", None, False),
-        (True, False, "line", False, True),
-        (True, False, "line", True, True),
+        (True, False, "line", None, True, True),
+        (False, False, "line", None, False, True),
+        (True, True, "line", None, False, False),
+        (False, True, "line", None, False, False),
+        (True, False, "tools", None, False, False),
+        (False, False, "tools", None, False, False),
+        (True, False, "tick", None, False, False),
+        (True, False, "line", False, True, True),
+        (True, False, "line", True, True, True),
     ],
     ids=[
         "browser",
@@ -1475,6 +1476,7 @@ def test_releasing_frame_is_handed_to_next_decision_once(
         "desktop-default",
         "tools",
         "tools-default",
+        "tick",
         "pending-adoption",
         "resolved-adoption",
     ],
@@ -1483,9 +1485,10 @@ def test_adaptive_wait_eligibility_and_prompt(
     monkeypatch: pytest.MonkeyPatch,
     event_driven: bool,
     desktop: bool,
-    style: Literal["line", "tools"],
+    style: Literal["line", "tools", "tick"],
     draft_resolved: bool | None,
     eligible: bool,
+    wait_instruction_expected: bool,
 ) -> None:
     monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     monkeypatch.setattr(executor, "DESKTOP", desktop)
@@ -1509,7 +1512,7 @@ def test_adaptive_wait_eligibility_and_prompt(
             prompt = (await runner.step_request("request", [], b"jpeg"))["messages"][0][
                 "content"
             ]
-            if not desktop and style == "line":
+            if wait_instruction_expected:
                 assert prompt.count(executor.WAIT_INSTRUCTION) == 1
                 assert f"{executor.WAIT_INSTRUCTION}\ndone ANSWER" in prompt
                 assert (
