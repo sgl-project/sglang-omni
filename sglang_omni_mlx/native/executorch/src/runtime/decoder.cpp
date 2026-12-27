@@ -8,7 +8,6 @@
 #include <string>
 #include <utility>
 
-#include "common/generation.h"
 #include "runtime/guesses.h"
 
 namespace omni_executorch {
@@ -27,13 +26,6 @@ int CommonLength(const std::vector<int64_t> &left,
   const auto end =
       std::mismatch(left.begin(), left.end(), right.begin(), right.end());
   return static_cast<int>(end.first - left.begin());
-}
-
-void ThrowIfCancelled(const std::atomic<bool> &cancel) {
-  if (cancel.load()) {
-    throw omni_common::GenerationCancelled();
-  } else {
-  }
 }
 
 } // namespace

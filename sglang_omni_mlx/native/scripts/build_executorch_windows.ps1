@@ -67,9 +67,9 @@ foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcru
 
 # They load (their libraries resolve) when they get as far as refusing a kind.
 $ErrorActionPreference = 'Continue' # Windows PowerShell turns a native stderr line into an error
-foreach ($server in 'qwen3_asr_server', 'moss_transcribe_diarize_server') {
-  $probe = (& "$Output\$server.exe" --model-kind none 2>&1 | ForEach-Object { "$_" }) -join " "
-  if ($probe -notmatch '--model-kind') { throw "the built $server does not start: $probe" }
+foreach ($server in Get-ChildItem "$Output\*_server.exe") {
+  $probe = (& $server.FullName --model-kind none 2>&1 | ForEach-Object { "$_" }) -join " "
+  if ($probe -notmatch '--model-kind') { throw "the built $($server.Name) does not start: $probe" }
 }
 $ErrorActionPreference = 'Stop'
 $global:LASTEXITCODE = 0 # the probes' refusals are not the script's

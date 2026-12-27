@@ -4,6 +4,7 @@
 
 #include <cuda_runtime.h>
 
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <functional>
@@ -38,7 +39,7 @@ using PinnedMemory = std::unique_ptr<void, CudaHostDeleter>;
 DeviceMemory AllocateOnDevice(size_t byte_count);
 PinnedMemory AllocatePinned(size_t byte_count);
 
-enum class ElementType { kInt64, kBfloat16 };
+enum class ElementType { kInt64, kBfloat16, kFloat32 };
 
 // A tensor in GPU memory that someone else owns.
 executorch::extension::TensorPtr
@@ -52,6 +53,8 @@ nlohmann::json ConfigurePrograms(const std::filesystem::path &directory);
 // The shortest time in milliseconds of a few runs, which a CUDA graph needs
 // before it is ready.
 double ShortestMilliseconds(const std::function<void()> &run);
+
+void ThrowIfCancelled(const std::atomic<bool> &cancel);
 
 // The programs refuse inputs that are not aligned.
 inline constexpr size_t kAlignment = 64;

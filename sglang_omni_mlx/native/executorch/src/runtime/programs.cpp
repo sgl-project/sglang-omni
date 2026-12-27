@@ -13,6 +13,7 @@
 #include <executorch/runtime/platform/platform.h>
 
 #include "common/files.h"
+#include "common/generation.h"
 
 namespace omni_executorch {
 
@@ -36,6 +37,18 @@ void Check(Error error, const std::string &action) {
                              std::to_string(static_cast<int>(error)));
   } else {
   }
+}
+
+ScalarType ScalarTypeOf(ElementType type) {
+  switch (type) {
+  case ElementType::kInt64:
+    return ScalarType::Long;
+  case ElementType::kBfloat16:
+    return ScalarType::BFloat16;
+  case ElementType::kFloat32:
+    return ScalarType::Float;
+  }
+  throw std::logic_error("unknown element type");
 }
 
 // ExecuTorch describes each method that it loads, which only leaves failures to
@@ -93,8 +106,7 @@ executorch::extension::TensorPtr
 DeviceTensor(const void *data, std::vector<int> sizes, ElementType type) {
   return executorch::extension::from_blob(
       const_cast<void *>(data), {sizes.begin(), sizes.end()},
-      type == ElementType::kInt64 ? ScalarType::Long : ScalarType::BFloat16,
-      Device(DeviceType::CUDA, 0));
+      ScalarTypeOf(type), Device(DeviceType::CUDA, 0));
 }
 
 nlohmann::json ConfigurePrograms(const std::filesystem::path &directory) {
@@ -103,7 +115,7 @@ nlohmann::json ConfigurePrograms(const std::filesystem::path &directory) {
   const nlohmann::json settings =
       omni_common::ReadJson(directory / "settings.json");
   std::vector<std::string> graph_methods = {"round", "encode_one"};
-  for (const int rows : settings.at("fixed_rows")) {
+  for (const int rows : settings.value("fixed_rows", std::vector<int>())) {
     graph_methods.push_back("prefill_" + std::to_string(rows));
   }
   for (const int frames : settings.value("fixed_frames", std::vector<int>())) {
@@ -135,6 +147,13 @@ double ShortestMilliseconds(const std::function<void()> &run) {
     shortest = std::min(shortest, elapsed.count());
   }
   return shortest;
+}
+
+void ThrowIfCancelled(const std::atomic<bool> &cancel) {
+  if (cancel.load()) {
+    throw omni_common::GenerationCancelled();
+  } else {
+  }
 }
 
 size_t Aligned(size_t byte_count) {
