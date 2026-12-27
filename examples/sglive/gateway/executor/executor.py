@@ -458,8 +458,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.page, self.tabs.generation, self.may_act.generation
                         )
                         frame_scope.enter_context(capture.track())
+                        preview_sample = None
                         if self.prefill:
-                            await self.prefill_previews(
+                            preview_sample = await self.prefill_previews(
                                 task,
                                 screen_history,
                                 previous_shot,
@@ -475,7 +476,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_region,
                             settle_until - browser.SETTLE_S + browser.ANSWERED_AT_S,
                             deadline,
+                            preview_sample=preview_sample,
                         )
+                        preview_sample = None
                         if released is not None:
                             pending_frame = capture, released
                             ordinary_deadline = deadline
@@ -661,6 +664,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if previous_shot is not None
                     else ScreenSample(shot)
                 )
+                if pending is not None:
+                    sample.inherit_features_from(pending[1])
                 if DUMP_DIR:
                     changed = (
                         f"screen changed by {screen_change(sample, previous_shot):.2f}, under 0.5 counts as unchanged"
@@ -1616,7 +1621,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         )
                         action_origin = (
-                            ScreenSample(dispatch_screenshots[-1])
+                            ScreenSample(
+                                dispatch_screenshots[-1]
+                            ).inherit_features_from(sample)
                             if dispatch_screenshots
                             else None
                         )

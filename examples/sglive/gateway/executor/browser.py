@@ -475,6 +475,8 @@ class BrowserActions:
         region: NormalizedRegion | None,
         probe_at: float,
         deadline: float,
+        *,
+        preview_sample: ScreenSample | None = None,
     ) -> ScreenSample | None:
         await asyncio.sleep(max(0, probe_at - time.monotonic()))
         remaining = deadline - time.monotonic()
@@ -484,6 +486,8 @@ class BrowserActions:
                     sample = await capture.capture(deadline)
             except TimeoutError:
                 sample = None
+            if sample is not None:
+                sample.inherit_features_from(preview_sample)
             if (
                 sample is not None
                 and ordinary_settle_ready(origin, sample, region)
@@ -1252,9 +1256,10 @@ class BrowserActions:
         repetitions: int,
         started: float,
         trailing_history: Sequence[str] = (),
-    ) -> bytes | None:
+    ) -> ScreenSample | None:
         """Send native previews on the settle schedule and return the last image."""
         shot = None
+        last_sample = None
         previous_key = None
         for at_s in self.prefill.frames_at_s if self.prefill else ():
             if at_s > SETTLE_S:
@@ -1268,15 +1273,17 @@ class BrowserActions:
                 and previous_shot.data != earlier == shot
                 and not self.tabs.is_loading()
             )
-            if self.prefill.waits_for_still_page and not has_answered:
-                continue
-            else:
-                pass
             sample = (
                 previous_shot.next_sample(shot)
                 if previous_shot is not None
                 else ScreenSample(shot)
             )
+            sample.inherit_features_from(last_sample)
+            last_sample = sample
+            if self.prefill.waits_for_still_page and not has_answered:
+                continue
+            else:
+                pass
             note = await self.screen_note(
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
             )
@@ -1315,7 +1322,7 @@ class BrowserActions:
                 break
             else:
                 pass
-        return shot
+        return last_sample
 
     async def settle(
         self,
@@ -1329,7 +1336,7 @@ class BrowserActions:
     ) -> bytes | None:
         """Waits SETTLE_S after an action, or less if the page has already answered."""
         started = time.monotonic()
-        shot = await self.prefill_previews(
+        sample = await self.prefill_previews(
             task,
             history,
             previous_shot,
@@ -1342,7 +1349,7 @@ class BrowserActions:
         if (
             self.prefill
             and not self.prefill.waits_for_still_page
-            and shot is not None
+            and sample is not None
             and previous_shot is not None
             and SETTLE_S > ANSWERED_AT_S
         ):
@@ -1350,7 +1357,7 @@ class BrowserActions:
             await asyncio.sleep(max(0, started + ANSWERED_AT_S - time.monotonic()))
             last = await self.screenshot()
             if (
-                previous_shot.data != last == shot
+                previous_shot.data != last == sample.data
                 and self.page is page
                 and not was_loading
                 and not self.tabs.is_loading()
