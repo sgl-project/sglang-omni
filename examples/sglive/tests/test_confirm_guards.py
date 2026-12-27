@@ -1880,3 +1880,56 @@ def test_a_marked_send_asks_whatever_the_model_calls_it(spoken: str, ask: bool) 
         f'<p>Draft to Kai</p><button aria-label="{spoken}" style="position:fixed;inset:0">Send</button>',
         check,
     )
+
+
+@pytest.mark.parametrize("second", ["click 620 500 Send", "enter", "key Space"])
+@pytest.mark.parametrize("first", ["click", "ask click"])
+def test_a_second_send_asks_even_without_a_mark(monkeypatch, first, second):
+    replies = [f"{first} 380 500 Send\n", second, "done"]
+
+    async def deltas(self, client, image: str, text: str):
+        yield replies.pop(0)
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+
+    async def check(page):
+        asked = []
+
+        async def confirm(action):
+            asked.append(action.get("again", False))
+            return not await page.evaluate("window.sends")
+
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await runner.run("Send it once.")
+        assert await page.evaluate("window.sends") == 1
+        assert not runner.send_buttons
+        assert asked == ([False, True] if first == "ask click" else [True])
+
+    run_on_page(
+        '<button style="position:fixed;inset:0" onclick="window.sends++;this.focus()">Send</button>'
+        "<script>window.sends=0</script>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("ask", [False, True])
+def test_separate_send_buttons_are_not_repeats(ask):
+    async def check(page):
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        async with runner.reading():
+            for x in (250, 750):
+                assert await runner.allowed(
+                    {"action": "click", "x": x, "y": 500, "ask": ask}, None
+                )
+        assert confirm.await_count == (2 if ask else 0)
+        assert all("again" not in call.args[0] for call in confirm.await_args_list)
+
+    run_on_page(
+        '<button style="position:fixed;inset:0 50% 0 0">Send</button>'
+        '<button style="position:fixed;inset:0 0 0 50%">Send</button>',
+        check,
+    )

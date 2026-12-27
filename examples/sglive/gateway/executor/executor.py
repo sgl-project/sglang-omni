@@ -224,6 +224,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     http: httpx.AsyncClient | None = None
     # Confirmed actions; a confirmation for the same target again says so.
     irreversible: list[dict] = field(default_factory=list)
+    send_buttons: list[tuple[dict, JSHandle]] = field(default_factory=list)
     retry_candidate: dict | None = None
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
