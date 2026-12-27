@@ -1067,12 +1067,13 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
 
     def test_key_enter_in_any_case_is_the_enter_action(self) -> None:
-        for key in ("Enter", "enter", "ENTER"):
+        for key in ("Enter", "enter", "ENTER", " Return ", "NumpadEnter"):
             with self.subTest(key=key):
                 self.assertEqual(tool_action("key", {"key": key}), {"action": "enter"})
-        self.assertEqual(
-            tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
-        )
+        for key in ("Escape", "Shift+Return"):
+            self.assertEqual(
+                tool_action("key", {"key": key}), {"action": "key", "key": key}
+            )
 
     async def test_unicode_separator_in_streamed_tool_arguments(self) -> None:
         """A paragraph separator in the text to type used to cut the JSON event short."""
@@ -1103,6 +1104,40 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(stream=stream):
                 actions = await self.stream_actions(stream + event({}, "tool_calls"))
                 self.assertEqual(actions, [{"action": "enter"}])
+
+    async def test_return_ends_the_tool_batch_before_a_second_key(self) -> None:
+        """The next key could reach a different page after Return submitted a form."""
+        page = AsyncMock()
+        page.evaluate.return_value = ["", False, False]
+        page.frames = []
+        agent = Executor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        )
+        agent.may_act.set()
+        calls = "".join(
+            f"<function=key><parameter=key>{name}</parameter></function>"
+            for name in ("Return", "ArrowLeft")
+        )
+        streams = iter(
+            [
+                event({"content": calls}, "stop"),
+                event({"content": "<function=ignore></function>"}, "stop"),
+            ]
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=next(streams))
+        )
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patched("executor", "SETTLE_S", 0),
+            patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
+            patched("executor", "looks_same", return_value=False),
+        ):
+            async with httpx.AsyncClient(transport=transport) as client:
+                agent.http = client
+                await agent.run("Submit the form")
+        page.keyboard.press.assert_awaited_once_with("Enter")
 
     async def test_native_action_reports_final_usage(self) -> None:
         """A server can report token counts only after the last tool call."""
