@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 import httpx
 from gateway.router import is_surely_side_talk
@@ -58,7 +59,11 @@ class FirstWords:
         else:
             pass
         try:
-            is_certain = not is_stop(text) and await is_surely_side_talk(
+            # Note (Jiaxin Deng): the model once took a stop followed by side talk for side talk as a whole.
+            has_stop = any(
+                is_stop(part.strip()) for part in re.split(r"[^\w\s']+", text)
+            )
+            is_certain = not has_stop and await is_surely_side_talk(
                 gateway.http,
                 EXECUTOR_URL,
                 EXECUTOR_MODEL,

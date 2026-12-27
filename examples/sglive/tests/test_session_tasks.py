@@ -3388,6 +3388,7 @@ def test_side_talk_lets_the_task_go_on_before_the_sentence_is_over(
     [
         "what is for dinner, no wait",
         "stop",
+        "stop. what is for dinner",
         "lost",
         "",
         "timeout",
@@ -3408,7 +3409,7 @@ def test_later_words_hold_the_task_again(
                 if then == "lost" and is_held.is_set():
                     raise httpx.ReadTimeout("no answer")
                 else:
-                    return text == "what is for dinner"
+                    return text.endswith("what is for dinner")
 
             async def reply(prompt: str, step: int) -> str:
                 if step == 2:
