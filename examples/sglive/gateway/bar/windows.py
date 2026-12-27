@@ -30,6 +30,7 @@ from gateway.bar.image import (
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
+    BOX_MIN_WIDTH,
     BOX_WIDTH,
     CAPTION_GAP,
     CARD_HEIGHT,
@@ -37,6 +38,7 @@ from gateway.bar.state import (
     GLASS,
     SCREEN_MARGIN,
     TEXT,
+    TEXT_SIZE,
     WIDTH,
     BarView,
     BoxDrag,
@@ -49,6 +51,7 @@ from gateway.bar.state import (
     button_command,
     clear_height,
     clear_of,
+    held_view,
     inside_screen,
     is_at_caption,
     is_inside,
@@ -316,7 +319,7 @@ class TextBox:
     ) -> None:
         self.scale = scale
         self.fonts = fonts
-        self.minimum_width = width
+        self.minimum_width = min(width, BOX_MIN_WIDTH) if is_free else width
         self.is_free = is_free
         self.size: tuple[float, float] = width, BOX_HEIGHT
         self.room: tuple[float, float] = self.size
@@ -407,7 +410,7 @@ class TextField:
         # A negative size is in pixels, so it follows the scaling of the bar and not that of Tk.
         self.entry = tkinter.Entry(
             self.window,
-            font=("Microsoft YaHei UI", -round(13.5 * scale)),
+            font=("Microsoft YaHei UI", -round(TEXT_SIZE * scale)),
             background=GLASS,
             foreground=TEXT,
             insertbackground=TEXT,
@@ -492,7 +495,7 @@ def main() -> None:
     top = work_area.bottom - height - round(MARGIN * scale)
     fonts = BarFonts(
         label=load_font(LABEL_FONTS, round(11 * scale)),
-        body=load_font(BODY_FONTS, round(13.5 * scale)),
+        body=load_font(BODY_FONTS, round(TEXT_SIZE * scale)),
     )
     root = tkinter.Tk()
     panel = PictureWindow(
@@ -542,6 +545,8 @@ def main() -> None:
 
     phase = Phase.IDLE
     base: Image.Image | None = None
+    # The last view, and the one that is drawn while the user holds a caption.
+    received: BarView | None = None
     current: BarView | None = None
     max_height = work_area.bottom - work_area.top - round(2 * MARGIN * scale)
     screen = points(
@@ -622,9 +627,11 @@ def main() -> None:
 
     def can_follow() -> bool:
         """Whether the caption goes along with the pointer of the agent, which it does not while the user has it or is at it."""
-        if caption_id != current.box_id:
+        if reply.drag is not None:
+            return False
+        elif caption_id != current.box_id:
             return True
-        elif is_caption_held or reply.drag is not None:
+        elif is_caption_held:
             return False
         else:
             return not is_at_caption(
@@ -637,7 +644,8 @@ def main() -> None:
         nonlocal reply_left, reply_top, caption_id, caption_point, is_caption_held
         follows = can_follow()
         if caption_id != view.box_id:
-            caption_id, is_caption_held, reply.drag = view.box_id, False, None
+            # Another task takes nothing out of the hand of the user.
+            caption_id, is_caption_held = view.box_id, reply.drag is not None
         else:
             pass
         if follows:
@@ -966,7 +974,7 @@ def main() -> None:
             pass
 
     def refresh() -> None:
-        nonlocal phase, current, pressed_at
+        nonlocal phase, received, current, pressed_at
         hand_back()
         latest = None
         ack_ids = []
@@ -984,7 +992,7 @@ def main() -> None:
             else:
                 pass
         if latest is not None:
-            current, phase = latest, latest.phase
+            received, phase = latest, latest.phase
         else:
             pass
         if latest is not None and has_controls:
@@ -1005,15 +1013,26 @@ def main() -> None:
                 pass
         else:
             pass
+        is_new = latest is not None
+        if received is not None:
+            view = held_view(
+                received,
+                pressed_at is not None and box.layout is not None,
+                caption_point if reply.drag is not None else None,
+            )
+            is_new = is_new or view.reply_point != current.reply_point
+            current = view if is_new else current
+        else:
+            pass
         # An idle wave stands still, so the window is left alone until the view changes.
-        if latest is not None:
+        if is_new:
             redraw()
         elif base is not None and phase is not Phase.IDLE:
             show_wave()
         else:
             pass
         if has_controls and current is not None:
-            show_beside_pointer(latest is not None)
+            show_beside_pointer(is_new)
             close_old_reply()
         else:
             pass

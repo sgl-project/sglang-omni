@@ -166,6 +166,7 @@
         "text": "Not set"
       },
       "problems": null,
+      "steps": 25,
       "status": "SGLive is closed.",
       "next": "First set up a speech model."
     }

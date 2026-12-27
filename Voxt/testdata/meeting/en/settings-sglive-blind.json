@@ -170,6 +170,7 @@
         "text": "Not set"
       },
       "problems": null,
+      "steps": 25,
       "status": "SGLive is closed.",
       "next": "First read and allow what SGLive sends."
     }

@@ -14,7 +14,7 @@ from typing import Protocol
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import TaskBox
+from gateway.bar.box import TaskBox, is_draggable
 from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import (
@@ -29,11 +29,13 @@ from gateway.bar.state import (
     GLASS_OPACITY,
     MAX_TEXT_CHARACTERS,
     READY,
+    TEXT_SIZE,
     BarView,
     Phase,
     Rectangle,
     ReplyTimer,
     box_content,
+    held_view,
     is_inside,
     overlap_area,
     panel_anchor,
@@ -60,8 +62,7 @@ STATUS_TINTS = {
 }
 CARD_HEIGHT = 54
 GAP = 8
-# As wide as the boxes, so that a status is not cut after a few words.
-WIDTH = BOX_WIDTH
+WIDTH = 340
 MAX_COMMAND_WIDTH_POINTS = 956
 STATUS_FONT_POINTS = 12
 BRIEF_FONT_POINTS = 11
@@ -231,6 +232,22 @@ def edit_shortcut_action(event: AppKit.NSEvent) -> str | None:
 
 class FloatingPanel(AppKit.NSPanel):
     editing = False
+    card: AppKit.NSView | None = None
+
+    @objc.python_method
+    def is_card_press(self, event: AppKit.NSEvent) -> bool:
+        return (
+            event.type() == AppKit.NSEventTypeLeftMouseDown
+            and self.card is not None
+            and is_draggable(self.contentView(), event, self.card)
+        )
+
+    def sendEvent_(self, event: AppKit.NSEvent) -> None:
+        # Note (Jiaxin Deng): the scrolled text of the card keeps the press to itself.
+        if self.is_card_press(event):
+            self.performWindowDragWithEvent_(event)
+        else:
+            objc.super(FloatingPanel, self).sendEvent_(event)
 
     def canBecomeKeyWindow(self) -> bool:
         return self.editing
@@ -554,7 +571,7 @@ def main() -> None:
         AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
     )
     small = AppKit.NSFont.systemFontOfSize_weight_(11, AppKit.NSFontWeightMedium)
-    body = AppKit.NSFont.systemFontOfSize_(13.5)
+    body = AppKit.NSFont.systemFontOfSize_(TEXT_SIZE)
     card = glass(((0, BAR_HEIGHT + GAP), (width, CARD_HEIGHT)), 16)
     card_outline = shape(((0, 0), (width, CARD_HEIGHT)), 16, 1.4)
     card_outline.layer().setBorderColor_(layer_color(PANEL_EDGE))
@@ -651,6 +668,7 @@ def main() -> None:
     action_button.setHidden_(not has_controls)
     status.setHidden_(has_controls)
     card.setHidden_(True)
+    panel.card = card
     panel.setDelegate_(controls)
     current_view = BarView(voice="", status=READY, phase=Phase.IDLE, connected=False)
 
@@ -1014,6 +1032,8 @@ def main() -> None:
             CONTROL_BACKGROUND,
         )
         close_box_button.layer().setCornerRadius_(CLOSE_SIZE / 2)
+        box_glass.layer().setBorderWidth_(0.5)
+        box_glass.layer().setBorderColor_(layer_color(PANEL_EDGE))
         return TaskBox(
             panel.collectionBehavior(),
             box_glass,
@@ -1021,7 +1041,7 @@ def main() -> None:
             ConfirmationContent(
                 box_glass, body, text_color(FOREGROUND), text_color(SECONDARY)
             ),
-            is_free,
+            None if is_free else panel,
         )
 
     if has_controls:
@@ -1201,10 +1221,16 @@ def main() -> None:
             is_open = current_view.interactive and (
                 is_question or current_view.assistant_revision != dismissed_revision
             )
-            reply = reply_view(current_view) if is_open else None
+            # Note (Jiaxin Deng): hiding the window under the pointer would end the drag.
+            view = held_view(
+                current_view,
+                task_box.is_in_hand(),
+                reply_box.placed[0] if reply_box.is_in_hand() else None,
+            )
+            reply = reply_view(view) if is_open else None
             place = None
             if reply is not None:
-                place = marker_location(current_view.reply_point, True)
+                place = marker_location(view.reply_point, True)
                 if (
                     place is None and reply.box_id == reply_box.box_id
                 ) or not reply_box.follows(
@@ -1214,12 +1240,12 @@ def main() -> None:
                     place = None, reply_screen()
                 elif place is None:
                     # The display it belongs to is gone, so it goes over the capsule.
-                    current_view = replace(current_view, reply_point=None)
+                    view = replace(view, reply_point=None)
                 else:
                     pass
             else:
                 pass
-            content = box_content(current_view) if is_open else None
+            content = box_content(view) if is_open else None
             if content is not None:
                 task_box.show(
                     content,

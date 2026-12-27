@@ -150,6 +150,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_WINDOW_SCENES` | Comma-separated scenes that `TestWindowPreview` writes: `en`, `zh`, `narrow`, `new`. | Unset: every scene |
 | `VOXTNEW_WINDOW_SHOTS` | Directory where `TestWindowPreview` writes the main window's pages as PNGs, in English and Chinese. | Unset: the test skips |
 | `VOXTNEW_OVERLAY_SHOTS` | Directory where the overlay snapshot tests write PNGs. | Unset: the tests skip |
+| `VOXTNEW_START_SHOTS` | Directory where `TestSGLiveStartOverlayScreenshots` writes the notice of a starting SGLive as PNGs. | Unset: assertions run without writing PNGs |
 | `VOXTNEW_REAL_CUSTOM` | Custom language model for `TestRealServices`, as `<address>\|<model>`. | Unset: the custom case skips |
 | `VOXTNEW_REAL_SERVICES` | `1` runs `TestRealServices` against the remote services whose keys are in the login Keychain (macOS). | Unset: the test skips |
 | `VOXTNEW_RUNTIME_DIR` | Directory with the runtimes that `scripts/mac-regress.sh` uses. | `~/voxtnew-runtime` |
