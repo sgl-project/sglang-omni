@@ -34,7 +34,7 @@ from sglang_omni.models.zonos3.prompt import (
 )
 from tests.unit_test.fixtures.accelerator import require_cuda
 
-MAX_ENCODE_ROWS = 4
+MAX_ENCODE_BATCH = 4
 FRAME_COUNT = 3
 WAIT_SECONDS = 30
 # Placing the padding cutoff by the batch's longest lane moves the random teacher's features by up to 9e-3.
@@ -57,7 +57,7 @@ def build_lanes(
 
 
 def test_a_batch_takes_the_oldest_reference_and_its_nearest_lengths() -> None:
-    encoder = Mock(spec=Zonos3CodecEncoder, max_encode_rows=MAX_ENCODE_ROWS)
+    encoder = Mock(spec=Zonos3CodecEncoder, max_encode_batch=MAX_ENCODE_BATCH)
     hook = Zonos3ReferenceCodeHook(encoder)
     # The two-lane reference is nearest in length but does not fit once two rows are taken.
     pending = {
@@ -107,7 +107,7 @@ def test_references_that_wait_for_an_encode_share_the_next_one(
             -1, CODEBOOK_COUNT, FRAME_COUNT
         )
 
-    encoder = Mock(spec=Zonos3CodecEncoder, max_encode_rows=MAX_ENCODE_ROWS)
+    encoder = Mock(spec=Zonos3CodecEncoder, max_encode_batch=MAX_ENCODE_BATCH)
     encoder.input_conv = SimpleNamespace(weight=torch.empty(0, device="cuda"))
     encoder.encode_lane_batch = encode_lane_batch
     hook = Zonos3ReferenceCodeHook(encoder)
@@ -157,7 +157,7 @@ def test_a_batch_limit_between_powers_of_two_admits_no_more_lanes(
         Mock(get_device_graph_backend=Mock(return_value=graph_backend)),
     )
     monkeypatch.setattr(torch, "get_device_module", lambda _device: MagicMock())
-    encoder = Mock(spec=Zonos3CodecEncoder, max_encode_rows=1, encode_graphs={})
+    encoder = Mock(spec=Zonos3CodecEncoder, max_encode_batch=1, encode_graphs={})
     encoder.input_conv = SimpleNamespace(weight=torch.empty(0))
     Zonos3CodecEncoder.capture_encode_graphs(encoder, 3)
     assert {row_count for row_count, _ in encoder.encode_graphs} == {1, 2, 4}

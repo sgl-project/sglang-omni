@@ -340,7 +340,7 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
                 pending.longest_lane_samples - batch[0].longest_lane_samples
             ),
         ):
-            if lane_count + len(pending.lanes) <= self.encoder.max_encode_rows:
+            if lane_count + len(pending.lanes) <= self.encoder.max_encode_batch:
                 batch.append(pending)
                 lane_count += len(pending.lanes)
                 self.pending_encodes.remove(pending)
@@ -351,7 +351,7 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
     def encode_batch_on_device(
         self, batch: list[PendingReferenceEncode], device: torch.device
     ) -> None:
-        """Encode the batch's lanes in replays of at most max_encode_rows and give each reference its host codes, or every reference the error."""
+        """Encode the batch's lanes in replays of at most max_encode_batch and give each reference its host codes, or every reference the error."""
         lanes = [lane for pending in batch for lane in pending.lanes]
         try:
             with self.encoding_stream(device):
@@ -361,9 +361,9 @@ class Zonos3ReferenceCodeHook(Zonos3ReferenceHook):
                 # Each host copy waits for its replay, so the lanes outlive every read of them.
                 lane_codes = [
                     codes
-                    for start in range(0, len(lanes), self.encoder.max_encode_rows)
+                    for start in range(0, len(lanes), self.encoder.max_encode_batch)
                     for codes in self.encoder.encode_lane_batch(
-                        lanes[start : start + self.encoder.max_encode_rows]
+                        lanes[start : start + self.encoder.max_encode_batch]
                     ).cpu()
                 ]
         except Exception as error:

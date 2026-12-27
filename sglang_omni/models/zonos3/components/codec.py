@@ -401,8 +401,10 @@ class Zonos3CodecDecoder(nn.Module):
         return decode_graph
 
     @torch.inference_mode()
-    def capture_decode_graphs(self, max_row_count: int, max_batch_frames: int) -> None:
-        """Before serving, capture the decode of every graph length at each batch size up to the one that holds max_row_count rows, while rows times frames stay within max_batch_frames, or only of single rows off CUDA.
+    def capture_decode_graphs(
+        self, max_row_count: int, max_captured_batch_frames: int
+    ) -> None:
+        """Before serving, capture the decode of every graph length at each batch size up to the one that holds max_row_count rows, while rows times frames stay within max_captured_batch_frames, or only of single rows off CUDA.
 
         Batch sizes and trunk lengths go largest first so the shared pool grows once.
         """
@@ -413,7 +415,7 @@ class Zonos3CodecDecoder(nn.Module):
             size_count = 1
         for batch_size in reversed(FULL_DECODE_BATCH_SIZES[:size_count]):
             length_count = (
-                min(MAX_DECODER_GRAPH_FRAMES, max_batch_frames // batch_size)
+                min(MAX_DECODER_GRAPH_FRAMES, max_captured_batch_frames // batch_size)
                 // DECODER_GRAPH_FRAME_MULTIPLE
             )
             for length_index in range(length_count, 0, -1):
