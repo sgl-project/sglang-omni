@@ -956,17 +956,25 @@ class DesktopPage:
                     raise PlaywrightError("Text focus changed before paste")
                 else:
                     before = ax.selection(element)
-            if not paste.owns_clipboard():
-                raise PlaywrightError("Clipboard changed before paste")
+            if getattr(paste, "use_unicode", False) is True:
+                # Every declared format was unreadable. The original clipboard
+                # is untouched, so Unicode key events avoid both a false
+                # permission failure and an empty clipboard after the paste.
+                type_characters(text)
+                await ax.wait_for_paste(element, before)
+            elif not paste.owns_clipboard():
+                raise PlaywrightError(
+                    f"Clipboard changed before paste. {ax.PASTE_PERMISSION_GUIDANCE}"
+                )
             else:
                 keypress("Command+v")
-            try:
-                await ax.wait_for_paste(element, before)
-            except asyncio.CancelledError:
-                # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
-                # once would have it paste the user's own clipboard into the page.
-                await asyncio.sleep(PASTE_GRACE_S)
-                raise
+                try:
+                    await ax.wait_for_paste(element, before)
+                except asyncio.CancelledError:
+                    # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
+                    # once would have it paste the user's own clipboard into the page.
+                    await asyncio.sleep(PASTE_GRACE_S)
+                    raise
         return element != approved_focus
 
     async def press_listed(

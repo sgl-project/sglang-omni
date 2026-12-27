@@ -3931,7 +3931,9 @@ def test_paste_skips_unreadable_format_and_restores_readable_contents(
     )
     original = Mock()
     original.types.return_value = [string_type, "com.example.unreadable"]
-    original.dataForType_.side_effect = lambda kind: readable if kind == string_type else None
+    original.dataForType_.side_effect = lambda kind: (
+        readable if kind == string_type else None
+    )
 
     board = Mock()
     board.pasteboardItems.return_value = [original]
@@ -3952,6 +3954,117 @@ def test_paste_skips_unreadable_format_and_restores_readable_contents(
     assert len(restored) == 1
     assert restored[0].stringForType_(string_type) == readable_text
     assert "com.example.unreadable" not in restored[0].types()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+@pytest.mark.parametrize("declared_without_item", [False, True])
+def test_paste_with_no_readable_format_uses_unicode_and_keeps_clipboard(
+    monkeypatch: pytest.MonkeyPatch, declared_without_item: bool
+) -> None:
+    original = Mock()
+    original.types.return_value = ["com.example.unreadable"]
+    original.dataForType_.return_value = None
+    board = Mock()
+    board.pasteboardItems.return_value = [] if declared_without_item else [original]
+    board.types.return_value = ["com.example.unreadable"]
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好") as paste:
+        assert paste.use_unicode is True
+
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_set_data_false_skips_only_the_unsaved_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """False is not a whole-input failure: the readable format is still restored."""
+    original = Mock()
+    original.types.return_value = ["com.example.good", "com.example.bad"]
+    original.dataForType_.side_effect = lambda kind: object()
+    saved = Mock()
+    saved.types.return_value = ["com.example.good"]
+    saved.setData_forType_.side_effect = lambda data, kind: kind == "com.example.good"
+    pasted = Mock()
+    monkeypatch.setattr(
+        ax.AppKit,
+        "NSPasteboardItem",
+        Mock(new=Mock(side_effect=[saved, pasted])),
+    )
+    board = Mock()
+    board.pasteboardItems.return_value = [original]
+    board.types.return_value = ["com.example.good", "com.example.bad"]
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = True
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好") as paste:
+        assert paste.use_unicode is False
+
+    assert [call.args[1] for call in saved.setData_forType_.call_args_list] == [
+        "com.example.good",
+        "com.example.bad",
+    ]
+    assert board.writeObjects_.call_args_list[-1].args[0] == [saved]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_write_error_does_not_suggest_permissions_or_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = []
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = False
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with pytest.raises(PlaywrightError) as caught:
+        with ax.Paste("你好"):
+            pass
+
+    message = str(caught.value)
+    assert "not a clipboard permission problem" in message
+    assert "do not retry" in message
+    assert "do not ask the user to enable permissions" in message
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_unreadable_clipboard_types_unicode_without_touching_clipboard(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    typed: list[str] = []
+    monkeypatch.setattr(macos, "type_characters", typed.append)
+
+    async def wait_for_paste(element, before) -> None:
+        return None
+
+    monkeypatch.setattr(ax, "wait_for_paste", wait_for_paste)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你好"}))
+
+    assert typed == ["你好"]
+    assert "key" not in events
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
