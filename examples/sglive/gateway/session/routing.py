@@ -1837,28 +1837,28 @@ class Routing:
                 ),
                 text,
             )
-            if editing_key and untyped:
-                # The words still need focus. Gate the edit separately after typing them.
-                self.executor.untyped_dictation = untyped
-                await self.fast(
-                    {"action": "type_text", "text": untyped[1]},
-                    0.0,
-                    then_key=editing_key,
-                )
+            # Only words still waiting for focus can be transferred to the next utterance.
+            actions = []
+            if untyped and (editing_key or untyped[0] == target):
+                target, actions = untyped
+            if editing_key:
+                actions.append({"action": "press_key", "key": editing_key})
+            else:
+                if actions and actions[-1]["action"] == "type_text":
+                    text = actions.pop()["text"] + text
+                actions.append({"action": "type_text", "text": text})
+            if target is None or not self.executor:
+                await self.fast(actions[0], 0.0)
                 return True
-            if not editing_key and target is not None and self.executor:
-                # Note (XXXXRT666): a new phrase can supersede the previous one while it still waits for focus.
-                if untyped and untyped[0] == target:
-                    text = untyped[1] + text
-                self.executor.untyped_dictation = target, text
-            await self.fast(
-                (
-                    {"action": "press_key", "key": editing_key}
-                    if editing_key
-                    else {"action": "type_text", "text": text}
-                ),
-                0.0,
-            )
+            while actions:
+                action = actions[0]
+                if action["action"] == "type_text":
+                    self.executor.untyped_dictation = target, actions
+                if not await self.fast(
+                    action, 0.0, more=len(actions) > 1, key_target=target
+                ):
+                    break
+                actions.pop(0)
         finally:
             if leaving and self.dictating:
                 self.dictating, self.typed_target = False, None
@@ -1927,10 +1927,10 @@ class Routing:
         action: dict,
         route_ms: float,
         *,
-        then_key: str | None = None,
+        more: bool = False,
         key_target: tuple[int, int] | None = None,
-    ) -> None:
-        """A request the router resolved by itself: one deterministic action, no screenshot loop."""
+    ) -> bool | None:
+        """Only continue a dictated edit after its preceding action succeeded."""
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
         self.fast_action_id += 1
@@ -2089,11 +2089,8 @@ class Routing:
                 **result,
             }
         )
-        if then_key and result["status"] == "succeeded":
-            await self.fast(
-                {"action": "press_key", "key": then_key}, 0.0, key_target=target
-            )
-            return
+        if more and result["status"] == "succeeded":
+            return True
         # Fast actions already record their result in memory as an action.
         done = {
             "type": "done",
