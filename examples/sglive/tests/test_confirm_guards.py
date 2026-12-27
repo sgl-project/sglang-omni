@@ -1248,6 +1248,30 @@ def test_approving_everything_still_asks_before_a_loss(label) -> None:
     run_on_page(f'<button style="position:fixed;inset:0">{label}</button>', check)
 
 
+@pytest.mark.parametrize(
+    "label,text,is_extra",
+    [
+        ("Send", "", True),
+        ("Pay now", "", False),
+        ("Delete forever", "", False),
+        ("Subscribe", "$9.99 per month", False),
+    ],
+)
+def test_only_a_question_without_a_loss_is_an_extra_one(label, text, is_extra) -> None:
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 500, "y": 500, "element": label, "ask": True}
+        assert not await runner.allowed(action, None)
+        assert confirm.await_args.args[0].get("extra", False) is is_extra
+        assert not runner.approves_all
+
+    run_on_page(
+        f'<button style="position:fixed;inset:0">{label}</button><p>{text}</p>', check
+    )
+
+
 @pytest.mark.parametrize("line", ["ask type hello", "ask done", "ask question Which?"])
 def test_a_mark_on_a_line_that_presses_nothing_is_refused(line: str) -> None:
     # As a command that cannot be read, the model gets it back; as prose it would be dropped without a word.
