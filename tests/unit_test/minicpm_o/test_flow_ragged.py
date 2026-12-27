@@ -53,6 +53,7 @@ VOCABULARY_SIZE = 6561
 SPEAKER_DIMENSION = 4
 PROMPT_TOKENS = 8
 UP_RATE = 2
+PROMPT_FRAMES = PROMPT_TOKENS * UP_RATE
 N_TIMESTEPS = 3
 WINDOW_TOKENS = 28
 
@@ -221,6 +222,36 @@ def test_ragged_chunks_match_each_stream_alone(
                 )
 
 
+@pytest.mark.parametrize(
+    ("prompt_counts", "warmup_chunks"),
+    [
+        ([PROMPT_FRAMES], [0, 0]),
+        ([PROMPT_FRAMES] * 3, [0, 0]),
+        ([PROMPT_FRAMES, -1], [0, 0]),
+        ([PROMPT_FRAMES, PROMPT_FRAMES + 1], [0, 0]),
+        ([PROMPT_FRAMES, PROMPT_FRAMES], [0, 1]),
+    ],
+)
+@torch.inference_mode()
+def test_invalid_retention_preserves_all_input_caches(
+    prompt_counts: list[int], warmup_chunks: list[int]
+) -> None:
+    flow = tiny_flow()
+    speakers, caches = warmed_caches(flow, warmup_chunks)
+    attention = [cache["estimator_attention_cache"] for cache in caches]
+    with pytest.raises(ValueError, match="prompt"):
+        flow.inference_chunks(
+            [random_token_ids(WINDOW_TOKENS, row) for row in range(2)],
+            torch.cat(speakers),
+            caches,
+            is_last_chunk=[False, False],
+            n_timesteps=N_TIMESTEPS,
+            prompt_frame_counts=prompt_counts,
+        )
+    for cache, original in zip(caches, attention, strict=True):
+        assert cache["estimator_attention_cache"] is original
+
+
 @torch.inference_mode()
 def test_ragged_retention_keeps_each_streams_own_window_boundaries() -> None:
     flow = tiny_flow()
@@ -237,7 +268,7 @@ def test_ragged_retention_keeps_each_streams_own_window_boundaries() -> None:
             caches,
             is_last_chunk=[False] * 3,
             n_timesteps=N_TIMESTEPS,
-            prompt_frame_counts=[PROMPT_TOKENS * UP_RATE] * 3,
+            prompt_frame_counts=[PROMPT_FRAMES] * 3,
         )
         caches = [cache for _, cache in outputs]
 
@@ -255,6 +286,63 @@ def test_ragged_retention_keeps_each_streams_own_window_boundaries() -> None:
     for cache, frames, history in zip(caches, (38, 50, 16), expected, strict=True):
         attention = cache["estimator_attention_cache"]
         assert torch.equal(attention[..., frames:, :], history)
+
+
+@pytest.mark.accelerator
+@torch.inference_mode()
+def test_bounded_chunk_graph_with_a_spare_row_preserves_previous_caches(
+    monkeypatch: pytest.MonkeyPatch, cublas_flags: CublasFlagSetter
+) -> None:
+    require_cuda()
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    cublas_flags("allow_tf32", False)
+    eager, captured = tiny_flow(), tiny_flow()
+    embeddings, caches = warmed_caches(eager, [0, 0, 0])
+    speakers = torch.cat(embeddings).cuda()
+    eager.cuda()
+    captured.cuda()
+    eager_caches = [
+        {key: value.cuda() for key, value in cache.items()} for cache in caches
+    ]
+    graph_caches = [clone(cache) for cache in eager_caches]
+    captured.decoder.capture_chunk_graphs(
+        stream_counts=(4,),
+        frame_counts=(CODEC_CHUNK_SIZE * UP_RATE,),
+        history_capacity=PROMPT_FRAMES + FLOW_CACHE_TAIL_FRAMES,
+        convolution_cache=graph_caches[0]["estimator_convolution_cache"],
+        attention_cache=graph_caches[0]["estimator_attention_cache"],
+    )
+    replay = Mock(wraps=captured.decoder.replay_chunk)
+    captured.decoder.replay_chunk = replay
+    lengths = ((25, 25, 8), (25, 25, 8), (19, 25, 8), (25, 19, 8))
+    for step, sizes in enumerate(lengths):
+        tokens = [
+            random_token_ids(size + eager.pre_lookahead_len, 10 * step + row).cuda()
+            for row, size in enumerate(sizes)
+        ]
+        previous = [cache["estimator_attention_cache"] for cache in graph_caches]
+        snapshots = [tensor.clone() for tensor in previous]
+        expected = eager.inference_chunks(
+            tokens,
+            speakers,
+            eager_caches,
+            [False] * 3,
+            N_TIMESTEPS,
+            prompt_frame_counts=[PROMPT_FRAMES] * 3,
+        )
+        actual = captured.inference_chunks(
+            tokens,
+            speakers,
+            graph_caches,
+            [False] * 3,
+            N_TIMESTEPS,
+            prompt_frame_counts=[PROMPT_FRAMES] * 3,
+        )
+        torch.testing.assert_close(actual, expected, atol=1e-4, rtol=1e-4)
+        torch.testing.assert_close(previous, snapshots, atol=0, rtol=0)
+        eager_caches = [cache for _, cache in expected]
+        graph_caches = [cache for _, cache in actual]
+    assert replay.call_count == len(lengths)
 
 
 @pytest.mark.accelerator

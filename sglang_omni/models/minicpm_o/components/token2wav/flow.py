@@ -579,12 +579,10 @@ def retained_estimator_cache(
     current: torch.Tensor,
     history: torch.Tensor,
     prompt_frames: int,
-    previous_ends: torch.Tensor | None,
+    ends: list[int],
 ) -> dict[str, torch.Tensor]:
     """Copy the newest generated frames and the prompt out of the reusable attention window."""
     prompt_start = history.shape[4] - prompt_frames
-    ends = previous_ends.tolist() if previous_ends is not None else []
-    assert (ends[-1] if ends else 0) == prompt_start
     remaining = FLOW_CACHE_TAIL_FRAMES - current.shape[4]
     if remaining <= 0:
         current = current[..., -FLOW_CACHE_TAIL_FRAMES:, :]
@@ -805,7 +803,32 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         """Decode one streaming chunk of each of several streams with one estimator pass or chunk graph replay.
 
         Consumes each estimator cache. With prompt lengths, retain the prompt and the most recent generated frames.
+        Omitting prompt lengths drops window boundaries. After an unbounded chunk,
+        start with a fresh prefill to enable bounded retention again.
         """
+        history_counts = [
+            cache["estimator_attention_cache"].shape[4] for cache in caches
+        ]
+        previous_window_ends: list[list[int]] = []
+        if prompt_frame_counts is None:
+            pass
+        elif len(prompt_frame_counts) != len(caches):
+            raise ValueError("Expected one prompt frame count per stream")
+        else:
+            for cache, history_count, prompt_frames in zip(
+                caches, history_counts, prompt_frame_counts, strict=True
+            ):
+                previous_ends = cache.get("estimator_window_ends")
+                ends = previous_ends.tolist() if previous_ends is not None else []
+                generated_frames = history_count - prompt_frames
+                if not 0 <= prompt_frames <= history_count:
+                    raise ValueError("Invalid prompt frame count for cached history")
+                elif (previous_ends is not None) != (generated_frames > 0):
+                    raise ValueError("Window boundaries must cover non-prompt history")
+                elif generated_frames and (not ends or ends[-1] != generated_frames):
+                    raise ValueError("Window boundaries disagree with prompt length")
+                else:
+                    previous_window_ends.append(ends)
         speaker_embeddings = F.normalize(speaker_embeddings, dim=1)
         speaker_embeddings = self.speaker_embedding_projection(speaker_embeddings)
         encoder_groups: dict[tuple[int, bool, int], list[int]] = defaultdict(list)
@@ -851,9 +874,6 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         ]
         frame_counts = [
             hidden_states.shape[1] for hidden_states in hidden_states_by_stream
-        ]
-        history_counts = [
-            cache["estimator_attention_cache"].shape[4] for cache in caches
         ]
         stream_count = len(caches)
         graph = self.decoder.chunk_graph(
@@ -970,7 +990,7 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
                     current,
                     history,
                     prompt_frame_counts[row],
-                    caches[row].get("estimator_window_ends"),
+                    previous_window_ends[row],
                 )
             results.append(
                 (
