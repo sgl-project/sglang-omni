@@ -139,6 +139,46 @@ def fun_cosyvoice3_engine_process_spec(prepared_runtime, config):
     return engine_process_spec
 
 
+@pytest.mark.parametrize("cuda", [False, True])
+def test_cosyvoice_graph_input_defaults_are_cuda_only(
+    monkeypatch: pytest.MonkeyPatch, cuda: bool
+) -> None:
+    monkeypatch.setattr(config_module.current_platform, "is_cuda", lambda: cuda)
+    monkeypatch.setattr(config_module.current_platform, "is_npu", lambda: False)
+    config = FunCosyVoice3PipelineConfig(model_path="model")
+    engine = config.resolved_stage_env_defaults("tts_engine")
+    vocoder = config.resolved_stage_env_defaults("vocoder")
+    for key in (
+        "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH",
+        "SGLANG_OPT_DSV41_DSPARK_PREPARE_INPUTS_ONCE",
+        "SGLANG_OPT_DSV41_DSPARK_MID_FOLD",
+        "SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS",
+    ):
+        assert engine.get(key) == ("1" if cuda else None)
+        assert key not in vocoder
+
+
+def test_cosyvoice_graph_input_defaults_respect_spawn_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config_module.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(config_module.current_platform, "is_npu", lambda: False)
+    fill = "SGLANG_OPT_CUDA_GRAPH_FILL_FAST_PATH"
+    skip = "SGLANG_OPT_DSV41_DSPARK_SKIP_PREFILLED_INPUTS"
+    monkeypatch.delenv(fill, raising=False)
+    monkeypatch.delenv(skip, raising=False)
+    config = ConfigManager(
+        FunCosyVoice3PipelineConfig(model_path="model", env_defaults={fill: "0"})
+    ).merge_config([(f"vocoder.env.{skip}", "0")])
+    prepared_runtime = prepare_pipeline_runtime(config)
+    try:
+        spec = fun_cosyvoice3_engine_process_spec(prepared_runtime, config)
+        with patched_spawn_env(spec):
+            assert os.environ[fill] == os.environ[skip] == "0"
+    finally:
+        prepared_runtime.runtime_dir.close()
+
+
 def test_fun_cosyvoice3_engine_process_spawns_with_per_stream_queues(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
