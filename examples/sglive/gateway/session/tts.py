@@ -234,7 +234,7 @@ class SpeechSynthesizer:
         self.next_speech_id: int = 0
         self.active_state: SpeechPlaybackState | None = None
         self.active_task: asyncio.Task[None] | None = None
-        self.cancel_generation: int = 0
+        self.speech_generation: int = 0
         self.speech_lock: asyncio.Lock = asyncio.Lock()
 
     def audible_speech_id(self) -> int | None:
@@ -254,7 +254,8 @@ class SpeechSynthesizer:
         if not text:
             return None
         else:
-            started_generation = self.cancel_generation
+            self.speech_generation += 1
+            started_generation = self.speech_generation
             async with self.speech_lock:
                 await self.cancel_locked(
                     "superseded",
@@ -262,8 +263,8 @@ class SpeechSynthesizer:
                     record_interruption=False,
                     stop_queued_audio=True,
                 )
-                # Note (sglive): a barge-in or stop that arrived while superseding wins over the new reply.
-                if self.cancel_generation != started_generation:
+                # A newer reply, barge-in or stop can arrive while we wait for the previous audio to stop.
+                if self.speech_generation != started_generation:
                     return None
                 else:
                     self.next_speech_id += 1
@@ -353,7 +354,7 @@ class SpeechSynthesizer:
         stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         """Serialize starts and stops so a barge-in during supersession also stops the replacement."""
-        self.cancel_generation += 1
+        self.speech_generation += 1
         async with self.speech_lock:
             return await self.cancel_locked(
                 reason,
