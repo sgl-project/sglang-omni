@@ -15,8 +15,8 @@
     {
       "page": "cookbook/fun_cosyvoice3.html",
       "title": "Fun-CosyVoice3",
-      "added": 2,
-      "removed": 2
+      "added": 6,
+      "removed": 4
     },
     {
       "page": "cookbook/minimax_music3.html",
@@ -51,7 +51,7 @@
     {
       "page": "developer_reference/ci_labels.html",
       "title": "CI Workflows and Labels",
-      "added": 7,
+      "added": 8,
       "removed": 2
     },
     {
