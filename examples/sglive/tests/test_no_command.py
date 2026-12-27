@@ -131,7 +131,7 @@ def test_the_user_hears_of_it_only_when_every_try_failed(
     assert ended is None and not performed
     assert len(bodies) == model.REPLIES_PER_STEP == 4
     assert [e for e in events if e["type"] == "done"] == [
-        {"type": "done", "status": "failed", "answer": FAILED}
+        {"type": "done", "status": "failed", "reason": "no_command", "answer": FAILED}
     ]
 
 
@@ -211,7 +211,7 @@ def test_a_refusal_ends_the_task_and_is_not_asked_again(
     assert ended is None and not performed
     assert len(bodies) == len(before) + 1
     assert [e for e in events if e["type"] == "done"] == [
-        {"type": "done", "status": "failed", "answer": FAILED}
+        {"type": "done", "status": "failed", "reason": "refused", "answer": FAILED}
     ]
     lines = [r.getMessage() for r in caplog.records]
     kept = [line for line in lines if line.startswith(requests.LOG_PREFIX)]

@@ -35,11 +35,13 @@ ROW_TEXT = (
     f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
     f"({ROW}.innerText||''):'')"
 )
+# Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in).
+ONE_WORD = ".replace(/^\\s*([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])\\s*$/,'$1$2')"
 CONTROL_TEXT = (
     "[renderedText(c),c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
     f"c.labels?[...c.labels].map(renderedText).join(' '):'',{ROW_TEXT}].filter(Boolean)"
-    # Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in). A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
-    ".map(t=>c.matches('label')?t:String(t).replace(/^([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])$/,'$1$2')).join(' ')"
+    # A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
+    f".map(t=>c.matches('label')?t:String(t){ONE_WORD}).join(' ')"
 )
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
 # Open shadow roots and frames of the same origin are searched too; a frame counts from its own corner.
@@ -287,7 +289,7 @@ PRESSED_JS = (
     "const shown=e=>[e.innerText,...[...e.querySelectorAll('slot')].filter(n=>own(e,n))"
     ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent)].map(s=>(s||'').trim()).filter(Boolean).join(' ');"
     "const t=e=>e?[...new Set([shown(e)||e.value,...said(e)]"
-    ".map(s=>String(s||'').trim()).filter(Boolean))].join(' '):'';"
+    f".map(s=>String(s||'').trim(){ONE_WORD}).filter(Boolean))].join(' '):'';"
     # A div made into a button by a script shows it by onclick, by taking the focus or by a pointer cursor. Its text
     # counts as a label only while it is as short as one; a field holds what the user typed. An icon inside inherits the
     # cursor, so the search goes on until something has a name.

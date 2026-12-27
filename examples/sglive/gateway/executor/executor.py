@@ -24,6 +24,7 @@ from gateway.executor.actions import (
     AIMED,
     ENDS_STEP,
     SENDS,
+    one_word,
     presses_focused,
     same_action,
 )
@@ -343,7 +344,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         output = await self.page.click(action, number, look)
         if output.get("result") == "done" and (
             output.get("confirmed") is True
-            or SENDS.fullmatch(action.get("element") or "")
+            or SENDS.fullmatch(one_word(action.get("element") or ""))
         ):
             self.irreversible.append(action)
         return client_result(output)
@@ -957,6 +958,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "stuck",
+                            "reason": (
+                                "page_silent"
+                                if STOPPED_NOTE
+                                in history_parts(recent_screen_actions[-1])[1]
+                                else "no_effect"
+                            ),
                             "answer": f"Stuck: '{history_parts(recent_screen_actions[-1])[0]}' "
                             + (
                                 "opens a page that does not answer."
@@ -1203,13 +1210,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     f"{line}   SKIPPED: {history[-1]} was done first, look again"
                                 )
                                 break
+                        if (
+                            action["action"] in ("progress", "question")
+                            and not action.get("text", "").strip()
+                        ):
+                            action = {
+                                "action": "unreadable",
+                                "message": "it has no words for the user",
+                            }
+                        else:
+                            pass
                         if action["action"] in ("progress", "question"):
-                            text = action.get("text", "").strip()
-                            if not text:
-                                raise ValueError(
-                                    "The model produced an empty user message"
-                                )
-                            elif action["action"] == "question":
+                            text = action["text"].strip()
+                            if action["action"] == "question":
                                 await accept()
                                 pending_question = text
                                 break
@@ -1530,6 +1543,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else "The model stopped without completing the task."
                                 ),
                             }
+                            if action["action"] == "ignore":
+                                event["reason"] = "gave_up"
                             if self.used_draft is not None:
                                 event["drafted"] = self.used_draft
                             await self.emit(event)
@@ -2263,6 +2278,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                     lost_replies += 1
                     await asyncio.sleep(pause_s)
+                    if self.stopped.is_set():
+                        return None
+                    else:
+                        pass
                 if pending_question is not None:
                     # Note (Jinyan): release the model stream before a human may take minutes to answer.
                     await self.may_act.wait()
@@ -2326,6 +2345,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         {
                             "type": "done",
                             "status": "failed",
+                            "reason": (
+                                "refused"
+                                if self.reply_fault() == "refused"
+                                else "no_command"
+                            ),
                             "answer": "The model gave no usable step. Say it again, or choose another model.",
                         }
                     )
@@ -2381,6 +2405,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             {
                 "type": "done",
                 "status": "stuck",
+                "reason": "action_limit",
                 "answer": "The action limit was reached before the task was completed.",
             }
         )

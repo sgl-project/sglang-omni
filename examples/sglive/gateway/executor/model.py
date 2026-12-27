@@ -170,6 +170,14 @@ def pixel_to_grid(value: int, span: int) -> int:
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
+class BrokenReply(ValueError):
+    """The server ended a reply with an error; what came before it was acted on, and asking again can help."""
+
+
+class FilteredReply(ValueError):
+    """The content filter of the server ended a reply; the same request ends the same way."""
+
+
 def wait_after(error: Exception, lost_replies: int) -> float | None:
     """How long to wait before asking again; None when asking again would not help."""
     response = getattr(error, "response", None)
@@ -307,7 +315,7 @@ class ModelCalls:
             async with aclosing(response) as actions:
                 async for action in actions:
                     yield action
-        except (httpx.HTTPError, anthropic.APIError) as error:
+        except (httpx.HTTPError, anthropic.APIError, BrokenReply) as error:
             self.lost_reply = error
 
     def clarified_task(self, task: str) -> str:
@@ -467,7 +475,7 @@ class ModelCalls:
                 else:
                     data = json.loads(payload)
                 if data.get("error"):
-                    raise ValueError("Model returned an error in the tool call stream")
+                    raise BrokenReply("Model returned an error in the tool call stream")
                 else:
                     self.observe_usage(data)
                     choices = action_choices(data.get("choices", []))
@@ -483,7 +491,9 @@ class ModelCalls:
                         part.merge_into(pending)
                     finish = choice.get("finish_reason")
                     if finish and finish not in ("stop", "tool_calls"):
-                        raise ValueError("Incomplete tool call stream")
+                        raise (
+                            FilteredReply if finish == "content_filter" else BrokenReply
+                        )("Incomplete tool call stream")
                     else:
                         calls_finished = bool(finish)
                         continue
@@ -500,15 +510,15 @@ class ModelCalls:
                     break
             else:
                 if pending and not calls_finished:
-                    raise ValueError("Tool call stream ended without a finish marker")
+                    raise BrokenReply("Tool call stream ended without a finish marker")
         if pending:
             indices = sorted(pending)[:CALLS_PER_STEP]
             batch = [pending[i] for i in indices]
             identifiers = {call.id for call in batch}
             if indices != list(range(len(indices))):
-                raise ValueError("Missing tool call index")
+                raise BrokenReply("Missing tool call index")
             elif "" in identifiers or len(identifiers) != len(batch):
-                raise ValueError("Missing or duplicate tool call ID")
+                raise BrokenReply("Missing or duplicate tool call ID")
             else:
                 actions = [
                     self.from_pixels(call.action(EXECUTOR_PARAMETERS)) for call in batch
@@ -1066,7 +1076,7 @@ class ModelCalls:
         else:
             data = json.loads(payload)
         if data.get("error"):
-            raise ValueError("Model returned an error in the action stream")
+            raise BrokenReply("Model returned an error in the action stream")
         else:
             pass
         self.observe_usage(data)
@@ -1079,9 +1089,11 @@ class ModelCalls:
                 if finish_reason == "length":
                     self.cut_off = True
                 elif finish_reason in ("abort", "content_filter", "error"):
-                    raise ValueError(
-                        f"Model ended the action stream with {finish_reason}"
-                    )
+                    raise (
+                        FilteredReply
+                        if finish_reason == "content_filter"
+                        else BrokenReply
+                    )(f"Model ended the action stream with {finish_reason}")
                 else:
                     pass
             else:
