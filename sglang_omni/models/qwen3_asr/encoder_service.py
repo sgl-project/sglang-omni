@@ -134,6 +134,7 @@ class Qwen3ASRPreLMEncoderService(
         cache_max_bytes: int = _CACHE_MAX_BYTES,
         max_batch_size: int = 8,
         max_batch_wait_ms: int = 0,
+        no_speech_head_path: str | None = None,
     ) -> None:
         self.model = model
         reference = next(self.encoder_module(model).parameters())
@@ -172,6 +173,50 @@ class Qwen3ASRPreLMEncoderService(
         self.queue_wait_count = 0
         self.queue_wait_total_s = 0.0
         self.queue_wait_max_s = 0.0
+        self.no_speech_head: (
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
+        ) = None
+        if no_speech_head_path:
+            checkpoint = torch.load(
+                no_speech_head_path, map_location=self.device, weights_only=True
+            )
+            weight = checkpoint["weight"].float().to(self.device)
+            bias = checkpoint["bias"].float().to(self.device)
+            mean_vector = checkpoint["mu"].float().to(self.device).squeeze(0)
+            standard_deviation_vector = (
+                checkpoint["sd"].float().to(self.device).squeeze(0)
+            )
+            expected_feature_dimension = self.hidden_size * 2
+            if (
+                weight.shape != (1, expected_feature_dimension)
+                or bias.numel() != 1
+                or mean_vector.shape != (expected_feature_dimension,)
+                or standard_deviation_vector.shape != (expected_feature_dimension,)
+            ):
+                raise ValueError(
+                    f"no_speech_head dimension mismatch: expected feature dim {expected_feature_dimension}, "
+                    f"got weight={tuple(weight.shape)}, bias={tuple(bias.shape)}, "
+                    f"mu={tuple(mean_vector.shape)}, sd={tuple(standard_deviation_vector.shape)}"
+                )
+            elif not (
+                torch.isfinite(weight).all()
+                and torch.isfinite(bias).all()
+                and torch.isfinite(mean_vector).all()
+                and torch.isfinite(standard_deviation_vector).all()
+            ):
+                raise ValueError("no_speech_head parameters must be finite")
+            elif not (standard_deviation_vector > 0).all():
+                raise ValueError("no_speech_head sd must be finite and positive")
+            else:
+                pass
+            self.no_speech_head = (
+                weight,
+                bias,
+                mean_vector,
+                standard_deviation_vector,
+            )
+        else:
+            pass
         self.encoder_time_s = 0.0
         super().__init__(worker_name=self.WORKER_NAME)
 
@@ -437,6 +482,39 @@ class Qwen3ASRPreLMEncoderService(
         item.precomputed_embeddings = embedding
         item.feature = None
         item.format = MultimodalInputFormat.PRECOMPUTED_EMBEDDING
+        if (
+            self.no_speech_head is not None
+            and embedding.dim() == 2
+            and embedding.shape[0] > 0
+        ):
+            weight, bias, mean_vector, standard_deviation_vector = self.no_speech_head
+            # note (0xtoward): keep the scalar probability on device without calling item() so the pre-LM encoder hot path pays zero host synchronization; result_adapter reads it lazily after LM decode.
+            with torch.no_grad():
+                hidden_states = embedding.float()
+                pooled_features = torch.cat(
+                    [hidden_states.mean(dim=0), hidden_states.max(dim=0).values],
+                    dim=-1,
+                )
+                if pooled_features.shape[0] == mean_vector.shape[0]:
+                    logit = (
+                        torch.matmul(
+                            (pooled_features - mean_vector) / standard_deviation_vector,
+                            weight.t(),
+                        ).squeeze()
+                        + bias.squeeze()
+                    )
+                    no_speech_probability_tensor = torch.sigmoid(logit)
+                    if item.model_specific_data is None:
+                        item.model_specific_data = {}
+                    else:
+                        pass
+                    item.model_specific_data["no_speech_prob_tensor"] = (
+                        no_speech_probability_tensor
+                    )
+                else:
+                    pass
+        else:
+            pass
 
     def drain_batch(
         self,

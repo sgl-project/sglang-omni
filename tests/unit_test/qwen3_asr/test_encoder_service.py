@@ -6,6 +6,7 @@ import contextlib
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -101,6 +102,7 @@ def make_service(
     cache_max_entries: int = 16,
     cache_max_bytes: int = 1 << 20,
     max_batch_size: int = 8,
+    no_speech_head_path: str | None = None,
 ) -> Qwen3ASRPreLMEncoderService:
     service = Qwen3ASRPreLMEncoderService(
         model or StubModel(),
@@ -108,6 +110,7 @@ def make_service(
         cache_max_entries=cache_max_entries,
         cache_max_bytes=cache_max_bytes,
         max_batch_size=max_batch_size,
+        no_speech_head_path=no_speech_head_path,
     )
     SERVICES.append(service)
     return service
@@ -676,3 +679,77 @@ def test_the_device_cache_is_really_reclaimed_after_an_oom() -> None:
 
         device_module.synchronize()
         assert device_module.memory_reserved() < reserved_before
+
+
+def test_encode_attaches_no_speech_probability_tensor_without_host_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    head_path = tmp_path / "no_speech_head.pt"
+    pooled_dimension = HIDDEN_SIZE * 2
+    torch.save(
+        {
+            "weight": torch.ones((1, pooled_dimension), dtype=torch.float32),
+            "bias": torch.tensor([0.0], dtype=torch.float32),
+            "mu": torch.zeros((1, pooled_dimension), dtype=torch.float32),
+            "sd": torch.ones((1, pooled_dimension), dtype=torch.float32),
+        },
+        head_path,
+    )
+    service = make_service(StubModel(), no_speech_head_path=str(head_path))
+    item = make_item(9, 3)
+    original_item = torch.Tensor.item
+
+    def fail_on_host_sync(tensor: torch.Tensor) -> float:
+        raise AssertionError("attach_embedding must not call Tensor.item()")
+
+    monkeypatch.setattr(torch.Tensor, "item", fail_on_host_sync)
+    service.encode_item(item)
+    monkeypatch.setattr(torch.Tensor, "item", original_item)
+
+    no_speech_probability_tensor = item.model_specific_data["no_speech_prob_tensor"]
+    assert isinstance(
+        no_speech_probability_tensor, torch.Tensor
+    ), "encoder service must store no_speech_prob_tensor as a tensor"
+    assert (
+        0.5 < float(no_speech_probability_tensor.item()) <= 1.0
+    ), "positive pooled features with positive weights must yield probability above 0.5"
+
+
+@pytest.mark.parametrize(
+    ("feature_dimension", "weight_fill", "standard_deviation_fill", "error_pattern"),
+    [
+        (HIDDEN_SIZE, 1.0, 1.0, "no_speech_head dimension mismatch"),
+        (HIDDEN_SIZE * 2, 1.0, 0.0, "no_speech_head sd must be finite and positive"),
+        (
+            HIDDEN_SIZE * 2,
+            float("nan"),
+            1.0,
+            "no_speech_head parameters must be finite",
+        ),
+    ],
+)
+def test_encoder_service_rejects_invalid_no_speech_head_checkpoint(
+    tmp_path: Path,
+    feature_dimension: int,
+    weight_fill: float,
+    standard_deviation_fill: float,
+    error_pattern: str,
+) -> None:
+    head_path = tmp_path / "invalid_no_speech_head.pt"
+    torch.save(
+        {
+            "weight": torch.full(
+                (1, feature_dimension), weight_fill, dtype=torch.float32
+            ),
+            "bias": torch.tensor([0.0], dtype=torch.float32),
+            "mu": torch.zeros((1, feature_dimension), dtype=torch.float32),
+            "sd": torch.full(
+                (1, feature_dimension), standard_deviation_fill, dtype=torch.float32
+            ),
+        },
+        head_path,
+    )
+
+    with pytest.raises(ValueError, match=error_pattern):
+        make_service(StubModel(), no_speech_head_path=str(head_path))

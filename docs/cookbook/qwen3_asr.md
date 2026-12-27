@@ -394,3 +394,7 @@ sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B \
 ```
 
 Async decode is enabled by default. Set `--asr.factory.enable_async_decode false` to compare synchronous execution. See [Scheduling defaults](../developer_reference/qwen3_asr_concurrency_profile.md#scheduling-defaults) for prefill coalescing and the [historical capacity sweep](../developer_reference/qwen3_asr_concurrency_profile.md#capacity-sweep) for the evidence behind the defaults. These results are specific to their recorded hardware and workload.
+
+## Optional pre-LM no-speech probe
+
+Set `--asr.factory.no_speech_head_path` (or `stages.asr.factory.no_speech_head_path`) to score pooled pre-LM encoder embeddings on device without host synchronization during encoding, then pass `return_no_speech_prob=true` on `/v1/audio/transcriptions` to receive `sglext.no_speech_prob`. The checkpoint is a PyTorch dictionary containing float32 tensors `weight` of shape `(1, 2 * hidden_size)`, scalar `bias`, and standardization vectors `mu` and `sd` of shape `(2 * hidden_size,)` applied to concatenated mean- and max-pooled encoder outputs. This option requires `enable_pre_lm_encoder=true` on a non-MPS backend and is omitted from responses when unset.

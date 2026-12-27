@@ -641,19 +641,55 @@ def make_qwen3_asr_scheduler_adapters(
             time.perf_counter() - data.engine_start_s if data.engine_start_s else 0.0
         )
         resolved_language = data.language or detected_language
+        no_speech_probability: float | None = None
+        if data.req is not None and data.req.multimodal_inputs is not None:
+            mm_items = data.req.multimodal_inputs.mm_items
+            if mm_items:
+                window_probabilities: list[float] = []
+                all_windows_scored = True
+                for item in mm_items:
+                    specific_data = item.model_specific_data
+                    probability_tensor = (
+                        specific_data.get("no_speech_prob_tensor")
+                        if specific_data is not None
+                        else None
+                    )
+                    if isinstance(probability_tensor, torch.Tensor):
+                        probability_value = float(probability_tensor.item())
+                        if math.isfinite(probability_value):
+                            window_probabilities.append(probability_value)
+                        else:
+                            all_windows_scored = False
+                            break
+                    else:
+                        all_windows_scored = False
+                        break
+                if all_windows_scored and window_probabilities:
+                    no_speech_probability = min(window_probabilities)
+                else:
+                    pass
+            else:
+                pass
+        else:
+            pass
+        result_data = {
+            "text": transcript,
+            "language": resolved_language,
+            "duration_s": data.audio_duration_s,
+            "asr_latency_s": engine_time_s,
+            "finish_reason": data.finish_reason,
+            "usage": {"engine_time_s": engine_time_s},
+            "spec_tokens_details": data.spec_tokens_details,
+            "modality": "text",
+        }
+        if no_speech_probability is not None:
+            result_data["no_speech_prob"] = no_speech_probability
+        else:
+            pass
         return StagePayload(
             request_id=payload.request_id,
             request=payload.request,
-            data={
-                "text": transcript,
-                "language": resolved_language,
-                "duration_s": data.audio_duration_s,
-                "asr_latency_s": engine_time_s,
-                "finish_reason": data.finish_reason,
-                "usage": {"engine_time_s": engine_time_s},
-                "spec_tokens_details": data.spec_tokens_details,
-                "modality": "text",
-            },
+            data=result_data,
         )
 
     return request_builder, result_adapter

@@ -39,6 +39,7 @@ def create_sglang_qwen3_asr_executor(
     pre_lm_cache_size_bytes: int = 2 * 1024**3,
     pre_lm_max_batch_size: int = 8,
     pre_lm_max_batch_wait_ms: int = 0,
+    no_speech_head_path: str | None = None,
     enable_encoder_cuda_graph: bool = True,
     max_audio_clip_s: float | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
@@ -71,6 +72,7 @@ def create_sglang_qwen3_asr_executor(
         pre_lm_cache_size_bytes=pre_lm_cache_size_bytes,
         pre_lm_max_batch_size=pre_lm_max_batch_size,
         pre_lm_max_batch_wait_ms=pre_lm_max_batch_wait_ms,
+        no_speech_head_path=no_speech_head_path,
         enable_encoder_cuda_graph=enable_encoder_cuda_graph,
         max_audio_clip_s=max_audio_clip_s,
     )
