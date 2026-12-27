@@ -74,6 +74,9 @@ MAX_VISITS = 400
 MAX_DEPTH = 40
 MAX_ROW_VISITS = 20
 TREE_BUDGET_SECONDS = 0.25
+# Reading every text of a window costs more, and is done only for a click that would otherwise ask the user.
+MAX_TEXT_VISITS = 5000
+TEXT_BUDGET_SECONDS = 1.0
 # Clipboard managers do not record an item with these types (nspasteboard.org).
 UNRECORDED_PASTE_TYPES = (
     "org.nspasteboard.TransientType",
@@ -252,6 +255,64 @@ def web_pages(element: AXUIElementRef) -> Iterator[AXUIElementRef]:
             break
 
 
+def surrounding_text(element: AXUIElementRef) -> str | None:
+    """Every text of the web page that an element is in; None unless all of it could be read."""
+
+    class Unreadable(Exception):
+        pass
+
+    def read(node: AXUIElementRef, name: str):
+        error, value = AX.AXUIElementCopyAttributeValue(node, name, None)
+        if error == AX.kAXErrorSuccess:
+            return value
+        elif error in OPTIONAL_ATTRIBUTE_ERRORS:
+            return None
+        else:
+            raise Unreadable
+
+    with objc.autorelease_pool():
+        try:
+            pages = list(web_pages(element))
+            if not pages:
+                # Note (Jiaxin Deng): a native window may draw an amount itself, which is not in this tree.
+                return None
+            # The title may be the only place that says Checkout.
+            window = read(element, "AXWindow")
+            title = read(window, "AXTitle") if window is not None else None
+            texts = [" ".join(str(title or "").split())]
+            # Last in, first out, so that the texts keep the order of the page.
+            queue = [pages[-1]]
+            deadline = time.monotonic() + TEXT_BUDGET_SECONDS
+            has_text = False
+            for _ in range(MAX_TEXT_VISITS):
+                if not queue:
+                    # Note (Jiaxin Deng): a bold word or a link splits a text, as in "This <b>cannot</b> be undone".
+                    joined = ("\n".join(texts), " ".join(texts), "".join(texts))
+                    return "\n".join(joined) if has_text else None
+                elif time.monotonic() >= deadline:
+                    return None
+                node = queue.pop()
+                role = read(node, "AXRole")
+                children = read(node, "AXChildren") or ()
+                if role == "AXWebArea" and not children:
+                    # Note (Jiaxin Deng): Chromium lists a frame before what is in it, which may be the amount.
+                    return None
+                queue.extend(reversed(children))
+                names = ["AXTitle", "AXDescription"]
+                if read(node, "AXSubrole") != "AXSecureTextField":
+                    names.append("AXValue")
+                found = [
+                    " ".join(text.split())
+                    for name in names
+                    if isinstance(text := read(node, name), str) and text.strip()
+                ]
+                has_text = has_text or (role == "AXStaticText" and bool(found))
+                texts.extend(found)
+        except Unreadable:
+            return None
+    return None
+
+
 def page_urls(element: AXUIElementRef) -> Iterator[str]:
     for page in web_pages(element):
         url = attribute(page, "AXURL")
@@ -322,14 +383,17 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
             element = (page or queue).popleft()
             if attribute(element, "AXHidden"):
                 continue
-            children = visible_children(element)
             raw_role = role_of(element)
-            if not in_page and raw_role in ("AXOutline", "AXTable"):
-                # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
-                on_screen = attribute(element, "AXVisibleRows")
-                if on_screen:
-                    header = attribute(element, "AXHeader")
-                    children = [*on_screen, *([] if header is None else [header])]
+            # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
+            if (
+                not in_page
+                and raw_role in ("AXOutline", "AXTable")
+                and (on_screen := attribute(element, "AXVisibleRows"))
+            ):
+                header = attribute(element, "AXHeader")
+                children = [*on_screen, *([] if header is None else [header])]
+            else:
+                children = visible_children(element)
             if children:
                 target = page if in_page or raw_role == "AXWebArea" else queue
                 target.extend(children[: MAX_VISITS - len(target)])

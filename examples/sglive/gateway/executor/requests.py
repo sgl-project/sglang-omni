@@ -9,18 +9,24 @@ import ipaddress
 import itertools
 import json
 import os
+import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
 from gateway import config
 from gateway.executor.prompts import SYSTEM_PROMPT
+from gateway.model_profiles import model_profile
 from pydantic import JsonValue
 
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
+THINKING_OFF = {"type": "disabled"}
 UPLOAD_IDS = itertools.count(1)
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 # Note (Jiaxin Deng): the mounts of every HTTP client. Python also reads the proxy from the settings of macOS, but not that
@@ -42,18 +48,69 @@ async def screen_upload(emit: Callable[[dict], Awaitable[None]]) -> AsyncIterato
         await emit({**event, "state": "end"})
 
 
+@dataclass(frozen=True)
+class Turn:
+    """One utterance or typed request, and where the records of the model calls made for it go."""
+
+    id: str
+    emit: Callable[[dict], Awaitable[None]]
+
+
+TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
+
+
+def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) -> None:
+    """Names the model calls that follow in this task, and in the tasks it starts, after one turn: the client's
+    request when it sent an id, so its client can find them."""
+    TURN.set(Turn(request_id or f"turn-{uuid.uuid4().hex[:12]}", emit))
+
+
+@asynccontextmanager
+async def model_call(kind: str) -> AsyncIterator[str]:
+    """Gives one request to a model server its id, then records the request with its send and end times.
+
+    The times are wall-clock nanoseconds, the clock of the sglang-omni request profiler, so the server's own
+    records of the request can be found by its id and lined up with the gateway's.
+    """
+    turn = TURN.get()
+    # SGLang refuses a rid in use, and another gateway may send the same client id to one server.
+    call_id = f"{turn.id if turn else 'gateway'}-{kind}-{uuid.uuid4().hex[:12]}"
+    sent_ns = time.time_ns()
+    try:
+        yield call_id
+    finally:
+        if turn is not None:
+            await turn.emit(
+                {
+                    "type": "model_call",
+                    "turn": turn.id,
+                    "id": call_id,
+                    "kind": kind,
+                    "sent_ns": sent_ns,
+                    "ended_ns": time.time_ns(),
+                }
+            )
+        else:
+            pass
+
+
+def with_call_id(body: dict, call_id: str, base_url: str) -> dict:
+    """SGLang names its own records of a request after its rid; hosted APIs reject the field."""
+    # Note (Jiaxin Deng): Voxt gives a custom service no request shape, also when it is a hosted one.
+    if (
+        config.request_shape is None
+        and model_profile(body["model"]).sglang_extensions
+        and is_own_server(base_url)
+    ):
+        return {**body, "rid": call_id}
+    else:
+        return body
+
+
 def executor_headers(key_variable: str = "EXECUTOR_API_KEY") -> dict[str, str]:
     """Attach credentials per request because the router also uses its client for ASR."""
     key = os.environ.get(key_variable, "").strip()
     return {"Authorization": f"Bearer {key}"} if key else {}
-
-
-def uses_sglang_extensions(model: str) -> bool:
-    """Whether this model's server is sglang/vLLM-style and accepts its Chat Completions extensions, as
-    opposed to OpenAI's hosted API, which rejects unrecognized fields outright. gpt-oss is an open-weight
-    model commonly self-served by sglang, not OpenAI's own naming for a hosted one."""
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return not name.startswith("gpt-") or name.startswith("gpt-oss")
 
 
 def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
@@ -70,34 +127,35 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def rejects_custom_temperature(model: str) -> bool:
-    """Whether OpenAI's hosted API for this model only accepts the default temperature (1), rejecting any
-    other value outright. True of the gpt-6 family; gpt-4o and gpt-5 still accept temperature 0.
-    """
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    return name.startswith("gpt-6")
-
-
-def with_reasoning(body: dict, reasoning: str | None) -> dict:
+def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
+    shape = config.request_shape
+    profile = model_profile(body["model"])
+    extra_body = dict(shape.extra_body) if shape else {}
+    if not profile.thinking_switch and extra_body.get("thinking") == THINKING_OFF:
+        # Voxt turns thinking off for all of Moonshot's models.
+        del extra_body["thinking"]
+        reasoning = reasoning or "low"
+    else:
+        pass
     if reasoning:
         body.pop("chat_template_kwargs", None)
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
-    shape = config.request_shape
-    if shape or not uses_sglang_extensions(body["model"]):
+    # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
+    if shape or not profile.sglang_extensions or not is_own_server(base_url):
         if not reasoning:
             body.pop("chat_template_kwargs", None)
         body.pop("priority", None)
         if isinstance(body.get("stream_options"), dict):
             body["stream_options"].pop("continuous_usage_stats", None)
-    if rejects_custom_temperature(body["model"]):
+    if not profile.custom_temperature:
         body.pop("temperature", None)
     if shape:
         body[shape.max_tokens_field] = body.pop("max_tokens")
-        return merge_patch(body, shape.extra_body)
-    elif not uses_sglang_extensions(body["model"]) and "max_tokens" in body:
+        return merge_patch(body, extra_body)
+    elif not profile.sglang_extensions and "max_tokens" in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
     return body
 

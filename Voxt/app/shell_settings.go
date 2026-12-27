@@ -87,11 +87,12 @@ func settingsSectionIcon(id string) icons.Icon {
 // forced light or dark theme, the UI scale, which grows the text and the
 // spacing (sizes of our own scale with px), and the design tokens
 // (ui_tokens.go) over MyGo's colours.
-func applyTheme(c *ui.Context, theme string, scale float64, palette string) {
+func applyTheme(c *ui.Context, theme string, scale float64, palette, readingFont string) {
 	sys := c.Theme()
 	th := *sys
-	if (theme == "light" && sys.Dark) || (theme == "dark" && !sys.Dark) {
-		if theme == "dark" {
+	forceDark := theme == "dark" || theme == "black"
+	if (theme == "light" && sys.Dark) || (forceDark && !sys.Dark) {
+		if forceDark {
 			th = *ui.DarkTheme()
 		} else {
 			th = *ui.LightTheme()
@@ -105,7 +106,8 @@ func applyTheme(c *ui.Context, theme string, scale float64, palette string) {
 		th.FontSize *= s
 		th.Spacing *= s
 	}
-	styleTheme(&th, palette)
+	styleThemeMode(&th, palette, theme == "black")
+	th.Font = readingFont
 	c.SetTheme(&th)
 }
 
@@ -417,7 +419,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		}
 		note := ""
 		if len(services) == 0 {
-			note = i18n.T("Ask and Translate need one. Voxt sends it text, never your audio")
+			note = i18n.T("Rewrite and Translate need one. Voxt sends it text, never your audio")
 		}
 		navRow(c, "models-add-service", i18n.T("Add an AI service…"), note, "", func() { actions.navigate("/settings/language-models") })
 	})

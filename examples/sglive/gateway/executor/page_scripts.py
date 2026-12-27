@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from gateway.executor.targets import BOXES
+from gateway.executor.targets import BOXES, KINDS
 
 # Note (Jiaxin Deng): static on purpose; an animated mark changes the frame during settle, so frame prefill would miss.
 MARK_JS = """([x,y])=>{document.getElementById('__sglive_mark')?.remove();if(x===null)return;
@@ -10,30 +10,36 @@ const m=document.createElement('div');m.id='__sglive_mark';
 m.style.cssText=`position:fixed;left:${x-14}px;top:${y-14}px;width:28px;height:28px;border:3px solid #ff3b30;
 border-radius:50%;box-sizing:border-box;pointer-events:none;z-index:2147483647`;document.documentElement.appendChild(m)}"""
 CONTROLS = "a,button,input,select,textarea,label,[role=button]"
+CLICKABLE_PARENTS = (
+    "a,button,[role=button],[role=tab],[role=checkbox],[role=radio],"
+    "[role=switch],[role=menuitem],[role=option],[onclick],[tabindex]"
+)
+MARK_CLICKABLE_LABELS_JS = (
+    "(()=>{const roots=[document];for(const r of roots)for(const e of r.querySelectorAll('*'))"
+    "if(e.shadowRoot)roots.push(e.shadowRoot);"
+    "const hasEv=n=>typeof getEventListeners==='function'&&"
+    "['click','mousedown','mouseup','pointerdown','pointerup'].some(k=>getEventListeners(n)[k]?.length);"
+    "const hasReact=n=>Object.keys(n).some(k=>k.startsWith('__reactProps$')&&(n[k]?.onClick||n[k]?.onMouseDown||n[k]?.onPointerDown));"
+    "const isReactRoot=n=>Object.keys(n).some(k=>k.startsWith('_reactListening'));"
+    "const set=new WeakSet();for(const r of roots)for(const l of r.querySelectorAll('label')){"
+    "let ok=hasEv(l)||hasReact(l);"
+    "for(let n=l.assignedSlot||l.parentElement||l.getRootNode().host;"
+    "!ok&&n&&n!==document.body&&n!==document.documentElement;"
+    "n=n.assignedSlot||n.parentElement||n.getRootNode().host)"
+    "if(hasReact(n)||(hasEv(n)&&!isReactRoot(n)))ok=true;"
+    "if(ok)set.add(l)}window.sgliveClickableLabels=set})()"
+)
 # A checkbox or radio without a label of its own is named by the row it stands in.
+ROW = "(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement||c)"
 ROW_TEXT = (
     f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
-    "((c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement||{}).innerText||''):'')"
+    f"({ROW}.innerText||''):'')"
 )
 CONTROL_TEXT = (
-    "[c.innerText,c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
-    f"c.labels?[...c.labels].map(l=>l.innerText).join(' '):'',{ROW_TEXT}].filter(Boolean).join(' ')"
-)
-DESCRIBE_JS = (
-    f"([x,y,kind])=>{{const e=document.elementFromPoint(x,y);if(!e)return null;const c=e.closest('{CONTROLS}')||e;"
-    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!e.closest(kind),"
-    f"text:{CONTROL_TEXT}.slice(0,300)}}}}"
-)
-SNAP_JS = (
-    f"([x,y,words,radius,kind])=>{{let best=null,bs=1e9;for(const c of document.querySelectorAll(kind||'{CONTROLS}')){{"
-    "const r=c.getBoundingClientRect();if(!r.width||!r.height)continue;"
-    f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
-    "if(!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
-    "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
-    "const h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!h||!(c===h||c.contains(h)))continue;"
-    # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.
-    "const sc=d+(k.filter(w=>w.length>2).every(w=>words.includes(w))?0:radius);"
-    "if(d<=radius&&sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
+    "[renderedText(c),c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
+    f"c.labels?[...c.labels].map(renderedText).join(' '):'',{ROW_TEXT}].filter(Boolean)"
+    # Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in). A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
+    ".map(t=>c.matches('label')?t:String(t).replace(/^([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])$/,'$1$2')).join(' ')"
 )
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
 # Open shadow roots and frames of the same origin are searched too; a frame counts from its own corner.
@@ -42,6 +48,11 @@ CONTROL_JS = (
     # The label of a button component is in the page and only shown in its slot.
     "const said=e=>e.textContent+[...e.querySelectorAll('slot')].flatMap(s=>s.assignedNodes({flatten:true}))"
     ".map(n=>n.textContent).join('');const own=e=>e.tagName+said(e);"
+    "const slotText=e=>[...e.querySelectorAll('slot')].flatMap(s=>s.assignedNodes().length?s.assignedNodes({flatten:true}):[])"
+    ".map(n=>n.innerText??n.textContent).join('');const renderedText=e=>(e.innerText||'')+slotText(e);"
+    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.matches&&e.matches(s))return e;return null};"
+    "const holds=(e,h)=>{for(let n=h;n;n=n.assignedSlot||n.parentElement)if(e===n)return true;return false};"
     # The row of a button in a shadow root can be outside it.
     "const rowOf=e=>{for(;e;e=e.getRootNode().host){const r=e.closest(ROWS);if(r)return r}return null};"
     # Outside a marked row, the parent stands for the row, unless it is the page itself or holds controls of one name,
@@ -50,17 +61,19 @@ CONTROL_JS = (
     "lists.set(p,p===p.ownerDocument.body||new Set(names).size<names.length)}return lists.get(p)};"
     "const around=e=>rowOf(e)||(e.parentElement&&!list(e.parentElement)?e.parentElement:null);"
     "const text=e=>{const r=around(e);if(r&&!row.has(r))row.set(r,said(r));return own(e)+'|'+(r?row.get(r):'')};"
-    # A frame can be drawn larger or smaller than the page in it.
-    "const corner=f=>{const r=f.getBoundingClientRect(),sx=r.width/f.offsetWidth||1,sy=r.height/f.offsetHeight||1;"
-    "return [r.x+f.clientLeft*sx,r.y+f.clientTop*sy,sx,sy]};"
+    # A frame can be drawn larger or smaller than the page in it, and CSS padding shifts its inner viewport.
+    "const corner=f=>{const r=f.getBoundingClientRect(),s=getComputedStyle(f),sx=r.width/f.offsetWidth||1,sy=r.height/f.offsetHeight||1;"
+    "return [r.x+(f.clientLeft+(parseFloat(s.paddingLeft)||0))*sx,r.y+(f.clientTop+(parseFloat(s.paddingTop)||0))*sy,sx,sy]};"
     "const whole=(e,r=e.getBoundingClientRect())=>{for(let w=e.ownerDocument.defaultView;w&&w!==window;w=w.parent){"
     "const [x,y,sx,sy]=corner(w.frameElement);r=new DOMRect(r.x*sx+x,r.y*sy+y,r.width*sx,r.height*sy)}return r};"
     "const cut=(a,b)=>{const x=Math.max(a.left,b.left),y=Math.max(a.top,b.top);return new DOMRect(x,y,"
     "Math.max(0,Math.min(a.right,b.right)-x),Math.max(0,Math.min(a.bottom,b.bottom)-y))};"
     # Where the content of an element can be seen: in a frame or a scrolled list, only what that has not cut off.
-    "const shown=new Map(),inside=e=>{if(!shown.has(e)){let box=within(e);const {overflow,display}=getComputedStyle(e);"
+    "const shown=new Map(),inside=e=>{if(!shown.has(e)){let box=within(e);const s=getComputedStyle(e),{overflow,display}=s;"
     "if(e.contentDocument){const [x,y,sx,sy]=corner(e);"
-    "box=cut(box,whole(e,new DOMRect(x,y,e.clientWidth*sx,e.clientHeight*sy)))}"
+    "const w=Math.max(0,e.clientWidth-(parseFloat(s.paddingLeft)||0)-(parseFloat(s.paddingRight)||0));"
+    "const h=Math.max(0,e.clientHeight-(parseFloat(s.paddingTop)||0)-(parseFloat(s.paddingBottom)||0));"
+    "box=cut(box,whole(e,new DOMRect(x,y,w*sx,h*sy)))}"
     "else if(!overflow.includes('visible')&&!/^(inline|contents)$/.test(display)&&!e.matches('html,body'))"
     "box=cut(box,whole(e));shown.set(e,box)}return shown.get(e)};"
     # What is placed on its own is not cut off by the elements it is not placed in.
@@ -73,7 +86,7 @@ CONTROL_JS = (
     "const under=(x,y)=>{const path=[];for(let root=document;root;){const e=root.elementFromPoint(x,y);"
     "if(!e||e===path.at(-1))break;path.push(e);if(e.contentDocument){const [left,top,sx,sy]=corner(e);x=(x-left)/sx;y=(y-top)/sy}"
     "root=e.shadowRoot||e.contentDocument}return path};"
-    "const open=(e,r,p)=>under(...(p||[r.x+r.width/2,r.y+r.height/2])).some(h=>e.contains(h));"
+    "const open=(e,r,p)=>under(...(p||[r.x+r.width/2,r.y+r.height/2])).some(h=>holds(e,h));"
     "const roots=()=>{const found=[document];for(const root of found)for(const e of root.querySelectorAll('*')){"
     "const inner=e.shadowRoot||e.contentDocument;if(inner)found.push(inner)}return found};"
     # A video or a canvas is a control too: it is known by its place, as its picture changes all the time.
@@ -84,6 +97,62 @@ CONTROL_JS = (
     "const mark=e=>{const r=rowOf(e);if(r&&!row.has(r))row.set(r,said(r));"
     "return [e.childElementCount?'':own(e)+(e.currentSrc||e.src||''),r?row.get(r):'',"
     "e.checkVisibility({opacityProperty:true,visibilityProperty:true}),e.childElementCount?'':e.textContent]};"
+)
+# Note (if212): these read the label of a control for a name with a Chinese role word.
+LABEL_JS = (
+    f"const any=kind+',{CONTROLS}',wholeLabel=new RegExp(pattern,'i'),"
+    # The text of a control inside a label element or a card names only that control, such as the link in 我已阅读并同意《用户协议》 (I agree to the Terms), and an option names its dropdown only while it shows.
+    "ownLabel=c=>[...c.querySelectorAll(kind+',option:not(:checked)')]"
+    ".reduceRight((t,n)=>t.replace(renderedText(n),' '),renderedText(c)||c.value||c.placeholder||''),"
+    # A box shows a tick, a switch on or off and a dropdown its value, so only a label element shows which one it is.
+    f"shownLabel=c=>[c.matches('{BOXES},{KINDS['dropdown']},[role=switch]')?'':ownLabel(c),...[...c.labels||[]].map(ownLabel)].join(' '),"
+    # The text of a row names its box only if it has no other one.
+    f"rowLabel=c=>c.matches('{BOXES}')&&{ROW}.querySelectorAll('{BOXES}').length<2?{ROW_TEXT}:'',"
+    "labelText=c=>[ownLabel(c),shownLabel(c),rowLabel(c),c.title,c.getAttribute('aria-label'),...[...c.querySelectorAll('img')].map(i=>i.alt)].join(' '),"
+    # A count is no label, such as 120 or 1.2万条 (12,000 comments).
+    "uncounted=t=>t.replace(/\\d+([a-z]+| ?[万亿]?[\\u4e00-\\u9fff]?(?![\\u4e00-\\u9fff]))/gi,' ');"
+)
+# Note (if212): a wrong move opens a link and a miss costs a retry, so the click stays on anything that has the label, and on a control that shows no other one.
+STAY_JS = (
+    "const near=up(e,any),"
+    # Any element can be drawn as a button, so the text at the click counts too.
+    f"here=near||!e.querySelector('{CONTROLS}')?labelText(near||e):[...e.childNodes].map(n=>n.nodeType===3?n.data:'').join(' '),"
+    "saidHere=near?shownLabel(near):renderedText(e);"
+    # An answer is read whole, as 不同意 (Disagree) is not 同意 (Agree), but 立即登录 (Log in now) is 登录 (Log in).
+    "if((/checkbox|radio/.test(kind)?wholeLabel:new RegExp(label,'i')).test(here)"
+    # A Latin text is no other label for a Chinese one, as an icon font writes a bin as delete.
+    "||!(/[\\u4e00-\\u9fff]/.test(label)?/[\\u4e00-\\u9fff]/:/[\\p{L}\\d]/u).test(/\\d/.test(label)?saidHere:uncounted(saidHere)))return null;"
+)
+DESCRIBE_JS = (
+    f"([x,y,kind])=>{{{CONTROL_JS}"
+    "const e=under(x,y).at(-1);if(!e||e.matches('iframe,frame'))return null;"
+    "const local=[e.ownerDocument];for(const root of local)for(const node of root.querySelectorAll('*'))"
+    "if(node.shadowRoot)local.push(node.shadowRoot);"
+    "const unlinked=local.some(root=>[...root.querySelectorAll('label')].some(l=>!l.control));"
+    f"const c=up(e,'{CONTROLS}')||e;"
+    f"return {{tag:c.tagName.toLowerCase(),control:c!==e||e.matches('{CONTROLS}'),kind:!kind||!!up(e,kind),"
+    f"unlinked_label:unlinked,text:{CONTROL_TEXT}.slice(0,300)}}}}"
+)
+SNAP_JS = (
+    f"([x,y,words,radius,kind,label,pattern])=>{{{CONTROL_JS}{LABEL_JS}"
+    "const e=under(x,y).at(-1);if(!e||e.matches('iframe,frame'))return null;"
+    f"if(label){{{STAY_JS}}}"
+    "const local=[e.ownerDocument];for(const root of local)for(const node of root.querySelectorAll('*'))"
+    "if(node.shadowRoot)local.push(node.shadowRoot);"
+    f"let best=null,bs=1e9;for(const root of local)for(const c of root.querySelectorAll(kind||'{CONTROLS}')){{"
+    "if(c.matches('label')&&!c.control&&!c.ownerDocument.defaultView?.sgliveClickableLabels?.has(c)&&"
+    f"!up(c,'{CLICKABLE_PARENTS}'))continue;"
+    "const r=rect(c);if(!r.width||!r.height)continue;"
+    f"const t={CONTROL_TEXT}.toLowerCase();const k=t.match(/[a-z0-9]+/g)||[];"
+    "if(label?!wholeLabel.test(labelText(c)):!words.every(w=>/^[a-z0-9]+$/.test(w)?k.includes(w):t.includes(w)))continue;"
+    "const d=Math.hypot(Math.max(r.left-x,0,x-r.right),Math.max(r.top-y,0,y-r.bottom));"
+    "if(d>radius)continue;"
+    "const hits=under(r.x+r.width/2,r.y+r.height/2);"
+    "if(!hits.length||!(label?up(hits.at(-1),any)===c:hits.some(h=>holds(c,h))))continue;"
+    # A control with no words beyond the name ("Save", not "Save as template") wins over a nearer one.
+    "const more=label?/\\p{L}/u.test(uncounted((shownLabel(c)+rowLabel(c)).replace(wholeLabel,' '))):!k.filter(w=>w.length>2).every(w=>words.includes(w));"
+    "const sc=d+(more?radius:0);"
+    "if(sc<bs){bs=sc;best=[r.x+r.width/2,r.y+r.height/2];}}return best}"
 )
 # Only controls with a name and kind participate in dispatch context comparisons.
 ACTIONABLE_JS = (

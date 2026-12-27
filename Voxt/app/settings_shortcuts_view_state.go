@@ -165,7 +165,7 @@ func presetAboutFor(translator *i18n.Translator, preset string) string {
 	case settings.PresetCommand:
 		return translator.T("%s combination: %s only, away from the letter keys. Good if you keep Option for typing.", uitext.HotkeyTextFor(translator, "RightCommand"), uitext.HotkeyTextFor(translator, "RightCommand"))
 	case settings.PresetMouseMiddle:
-		return translator.T("Middle mouse + %s: click the wheel to transcribe, %s to ask. Mouse shortcuts need Accessibility.", uitext.HotkeyTextFor(translator, "Fn+Shift"), uitext.HotkeyTextFor(translator, "Fn+Control"))
+		return translator.T("Middle mouse + %s: click the wheel to transcribe, %s to rewrite. Mouse shortcuts need Accessibility.", uitext.HotkeyTextFor(translator, "Fn+Shift"), uitext.HotkeyTextFor(translator, "Fn+Control"))
 	}
 	return ""
 }

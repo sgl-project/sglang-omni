@@ -14,7 +14,13 @@ from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
-from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.executor.requests import (
+    executor_headers,
+    model_call,
+    with_call_id,
+    with_reasoning,
+)
+from gateway.model_profiles import model_profile
 from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
@@ -560,15 +566,84 @@ async def ask_router(
     http: httpx.AsyncClient, base_url: str, body: dict[str, object]
 ) -> object:
     try:
-        async with asyncio.timeout(ROUTE_LIMIT_S):
+        async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
             response = await http.post(
-                f"{base_url}/chat/completions", json=body, headers=executor_headers()
+                f"{base_url}/chat/completions",
+                json=with_call_id(body, call_id, base_url),
+                headers=executor_headers(),
             )
     except TimeoutError as exc:
         raise httpx.ReadTimeout(
             f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
         ) from exc
     return response.raise_for_status().json()
+
+
+DIRECT_QUESTION = re.compile(
+    r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
+    r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)\s*[,，:：!！、.。]?\s*"
+    r"((?!\s)(?:[^,，、;；:：。.!！?？“”\"「」\n]|(?<=\d)\.(?=\d))+[。.!！?？]?)\s*$",
+    re.IGNORECASE,
+)
+QUESTION_PROMPT = (
+    "Classify the whole utterance before answering. Output PASS if it is more than one question, "
+    "addresses anyone else (even by a title without punctuation), quotes someone or asks you to do "
+    "anything, including what to say or how to format an answer. Output PASS if an answer could "
+    "depend on a particular person, task, screen, place or "
+    "current facts. Otherwise, for a single self-contained arithmetic or general knowledge question, "
+    "output ANSWER: followed by just the value, name or short fact in the question's language. Never "
+    "report an action or speak as the assistant. If uncertain output PASS."
+)
+
+
+async def answer_side_question(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    question: str,
+    reasoning: str | None,
+) -> str | None:
+    """Answer from the question alone. This request gets no tools, screen or task history."""
+    body = {
+        "model": model,
+        "max_tokens": 80,
+        "temperature": 0,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "messages": [
+            {"role": "system", "content": QUESTION_PROMPT},
+            {"role": "user", "content": question},
+        ],
+    }
+    try:
+        reply = await ask_router(
+            http, base_url, with_reasoning(body, reasoning, base_url)
+        )
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            match = re.fullmatch(r"ANSWER:[ \t]*([^\r\n<>{}]{1,192})", content.strip())
+            answer = match[1].strip() if match else ""
+            # A requested phrase echoed back could look like a report that the task stopped or succeeded.
+            phrase = answer.rstrip("。.!！").casefold()
+            if (
+                not answer
+                or answer.upper() == "PASS"
+                or answer.endswith(("?", "？"))
+                or (not phrase.isdecimal() and phrase in question.casefold())
+            ):
+                return None
+            else:
+                return answer
+        case _:
+            return None
 
 
 WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
@@ -578,7 +653,7 @@ TASK_PROMPT = (
     "You listen while an agent does one task on the user's {target}. The microphone hears everything in the room. The "
     "agent does only this task until it is done or stopped. Decide what the newly heard words are to this task. They are "
     "a speech transcript, so a word can be misheard (for example {vocabulary}). Answer with exactly one word: change, "
-    "stop, progress, other or ignore.\n"
+    "stop, progress, {resume_option}other or ignore.\n"
     "change: the words say how this task should be done or what it should produce: a correction, a detail, a limit, an "
     "addition, a next part, a question about what the task finds, or giving it up for something else that they name.\n"
     "stop: the user wants the task to end and names nothing to do instead.\n"
@@ -587,6 +662,14 @@ TASK_PROMPT = (
     "ignore: not meant for the agent: talk with a person who is there or on the phone, a remark, thoughts, thanks, a filler.\n"
     "Judge by the task and not by the form of the words: a short phrase that fits into the task is a change, and a "
     "command that only a person could follow is ignore. When it is unclear whether the words concern the task, ignore."
+)
+RESUME_QUESTION_RULE = (
+    '\nThe original task is paused after a failed change. The agent has asked "Would you like to resume the original task?" '
+    'Answer resume only for clear permission to continue that task unchanged, such as "continue", "yeah" or "继续吧". '
+    "Answer stop if the user declines, change for a correction or retry, and ignore for an uncertain answer or side conversation."
+)
+PAUSED_TASK_VERDICT = re.compile(
+    r'\s*(?:([a-z]+)[.!。]?|\{\s*"tool"\s*:\s*"([a-z]+)"\s*\})\s*'
 )
 
 
@@ -600,22 +683,34 @@ async def judge_for_task(
     screen: str,
     vocabulary: str,
     reasoning: str | None = None,
+    *,
+    resume_question: bool = False,
 ) -> str:
-    """What words spoken during a screen task are to that task, as one of TASK_WORDS."""
+    """Classify words against the task and any open question about resuming it."""
     target = (
         ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
     )
+    prompt = TASK_PROMPT.format(
+        target=target,
+        vocabulary=vocabulary,
+        resume_option="resume, " if resume_question else "",
+    )
+    if resume_question:
+        prompt += RESUME_QUESTION_RULE
+    else:
+        pass
     said = "\n".join(f'- "{words}"' for words in task_words)
     body = {
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
-        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
         "messages": [
-            {
-                "role": "system",
-                "content": TASK_PROMPT.format(target=target, vocabulary=vocabulary),
-            },
+            {"role": "system", "content": prompt},
             {
                 "role": "user",
                 "content": f"The current task, in the user's words, oldest first:\n{said}\n"
@@ -624,7 +719,7 @@ async def judge_for_task(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
@@ -632,6 +727,21 @@ async def judge_for_task(
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
     content = str(message.get("content") or "").split("</think>")[-1].lower()
+    if resume_question:
+        # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
+        answer = PAUSED_TASK_VERDICT.fullmatch(content)
+        if (
+            not answer
+            or len(choices) != 1
+            or message.get("tool_calls")
+            or choices[0].get("finish_reason") not in (None, "stop", "end_turn")
+        ):
+            return "ignore"
+        else:
+            verdict = answer[1] or answer[2]
+            return verdict if verdict in (*TASK_WORDS, "resume") else "ignore"
+    else:
+        pass
     words = re.findall(r"[a-z]+", content)
     found = {word for word in words if word in TASK_WORDS}
     # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.
@@ -697,7 +807,11 @@ async def route_request(
         "tool_choice": "auto",
         # Note (Jiaxin Deng): the executors share this server; with --enable-priority-scheduling this cut route p50 under
         # 8 sessions from 0.30-0.72 s to 0.18-0.24 s; otherwise ignored unless --abort-on-priority-when-disabled.
-        **({} if model.startswith("claude-") else {"temperature": 0, "priority": 100}),
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
         "messages": [
             {
                 "role": "system",
@@ -713,7 +827,7 @@ async def route_request(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning))
+    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")

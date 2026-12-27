@@ -241,7 +241,7 @@ func (a *app) boxSync() {
 
 // newBoxWin creates the card's window: an ordinary one, or a panel.
 func (a *app) newBoxWin(panel bool) boxWindow {
-	options := cardWindowOptions(i18n.X("voice feature", "Ask"), boxWinW, boxWinH, nil)
+	options := cardWindowOptions(i18n.T("Rewrite"), boxWinW, boxWinH, nil)
 	options.Panel = panel
 	last := &boxLast{}
 	a.box.last = last
@@ -334,13 +334,7 @@ func (a *app) boxDragged() {
 	if a.box.win == nil || !a.box.winShown || a.box.resize.edges != 0 {
 		return
 	}
-	bounds, moved, dragging := draggedBounds(a.box.win, a.box.frame, a.hold.on, a.box.area)
-	if moved {
-		a.boxDraggedTo(bounds)
-	}
-	if !dragging {
-		a.releaseVoice()
-	}
+	a.cardDragged(a.box.win, a.box.frame, a.box.area, a.boxDraggedTo)
 }
 
 // boxDraggedTo keeps the card's window at bounds, on the display it was
@@ -349,14 +343,7 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 	if bounds.X == a.box.frame.X && bounds.Y == a.box.frame.Y {
 		return // boxSync's own move
 	}
-	from := a.box.area
-	a.box.area = ovTestArea
-	if a.overlayNative() {
-		a.box.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
-	}
-	a.holdVoice(bounds, from, a.box.area)
-	a.box.frame.X, a.box.frame.Y = bounds.X, bounds.Y
-	if from != a.box.area {
+	if a.holdCard(bounds, &a.box.frame, &a.box.area) {
 		a.boxSync() // the Fill size is as wide as this display
 	}
 }

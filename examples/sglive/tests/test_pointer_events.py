@@ -6,9 +6,10 @@ import sys
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway.executor import browser, prompts
+from gateway.executor import browser
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
+from gateway.model_profiles import model_profile
 from patching import patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
@@ -98,7 +99,7 @@ def test_a_scroll_at_a_place_on_a_moving_page(
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
     target = macos.Target(5, 6, (100, 200, 1100, 1000), 1, (100, 200, 1100, 1000), 0)
-    place = "960 512" if prompts.uses_pixel_coordinates(model) else "750 500"
+    place = "960 512" if model_profile(model).pixel_coordinates else "750 500"
     texts = []
 
     def shot(**kwargs) -> bytes:

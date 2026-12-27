@@ -25,6 +25,11 @@ const (
 	// https://dev.meta.ai/docs/speech-to-text
 	maxRecording = 10 * time.Minute
 	maxBodyBytes = 32_000_000
+
+	// The documentation gives no limit for keywords (read 2026-12-25), so
+	// this is what Doubao's live endpoint takes. Raise it when Meta
+	// publishes one, or when a longer list is measured to help.
+	maxKeywordTokens = 100
 )
 
 // Client uses one Model API key for both endpoints.
@@ -71,7 +76,7 @@ type request struct {
 }
 
 func (c *Client) settings(encoding, language string, hints []string) request {
-	r := request{Model: c.model, Mode: "PUSH_TO_TALK", AudioEncoding: encoding, Keywords: hints}
+	r := request{Model: c.model, Mode: "PUSH_TO_TALK", AudioEncoding: encoding, Keywords: asr.FitHints(hints, 0, maxKeywordTokens)}
 	// Muse accepts names from its language list. Omit unsupported hints for auto-detection.
 	l, _ := lang.Lookup(language)
 	switch l.Code {

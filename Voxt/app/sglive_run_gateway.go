@@ -176,7 +176,7 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 			})
 		}
 		waits := sgliveWaits(name)
-		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showNotice(waits.notice()) })
+		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showSGLiveStartNotice(waits.notice()) })
 		if err := a.waitForPermission(ctx, gateway, name); err != nil {
 			return err
 		}

@@ -208,7 +208,7 @@ func TestRemotePage(t *testing.T) {
 	if strings.Contains(string(raw), "sk-deep") {
 		t.Fatal("the key is in the settings")
 	}
-	if !has(tt, "Used by Transcribe, Translate, Ask") {
+	if !has(tt, "Used by Transcribe, Translate, Rewrite") {
 		t.Errorf("the row does not say where it is used: %q", tt.Texts())
 	}
 	m, ok := a.featureModel(local.LLM, hotkey.Rewrite)

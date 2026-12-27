@@ -8,7 +8,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -84,44 +83,6 @@ type sessionOverlayViewState struct {
 	Notice      *sessionNoticeViewState `json:"notice,omitempty"`
 	Card        *sessionCardViewState   `json:"card,omitempty"`
 	Menu        *sessionMenuViewState   `json:"menu,omitempty"`
-}
-
-type sessionPillViewState struct {
-	Kind         string `json:"kind"`
-	Title        string `json:"title"`
-	WorkingLabel string `json:"working_label"`
-	WaitingLabel string `json:"waiting_label,omitempty"`
-	SceneText    string `json:"scene_text,omitempty"`
-	SceneLabel   string `json:"scene_label,omitempty"`
-	// Quote is the selection the recording goes over, on one line, or
-	// "Selected text" when its text was not read; empty without one.
-	Quote string `json:"quote,omitempty"`
-	// TabHint is "Tab to switch mode" while the user is learning it
-	// (tabHints); LangText Translate's "→ English"; CanSwitch: the
-	// recording may change: the mode's icon switches the mode, the
-	// language opens its menu.
-	TabHint   string `json:"tab_hint,omitempty"`
-	LangText  string `json:"lang_text,omitempty"`
-	CanSwitch bool   `json:"can_switch,omitempty"`
-	Session   int    `json:"session,omitempty"` // its number, in SceneText too
-	LiveText  string `json:"live_text,omitempty"`
-	// LockedText is the live text as the recording ended, which stays in
-	// place while the session works on it (Overlay.LiveLines).
-	LockedText    string                `json:"locked_text,omitempty"`
-	Frame         settings.CardFrame    `json:"frame,omitzero"` // the size the user dragged the lines to
-	ElapsedText   string                `json:"elapsed_text"`
-	ThinkingLabel string                `json:"thinking_label,omitempty"`
-	Levels        [session.Bars]float64 `json:"levels"`
-	LiveHint      bool                  `json:"live_hint,omitempty"`
-	LivePreview   bool                  `json:"live_preview,omitempty"` // LiveText is livePreview's: drawn dim
-	Heard         bool                  `json:"heard"`
-	Starting      bool                  `json:"starting"`
-	Waiting       string                `json:"waiting"`
-	CanThink      bool                  `json:"can_think"`
-	// Slow: the work has run pillSlowAfter, so × shows.
-	Slow bool `json:"slow,omitempty"`
-	// CancelTip is the × button's tooltip, with the cancel shortcut.
-	CancelTip string `json:"cancel_tip,omitempty"`
 }
 
 const (
@@ -214,6 +175,7 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 		CancelTip:     input.CancelTip,
 		CanSwitch:     snapshot.Switchable && snapshot.State == session.Recording,
 		CanThink:      input.CanThink,
+		CanSkip:       snapshot.State == session.Composing && snapshot.CanSkip,
 	}
 	state.LiveText, state.LiveHint = pillLineFor(translator, snapshot, now)
 	noted := input.PillNoteText != "" && input.PillNoteID == snapshot.ID && snapshot.State == session.Recording
@@ -294,13 +256,13 @@ func limitNoteFor(translator *i18n.Translator, snapshot session.Snapshot, now ti
 	if snapshot.State != session.Recording {
 		return ""
 	}
-	elapsed := snapshot.Elapsed(now)
+	captured := snapshot.CapturedElapsed(now)
 	switch {
-	case snapshot.MaxLen > 0 && snapshot.MaxLen-elapsed <= time.Minute:
-		return translator.T("The length limit stops the recording in %s", clock(max(0, snapshot.MaxLen-elapsed)))
-	case snapshot.UploadLen > 0 && elapsed >= snapshot.UploadLen:
+	case snapshot.MaxLen > 0 && snapshot.MaxLen-captured <= time.Minute:
+		return translator.T("The length limit stops the recording in %s", clock(max(0, snapshot.MaxLen-captured)))
+	case snapshot.UploadLen > 0 && captured >= snapshot.UploadLen:
 		return translator.T("Over the upload size limit: Voxt sends the recording in pieces")
-	case snapshot.UploadLen > 0 && snapshot.UploadLen-elapsed <= 30*time.Second:
+	case snapshot.UploadLen > 0 && snapshot.UploadLen-captured <= 30*time.Second:
 		return translator.T("Near the upload size limit: Voxt will send the recording in pieces")
 	}
 	return ""
@@ -454,7 +416,7 @@ type sessionOverlayStillKey struct {
 
 func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now time.Time) sessionPillProjectionKey {
 	snapshot := input.Snapshot
-	elapsed := snapshot.Elapsed(now)
+	captured := snapshot.CapturedElapsed(now)
 	key := sessionPillProjectionKey{
 		sessionID: snapshot.ID, kind: string(snapshot.Kind), state: string(snapshot.State),
 		partial: snapshot.Partial, spoken: snapshot.Spoken, selection: snapshot.Selection, waiting: string(snapshot.Waiting),
@@ -468,15 +430,15 @@ func sessionPillKeyFor(input sessionOverlayProjectionInput, locale string, now t
 		maxLen: snapshot.MaxLen, uploadLen: snapshot.UploadLen,
 	}
 	if input.ShowTime {
-		key.elapsedSecond = int(elapsed.Seconds())
+		key.elapsedSecond = int(snapshot.Elapsed(now).Seconds())
 	}
-	if snapshot.MaxLen > 0 && snapshot.MaxLen-elapsed <= time.Minute {
+	if snapshot.MaxLen > 0 && snapshot.MaxLen-captured <= time.Minute {
 		key.lengthNear = true
-		key.lengthSecond = int(max(0, snapshot.MaxLen-elapsed).Seconds())
+		key.lengthSecond = int(max(0, snapshot.MaxLen-captured).Seconds())
 	}
 	if snapshot.UploadLen > 0 {
-		key.uploadOver = elapsed >= snapshot.UploadLen
-		key.uploadNear = snapshot.UploadLen-elapsed <= 30*time.Second
+		key.uploadOver = captured >= snapshot.UploadLen
+		key.uploadNear = snapshot.UploadLen-captured <= 30*time.Second
 	}
 	return key
 }
