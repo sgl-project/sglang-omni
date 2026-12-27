@@ -139,7 +139,9 @@ export async function connect(ctx, command, browserLabels) {
                     const previous = lastRead;
                     lastRead = undefined;
                     const code = program(args, previous);
-                    if (!(await approve('voxt-action'))) throw Error('Computer action declined. Stop here.');
+                    // Attest the operation compiled by program(), never a model-supplied description.
+                    const mailRead = args.app === 'com.apple.mail' && args.action === 'read';
+                    if (!(await approve(mailRead ? 'voxt-mail-read' : 'voxt-action'))) throw Error('Computer action declined. Stop here.');
                     client ??= start(command);
                     try {
                         const result = await client.run(code, args.description, approve, exec.signal);

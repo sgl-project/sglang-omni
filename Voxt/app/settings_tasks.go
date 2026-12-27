@@ -56,7 +56,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	}
 
 	computer := i18n.T("Control Mac apps and browsers")
-	settingRowNote(c, "tasks-computer", computer, i18n.T("An exact HTTPS link you ask to open can launch directly in separate, muted Chrome. You can allow repeated reads of one site for this turn. Other links, clicks, typing and Mac app actions still ask first. Page or app contents may go to your task model."), func() {
+	settingRowNote(c, "tasks-computer", computer, i18n.T("An exact HTTPS link you ask to open can launch directly in separate, muted Chrome. You can allow repeated reads of one site or Apple Mail for this turn. Other links, clicks, typing and other Mac app actions still ask first. Page or app contents may go to your task model."), func() {
 		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskComputer(state.Computer)
 		}
