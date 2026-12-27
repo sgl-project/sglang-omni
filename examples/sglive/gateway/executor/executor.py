@@ -820,11 +820,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if DUMP_DIR:
                     self.dump_index = next(DUMP_COUNTER)
                     Path(DUMP_DIR, f"{self.dump_index:04d}.jpg").write_bytes(shot)
-                sample = native_sample or (
-                    previous_shot.next_sample(shot)
-                    if previous_shot is not None
-                    else ScreenSample(shot)
-                )
+                if native_sample is not None:
+                    sample = (
+                        previous_shot
+                        if previous_shot is not None
+                        and native_sample.same_image(previous_shot)
+                        else native_sample
+                    )
+                else:
+                    sample = (
+                        previous_shot.next_sample(shot)
+                        if previous_shot is not None
+                        else ScreenSample(shot)
+                    )
                 if pending is not None:
                     sample.inherit_features_from(pending[1])
                 if DUMP_DIR:
