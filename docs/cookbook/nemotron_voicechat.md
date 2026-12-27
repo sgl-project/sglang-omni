@@ -52,7 +52,7 @@ To hold a first conversation, start the guide's browser demo against this server
 python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 ```
 
-Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**. The [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) has the same readiness check on `/v1/realtime/capabilities`, the settings and the protocol.
+Once the terminal prints `Running on`, open <http://localhost:8080> and click **Start talking**. The [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-nemotron-voicechat) describes an additional readiness check on `/v1/realtime/capabilities`, the settings and the protocol.
 
 On CUDA and Intel XPU, the `session` variant enables decode graphs for both the thinker and the talker by default. The following two paragraphs describe the offline pipeline.
 
@@ -122,7 +122,7 @@ Larger chunks trade playback arrival frequency for fewer decoder calls. Measure 
 The `session` variant serves live conversations on `/v1/realtime`. Its rules beyond the shared protocol:
 
 - Audio is 16 kHz mono PCM16 in and 22.05 kHz out, in 80 ms units; the server pads a trailing partial unit.
-- `instructions` are refused; the model keeps its checkpoint's system prompt.
+- The server refuses nonempty `instructions`. An empty string leaves the checkpoint's system prompt in place.
 - `response.cancel` and `conversation.item.truncate` are not supported: the capabilities report `supports_cancel` and `supports_truncate` as `false`, and the [browser demo](../developer_reference/full_duplex_guide.md#browser-demo)'s stop button is a local mute.
 - At the `max_sessions` connection limit (1 by default), the server rejects further WebSocket upgrades with HTTP 503 even if `/health` returns HTTP 200.
 - A conversation that fills its 6144 positions ends with `context_exhausted`; see [Known limitations](#known-limitations).
