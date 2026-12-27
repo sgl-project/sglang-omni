@@ -84,9 +84,11 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_DSP_OUT` | Directory where `TestCompareVariants` in `internal/dsp` writes each variant as WAV. | Unset: log only |
 | `VOXTNEW_E2E_ICONS` | Directory where the Mac end-to-end test saves the app icons that the real helper returns. | Unset: icons are not saved |
 | `VOXTNEW_EVAL` | `1` runs the eval on the real models (`TestEvalASR`, [eval.md](eval.md)). | Unset: the eval skips |
-| `VOXTNEW_EVAL_ASR` | Comma-separated speech model ids for the dictionary and long-audio evals. | Dictionary eval: `asr.accurate` and `asr.fast`; long-audio eval: `asr.accurate` |
+| `VOXTNEW_EVAL_ASR` | Comma-separated speech model ids for the dictionary, long-audio and Final evals. | Dictionary eval: `asr.accurate` and `asr.fast`; long-audio eval: `asr.accurate`; `TestEvalFinal`: `asr.accurate` and `asr.moss` |
+| `VOXTNEW_EVAL_DATA` | The native runtime's CI data root (`models/` and `corpus/v1`) for `TestEvalFinal`. Mac Metal CI passes its own. | Unset: `TestEvalFinal` skips |
 | `VOXTNEW_EVAL_ONLY` | Comma-separated clip ids: the eval runs only these clips. | Unset: all clips |
 | `VOXTNEW_EVAL_OUT` | Directory where the eval writes its reports. | Unset: no files |
+| `VOXTNEW_EVAL_PACE` | How many times real time `TestEvalFinal` replays a recording. Its last 10 seconds always play at 1× at most. | `4` |
 | `VOXTNEW_EVAL_PIECES` | Comma-separated ways that the long-audio eval cuts audio into pieces. | `model` |
 | `VOXTNEW_EVAL_QUICK` | `1` runs one clip of each kind and checks the scores against floors. | Unset: the full eval |
 | `VOXTNEW_EVAL_WAYS` | Comma-separated ways (`whole`, `pieces`) that the long-audio eval runs. | Unset: all ways |

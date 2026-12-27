@@ -19,6 +19,9 @@ type Feed struct {
 	RealTimeTail time.Duration
 	// OnPartial, if set, gets each Partial's text.
 	OnPartial func(text string)
+	// OnFinal, if set, gets how long the Final took to arrive, counted from
+	// right before Finish: the user's wait after Stop.
+	OnFinal func(wait time.Duration)
 }
 
 // StreamAll recognises a whole recording (PCM16 mono at req.SampleRate)
@@ -36,6 +39,7 @@ func StreamAll(ctx context.Context, s Streamer, req StreamRequest, pcm []byte, f
 		frame = 100 * time.Millisecond
 	}
 	sendErr := make(chan error, 1)
+	stopped := make(chan time.Time, 1)
 	go func() {
 		var next time.Time
 		left := Duration(pcm, req.SampleRate)
@@ -65,6 +69,7 @@ func StreamAll(ctx context.Context, s Streamer, req StreamRequest, pcm []byte, f
 				return
 			}
 		}
+		stopped <- time.Now()
 		sendErr <- st.Finish()
 	}()
 	var finished <-chan time.Time
@@ -80,6 +85,15 @@ func StreamAll(ctx context.Context, s Streamer, req StreamRequest, pcm []byte, f
 					f.OnPartial(ev.Text)
 				}
 			case EventFinal:
+				if f.OnFinal != nil {
+					var wait time.Duration
+					select {
+					case at := <-stopped:
+						wait = time.Since(at)
+					default: // the Final came before Finish
+					}
+					f.OnFinal(wait)
+				}
 				r := ev.Result
 				r.Text = ev.Text
 				return r, nil

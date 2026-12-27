@@ -153,14 +153,14 @@ func TestEvalFinal(t *testing.T) {
 // row per kind.
 func evalWaits(t *testing.T, a *omni.ASR, model string, clips []corpusClip, pace float64, quick bool, tb *table) []finalRecord {
 	t.Helper()
-	replay := func(c corpusClip) (asr.Result, []byte, error) {
+	replay := func(c corpusClip) (text string, wait, length time.Duration, err error) {
 		pcm := untilStop(c.pcm)
 		// EarlyPieces: a session with clean-up on asks for them.
 		res, err := asr.StreamAll(context.Background(), a, asr.StreamRequest{SampleRate: asr.SampleRate, Lang: c.Lang, EarlyPieces: true}, pcm,
-			asr.Feed{Pace: pace, RealTimeTail: finalRealTime})
-		return res, pcm, err
+			asr.Feed{Pace: pace, RealTimeTail: finalRealTime, OnFinal: func(d time.Duration) { wait = d }})
+		return res.Text, wait, asr.Duration(pcm, asr.SampleRate), err
 	}
-	if _, _, err := replay(clips[1]); err != nil {
+	if _, _, _, err := replay(clips[1]); err != nil {
 		t.Errorf("%s: %s: %v", model, clips[1].ID, err)
 	}
 	var records []finalRecord
@@ -172,15 +172,15 @@ func evalWaits(t *testing.T, a *omni.ASR, model string, clips []corpusClip, pace
 		var took []time.Duration
 		var audio time.Duration
 		for _, c := range evenly(clips, kind.stratum, n) {
-			res, pcm, err := replay(c)
-			if err != nil || strings.TrimSpace(res.Text) == "" {
-				t.Errorf("%s: %s: text %q, %v", model, c.ID, res.Text, err)
+			text, wait, length, err := replay(c)
+			if err != nil || strings.TrimSpace(text) == "" {
+				t.Errorf("%s: %s: text %q, %v", model, c.ID, text, err)
 				continue
 			}
-			took = append(took, res.Latency)
-			audio += asr.Duration(pcm, asr.SampleRate)
-			records = append(records, finalRecord{Model: model, Clip: c.ID, Stratum: c.Stratum, Seconds: asr.Duration(pcm, asr.SampleRate).Seconds(),
-				Way: "replayed", WaitMS: float64(res.Latency.Microseconds()) / 1000, Error: eval.Compare(c.Reference, res.Text).Rate(), Text: res.Text})
+			took = append(took, wait)
+			audio += length
+			records = append(records, finalRecord{Model: model, Clip: c.ID, Stratum: c.Stratum, Seconds: length.Seconds(),
+				Way: "replayed", WaitMS: float64(wait.Microseconds()) / 1000, Error: eval.Compare(c.Reference, text).Rate(), Text: text})
 		}
 		if len(took) > 0 {
 			tb.add(model, fmt.Sprintf("%d %s", len(took), kind.stratum), fmt.Sprintf("%.0f s each", audio.Seconds()/float64(len(took))), ms(median(took)), ms(maxOf(took)))
@@ -267,11 +267,26 @@ func evenly(clips []corpusClip, stratum string, n int) []corpusClip {
 // untilStop is a recording as the user stops it: its speech, then a quiet
 // room for stopAfterSpeech.
 func untilStop(pcm []byte) []byte {
-	segs := vad.Analyze(pcm, asr.SampleRate, vad.Defaults()).Segments
+	// Speech ends at its last word only once a hangover of quiet follows;
+	// a recording with less would keep its own quiet end.
+	p := vad.Defaults()
+	quiet := asr.Silence(time.Duration(p.HangoverMS+p.FrameMS) * time.Millisecond)
+	segs := vad.Analyze(slices.Concat(pcm, quiet), asr.SampleRate, p).Segments
 	if len(segs) > 0 {
-		pcm = pcm[:2*segs[len(segs)-1].End]
+		pcm = pcm[:min(len(pcm), 2*segs[len(segs)-1].End)]
 	}
-	return padAudio(slices.Clip(pcm), stopAfterSpeech.Seconds(), -75, 1)
+	return padAudio(pcm, stopAfterSpeech.Seconds(), -75, 1)
+}
+
+// TestUntilStop stops stopAfterSpeech after the speech, however much quiet
+// the recording ends with.
+func TestUntilStop(t *testing.T) {
+	for _, quiet := range []time.Duration{0, 200, 280, 400} {
+		pcm := untilStop(slices.Concat(tone(1), asr.Silence(quiet*time.Millisecond)))
+		if d := asr.Duration(pcm, asr.SampleRate); d != time.Second+stopAfterSpeech {
+			t.Errorf("%d ms of quiet: Stop at %v, want %v", quiet, d, time.Second+stopAfterSpeech)
+		}
+	}
 }
 
 // ciModel is catalogue model id's folder in the CI data ("" for no model).

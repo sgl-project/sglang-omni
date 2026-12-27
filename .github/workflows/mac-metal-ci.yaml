@@ -295,14 +295,20 @@ jobs:
         run: |
           set -euo pipefail
           export PYTHONPATH="${PWD}:${PWD}/sglang_omni_mlx/native/ci"
-          "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision.py "${CI_DATA_ROOT}"
           if [ "${TEST_SUITE}" = "voxt-asr" ]; then
+            "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision.py "${CI_DATA_ROOT}" \
+              --model mlx-community/Qwen3-ASR-1.7B-8bit \
+              --model wilsonzheng0327/Qwen3-ASR-1.7B-dflash \
+              --model mlx-community/silero-vad-v6
             "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision_models.py "${CI_DATA_ROOT}" \
               --model OpenMOSS-Team/MOSS-Transcribe-Diarize \
               --model wilsonzheng0327/MOSS-Transcribe-Diarize-dflash
-          elif [ "${TEST_SUITE}" != "core" ]; then
-            "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision_models.py "${CI_DATA_ROOT}"
-            "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/fishaudio_drama3_voice.py "${CI_DATA_ROOT}"
+          else
+            "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision.py "${CI_DATA_ROOT}"
+            if [ "${TEST_SUITE}" != "core" ]; then
+              "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision_models.py "${CI_DATA_ROOT}"
+              "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/fishaudio_drama3_voice.py "${CI_DATA_ROOT}"
+            fi
           fi
 
       - name: Run core real-model API tests
