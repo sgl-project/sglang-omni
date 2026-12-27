@@ -16,6 +16,8 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
+from gateway.bar.colors import COLORS
+
 LINE_CHARACTERS = 120
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
@@ -47,7 +49,6 @@ BOX_EDGE, BOX_CORNER = 6, 12
 PILL_WIDTH, PILL_HEIGHT, CIRCLE = 112, 34, 28
 WAVE_BAR_WIDTH, WAVE_BAR_GAP = 2.4, 2.2
 WAVE_WEIGHTS = (0.55, 1.0, 0.82, 0.5)
-GLASS, TEXT, MUTED, VOICE_COLOR = "#1c1c1e", "#f5f5f7", "#a1a1aa", "#22d3ee"
 
 
 Rectangle = tuple[float, float, float, float]
@@ -75,13 +76,13 @@ class Phase(Enum):
 
 
 PHASE_COLORS = {
-    Phase.IDLE: "#10b981",
-    Phase.HEARING: VOICE_COLOR,
-    Phase.WORKING: "#818cf8",
-    Phase.CONFIRMING: "#f59e0b",
-    Phase.FAILED: "#fb7185",
-    Phase.DICTATING: "#c084fc",
-    Phase.STOPPED: MUTED,
+    Phase.IDLE: COLORS.accent,
+    Phase.HEARING: COLORS.accent,
+    Phase.WORKING: COLORS.accent,
+    Phase.CONFIRMING: COLORS.warning,
+    Phase.FAILED: COLORS.danger,
+    Phase.DICTATING: COLORS.dictation,
+    Phase.STOPPED: COLORS.secondary,
 }
 
 
