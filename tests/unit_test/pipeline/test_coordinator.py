@@ -1674,6 +1674,41 @@ def test_total_backlog_cap_fails_streams_until_the_total_fits() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+async def test_backlog_eviction_skips_a_reused_request_id() -> None:
+    """Evicting a closed reader aborted a new stream with the same request ID."""
+    coordinator, control_plane = backlog_coordinator(max_total_backlog_bytes=8)
+    oldest = await open_stream_and_take_one(coordinator, "oldest", 4)
+    await coordinator.handle_stream(audio_chunk("oldest", 4))
+    finished = await open_stream_and_take_one(coordinator, "finished", 4)
+    abort_started = asyncio.Event()
+    release_abort = asyncio.Event()
+
+    async def delayed_abort(message: AbortMessage) -> None:
+        control_plane.aborts.append(message)
+        abort_started.set()
+        await release_abort.wait()
+
+    control_plane.broadcast_abort = delayed_abort
+    eviction = asyncio.create_task(
+        coordinator.handle_completion(audio_completion("finished", 12))
+    )
+    await asyncio.wait_for(abort_started.wait(), timeout=5)
+    await finished.aclose()
+    replacement, first_message = await open_stream(coordinator, "finished")
+    release_abort.set()
+    await eviction
+
+    with pytest.raises(QueueFullError):
+        await asyncio.wait_for(anext(oldest), timeout=5)
+    terminal = audio_completion("finished", 4)
+    await coordinator.handle_completion(terminal)
+    assert await asyncio.wait_for(first_message, timeout=5) == terminal
+    await replacement.aclose()
+    assert [message.request_id for message in control_plane.aborts] == ["oldest"]
+    assert coordinator.health()["stream_delivery"]["stream_backlog_bytes"] == 0
+
+
 def test_total_backlog_cap_skips_a_reader_that_holds_nothing() -> None:
     async def run() -> None:
         coordinator, control_plane = backlog_coordinator(max_total_backlog_bytes=10)

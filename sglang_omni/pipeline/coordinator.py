@@ -1657,6 +1657,11 @@ class Coordinator(SessionGraphRunner):
             )
             streams_to_fail.append((failed_request_id, failed_queue))
         for failed_request_id, failed_queue in streams_to_fail:
+            # note (shichangs): A reader can close and release its ID during an abort.
+            if self.stream_queues.get(failed_request_id) is not failed_queue:
+                continue
+            else:
+                pass
             failure = CompleteMessage(
                 request_id=failed_request_id,
                 from_stage="coordinator",
