@@ -50,6 +50,7 @@ Whisper translation target is English in both APIs.
 | [Index-Translate Omni](../cookbook/index_translate.md) | Chinese to English and English to Chinese |
 | [Index-Echo S2TT](../cookbook/index_translate.md#bilingual-subtitles) | Bilingual subtitles, Chinese to English by default |
 | [Qwen3-ASR](../cookbook/qwen3_asr.md) | HTTP 400 |
+| [GLM-ASR-Nano-2512](../cookbook/glm_asr.md) | HTTP 400 |
 | [Fun-ASR](../cookbook/fun_asr.md) | HTTP 400 |
 | [ARK-ASR](../cookbook/arkasr.md) | HTTP 400 |
 | [Nemotron 3.5 ASR](../cookbook/nemotron3_5_asr.md) | HTTP 400 |
