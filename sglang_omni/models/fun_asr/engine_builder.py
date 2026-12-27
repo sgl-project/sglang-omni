@@ -63,7 +63,7 @@ else:
 
 logger = logging.getLogger(__name__)
 
-EAGER_ENCODER_BATCH_WAIT_MS = 10
+UNCOMPILED_ENCODER_BATCH_WAIT_MS = 10
 # note (emre570): the free memory from which the default KV pool still leaves room for all 32 encoder graphs, measured on an RTX 5080 with part of its memory held. It leaves room for 32 graphs at 14.0 GB, 29 at 13.5, 25 at 13.0 and none at 12.5, where concurrency 16 drops from 208 to 116 req/s. The smaller pool stays also when a later memory check skips the compile.
 SMALL_CARD_FREE_GB = 14.0
 
@@ -568,10 +568,11 @@ class FunASREngineBuilder(AsrEngineBuilder[request_builders.FunASRRequestData]):
         else:
             pass
         if self.pre_lm_max_batch_wait_ms is None:
-            # note (emre570): a graph replay is one launch, so waiting for more clips costs more than it saves. The eager encoder launches every kernel from Python and gains from larger batches.
-            self.pre_lm_max_batch_wait_ms = (
-                0 if has_graphs else EAGER_ENCODER_BATCH_WAIT_MS
-            )
+            # note (emre570): with the compiled graphs, measured on SM120, waiting for more clips costs more than it saves. With uncompiled graphs and 0 ms the H100 CI at concurrency 96 fell below its speed limit, so every other encoder keeps the wait.
+            if has_graphs and runner.compiled_layers is not None:
+                self.pre_lm_max_batch_wait_ms = 0
+            else:
+                self.pre_lm_max_batch_wait_ms = UNCOMPILED_ENCODER_BATCH_WAIT_MS
         else:
             pass
         self.audio_encoder_service = FunASRPreLMEncoderService(

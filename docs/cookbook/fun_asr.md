@@ -65,13 +65,12 @@ On SM120 GPUs such as the RTX 5080 and RTX 5090 the audio encoder layers run thr
 
 With less than 14 GB free at launch, the server also makes the KV pool smaller to leave room for the graphs: `max_running_requests` requests at the full context length. A smaller pool keeps fewer cached prefixes, which can reduce prefix reuse. The pool stays small even if the server then skips the compile. Set `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` to size it yourself.
 
-With encoder graphs in use, the encoder no longer waits 10 ms to fill a batch. This also holds on GPUs without the compile. To go back to the uncompiled encoder and the earlier wait, pass both flags, since the first one does not change the wait:
+With compiled encoder graphs in use, the encoder does not wait to fill a batch. In all other cases it waits up to 10 ms. `--asr.factory.pre_lm_max_batch_wait_ms` sets the wait yourself. To go back to the uncompiled encoder and its 10 ms wait:
 
 ```bash
 sgl-omni serve \
   --model-path FunAudioLLM/Fun-ASR-Nano-2512-hf \
   --asr.factory.enable_encoder_torch_compile false \
-  --asr.factory.pre_lm_max_batch_wait_ms 10 \
   --port 8000
 ```
 

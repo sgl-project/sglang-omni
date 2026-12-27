@@ -471,8 +471,8 @@ def test_the_default_batch_wait_follows_the_captured_graphs(
     assert builder.audio_encoder_service.max_batch_wait_ms == expected_wait
 
 
-def test_lazy_graphs_keep_the_zero_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Uncompiled graphs come with the first requests, so none exist yet at startup."""
+def test_uncompiled_graphs_keep_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A GPU without the compile captures its graphs with the first requests and keeps the 10 ms wait."""
     builder, model = runtime_builder(
         monkeypatch,
         is_compiled=False,
@@ -482,7 +482,23 @@ def test_lazy_graphs_keep_the_zero_wait(monkeypatch: pytest.MonkeyPatch) -> None
     )
     builder.setup_runtime_resources(model, SimpleNamespace(mm_attention_backend=None))
     assert model.encoder_cuda_graph_runner.precaptured == []
-    assert builder.audio_encoder_service.max_batch_wait_ms == 0
+    assert builder.audio_encoder_service.max_batch_wait_ms == 10
+
+
+def test_a_failed_compile_keeps_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a failed compile the startup still captures graphs, but with uncompiled layers."""
+    builder, model = runtime_builder(
+        monkeypatch,
+        is_compiled=True,
+        has_memory_at_start=True,
+        captured_graphs=32,
+        requested_wait=None,
+    )
+    runner = model.encoder_cuda_graph_runner
+    runner.compiled_layers = None
+    builder.setup_runtime_resources(model, SimpleNamespace(mm_attention_backend=None))
+    assert len(runner.graphs) == 32
+    assert builder.audio_encoder_service.max_batch_wait_ms == 10
 
 
 def runtime_builder(
@@ -516,7 +532,7 @@ def runtime_builder(
         enough_free_gb=lambda: (has_memory_at_start, 1.0),
         precaptured=[],
         graphs={},
-        compiled_layers=[],
+        compiled_layers=[] if is_compiled else None,
     )
 
     def precapture(feat_dim: int) -> None:
