@@ -165,7 +165,7 @@ class Zonos3CodecEncoder(nn.Module):
         self.quantizer = SemanticResidualQuantizer()
         self.semantic_features = semantic_features
         self.encode_graphs: dict[tuple[int, int], ReferenceEncodeGraph] = {}
-        # The largest captured row count; batches of more lanes than this replay in parts.
+        # The most lanes one replay encodes; a reference with more lanes replays in parts.
         self.max_encode_batch: int = 1
         # Plain attributes, set on the encoder's device after loading: RoPE tables of the longest lane's first stage, which every stage slices.
         self.rotary_cos: torch.Tensor | None = None
