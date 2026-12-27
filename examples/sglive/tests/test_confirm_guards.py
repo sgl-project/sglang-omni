@@ -101,15 +101,20 @@ def test_enter_after_clicking_send_is_flagged() -> None:
     run_on_page(MAIL, check)
 
 
+# Ant Design draws a space inside a button of two Chinese characters. A dictated newline must not send either.
+@pytest.mark.parametrize(
+    "label,dictating",
+    [("Pay", False), ("支 付", False), ("Send", True), ("发 送", True)],
+)
 def test_windows_enter_on_focused_payment_asks_first(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, label: str, dictating: bool
 ) -> None:
     class Desktop:
         def foreground(self) -> int:
             return 1
 
         async def focused_label(self) -> str:
-            return "Pay"
+            return label
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -117,8 +122,9 @@ def test_windows_enter_on_focused_payment_asks_first(
     async def run() -> None:
         runner = Executor("", "", Tabs([Desktop()]), no_events, decline)
         runner.may_act.set()
-        assert not await runner.allowed({"action": "key", "key": "enter"}, 1)
-        assert await runner.allowed({"action": "key", "key": "ArrowLeft"}, 1)
+        enter, left = ({"action": "key", "key": key} for key in ("enter", "ArrowLeft"))
+        assert not await runner.allowed(enter, 1, dictating=dictating)
+        assert await runner.allowed(left, 1, dictating=dictating)
 
     asyncio.run(run())
 
@@ -2045,6 +2051,7 @@ def test_paid_or_permanent_action_requires_confirmation(label):
         ("Inbox", "Delete", False),
         ("Trash", "Pay", True),
         ("回收站", "删除", True),
+        ("回收站", "删 除", True),
         ("This cannot be undone", "Pay", True),
         ("Weekly updates", "Subscribe", False),
         ("Billing", "Upgrade plan", True),
@@ -2128,6 +2135,28 @@ def test_a_mark_counts_on_a_windows_desktop(monkeypatch: pytest.MonkeyPatch) -> 
     runner.table = [{"name": "Continue"}]
     action = {"action": "click", "x": 1, "y": 1, "element": "Continue", "ask": True}
     assert not asyncio.run(runner.is_mark_needless(action))
+
+
+def test_a_send_drawn_with_a_space_is_a_send_on_a_windows_desktop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Desktop:
+        def foreground(self) -> int:
+            return 1
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run() -> None:
+        runner = Executor("", "local", Tabs([Desktop()]), no_events, decline)
+        runner.may_act.set()
+        runner.table = [{"name": "发 送"}]
+        click = {"action": "click", "x": 1, "y": 1, "element": "发 送"}
+        assert not await runner.allowed({**click, "ask": True}, 1)
+        assert await runner.allowed(click, 1)
+        assert runner.irreversible == [click]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("ask", [True, False])
@@ -2350,6 +2379,8 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         (("I agree", "This removes all members from the team."), False),
         (("Proceed", "Transfer ownership to bob"), False),
         (("继续", "即将删除 3 个仓库"), False),
+        (("确 定", "即将删除 3 个仓库"), False),
+        (("确 定", "编 辑删 除"), False),
         (("Continue", "This will cancel your subscription"), False),
         (("OK", "This will reset all settings"), False),
         (("Continue", "Step 2 of 2\nCancel"), True),
@@ -2374,6 +2405,7 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         # A native window may draw the amount itself.
         (("Continue", "Welcome", False), False),
         (("Next", "Welcome", False), False),
+        (("确 定", "Welcome", False), False),
         (("", "Welcome", False), True),
         (None, False),
     ],

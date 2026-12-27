@@ -200,8 +200,6 @@ func (a *app) loadSettingsForm() {
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
-	f.sendWindow, f.sendClipboard = s.Privacy.SendWindow, s.Privacy.SendClipboardImage
-	f.sendClipboardWithSelection = s.Privacy.SendClipboardImageWithSelection
 	a.histAccessUI.historyAccess = s.Privacy.HistoryAccess
 	f.muteOutput = s.Audio.MuteOn()
 	a.loadOverlayForm() // settings_overlay_controller.go

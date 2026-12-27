@@ -575,7 +575,7 @@ class Routing:
             self.offer = None
         else:
             pass
-        self.task_words, self.task_actions = [], []
+        self.task_words, self.task_actions, self.task_steps = [], [], []
         self.task, self.task_text = asyncio.current_task(), text
         self.task_request = REQUEST_ID.get()
         self.is_unheard = False
@@ -715,7 +715,12 @@ class Routing:
                 pass
             if settings.supervised and settings.native_client:
                 logger.warning(failure_log_line(exc))
-                message = failure_sentence(exc, is_recognizing, self.chinese)
+                if self.task is asyncio.current_task() and self.task_text:
+                    message = self.with_place(
+                        failure_sentence(exc, False, self.speaks_chinese())
+                    )
+                else:
+                    message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
             is_over = (

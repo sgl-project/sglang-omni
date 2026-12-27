@@ -7152,6 +7152,63 @@ def test_arithmetic_is_pressed_only_where_there_is_no_text_field(
         assert pasted == [text] and len(typed) == 1
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "action_kind,attribute,change",
+    [
+        ("type", "AXSelectedTextRange", "move"),
+        ("type_text", "AXSelectedTextRange", "lose focus"),
+        ("type_text", "AXSelectedTextRange", "secure input"),
+        ("type", "AXSubrole", "move"),
+        ("type", "AXValue", "move"),
+        ("type_text", "AXNumberOfCharacters", "move"),
+        ("type_text", "AXValue", "secure input"),
+    ],
+)
+def test_arithmetic_stops_if_focus_or_secure_input_changes(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    action_kind: Literal["type", "type_text"],
+    attribute: str,
+    change: Literal["move", "lose focus", "secure input"],
+) -> None:
+    """Reading the initial text or its length can outlast the control's focus."""
+    page, target, events = quartz_page
+    focus = Mock(return_value=1)
+    secure_input = Mock(return_value=False)
+    paste = MagicMock()
+    selection_read = False
+
+    def read_attribute(element: int, name: str, out: None) -> tuple[int, None]:
+        nonlocal selection_read
+        selection_read = selection_read or name == "AXSelectedTextRange"
+        if selection_read and name == attribute:
+            if change == "secure input":
+                secure_input.return_value = True
+            else:
+                focus.return_value = 2 if change == "move" else None
+        else:
+            pass
+        return ax.AX.kAXErrorAttributeUnsupported, None
+
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", focus)
+    monkeypatch.setattr(ax, "secure_input", secure_input)
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read_attribute)
+    monkeypatch.setattr(ax, "Paste", paste)
+    expected_error = "Secure input" if change == "secure input" else "focus changed"
+    with pytest.raises(PlaywrightError, match=expected_error):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": action_kind, "text": "534263"},
+                expected_text_focus=1,
+            )
+        )
+    assert "key" not in events and "release" not in events
+    paste.assert_not_called()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
     page, target, log = quartz_page
@@ -9493,6 +9550,7 @@ def test_macos_modified_space_on_focused_risky_control_asks_first(
         ("Delete", "Trash", True),
         ("Delete", "Inbox", False),
         ("删除", "此操作无法撤销", True),
+        ("删 除", "此操作无法撤销", True),
     ],
 )
 def test_ax_control_uses_nearby_static_text(monkeypatch, name, nearby, asks):

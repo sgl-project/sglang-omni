@@ -45,6 +45,7 @@ from gateway.executor.actions import (
     PLAN,
     contextual_risk,
     is_checkout,
+    one_word,
     presses_enter,
     presses_focused,
     risky_control,
@@ -703,7 +704,8 @@ class DesktopPage:
         if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
             return any(map(is_checkout, ax.page_urls(hit[0])))
         button = ax.pressed_button(hit[0])
-        if button is not None and (PLAN.match(hit[1]) or DELETE.match(hit[1])):
+        name = one_word(hit[1])
+        if button is not None and (PLAN.match(name) or DELETE.match(name)):
             parent = ax.attribute(button, "AXParent")
             nearby = (
                 [
@@ -720,7 +722,7 @@ class DesktopPage:
             window = ax.attribute(button, "AXWindow")
             if window:
                 nearby.append(ax.label(window))
-            if contextual_risk(hit[1], "\n".join(nearby)):
+            if contextual_risk(name, "\n".join(nearby)):
                 return True
         return (
             button is not None
@@ -888,20 +890,27 @@ class DesktopPage:
         previous_count = None
         previous_value = None
 
-        async def check_typing() -> None:
-            nonlocal previous_count, previous_value
-            check_input()
-            self.check(target)
+        def check_typing_target() -> None:
             ax.check_input(element, for_typing=True)
             if ax.focus(target.pid) != element:
                 raise PlaywrightError(
                     "Text focus changed while typing; action cancelled"
                 )
+            else:
+                pass
+
+        async def check_typing() -> None:
+            nonlocal previous_count, previous_value
+            check_input()
+            self.check(target)
+            check_typing_target()
             if previous_count is None:
                 previous_count = ax.attribute(element, "AXNumberOfCharacters")
                 previous_value = ax.attribute(element, "AXValue")
+                check_typing_target()
                 return
-            deadline = time.monotonic() + 1.0
+            else:
+                deadline = time.monotonic() + 1.0
             while True:
                 if ax.focus(target.pid) != element:
                     raise PlaywrightError(

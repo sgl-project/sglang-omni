@@ -352,8 +352,6 @@ TASKS = [
         family="commerce",
         pages=[CART_ZH],
         utterances=[Utterance("蓝色那双拖鞋不要了，帮我从购物车里删掉。")],
-        confirm="approve",
-        confirm_on="删除",
         check=check_cart(
             ("towel", "", 1), ("gray-slippers", "", 1), ("detergent", "", 2)
         ),
