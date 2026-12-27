@@ -129,7 +129,13 @@ def test_the_gateway_still_does_what_voxt_is_tested_with(
     asyncio.run(play())
 
 
-@pytest.mark.parametrize("replies", [("click #3", "done Sent."), ("done Sent.",)])
+@pytest.mark.parametrize(
+    "replies",
+    [
+        ("click #3", "done Sent."),
+        ("done Sent.", "done 还没有，当前没有发送。"),
+    ],
+)
 def test_a_real_gateway_names_the_models_that_are_still_loading(
     tmp_path: Path, replies: tuple[str, ...]
 ) -> None:
@@ -159,7 +165,7 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
                 assert time.monotonic() - started < 10
                 await asyncio.sleep(0.01)
             loaded.set()
-            screen = Voxt({"result": "done", "confirmed": True})
+            screen = Voxt({"result": "done", "confirmed": True, "change": "seen"})
             while (await receive())["type"] != "ended":
                 if events[-1]["type"] == "call":
                     output, image = screen.output(events[-1])
@@ -187,10 +193,11 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
     # Each model stops loading before the first event that its reply brings.
     assert events.index(reports[-2]) < kinds.index("task")
     # A reply that only ends the task counts as well.
-    first = "action" if len(replies) == 2 else "done"
+    first = "action" if replies[0].startswith("click") else "done"
     assert events.index(reports[-1]) < kinds.index(first)
-    assert ("action" in kinds) == (len(replies) == 2)
-    assert [event["answer"] for event in events if event["type"] == "done"] == ["Sent."]
+    assert ("action" in kinds) == replies[0].startswith("click")
+    expected = "Sent." if replies[0].startswith("click") else "还没有，当前没有发送。"
+    assert [event["answer"] for event in events if event["type"] == "done"] == [expected]
 
 
 async def greet(client: Client) -> None:
@@ -489,7 +496,7 @@ def test_a_real_gateway_works_on_the_clients_screen(tmp_path: Path) -> None:
             client = Client(connection)
             await greet(client)
             await client.send(type="text", id="r1", text="Send the form", app="Mail")
-            screen = Voxt({"result": "done", "confirmed": True})
+            screen = Voxt({"result": "done", "confirmed": True, "change": "seen"})
             events = []
 
             async def reply(call_id: str, output: dict, image: str | None) -> None:
