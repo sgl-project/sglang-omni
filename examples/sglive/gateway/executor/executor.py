@@ -1918,15 +1918,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             status == "succeeded"
                             and action["action"] == "click"
                             and execution_method == "accessibility"
-                            and "send" in str(action.get("element", "")).casefold()
+                            and any(
+                                token in str(action.get("element", "")).casefold()
+                                for token in ("send", "发送", "发出")
+                            )
                         ):
                             # An accessibility press can report success without the
-                            # page receiving it. A Send that changes nothing is not sent.
+                            # page receiving it. Check before claiming anything about it.
+                            await asyncio.sleep(browser.SETTLE_S)
                             after = await self.screenshot()
                             if looks_same(ScreenSample(after), ScreenSample(shot)):
                                 status = "failed"
                                 message = (
-                                    "Send did not change the page; nothing was sent"
+                                    "没看到发出去，请核对"
+                                    if not str(action.get("element", "")).isascii()
+                                    else "Not confirmed as sent; please check"
                                 )
                                 send_needs_check = True
                                 last_failure = message

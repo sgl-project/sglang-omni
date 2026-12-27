@@ -333,6 +333,25 @@ def test_accessibility_send_without_page_change_is_not_sent(
     assert any(event.get("status") == "failed" for event in events)
 
 
+def test_chinese_send_button_also_requires_a_page_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 600 发送\n",
+            "done 已发送。\n",
+            "done 没看到发出去，请核对。\n",
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.may_act.set()
+    assert asyncio.run(agent.run("发送这封邮件")) == "没看到发出去，请核对。"
+    agent.execute.assert_awaited_once()
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert any(event.get("status") == "failed" for event in events)
+
+
 def test_unconfirmed_send_is_not_retried_or_submitted_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
