@@ -33,35 +33,41 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 		}
 		for i, item := range result.Items {
 			if i > 0 {
-				ui.Box(c).Height(1).Background(k.Line)
+				ui.Box(c).Height(hairline).Background(k.Line)
 			}
 			ui.Column(c.Key(i)).Gap(4).Children(func() {
 				text := func(s string, size float32, ink ui.Color) ui.Element {
 					return ui.Text(c, s).FontSize(size).TextColor(ink).MinWidth(0).Selectable()
 				}
+				const iconSize = 16
+				var inset float32
 				switch result.Kind {
 				case "weather":
-					text(item.Title, 14, k.Text2)
-					ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
-						text(item.Symbol, 27, color).Shrink(0)
-						text(item.Value, 28, color).FontWeight(600)
+					text(item.Title, fsSection, color).FontWeight(600)
+					ui.Row(c).Gap(sp2).AlignItems(ui.Center).Wrap().Children(func() {
+						ui.Row(c).Gap(sp2).AlignItems(ui.Center).MinWidth(0).Children(func() {
+							text(item.Symbol, 27, color).Shrink(0)
+							text(item.Value, 28, color).FontWeight(600)
+						})
 						text(item.Extra, 14, color)
 					})
 				case "number":
 					text(item.Title, 14, k.Text2)
 					text(item.Value, 26, color).FontWeight(600)
 				case "place":
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.MapPoint.Bold).Size(16, 16).TextColor(k.Accent).Shrink(0)
+					inset = iconSize + sp2
+					ui.Row(c).Gap(sp2).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.MapPoint.Bold).Size(iconSize, iconSize).TextColor(k.Accent).Shrink(0)
 						text(item.Title, 16, color).FontWeight(600).Grow(1)
 					})
-					ui.Row(c).Gap(9).AlignItems(ui.Center).Wrap().Children(func() {
+					ui.Row(c).Margin(0, 0, 0, inset).Gap(sp2).AlignItems(ui.Center).Wrap().Children(func() {
 						text(item.Value, 19, color).FontWeight(600)
 						if item.Extra != "" {
 							text(item.Extra, 14, k.Text2)
 						}
 					})
 				case "event":
+					inset = 13
 					ui.Row(c).Gap(10).Children(func() {
 						ui.Box(c).Width(3).AlignSelf(ui.Stretch).Radius(2).Background(k.Accent)
 						ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
@@ -73,6 +79,7 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 						})
 					})
 				case "check":
+					inset = iconSize + sp2
 					icon, ink := icons.CheckCircle.Bold, k.Success
 					switch item.Symbol {
 					case "❌":
@@ -80,11 +87,11 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 					case "⏳":
 						icon, ink = icons.Refresh.Linear, k.Warning
 					}
-					ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icon).Size(16, 16).TextColor(ink).Shrink(0)
+					ui.Row(c).Gap(sp2).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icon).Size(iconSize, iconSize).TextColor(ink).Shrink(0)
 						text(item.Title, 14, color).Grow(1).FontWeight(600)
 					})
-					ui.Row(c).Margin(0, 0, 0, 23).Gap(8).Wrap().Children(func() {
+					ui.Row(c).Margin(0, 0, 0, inset).Gap(sp2).Wrap().Children(func() {
 						text(item.Value, 13, ink).FontWeight(600)
 						if item.Extra != "" {
 							text(item.Extra, 13, k.Text2)
@@ -93,12 +100,6 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 				}
 				if item.Extra != "" && result.Kind == "number" {
 					text(item.Extra, 14, color)
-				}
-				var inset float32
-				if result.Kind == "check" {
-					inset = 23
-				} else if result.Kind == "event" {
-					inset = 13
 				}
 				if item.Detail != "" {
 					text(item.Detail, 13, k.Text2).Margin(0, 0, 0, inset)

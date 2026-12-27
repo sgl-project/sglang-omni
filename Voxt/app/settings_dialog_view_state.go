@@ -49,31 +49,40 @@ type settingsDialogSectionViewState struct {
 	English string `json:"english"`
 }
 
+// settingsDialogSearchSectionState keeps the state that a section shares with
+// other sections while the global results build every section in turn.
+type settingsDialogSearchSectionState struct {
+	Feature *featureViewState     `json:"feature,omitempty"`
+	Choice  *modelChoiceViewState `json:"choice,omitempty"`
+	Test    *labTestViewState     `json:"test,omitempty"`
+}
+
 type settingsDialogViewState struct {
-	Open        bool                             `json:"open"`
-	Path        string                           `json:"path"`
-	ShownPath   string                           `json:"shown_path"`
-	Sections    []settingsDialogSectionViewState `json:"sections"`
-	General     *settingsGeneralViewState        `json:"general,omitempty"`
-	Models      *settingsModelsViewState         `json:"models,omitempty"`
-	Permissions *permissionsViewState            `json:"permissions,omitempty"`
-	Audio       *settingsAudioViewState          `json:"audio,omitempty"`
-	Overlay     *settingsOverlayViewState        `json:"overlay,omitempty"`
-	Shortcuts   *settingsShortcutsViewState      `json:"shortcuts,omitempty"`
-	Feature     *featureViewState                `json:"feature,omitempty"`
-	Choice      *modelChoiceViewState            `json:"choice,omitempty"` // the feature's models
-	Meeting     *settingsMeetingViewState        `json:"meeting,omitempty"`
-	SGLive      *settingsSGLiveViewState         `json:"sglive,omitempty"`
-	Lab         *labViewState                    `json:"lab,omitempty"`
-	Test        *labTestViewState                `json:"lab_test,omitempty"` // the instructions the section shows
-	Tasks       *settingsTasksViewState          `json:"tasks,omitempty"`
-	Experiments *settingsExperimentalViewState   `json:"experiments,omitempty"`
-	AppRules    *appEnhancementViewState         `json:"app_rules,omitempty"`
-	Appearance  *settingsAppearanceViewState     `json:"appearance,omitempty"`
-	Privacy     *settingsPrivacyViewState        `json:"privacy,omitempty"`
-	Storage     *settingsStorageViewState        `json:"storage,omitempty"`
-	About       *settingsAboutViewState          `json:"about,omitempty"`
-	Updates     *updatesViewState                `json:"updates,omitempty"`
+	Open                bool                                        `json:"open"`
+	Path                string                                      `json:"path"`
+	ShownPath           string                                      `json:"shown_path"`
+	Sections            []settingsDialogSectionViewState            `json:"sections"`
+	SearchSectionStates map[string]settingsDialogSearchSectionState `json:"search_section_states,omitempty"`
+	General             *settingsGeneralViewState                   `json:"general,omitempty"`
+	Models              *settingsModelsViewState                    `json:"models,omitempty"`
+	Permissions         *permissionsViewState                       `json:"permissions,omitempty"`
+	Audio               *settingsAudioViewState                     `json:"audio,omitempty"`
+	Overlay             *settingsOverlayViewState                   `json:"overlay,omitempty"`
+	Shortcuts           *settingsShortcutsViewState                 `json:"shortcuts,omitempty"`
+	Feature             *featureViewState                           `json:"feature,omitempty"`
+	Choice              *modelChoiceViewState                       `json:"choice,omitempty"` // the feature's models
+	Meeting             *settingsMeetingViewState                   `json:"meeting,omitempty"`
+	SGLive              *settingsSGLiveViewState                    `json:"sglive,omitempty"`
+	Lab                 *labViewState                               `json:"lab,omitempty"`
+	Test                *labTestViewState                           `json:"lab_test,omitempty"` // the instructions the section shows
+	Tasks               *settingsTasksViewState                     `json:"tasks,omitempty"`
+	Experiments         *settingsExperimentalViewState              `json:"experiments,omitempty"`
+	AppRules            *appEnhancementViewState                    `json:"app_rules,omitempty"`
+	Appearance          *settingsAppearanceViewState                `json:"appearance,omitempty"`
+	Privacy             *settingsPrivacyViewState                   `json:"privacy,omitempty"`
+	Storage             *settingsStorageViewState                   `json:"storage,omitempty"`
+	About               *settingsAboutViewState                     `json:"about,omitempty"`
+	Updates             *updatesViewState                           `json:"updates,omitempty"`
 }
 
 // settingsModelsViewState is Settings → Models and Settings → LLM services:

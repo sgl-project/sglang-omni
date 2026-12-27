@@ -282,3 +282,24 @@ func openListedTask(t *testing.T, a *app, list *ui.Tester, item *taskItem) *ui.T
 	frames(panel)
 	return panel
 }
+
+func TestTaskListKeepsNewDraftAcrossHistory(t *testing.T) {
+	a, tt, runs := newTasksApp(t)
+	a.front = proto.App{PID: os.Getpid()}
+	item := send(t, a, tt, "old conversation")
+	answer(a, item, "done")
+	a.tasksUI.draft = "unsent new task"
+	a.tasks.selection.Text = "private context"
+	a.tasks.field = "original"
+	draft := a.currentTaskDraft()
+	for range 2 {
+		panel := openListedTask(t, a, tt, item)
+		if a.currentTaskDraft() != (waitingTaskDraft{}) {
+			t.Fatal("new task leaked into history")
+		}
+		click(t, panel, "Close")
+		if a.currentTaskDraft() != draft || a.tasks.to != "" || len(*runs) != 1 || len((*runs)[0].said) != 1 {
+			t.Fatal("closing history lost or sent the new draft")
+		}
+	}
+}

@@ -13,7 +13,7 @@ function isolateKeychain(t) {
     });
 }
 
-function fixture(start, approve) {
+function fixture(start, approve, turn = {}) {
     let tool,
         call = 0;
     const close = registerBrowser(
@@ -32,6 +32,8 @@ function fixture(start, approve) {
         (x) => x,
         (x) => x,
         start,
+        undefined,
+        turn,
     );
     return {
         close,
@@ -99,19 +101,39 @@ test(
             }
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
             res.end(
-                `<form><input name=to aria-label=To><input name=cc aria-label=Cc><input name=bcc aria-label=Bcc><input name=subject aria-label=Subject><textarea name=body aria-label=Body></textarea><button type=button onclick="fetch('/outbox',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(this.form)))})">发送</button></form>`,
+                `<form>
+                    <input name=to aria-label=To><input name=cc aria-label=Cc><input name=bcc aria-label=Bcc>
+                    <input name=subject aria-label=Subject><textarea name=body aria-label=Body></textarea>
+                    <button type=button onclick="fetch('/outbox',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(this.form)))})">发送</button>
+                    <input name=from aria-label=From>
+                </form>
+                <script>
+                    const from = document.querySelector('[name=from]');
+                    from.form.querySelector('button').addEventListener('click', () => {
+                        from.form.bcc.outerHTML = '<select name=bcc multiple>' +
+                            '<option selected>qa@example.invalid</option><option selected>other@example.invalid</option></select>';
+                    });
+                    from.oninput = () => {
+                        from.form.querySelector('input[type=hidden]')?.remove();
+                        if (from.value === 'duplicate@example.invalid')
+                            from.insertAdjacentHTML('afterend', '<input type=hidden name=from value=other@example.invalid>');
+                    };
+                </script>`,
             );
         });
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
         t.after(() => server.close());
         const url = 'http://127.0.0.1:' + server.address().port + '/';
         const draft = {
+            from: 'sender@example.invalid',
             to: 'team@example.invalid',
             cc: 'design@example.invalid',
             bcc: 'qa@example.invalid',
             subject: '周五演示',
             body: '大家好，\n\n下午三点见。',
         };
+        const turn = {};
+        let senderReviews = 0;
         let browser,
             decision = 'deny',
             reviews = 0;
@@ -122,14 +144,19 @@ test(
                 assert.ok(reason.startsWith('voxt-mail-send:'));
                 const review = JSON.parse(reason.split('voxt-mail-send:')[1]);
                 assert.deepEqual(review, draft);
-                reviews++;
-                if (decision === 'change')
+                if (decision === 'sender') senderReviews++;
+                else reviews++;
+                if (decision === 'change' || decision === 'sender')
                     await browser.run(
-                        { action: 'fill', url, element: '1', label: 'To', value: 'other@example.invalid' },
+                        {
+                            action: 'fill', url, element: decision === 'sender' ? '7' : '1',
+                            label: decision === 'sender' ? 'From' : 'To', value: 'other@example.invalid',
+                        },
                         new AbortController().signal,
                     );
                 return decision !== 'deny';
             },
+            turn,
         );
         t.after(f.close);
         const read = async () => JSON.parse(await f.run({ action: 'read', url })).controls;
@@ -138,30 +165,86 @@ test(
         for (let i = 0; i < 25; i++) {
             try {
                 fields = await read();
-                if (fields.length === 6) break;
+                if (fields.length === 7) break;
             } catch {}
             await new Promise((r) => setTimeout(r, 50));
         }
-        assert.equal(fields.length, 6);
+        assert.equal(fields.length, 7);
         const fill = async (field, value) =>
             f.run({ action: 'fill', url, element: field.id, label: field.label, value });
         for (const field of fields.slice(0, 5)) await fill(field, draft[field.label.toLowerCase()]);
+        await fill(fields[6], draft.from);
         const send = async () => {
-            await read();
-            return f.run({ action: 'click', url, element: '6', label: '发送' });
+            const button = (await read()).find(c => c.label === '发送');
+            return f.run({ action: 'click', url, element: button.id, label: button.label });
         };
         await assert.rejects(send(), /declined/);
+        await assert.rejects(send(), /new user request/);
+        turn.stopped = false; // A new turn may ask again.
         decision = 'change';
         await assert.rejects(send(), /changed/);
         assert.equal(outbox.length, 0);
         await fill(fields[0], draft.to);
+        for (const invalid of ['not-an-address', 'A@example.invalid, B@example.invalid', 'duplicate@example.invalid']) {
+            await fill(fields[6], invalid);
+            await assert.rejects(send(), /verify the sender/);
+        }
+        await fill(fields[6], draft.from);
+        decision = 'sender';
+        await assert.rejects(send(), /changed/);
+        assert.equal(senderReviews, 1);
+        assert.equal(outbox.length, 0);
+        await fill(fields[6], draft.from);
         decision = 'allow';
-        await send();
+        assert.match(await send(), /Delivery unconfirmed/);
+        await assert.rejects(send(), /Do not send again/);
+        turn.sendAttempted = false; // A fresh request may ask again.
         for (let i = 0; i < 40 && !outbox.length; i++) await new Promise((r) => setTimeout(r, 25));
+        // The next draft includes a second Bcc that select.value does not show.
+        await assert.rejects(send(), /verify the sender/);
         assert.equal(reviews, 3);
         assert.deepEqual(outbox, [draft]);
     },
 );
+
+test('an uncertain send blocks another click until the turn ends, even after reopening', async (t) => {
+    const url = 'https://mail.google.com/';
+    const send = { action: 'click', url, element: '1', label: 'Send' };
+    for (const disconnect of [false, true]) {
+        const turn = {};
+        let clicks = 0, approvals = 0;
+        const f = fixture(async () => ({
+            preview: async () => JSON.stringify({ from: 'sender@example.invalid', to: 'user@example.invalid', body: 'test' }),
+            run: async ({ action }) => {
+                if (action !== 'click') return action;
+                clicks++;
+                if (disconnect) throw Error('Task browser closed');
+                return 'Clicked';
+            },
+            close() {},
+        }), (reason) => {
+            if (reason.startsWith('voxt-mail-send:')) approvals++;
+            return true;
+        }, turn);
+        t.after(f.close);
+        await f.run({ action: 'open', url });
+        if (disconnect) await assert.rejects(f.run(send), /Sent/);
+        else assert.match(await f.run(send), /Sent/);
+        await f.run({ action: 'open', url });
+        assert.equal(await f.run({ action: 'read', url }), 'read');
+        await assert.rejects(f.run({ ...send, label: '发送', element: '2' }), /Sent/);
+        assert.equal(clicks, 1);
+        assert.equal(approvals, 1);
+        await f.close();
+        await f.run({ action: 'open', url });
+        await assert.rejects(f.run({ ...send, label: 'Envoyer' }), /Sent/);
+        turn.sendAttempted = false; // Host starts a new user turn.
+        if (disconnect) await assert.rejects(f.run(send), /Sent/);
+        else assert.match(await f.run(send), /Sent/);
+        assert.equal(clicks, 2);
+        assert.equal(approvals, 2);
+    }
+});
 
 test('visible task tab pauses on takeover and never moves to a different site', {
     skip: process.env.VOXT_TEST_CHROME_VISIBLE !== '1', timeout: 45000,
@@ -258,4 +341,67 @@ test('a second local browser keeps its storage and controls after task cancellat
         action: 'fill', url: url + 'first', element: '1', label: 'Search', value: 'still here',
     }, AbortSignal.timeout(5000)), /Filled/);
     assert.equal(await visit(other, 'again'), 'previous visit');
+});
+
+test('an approved task reads and changes only the signed-in loopback account', {
+    skip: process.env.VOXT_TEST_CHROME !== '1', timeout: 30000,
+}, async t => {
+    isolateKeychain(t);
+    let changes = 0;
+    const server = createServer((req, res) => {
+        res.setHeader('Content-Type', 'text/html');
+        if (req.url === '/fixture-login') {
+            res.setHeader('Set-Cookie', 'session=fixture; HttpOnly; SameSite=Strict; Path=/');
+            return res.end('Fixture ready');
+        }
+        if (req.headers.cookie !== 'session=fixture') {
+            res.writeHead(401);
+            return res.end('Signed out');
+        }
+        if (req.url === '/archive' && req.method === 'POST') {
+            changes++;
+            return res.end('Inbox empty');
+        }
+        res.end(`Fixture account: 1 unread<button onclick="fetch('/archive',{method:'POST'})
+            .then(r=>r.text()).then(text=>document.body.innerText=text)">Archive</button>`);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const url = 'http://127.0.0.1:' + server.address().port + '/';
+    const browser = await launch();
+    t.after(browser.close);
+    const signal = AbortSignal.timeout(20000);
+    const waitFor = async (url, expected) => {
+        for (;;) {
+            signal.throwIfAborted();
+            try {
+                const page = JSON.parse(await browser.run({ action: 'read', url }, signal));
+                if (page.text.includes(expected)) return;
+            } catch (error) {
+                if (!/changed|command failed/.test(error.message)) throw error;
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    };
+    // The fixture signs in outside the agent. No credentials enter tool arguments.
+    const login = url + 'fixture-login';
+    await browser.run({ action: 'open', url: login }, signal);
+    await waitFor(login, 'Fixture ready');
+    const approvals = [];
+    const task = fixture(async () => browser, async reason => {
+        approvals.push(reason);
+        return true;
+    });
+    t.after(task.close);
+    await task.run({ action: 'open', url });
+    await waitFor(url, '1 unread');
+    const page = JSON.parse(await task.run({ action: 'read', url }));
+    assert.match(page.text, /Fixture account: 1 unread/);
+    const [{ id, label }] = page.controls;
+    assert.equal(label, 'Archive');
+    await task.run({ action: 'click', url, element: id, label });
+    await waitFor(url, 'Inbox empty');
+    assert.equal(JSON.parse(await task.run({ action: 'read', url })).text, 'Inbox empty');
+    assert.equal(changes, 1);
+    assert.equal(approvals.length, 4);
 });

@@ -123,6 +123,10 @@ func (a *app) endRedo(s session.Snapshot) {
 	a.answer.redo, a.answer.redoLang, a.answer.redoThink = "", "", nil
 	switch {
 	case s.State == session.Done && s.Result != "":
+		// A redo replaces the session, not the card: keep its size latch.
+		if a.ov.long.id == a.answer.id {
+			a.ov.long.id = s.ID
+		}
 		a.answer.id, a.answer.text, a.answer.lang, a.answer.think = s.ID, s.Result, s.TargetLanguage, think
 		a.answer.highlights = s.Highlights
 		a.answer.title, a.answer.msg, a.answer.copied = s.Title, "", false
