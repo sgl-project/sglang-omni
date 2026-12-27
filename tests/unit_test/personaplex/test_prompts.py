@@ -4,11 +4,16 @@
 import errno
 import tarfile
 
+import numpy as np
 import pytest
 import torch
 
 from sglang_omni.models.personaplex import prompts
-from sglang_omni.models.personaplex.architecture import TEXT_MARKER_IDS, TEXT_PAD_ID
+from sglang_omni.models.personaplex.architecture import (
+    SAMPLE_RATE,
+    TEXT_MARKER_IDS,
+    TEXT_PAD_ID,
+)
 from sglang_omni.models.personaplex.prompts import (
     decode_text,
     load_voice_prompt,
@@ -68,6 +73,16 @@ def test_voice_name_resolves_inside_the_packaged_archive(tmp_path):
     assert prompt.tail_codes.shape == (2, 8)
     with pytest.raises(FileNotFoundError, match="packaged voices") as error:
         resolve_voice_path(tmp_path, "NOPE")
+    assert is_bad_request_error(error.value)
+
+
+@pytest.mark.parametrize("amplitude", [0.0, 1e-5])
+def test_recorded_voice_needs_measurable_loudness(amplitude: float) -> None:
+    """Silent and very quiet recordings produced voice prompts with NaN or infinite samples."""
+    pytest.importorskip("pyloudnorm")
+    samples = np.tile([amplitude, -amplitude], SAMPLE_RATE // 2)
+    with pytest.raises(ValueError, match="voice recording") as error:
+        load_voice_prompt("voice.wav", load_audio=lambda _: samples[None, :])
     assert is_bad_request_error(error.value)
 
 

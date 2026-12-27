@@ -215,7 +215,12 @@ def normalize_loudness(
         ) from exc
     meter = pyloudnorm.Meter(sample_rate)
     loudness = meter.integrated_loudness(waveform)
-    return pyloudnorm.normalize.loudness(waveform, loudness, target_lufs)
+    if not math.isfinite(loudness):
+        raise ValueError(
+            "Unsupported PersonaPlex audio input: the voice recording has no measurable loudness"
+        )
+    else:
+        return pyloudnorm.normalize.loudness(waveform, loudness, target_lufs)
 
 
 def pad_to_whole_frames(waveform: torch.Tensor) -> torch.Tensor:
