@@ -58,6 +58,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
 - **Tasks can read a page that redirects.** The task is told the final address and asks to read that one. An address that no longer matches the page is refused before you are asked, so it no longer costs an approval each time.
 - **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
@@ -165,6 +166,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
 - **任务可以读会跳转的网页了**。任务会得知跳转后的网址，并就那个网址请求读取。网址和页面对不上时会直接退回，不再每次都让你白点一次允许。
 - **SGLive** 连续更改设置后立即打开悬浮条，先前的设置保存完毕时不再关闭悬浮条。屏幕共享授权只对你选定的模型生效。

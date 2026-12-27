@@ -13,7 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
@@ -125,10 +125,13 @@ export function protect(ctx, roots, cwd, pluginDir) {
     grants.delete(exec.token);
     return dispatch.run(grant ?? {}, next);
   }, { prepend: true });
-  const checkRead = path => {
+  const checkRead = (path, name) => {
     const real = checkPath(path);
     const current = dispatch.getStore();
-    if (current && !inside(real) && current.path !== real) {
+    // A subagent starts inside the call that asks for it. The SDK then looks for .git in each parent folder to find
+    // the project, and the subagent never runs if that fails. Allow only that stat, which returns no content.
+    const marker = name === 'stat' && basename(real) === '.git' && (root + '/').startsWith(dataPath(dirname(real)).replace(/\/?$/, '/'));
+    if (current && !inside(real) && current.path !== real && !marker) {
       throw Error('Use read and request approval for this file outside the task folder.');
     }
   };
@@ -146,7 +149,7 @@ export function protect(ctx, roots, cwd, pluginDir) {
   ]) {
     const run = fs[name].bind(fs);
     fs[name] = (target, ...args) => {
-      (reads.has(name) ? checkRead : checkPath)(fs.processPath(target));
+      (reads.has(name) ? checkRead : checkPath)(fs.processPath(target), name);
       if (name === 'moveFile') {
         if (!inside(checkPath(fs.processPath(target)))) throw Error('Cannot move files from outside the task folder.');
         checkPath(fs.processPath(args[0]));

@@ -80,9 +80,12 @@ Two ways of asking to read and write a report must keep both tools
 available and produce the same file. Mock Chrome cookies and cache
 entries must stay private without
 an approval prompt. It needs no model account, browser or API key.
+`TestSignedHarnessSubagent` runs with it: a helper started by `subagent`,
+`subagent_fork` or `workflow` must run in a task folder that is not a Git
+repository, and must not read a file outside the task folder.
 
 ```sh
-VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarness(Dispatch|BrowserRoute)$' ./internal/harness
+VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarness' ./internal/harness
 ```
 
 The route test checks file tools and browser selection on three consecutive turns, verifies that previous routing instructions disappear and denies
@@ -166,7 +169,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_REAL_CUSTOM` | Custom language model for `TestRealServices`, as `<address>\|<model>`. | Unset: the custom case skips |
 | `VOXTNEW_REAL_SERVICES` | `1` runs `TestRealServices` against the remote services whose keys are in the login Keychain (macOS). | Unset: the test skips |
 | `VOXTNEW_RUNTIME_DIR` | Directory with the runtimes that `scripts/mac-regress.sh` uses. | `~/voxtnew-runtime` |
-| `VOXTNEW_TEST_SIGNED_HARNESS` | Set to `1` to run the Mac SDK dispatch regression above before release or a Harness upgrade. | Unset (skipped) |
+| `VOXTNEW_TEST_SIGNED_HARNESS` | Set to `1` to run the Mac SDK dispatch and subagent regressions above before release or a Harness upgrade. | Unset (skipped) |
 | `VOXTNEW_SGLIVE` | Address of an SGLive gateway on this Mac, as `ws://127.0.0.1:8900/ws`. Tasks then go to it instead of DeepSeek Harness (`docs/sglive.md`). The user sets it to try the experiment, and for `go test` to run the SGLive tests against a real gateway. | Unset: DeepSeek Harness |
 | `VOXTNEW_SGLIVE_SPEAK` | `1` makes macOS read the answers of SGLive tasks aloud (`docs/sglive.md`). The user sets it together with `VOXTNEW_SGLIVE`. | Unset: silent |
 | `VOXTNEW_SHOTS_DRY` | `1` makes `scripts/mac-logs-shots.sh` only open the window, without moving the pointer. | Unset: the full run |

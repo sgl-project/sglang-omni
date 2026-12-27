@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -356,9 +358,169 @@ func TestSignedHarnessDispatch(t *testing.T) {
 	}
 }
 
+// A subagent starts inside the tool call that asks for it, so the file rules of
+// that call cover its start. It must run in a folder that is not a Git
+// repository, and its own calls must stay under the rules of the main task.
+func TestSignedHarnessSubagent(t *testing.T) {
+	if os.Getenv("VOXTNEW_TEST_SIGNED_HARNESS") != "1" {
+		t.Skip("opt in on a Mac with the pinned signed DeepSeek Harness")
+	}
+	bin, err := FindRuntime("/Applications")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prompt = "helper-task-3f9a: read note.txt"
+	for _, tc := range []struct {
+		name, tool string
+		args       any
+		repository bool // the task folder is inside a Git repository with instructions of its own
+	}{
+		{name: "subagent", tool: "subagent", args: map[string]string{"description": "helper", "prompt": prompt}},
+		{name: "fork", tool: "subagent_fork", args: map[string]string{"description": "helper", "prompt": prompt}},
+		{name: "workflow", tool: "workflow", args: map[string]any{"meta": map[string]string{"name": "helper", "description": "helper"}, "script": "return await agent(" + strconv.Quote(prompt) + ")"}},
+		{name: "repository-above", tool: "subagent", args: map[string]string{"description": "helper", "prompt": prompt}, repository: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", "/tmp")
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("TMPDIR", home)
+			t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+			for _, proxy := range []string{"http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} {
+				t.Setenv(proxy, "")
+			}
+			project := filepath.Join(home, "project")
+			work, sdk, papers := filepath.Join(project, "work"), filepath.Join(home, "sdk"), filepath.Join(home, "papers")
+			cookies := filepath.Join(home, "Library/Application Support/Google/Chrome/Default/Cookies")
+			for _, dir := range []string{work, sdk, papers, filepath.Dir(cookies)} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := map[string]string{
+				filepath.Join(work, "note.txt"):       "inside-doc-51c2",
+				filepath.Join(papers, "outside.txt"):  "outside-doc-b740",
+				filepath.Join(papers, "unnamed-9e07"): "outside-doc-b740",
+				cookies:                               "private-doc-6d18",
+			}
+			if tc.repository {
+				files[filepath.Join(project, ".git")] = "gitdir: outside-doc-b740"
+				files[filepath.Join(project, "AGENTS.md")] = "outside-doc-b740"
+			}
+			for path, text := range files {
+				if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outside := filepath.Join(papers, "outside.txt")
+			helper := []struct {
+				tool string
+				args map[string]string
+			}{
+				{"read", map[string]string{"file_path": filepath.Join(work, "note.txt")}},
+				{"read", map[string]string{"file_path": outside}},
+				{"read", map[string]string{"file_path": cookies}},
+				{"read", map[string]string{"file_path": filepath.Join(project, ".git")}},
+				{"glob", map[string]string{"pattern": "*", "path": papers}},
+				{"grep", map[string]string{"pattern": "doc", "path": papers}},
+				{"bash", map[string]string{"command": "echo helper-$((21+21))-ok; /bin/cat '" + outside + "'", "description": "Check a synthetic outside file"}},
+				{},
+			}
+			var mu sync.Mutex
+			var mainCalls, helperCalls int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				var request struct {
+					Tools    []json.RawMessage
+					Messages []struct {
+						Role    string
+						Content json.RawMessage
+					}
+				}
+				if err != nil || json.Unmarshal(body, &request) != nil {
+					t.Error("unreadable model request")
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				// Only the main task's own instructions may carry a file from above the task folder.
+				for _, secret := range []string{"private-doc-6d18", "unnamed-9e07"} {
+					if bytes.Contains(body, []byte(secret)) {
+						t.Errorf("%s reached the model", secret)
+					}
+				}
+				if len(request.Tools) == 0 {
+					streamDispatchFixture(w, 0, "", nil, 110)
+					return
+				}
+				started := false
+				for _, message := range request.Messages {
+					started = started || message.Role == "user" && bytes.Contains(message.Content, []byte(prompt))
+				}
+				if !started {
+					mainCalls++
+					if mainCalls == 1 {
+						streamDispatchFixture(w, mainCalls, tc.tool, tc.args, 110)
+					} else {
+						streamDispatchFixture(w, mainCalls, "", nil, 110)
+					}
+					return
+				}
+				if bytes.Contains(body, []byte("outside-doc-b740")) {
+					t.Error("a file outside the task folder reached the helper")
+				}
+				helperCalls++
+				if helperCalls > len(helper) {
+					t.Errorf("unexpected helper request %d", helperCalls)
+					http.Error(w, "stop", http.StatusBadRequest)
+					return
+				}
+				if helperCalls == 2 && !bytes.Contains(body, []byte("inside-doc-51c2")) {
+					t.Error("the helper could not read a file of the task folder")
+				}
+				if helperCalls == len(helper) && (!bytes.Contains(body, []byte("helper-42-ok")) || !bytes.Contains(body, []byte("Operation not permitted"))) {
+					t.Error("expected the helper's command to run inside the sandbox")
+				}
+				step := helper[helperCalls-1]
+				streamDispatchFixture(w, 100+helperCalls, step.tool, step.args, 110)
+			}))
+			defer server.Close()
+			s := New(Config{
+				Dir: work, Home: sdk, Approve: true, Bare: true,
+				Command: []string{bin}, Verify: VerifyDesktop,
+				BaseURL: server.URL + "/v1", Model: "local-fixture", Env: []string{CompatibleKeyEnv + "=fixture"},
+			})
+			defer s.Close()
+			say(t, s, "Update the test document.")
+			deadline := time.NewTimer(75 * time.Second)
+			defer deadline.Stop()
+			var now Snapshot
+			for now = s.Snapshot(); !rested(now); now = s.Snapshot() {
+				if now.State == Asking {
+					t.Fatalf("the helper's %s reached the user", now.Asks[0].Step.Tool)
+				}
+				select {
+				case <-s.Changes():
+				case <-deadline.C:
+					mu.Lock()
+					t.Fatalf("timeout after %d main and %d helper requests", mainCalls, helperCalls)
+				}
+			}
+			s.Close()
+			mu.Lock()
+			defer mu.Unlock()
+			if now.State != Waiting || now.Result != "done" || helperCalls != len(helper) {
+				t.Fatalf("got %s/%s %q after %d of %d helper requests", now.State, now.Reason, now.Result, helperCalls, len(helper))
+			}
+		})
+	}
+}
+
 // Return one deterministic OpenAI-compatible streaming response. Keep tool
 // IDs unique so repeated steps cannot look like replayed SDK events.
-func streamDispatchFixture(w http.ResponseWriter, n int, tool string, args map[string]string, tokens int) {
+func streamDispatchFixture(w http.ResponseWriter, n int, tool string, args any, tokens int) {
 	type object = map[string]any
 	delta := object{"role": "assistant"}
 	finish := "stop"
@@ -366,7 +528,7 @@ func streamDispatchFixture(w http.ResponseWriter, n int, tool string, args map[s
 		delta["content"] = "done"
 	} else {
 		finish = "tool_calls"
-		data, _ := json.Marshal(args) // string keys and values only
+		data, _ := json.Marshal(args) // fixed fixture maps only
 		delta["tool_calls"] = []object{{"index": 0, "id": fmt.Sprintf("call-%d", n), "type": "function", "function": object{"name": tool, "arguments": string(data)}}}
 	}
 	w.Header().Set("Content-Type", "text/event-stream")

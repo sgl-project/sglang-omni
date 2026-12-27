@@ -215,3 +215,30 @@ test('approved home tools grant one executable for one call', { skip: process.pl
     assert.throws(() => run(changed, launch), /changed/);
   }
 });
+
+test('a call may see whether a parent folder has .git, and nothing else outside the task folder', async t => {
+  const { fs, methods, file, other, ordinary, call, run } = fixture(t);
+  const parent = dirname(other);
+  const marker = join(parent, '.git');
+  writeFileSync(marker, 'gitdir: elsewhere');
+  mkdirSync(join(parent, 'sibling'));
+  writeFileSync(join(parent, 'sibling', '.git'), 'gitdir: elsewhere');
+  await run(call(ordinary), async () => {
+    await Promise.resolve();
+    // The fixture's stat returns the content. Only stat may reach the entry, in each parent up to the root.
+    assert.equal(fs.stat({ path: marker }), 'gitdir: elsewhere');
+    assert.throws(() => fs.stat({ path: join(dirname(parent), '.git') }), { code: 'ENOENT' });
+    assert.throws(() => fs.stat({ path: '/.git' }), { code: 'ENOENT' });
+    for (const name of methods) {
+      if (name !== 'stat') assert.throws(() => fs[name]({ path: marker }), /outside/);
+      for (const path of [other, parent, join(parent, 'AGENTS.md'), join(marker, 'config'), join(parent, 'sibling', '.git')]) {
+        assert.throws(() => fs[name]({ path }), /outside/);
+      }
+    }
+    assert.throws(() => fs.lstat(marker), /outside/);
+    assert.throws(() => fs.stat({ path: join(dirname(file), '.git') }), /Private files/);
+    unlinkSync(marker);
+    symlinkSync(other, marker);
+    assert.throws(() => fs.stat({ path: marker }), /outside/);
+  });
+});
