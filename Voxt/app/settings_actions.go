@@ -105,6 +105,7 @@ type settingsSGLiveActions interface {
 	setSGLiveOn(on bool)
 	setSGLiveModel(code string)
 	setSGLiveSteps(steps int)
+	setSGLiveApproveAll(on bool)
 	retryPictureCheck()
 	allowSGLiveScreen()
 	allowSGLiveHearing()

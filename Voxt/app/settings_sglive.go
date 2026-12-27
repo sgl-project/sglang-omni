@@ -32,7 +32,19 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 			func() { problemLines(c, state.Problems) }, func() { keyButton(c, state.Key, actions) })
 		sgliveStatus(c, state, actions)
 	})
-	settingGroup(c, i18n.T("Tasks"), func() { sgliveSteps(c, state, actions) })
+	settingGroup(c, i18n.T("Tasks"), func() {
+		sgliveApproveAll(c, state, actions)
+		sgliveSteps(c, state, actions)
+	})
+}
+
+func sgliveApproveAll(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
+	title := i18n.T("Do not ask before each action")
+	settingRowNote(c, "sglive-approve-all-row", title, i18n.T("SGLive still asks before it pays, orders, transfers money or deletes for good, but it can miss one. Permissions and passwords stay with you. A change closes SGLive."), func() {
+		if toggle(c.Key("sglive-approve-all"), &state.ApproveAll).Label(title).Changed() {
+			actions.setSGLiveApproveAll(state.ApproveAll)
+		}
+	})
 }
 
 func sgliveSteps(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {

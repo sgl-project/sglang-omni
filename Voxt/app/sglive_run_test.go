@@ -629,6 +629,30 @@ func TestSGLiveSteps(t *testing.T) {
 	b.noneLeft()
 }
 
+// TestSGLiveApproveAll: off until the user turns it on, and a gateway that asks less
+// does not outlive the switch.
+func TestSGLiveApproveAll(t *testing.T) {
+	b := newBarApp(t, "")
+	for i, want := range []bool{false, true, false} {
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		if args := b.gateway.Runs(t)[i].Args; slices.Contains(args, "--approve-all") != want {
+			t.Fatalf("run %d: arguments %q", i, args)
+		}
+		if state := b.sgliveSettingsModel(); state.ApproveAll != want || strings.Contains(state.Screen.Text, "without asking") != want {
+			t.Fatalf("run %d: the settings say %+v", i, state)
+		}
+		if b.setSGLiveApproveAll(!want); b.settings.Get().Features.SGLive.ApproveAll == want {
+			t.Fatal("the switch is not saved")
+		}
+		if b.sgliveNow().Phase != sgliveClosed {
+			t.Fatalf("run %d goes on after the switch", i)
+		}
+	}
+	b.quit()
+	b.noneLeft()
+}
+
 // TestSGLiveNewHelper: a new helper does not know of the process that runs.
 func TestSGLiveNewHelper(t *testing.T) {
 	b := newBarApp(t, "")

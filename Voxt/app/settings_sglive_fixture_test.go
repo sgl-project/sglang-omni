@@ -23,6 +23,7 @@ const fixtureSpeechName = "OpenAI Transcribe · gpt-4o-transcribe"
 type sgliveFixture struct {
 	off, noService, noSpeech bool
 	cloud, chosen, agreed    bool
+	approveAll               bool
 	check                    *pictureCheck
 	view                     sgliveView
 }
@@ -72,7 +73,7 @@ func (f sgliveFixture) apply(t *testing.T, a *app) {
 		}
 	}
 	s := &a.prefs.Features.SGLive
-	s.On = !f.off
+	s.On, s.ApproveAll = !f.off, f.approveAll
 	if f.chosen {
 		s.Model = fixtureOpenAI
 	}
@@ -103,6 +104,7 @@ func sgliveFixtureScenarios() []meetingFixtureScenario {
 		fixture sgliveFixture
 	}{
 		{"normal", sgliveFixture{chosen: true, agreed: true}},
+		{"approve-all", sgliveFixture{chosen: true, agreed: true, approveAll: true}},
 		{"off", sgliveFixture{off: true}},
 		{"no-service", sgliveFixture{noService: true}},
 		{"no-model", sgliveFixture{}},
