@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import (
@@ -14,11 +14,11 @@ from typing import (
     Protocol,
     SupportsIndex,
     SupportsInt,
-    TypedDict,
 )
 
-from typing_extensions import TypeVar
+from typing_extensions import TypedDict, TypeVar
 
+from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
 
 if TYPE_CHECKING:
@@ -46,6 +46,22 @@ class SchedulerRequest:
 
 
 ValueT = TypeVar("ValueT", default=object)
+
+
+@dataclass(slots=True, frozen=True)
+class PreparedResult:
+    """Wait for the copy before checking whether the result still needs CPU work."""
+
+    wait_for_copy: Callable[[], None]
+    finish: Callable[[], StagePayload]
+
+
+@dataclass(slots=True, frozen=True)
+class DeferredResult:
+    """Reserve host memory before preparing a result on the decode thread."""
+
+    prepare: Callable[[], PreparedResult]
+    buffer_bytes: int
 
 
 class CompletionFuture(Protocol):
@@ -100,6 +116,14 @@ class ModelRunnerOutput:
     # Optional pinned-host copy used for CPU-side result processing without a
     # pageable device-to-host synchronization.
     host_token_ids: "torch.Tensor | None" = None
+
+
+class TranscriptWord(TypedDict):
+    """One word with start and end in seconds from the beginning of the audio."""
+
+    word: str
+    start: float
+    end: float
 
 
 class SpecTokensDetailsDict(TypedDict):

@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"sync"
 
@@ -57,13 +58,28 @@ func (s *Services) remote(kind local.Kind, id string) (settings.Provider, bool) 
 	return s.ready[kind][i], true
 }
 
+func serviceHost(p settings.Provider) string {
+	if u, err := url.Parse(p.Endpoint); err == nil {
+		return u.Host
+	}
+	return ""
+}
+
 func (s *Services) Installed(kind local.Kind) []local.Model {
 	out := slices.Clip(s.base.Installed(kind)) // appending never writes into base's array
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	nameCounts := map[string]int{}
+	for _, p := range s.ready[kind] {
+		nameCounts[s.name(kind, p)]++
+	}
 	for _, p := range s.ready[kind] {
 		speech, _ := LookupSpeech(p.ID)
-		out = append(out, local.Model{Kind: kind, ID: p.ID, Name: s.name(kind, p), Stream: kind == local.ASR && speech.Streams(SpeechModel(p)), Remote: kind == local.LLM && overNetwork(p)})
+		name := s.name(kind, p)
+		if nameCounts[name] > 1 && serviceHost(p) != "" {
+			name += " @ " + serviceHost(p)
+		}
+		out = append(out, local.Model{Kind: kind, ID: p.ID, Name: name, Stream: kind == local.ASR && speech.Streams(SpeechModel(p)), Remote: kind == local.LLM && overNetwork(p)})
 	}
 	return out
 }

@@ -456,6 +456,22 @@ def test_speech_websocket_config_uses_served_model_and_default_voice() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+async def test_websocket_preserves_voxcpm_sentence_controls() -> None:
+    """Session parsing silently discarded generation controls accepted by HTTP."""
+    service = SpeechRequestValidator(default_model="voxcpm2")
+    session = SpeechWebSocketSession(
+        RecordingWebSocket(), client=StreamingSpeechClient(), speech_service=service
+    )
+    controls = dict(
+        cfg_value=0, inference_timesteps=4, min_len=0, streaming_prefix_len=2
+    )
+    config = await session.parse_config(session_config(**controls))
+    request = session.speech_request_from_config(config, "Hello.", stream=True)
+    generation = service.build_generate_request(request)
+    assert controls.items() <= generation.metadata["tts_params"].items()
+
+
 WS_SUPPORTED_SPEECH_FIELDS = frozenset(
     {"model", "voice", "response_format", "stream_audio", "split_granularity"}
 )

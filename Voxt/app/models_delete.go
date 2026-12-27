@@ -19,7 +19,7 @@ func modelDeleteDialog(c *ui.Context, state *modelPlainDeleteViewState, actions 
 	}
 	t := c.Theme()
 	open := true
-	ui.Modal(c.Key("model-ask-delete"), &open, func() {
+	modal(c.Key("model-ask-delete"), &open, func() {
 		ui.Text(c, state.Prompt).Bold()
 		ui.Text(c, state.Detail).Width(px(t, 380))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
@@ -44,7 +44,7 @@ func modelSharedDialog(c *ui.Context, state *modelSharedDeleteViewState, actions
 	}
 	t := c.Theme()
 	open := true
-	ui.Modal(c.Key("model-ask-shared"), &open, func() {
+	modal(c.Key("model-ask-shared"), &open, func() {
 		if local.modelShared.forAll {
 			ui.Text(c, state.AllPrompt).Bold()
 			ui.Text(c, state.AllDetail).Width(px(t, 400))

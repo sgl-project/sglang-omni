@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from typing import Protocol, get_args
+from typing import Literal, Protocol, get_args
 
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
@@ -120,6 +120,8 @@ class Capabilities:
     input_modalities: tuple[str, ...] = ("audio",)
     max_image_bytes: int = 512 * 1024
     sampling_parameters: tuple[str, ...] = ()
+    # note (BKtensor): The names of session.sglang.engine the deployment's own engine takes per session.
+    engine_options: tuple[str, ...] = ()
     # The functions the session asks the client to run, which the client may declare as tools.
     function_names: tuple[str, ...] = ()
     supports_reference_audio: bool = False
@@ -128,6 +130,7 @@ class Capabilities:
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
     supports_sampling_updates: bool = False
+    supports_text_injection: bool = False
     supports_truncate: bool = False
     supports_cancel: bool = False
     supports_client_commit: bool = False
@@ -146,6 +149,10 @@ class Capabilities:
     supports_priority_output_control: bool = False
     input_channels: tuple[int, ...] = (1,)
     output_channels: tuple[int, ...] = (1,)
+    # note (bianyutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
+    separate_audio_eos: bool = False
+    ordered_tool_inputs: bool = False
+    supports_tentative_barge_in: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -158,6 +165,12 @@ class Capabilities:
             raise ValueError("positive rates and cadence required")
         elif self.input_sample_rate_hz * self.native_unit_ms % MS_PER_SECOND:
             raise ValueError("native cadence must contain whole samples")
+        elif (self.separate_audio_eos or self.ordered_tool_inputs) and (
+            self.interaction != "native" or self.native_input_frame_samples is not None
+        ):
+            raise ValueError(
+                "separate_audio_eos and ordered_tool_inputs require whole native units"
+            )
         elif self.native_input_frame_samples is not None and (
             self.interaction != "native"
             or self.input_modalities != ("audio",)
@@ -228,6 +241,7 @@ class Capabilities:
             supports_cancel=self.supports_cancel,
             supports_resume=False,
             supports_priority_output_control=self.supports_priority_output_control,
+            supports_tentative_barge_in=self.supports_tentative_barge_in,
             partial_style=self.partial_style,
             pressure_policy="reject",
             strict_order=True,
@@ -240,6 +254,10 @@ class Capabilities:
 
         if self.supports_natural_finish:
             granted["supports_natural_finish"] = True
+        else:
+            pass
+        if self.supports_text_injection:
+            granted["supports_text_injection"] = True
         else:
             pass
 
@@ -322,6 +340,8 @@ PlaybackControlSink = Callable[[PlaybackControl], None]
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
 
+    tentative_barge_in_enabled: bool = False
+
     def set_limits(self, limits: RuntimeLimits) -> None:
         pass
 
@@ -351,6 +371,14 @@ class InteractionAdapter:
 
     async def answer_call(self, call_id: str, output: str) -> None:
         raise ProtocolError("not_supported", "this session makes no function calls")
+
+    async def create_item(self, role: Literal["user", "system"], text: str) -> None:
+        raise ProtocolError(
+            "not_supported", "this session does not accept injected messages"
+        )
+
+    async def say(self, text: str) -> None:
+        raise ProtocolError("not_supported", "this session does not speak given text")
 
     async def commit(self) -> None:
         raise ProtocolError(

@@ -120,6 +120,10 @@ type ASRTuning struct {
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
 	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
+	// SkipSpeechFree: a request whose audio has no speech is not made
+	// (speechFree): told the language, Qwen3-ASR writes its context, or
+	// words of its own, for it.
+	SkipSpeechFree bool
 	// A live session longer than PiecesAfter is recognised in pieces while
 	// it records (pieces.go), so that Stop leaves only the tail: a piece
 	// is cut in a pause of at least PauseMin, PieceMin to PieceSeconds
@@ -164,8 +168,9 @@ func qwenTuning() *ASRTuning {
 		TokensPerSecond: 28, ExtraTokens: 64, MinTokens: 256, MaxTokens: 8192,
 		ChunkSeconds: 60, MinChunkSeconds: 1, CutSearch: 5 * time.Second, CutWindow: 100 * time.Millisecond,
 		ContextTerms: 500, ContextChars: 8000,
-		AudioLayout: "voxt_swift",
-		Realtime:    true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
+		SkipSpeechFree: true,
+		AudioLayout:    "voxt_swift",
+		Realtime:       true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
 		PiecesAfter: 60 * time.Second, PieceMin: 20 * time.Second, PieceSeconds: 30 * time.Second, PieceMax: 45 * time.Second,
 		PauseMin: 300 * time.Millisecond,
 		CacheMB:  512,

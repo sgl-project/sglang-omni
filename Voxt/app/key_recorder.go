@@ -1,18 +1,18 @@
 package main
 
-// The shortcut field that takes keys as they are pressed (Custom… of a
-// feature's, Paste the last result's, Cancel's and the note's
-// shortcuts): a key with the modifiers held, saved at once. While it
-// has the focus the app's shortcuts are off, so that the keys reach it
-// instead of starting a recording. When the helper offers hotkey.record,
-// fn, sided modifiers and mouse buttons are captured there; otherwise
-// the window sees only plain chords (Type the keys instead for the rest).
+// The key button: it shows a shortcut, and a click records another in its
+// place. A key another feature has is not taken: the button says whose it is
+// and keeps listening. Escape leaves, Delete clears. The keys come from the
+// helper, or from the window where the helper cannot hear them
+// (key_recorder_controller.go).
 
 import (
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
 // uiKeyNames are the window's keys in internal/hotkey's grammar.
@@ -58,136 +58,96 @@ func pressedKeys(ev ui.InputEvent) (string, bool) {
 	return strings.Join(append(parts, name), "+"), true
 }
 
-// keysField is a shortcut's Custom… field: the recorder, or the typed
-// keys once the user asked to type them.
-func keysField(c *ui.Context, r *keyRow, label string, save func(keys string), state keyRecorderViewState, actions keyRecorderActions) {
-	if r.typing {
-		customKeys(c, r, label, save, state.Typed, actions)
-		if ghostButton(c.Key("record-keys"), i18n.T("Press the keys instead")).Clicked() {
-			r.typing, r.edited = false, false
-		}
-		return
-	}
-	keyRecorder(c, r, label, save, state, actions)
-}
+// shake is the refused button's, once.
+var shake = []ui.Keyframe{{}, {At: 75 * time.Millisecond, Value: -3}, {At: 225 * time.Millisecond, Value: 3}, {At: 300 * time.Millisecond}}
 
-// customKeys is the field for typed keys: they are saved (in canonical
-// spelling) on Return or when the field loses the focus, if they parse.
-func customKeys(c *ui.Context, r *keyRow, label string, save func(keys string), state customKeysViewState, actions keyRecorderActions) {
-	t := c.Theme()
-	in := ui.TextInput(c.Key("custom"), &r.text).Placeholder("Control+Option+Space").Label(label).Font("monospace").MaxWidth(px(t, 360))
-	if in.Changed() {
-		state = actions.typeShortcutKeys(r)
-	}
-	if r.edited && state.Valid && (in.Submitted() || !in.Focused()) {
-		state = actions.saveTypedShortcutKeys(r, save)
-	}
-	switch {
-	case !state.Valid:
-		warnLine(c, state.ErrorText)
-	case r.edited:
-		caption(c, i18n.T("Press Return to use %s.", state.FormattedKeys))
-		return
-	default:
-		caption(c, i18n.T("Modifiers first, then one key: Fn, RightCommand, Control+Option+Space, Fn+F5."))
-	}
-	// Also under an error: Mouse1 is refused, mouse buttons are not.
-	caption(c, i18n.T("Mouse buttons work too: Mouse3 (middle), Mouse4 and up (side), also with modifiers (Option+Mouse4)."))
-}
-
-// keyRecorder takes the keys as they are pressed and saves them at once.
-// Tab and ⇧Tab without other modifiers move the focus on, as in any
-// field.
-func keyRecorder(c *ui.Context, r *keyRow, label string, save func(keys string), state keyRecorderViewState, actions keyRecorderActions) {
+func keyButton(c *ui.Context, state keyButtonViewState, actions keyActions) ui.Element {
 	t := c.Theme()
 	k := tok(t)
-	box := ui.Box(c.Key("record")).Focusable().AutoFocus().Role(ui.RoleTextField).Label(label).
-		Padding(px(t, 5), px(t, sp2)).Radius(px(t, radiusControl)).MaxWidth(px(t, 360)).Cursor(ui.CursorPointer)
-	shown := state.DisplayedKeys
-	focused := box.Focused()
-	if focused && !r.recFocused {
-		r.recordDenied = false
-		shown = actions.beginHotkeyRecord(r, save)
-	}
-	if r.recFocused && !focused {
-		actions.cancelHotkeyRecord()
-	}
-	r.recFocused = focused
-	if focused {
-		actions.markShortcutRecorderFocused()
-		box.Border(1, k.Accent)
-	} else {
-		r.refused = false
-		box.Border(1, k.Line)
-	}
-	if box.Clicked() {
-		box.Focus()
-	}
-	useWindow := !state.HelperRecordsKeys
-	box.HandleInput(func(ev ui.InputEvent) bool {
-		if !useWindow {
-			if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
-				return false
-			}
-			return ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputText || ev.Kind == ui.InputCompose || ev.Kind == ui.InputCommand
+	b := ui.ButtonBase(c.Key("key-"+state.ID)).MinWidth(px(t, 90)).Height(px(t, 22)).Padding(0, px(t, 10)).Radius(px(t, radiusControl)).
+		Center().Shrink(0).Label(state.Label + " " + state.Text)
+	color := k.Text
+	switch {
+	case state.Refused:
+		color = k.Warning
+		b.Border(2, k.Warning)
+		if !state.Still {
+			b.Translate(b.Keyframes(state.Press, shake), 0)
 		}
-		switch ev.Kind {
+	case state.Listening:
+		color = k.AccentInk
+		b.Border(2, k.Accent)
+	default:
+		b.Border(hairline, k.Ink(.12)).Background(k.Fill).Tooltip(i18n.T("Click to change"))
+		if b.Hovered() {
+			b.Background(k.Pressed)
+		}
+	}
+	b.Children(func() { ui.Text(c, state.Text).FontSize(px(t, 12)).TextColor(color).SingleLine() })
+	if !state.Listening {
+		if b.Clicked() {
+			actions.recordKeys(state.ID)
+		}
+		return b
+	}
+	actions.keysShown()
+	if !b.Focused() {
+		b.Focus()
+	}
+	b.HandleInput(func(event ui.InputEvent) bool {
+		switch event.Kind {
 		case ui.InputText, ui.InputCompose, ui.InputCommand:
-			return true // keys typing text come first as keys; menus' ⌘C and the like are not shortcuts here
+			return true // no menu's ⌘C, no letter: every key is the recorder's
 		case ui.InputKeyDown:
-		default:
-			return false
-		}
-		if ev.Key == ui.KeyTab && ev.Mods&^ui.Shift == 0 {
-			return false
-		}
-		if ev.Repeat {
+			if state.Window && !event.Repeat {
+				actions.pressKeys(pressedKeys(event))
+			}
 			return true
 		}
-		keys, ok := pressedKeys(ev)
-		r.unknown = !ok
-		r.refused = false
-		if ok {
-			shown = actions.saveShortcutRecorderKeys(keys, r, save)
-		}
-		return true
+		return false
 	})
-	box.Value(shown).Children(func() {
-		switch {
-		case r.text != "":
-			ui.Text(c, shown).Font("monospace").TextColor(k.Text)
-		case focused:
-			ui.Text(c, i18n.T("Press the keys…")).Font("monospace").TextColor(k.Text3)
-		default:
-			ui.Text(c, i18n.T("Click, then press the keys")).Font("monospace").TextColor(k.Text3)
-		}
+	if b.Clicked() || b.PressedOutside() {
+		actions.stopKeys()
+	}
+	return b
+}
+
+// keyNotice says on a feature's page that no key starts it, with the
+// button to choose one.
+func keyNotice(c *ui.Context, state *keyNoticeViewState, actions keyActions) {
+	if state == nil {
+		return
+	}
+	t := c.Theme()
+	k := tok(t)
+	ui.Row(c.Key("key-notice")).Gap(px(t, sp2)).AlignItems(ui.Center).Shrink(0).Padding(px(t, 7), px(t, 8), px(t, 7), px(t, 10)).
+		Radius(px(t, 8)).Background(k.Ink(.05)).Role(ui.RoleStatus).Children(func() {
+		ui.Icon(c, icons.InfoCircle.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Warning).Shrink(0)
+		ui.Text(c, state.Text).FontSize(px(t, 12)).Grow(1).MinWidth(0)
+		keyButton(c, state.Key, actions)
 	})
-	switch {
-	case r.recordDenied:
-		warnLine(c, i18n.T("Recording a shortcut needs Accessibility access."))
-		ui.Row(c).Children(func() {
-			if ghostButton(c.Key("record-open-perms"), i18n.T("Open Permissions")).Clicked() {
-				actions.openShortcutPermissions()
-			}
-		})
-	case r.refused:
-		warnLine(c, i18n.T("A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn."))
-	case r.unknown:
-		warnLine(c, i18n.T("Voxt cannot use that key. Press another, or type the keys instead."))
-	case focused:
-		if state.HelperRecordsKeys {
-			caption(c, i18n.T("Press the shortcut you want, including fn, a left or right modifier, or a mouse button. Each press replaces the last."))
-		} else {
-			caption(c, i18n.T("Press the keys you want, such as ⌥Space. Each press replaces the last."))
-		}
-	default:
-		if state.HelperRecordsKeys {
-			caption(c, i18n.T("Click the field, then press the shortcut, including fn, a left or right modifier, or a mouse button."))
-		} else {
-			caption(c, i18n.T("Click the field and press the keys, such as ⌥Space. To use fn, a left or right modifier or a mouse button, allow Accessibility in Permissions."))
-		}
+}
+
+func problemLines(c *ui.Context, problems []string) {
+	for _, problem := range problems {
+		warnLine(c, problem)
 	}
-	if ghostButton(c.Key("type-keys"), i18n.T("Type the keys instead")).Clicked() {
-		r.typing, r.unknown = true, false
+}
+
+func warnLine(c *ui.Context, text string) {
+	t := c.Theme()
+	colors := tok(t)
+	ui.Row(c).Gap(px(t, 4)).AlignItems(ui.Start).Children(func() {
+		ui.Icon(c, icons.DangerTriangle.Linear).Size(px(t, 14), px(t, 14)).TextColor(colors.Warning).Shrink(0).Margin(px(t, 1), 0, 0, 0)
+		ui.Text(c, text).FontSize(px(t, fsCaption)).TextColor(colors.Warning).Grow(1).MinWidth(0)
+	})
+}
+
+func shortcutTrigger(c *ui.Context, selected *int) ui.Element {
+	tips := []string{
+		i18n.T("Press to start, press again to stop."),
+		i18n.T("Press twice quickly to start; once more to stop."),
+		i18n.T("Record while you hold the keys; release to stop."),
 	}
+	return segmentedSome(c, selected, []string{i18n.T("Tap"), i18n.T("Double tap"), i18n.T("Long press")}, nil, tips)
 }

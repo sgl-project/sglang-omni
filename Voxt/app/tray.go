@@ -236,15 +236,27 @@ func (a *app) trayItems() []*mygo.MenuItem {
 	if !f.IsHidden(settings.HideMeetings) || a.meetingActive() {
 		mt := i18n.T("Start meeting")
 		if a.meetingActive() {
-			mt = i18n.T("End meeting")
+			mt = i18n.T("Stop and save") + "    " + formatMeetingOverlayElapsed(a.meetSnap.Elapsed)
+		}
+		if a.meetingStopped() {
+			mt = i18n.T("Continue recording")
 		}
 		items = append(items, &mygo.MenuItem{Label: mt, Click: act(func() {
-			if a.meetingActive() {
-				a.meetingFinish()
+			if a.meetingStopped() {
+				a.keepMeetingRecording()
+			} else if a.meetingActive() {
+				a.requestMeetingFinish()
 			} else {
 				a.startMeeting()
 			}
 		})})
+	}
+	if f.SGLive.On && sgliveShipped() {
+		item := &mygo.MenuItem{Label: i18n.T("Open SGLive"), Click: act(func() { a.openSGLive(false) })}
+		if phase := a.sgliveNow().Phase; phase == sgliveStarting || phase == sgliveOpen {
+			item = &mygo.MenuItem{Label: i18n.T("Close SGLive"), Click: act(a.closeSGLive)}
+		}
+		items = append(items, item)
 	}
 	if len(a.recent) > 0 {
 		items = append(items, mygo.Separator(), &mygo.MenuItem{Label: i18n.T("Recent results"), Disabled: true})
@@ -313,6 +325,7 @@ func (a *app) connectWindowLife() {
 	}
 	a.life.OnClose(a.windowClosing)
 	a.life.OnClosed(func() { mygo.App.Quit() })
+	a.life.OnBlur(func() { a.post(a.stopKeys) }) // hidden and closed too
 	mygo.App.OnActivate(func(bool) { a.reopenWindow() })
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
 	mygo.App.OnDidBecomeActive(func() {
@@ -332,6 +345,7 @@ type lifeWindow interface {
 	IsVisible() bool
 	OnClose(fn func(*mygo.CloseEvent)) (off func())
 	OnClosed(fn func()) (off func())
+	OnBlur(fn func()) (off func())
 }
 
 // windowClosing runs when the red × or ⌘W closes the window: with the

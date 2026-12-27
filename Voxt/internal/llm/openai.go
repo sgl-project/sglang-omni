@@ -40,6 +40,14 @@ func NewOpenAI(p Preset, key string, client *http.Client) *OpenAI {
 
 func (o *OpenAI) Info() BackendInfo { return BackendInfo{ID: o.preset.ID} }
 
+func supportsPredictedOutputs(presetID, baseURL, model string) bool {
+	if strings.ToLower(strings.TrimSpace(presetID)) != "openai" && !strings.Contains(strings.ToLower(baseURL), "api.openai.com") {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(model))
+	return m == "gpt-4.1-mini" || m == "gpt-4.1" || m == "gpt-4.1-nano" || m == "gpt-4o" || m == "gpt-4o-mini"
+}
+
 type oaMessage struct {
 	Role    string `json:"role"`
 	Content any    `json:"content"` // a string, or parts with an image
@@ -147,6 +155,12 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 	}
 	applyGeneration(b, p, model, stream)
 	capOutput(b, p, req, msgs, last)
+	if pred := strings.TrimSpace(req.Prediction); pred != "" && req.Format == FormatText && !o.responsesAPI() && !o.messagesAPI() && supportsPredictedOutputs(o.preset.ID, o.preset.BaseURL, model) {
+		b["prediction"] = map[string]any{"type": "content", "content": pred}
+		// OpenAI Predicted Outputs rejects max_tokens / max_completion_tokens with HTTP 400.
+		delete(b, "max_tokens")
+		delete(b, "max_completion_tokens")
+	}
 	switch {
 	case o.responsesAPI():
 		b = responsesBody(b, o.preset.Generation.ExtraBody)
@@ -254,7 +268,9 @@ relax:
 	defer resp.Body.Close()
 	var out Response
 	if stream {
-		out, err = o.readStream(ctx, resp.Body, req.OnDelta, req.Timeout)
+		n, _ := sent["n"].(int)
+		jsonN, _ := sent["n"].(float64) // Extra Body numbers decode as float64.
+		out, err = o.readStream(ctx, resp.Body, req.OnDelta, req.Timeout, n > 1 || jsonN > 1)
 	} else {
 		out, err = o.readOne(ctx, resp.Body, req.Timeout)
 	}
@@ -353,6 +369,7 @@ func (o *OpenAI) mentionsExtra(detail string) bool {
 }
 
 type oaChoice struct {
+	Index   int `json:"index"`
 	Message *struct {
 		Content *string `json:"content"`
 		Refusal *string `json:"refusal"`
@@ -407,7 +424,7 @@ func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Durat
 	return out, nil
 }
 
-func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration) (Response, error) {
+func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(string), timeout time.Duration, multipleChoices bool) (Response, error) {
 	switch {
 	case o.responsesAPI():
 		return o.readResponseStream(ctx, body, onDelta, timeout)
@@ -459,6 +476,9 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 			out.Usage = r.Usage.usage()
 		}
 		for _, c := range r.Choices {
+			if multipleChoices && c.Index != 0 {
+				continue
+			}
 			if c.Delta != nil && c.Delta.Content != nil && *c.Delta.Content != "" {
 				text.WriteString(*c.Delta.Content)
 				onDelta(*c.Delta.Content)

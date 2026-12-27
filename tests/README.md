@@ -16,7 +16,8 @@ tests/
 │   ├── test_asr_ci_seedtts.py
 │   ├── test_asr_ci_realtime.py
 │   ├── test_fun_asr_realtime.py
-│   └── test_haru_realtime.py
+│   ├── test_haru_realtime.py
+│   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
     │   ├── test_duplex_*.py
@@ -30,7 +31,9 @@ tests/
     │   ├── test_pr_ci_approval.py
     │   ├── test_pr_description.py
     │   ├── test_pr_labeler.py
-    │   └── test_run_accelerator_unit_tests.py
+    │   ├── test_run_accelerator_unit_tests.py
+    │   ├── test_stale_branch_hint.py
+    │   └── test_workflows.py
     ├── cli/
     │   └── test_sglang_backend.py
     ├── client/
@@ -63,6 +66,7 @@ tests/
     ├── scripts/
     │   ├── test_asr_ci_labels.py
     │   ├── test_check_comment_backticks.py
+    │   ├── test_check_diff_style.py
     │   ├── test_check_doc_style.py
     │   ├── test_check_doc_style_navigation.py
     │   ├── test_check_if_else.py
@@ -102,6 +106,7 @@ tests/
     │   └── test_model_capabilities.py
     ├── model_runner/
     │   ├── test_arch_override.py
+    │   ├── test_jit_warmup.py
     │   └── test_prefill_cuda_graph_usage.py
     ├── audar_tts/
     │   └── test_pipeline.py
@@ -600,6 +605,11 @@ that happened to contain an older version of the test.
     Graph replay without exposing padded rows.
   - prefill CUDA Graph usage: isolated counter state, replay/eager phase
     classification, executed-bucket counts, and JSON-safe model-info output.
+  - parallel JIT kernel warmup (`test_jit_warmup.py`): non-CUDA and
+    `SGLANG_CRASH_ON_JIT_COMPILE=1` gating, KV-width/alignment kernel
+    selection, concurrent execution and failure isolation, native SGLang
+    warmup-pool delegation, `SGLModelRunner` init/finally join lifecycle, and
+    an `accelerator` CUDA cache-population round-trip.
 - `unit_test/models/`: Model registry and cross-model contract tests:
   - static TTS `ModelCapabilities` declarations, registry lookup, aliases, and
     launcher startup logging.

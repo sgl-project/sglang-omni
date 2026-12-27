@@ -10,11 +10,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import av
 import numpy as np
 import pytest
 import soundfile as sf
 import torch
-from safetensors.torch import save_file
 from sglang.srt.arg_groups.cuda_graph_hook import parse_cuda_graph_config
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.environ import envs
@@ -24,10 +24,6 @@ from sglang.srt.server_args import ServerArgs
 from silero_vad import get_speech_timestamps, load_silero_vad
 from tokenizers.pre_tokenizers import ByteLevel
 from transformers import Qwen2Tokenizer
-from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
-    Qwen3OmniMoeAudioEncoder,
-    Qwen3OmniMoeAudioEncoderConfig,
-)
 
 from sglang_omni.config.manager import ConfigManager, resolve_config_cls_for_model_path
 from sglang_omni.config.runtime import (
@@ -97,7 +93,9 @@ from sglang_omni.scheduling.types import RequestOutput, SchedulerRequest
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.transcription_adapters.base import resolve_adapter
 from sglang_omni.serve.transcription_chunking import plan_audio_chunks
+from sglang_omni.utils.audio import AudioDecodeError
 from sglang_omni.utils.hf import try_resolve_arch_from_raw_config
+from tests.unit_test.fixtures.index_translate import write_audio_package
 
 
 def test_native_release_is_distinct_from_audio_tower(tmp_path: Path) -> None:
@@ -1096,6 +1094,29 @@ def test_invalid_subtitle_audio_is_a_client_error() -> None:
     assert generation_error_status_code(RuntimeError(str(caught.value))) == 400
 
 
+def test_subtitle_audio_cut_before_its_codec_description_is_a_client_error() -> None:
+    """An audio track without a codec context must be a bad request, not a crash in PyAV."""
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("aac", rate=16000)
+        frame = av.AudioFrame.from_ndarray(
+            np.zeros((1, 1024), dtype=np.float32), format="fltp", layout="mono"
+        )
+        frame.sample_rate = 16000
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    media = buffer.getvalue()
+    cut_media = media[: media.index(b"soun") + 13]
+    with av.open(io.BytesIO(cut_media)) as container:
+        assert container.streams.audio[0].codec_context is None
+
+    with pytest.raises(
+        AudioDecodeError, match="Could not decode Index-Echo audio input"
+    ) as caught:
+        subtitle_clip(cut_media)
+    assert generation_error_status_code(caught.value) == 400
+
+
 def test_audio_decode_matches_native_resampled_length(
     processor: TranslationProcessor,
 ) -> None:
@@ -1827,19 +1848,7 @@ def test_unrecognized_dcp_metadata_is_not_loaded(tmp_path: Path) -> None:
 def test_packed_encoder_keeps_full_clip_boundaries(
     tmp_path: Path, keep_padding: bool
 ) -> None:
-    torch.manual_seed(2026)
-    config = Qwen3OmniMoeAudioEncoderConfig(
-        d_model=256,
-        encoder_layers=2,
-        encoder_attention_heads=4,
-        encoder_ffn_dim=512,
-        downsample_hidden_size=16,
-        output_dim=64,
-    )
-    (tmp_path / "audio_config.json").write_text(config.to_json_string(use_diff=False))
-    reference = Qwen3OmniMoeAudioEncoder(config).eval()
-    save_file(reference.state_dict(), tmp_path / "audio_tower.safetensors")
-    save_file({"proj.weight": torch.eye(64)}, tmp_path / "connector.safetensors")
+    reference = write_audio_package(tmp_path)
     with patch(
         "sglang_omni.models.index_translate.frontend.is_bf16_omni_on_cuda",
         return_value=keep_padding,

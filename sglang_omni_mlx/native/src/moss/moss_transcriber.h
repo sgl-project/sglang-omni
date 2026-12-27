@@ -9,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/dflash_draft.h"
@@ -74,6 +75,9 @@ private:
     omni_common::FinishReason finish_reason =
         omni_common::FinishReason::kLength;
   };
+  // Whether the last kTagLoopTokens decode to tags alone, checked every
+  // kTagLoopCheckTokens.
+  bool IsTagLoop(const std::vector<int> &output_ids) const;
   // Audio encoder and prompt embeddings [1, length, hidden] of one chunk.
   mlx::core::array
   PromptEmbeddings(const std::vector<float> &samples,
@@ -127,6 +131,9 @@ omni_server::BatchRunner BatchableTranscriptionRunner();
 // placeholder, so the server can reject it before decoding.
 void ValidatePrompt(const std::optional<std::string> &prompt);
 
+// Whether text holds timestamp and speaker tags alone, whole or cut: the
+// decoder counting them up over sound that is not speech.
+bool IsTagsOnly(std::string_view text);
 // Timestamp tags [12.34] shifted by offset_seconds, printed with 2 decimals.
 std::string OffsetTimestampTags(const std::string &text, double offset_seconds);
 // [start][Sxx]text[end] segments; one unlabelled segment spanning the audio

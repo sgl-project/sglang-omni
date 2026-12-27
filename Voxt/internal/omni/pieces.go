@@ -74,6 +74,10 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 		if !ok {
 			continue
 		}
+		piece := pending[:cut*2]
+		// Asked before the piece is claimed: Stop waits for a claimed piece,
+		// and ends the planning.
+		speechFree := t.SkipSpeechFree && s.a.speechFree(planningContext, piece)
 		s.mu.Lock()
 		var activePieceDone chan struct{}
 		if s.finished || s.ended || planningContext.Err() != nil {
@@ -100,12 +104,19 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 			}
 		}
 		s.mu.Unlock()
-		piece := pending[:cut*2]
 		end := (start + cut*2) / 2
 		begin := time.Now()
 		var r finalResult
 		var err error
-		if sessionPiece {
+		if speechFree {
+			if sessionPiece {
+				// The session moves its Final's start to a piece's end when it
+				// decodes the piece: one token of it, whose text is not kept.
+				req := finalRequest{pcm: piece, language: language, context: b.context, maxTokens: 1,
+					layout: t.AudioLayout, known: prior{session: s.session}, pieceEnd: end}
+				_, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
+			}
+		} else if sessionPiece {
 			req := finalRequest{pcm: piece, language: language, context: b.context,
 				maxTokens: t.tokenBudget(asr.Duration(piece, sampleRate)), layout: t.AudioLayout, known: known, pieceEnd: end}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)

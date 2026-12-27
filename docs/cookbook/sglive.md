@@ -10,7 +10,7 @@ Each stage is a separate OpenAI-compatible endpoint, so any stage can be swapped
 | --- | --- | --- | --- |
 | Listen | Qwen3-ASR-1.7B | SGLang-Omni | `/v1/audio/transcriptions` |
 | Decide (routing, fast path) | Qwen3.8-27B | SGLang | `/v1/chat/completions` |
-| Act (screenshot executor) | `VISION_MODEL`: any OpenAI-compatible vision model, or a `claude-*` model | your choice | `/v1/chat/completions` or the Anthropic API |
+| Act (screenshot executor) | `--vision-model`: any OpenAI-compatible vision model, or a `claude-*` model | your choice | `/v1/chat/completions` or the Anthropic API |
 | Optional full-duplex front | MiniCPM-o 4.5 | SGLang-Omni | `/v1/realtime` |
 
 The code is in [`examples/sglive`](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive).
@@ -40,30 +40,30 @@ On the machine whose screen should be operated:
 cd examples/sglive
 pip install playwright httpx fastapi "uvicorn[standard]" websockets pillow anthropic
 playwright install chromium
-python -m uvicorn gateway.server:app --port 8900
+python -m gateway
 ```
 
 Open `http://127.0.0.1:8900`, allow the microphone, and speak. By default the agent drives a fresh Chromium window
 with an empty profile; it cannot reach your desktop or your existing browser.
 
-To pick the screenshot executor, set `VISION_MODEL` before starting the gateway. A `claude-*` name uses the Anthropic
-API (`ANTHROPIC_API_KEY`); any other name is sent to `EXECUTOR_BASE_URL`, the same endpoint as the router unless you
-point it elsewhere.
+To pick the screenshot executor, pass `--vision-model` when starting the gateway. A `claude-*` name uses the Anthropic
+API (`ANTHROPIC_API_KEY`); any other name is sent to `--vision-base-url`, with `VISION_API_KEY`. `--vision-base-url`
+defaults to `--executor-base-url`, the router's endpoint, which is called with `EXECUTOR_API_KEY`.
 
-For an authenticated Chat Completions endpoint, set `EXECUTOR_BASE_URL` to the URL ending in `/v1`, `EXECUTOR_MODEL` to the model ID, and `EXECUTOR_API_KEY` to the token without the `Bearer` prefix. The router accepts OpenAI `tool_calls`. The screenshot executor uses action lines by default. Set `EXECUTOR_STYLE=tools` for streamed function calls. The key is optional and only applies to Chat Completions requests.
+For an authenticated Chat Completions endpoint, pass the URL ending in `/v1` as `--executor-base-url` and the model ID as `--executor-model`, and set `EXECUTOR_API_KEY` to the token without the `Bearer` prefix. The router accepts OpenAI `tool_calls`. The screenshot executor uses action lines by default. Pass `--executor-style tools` for streamed function calls. The key is optional and only applies to Chat Completions requests.
 
 ## Operate the desktop
 
-With the gateway dependencies installed, set `DESKTOP=1` to operate real applications. The gateway selects macOS or Windows automatically. Use one local client on a dedicated account. Only use model endpoints you trust with screenshots, control labels and speech. The optional realtime endpoint also receives screen frames.
+With the gateway dependencies installed, pass `--desktop` to operate real applications. The gateway selects macOS or Windows automatically. Use one local client on a dedicated account. Only use model endpoints you trust with screenshots, control labels and speech. The optional realtime endpoint also receives screen frames.
 
 On macOS 14 or later, grant Accessibility, Screen & System Audio Recording and Input Monitoring to the terminal or app launching the gateway. Restart it and run the following from `examples/sglive`.
 
 ```bash
 pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-ScreenCaptureKit
-DESKTOP=1 python -m uvicorn gateway.server:app --host 127.0.0.1 --port 8900
+python -m gateway --desktop
 ```
 
-On Windows, install `pynput` and `comtypes`, then set `$env:DESKTOP = "1"` in PowerShell before starting the gateway.
+On Windows, install `pynput` and `comtypes`, then run `python -m gateway --desktop`.
 
 * Any physical key press or click stops the running task. Keep your hands off the mouse and keyboard while it works.
 * Saying "停", "等等" or "stop" stops it from the router, without waiting for the executor.
@@ -89,7 +89,7 @@ about 250 ms per request:
 
 Screenshot executor bench, 14 Slay the Spire 2 game states:
 
-| `VISION_MODEL` | Correct | First action p50 |
+| `--vision-model` | Correct | First action p50 |
 | --- | --- | --- |
 | claude-fable-5-2 | 14/14 | 0.7 s |
 | claude-opus-5-5 | 14/14 | 1.1 s |

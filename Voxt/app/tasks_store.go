@@ -16,7 +16,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -33,24 +33,33 @@ const (
 // savedTask is a task in the document. Prompt and Added are its words in
 // documents of before a task had turns.
 type savedTask struct {
-	ID      string `json:"id"`
-	Dir     string `json:"dir"`
-	Session string `json:"session,omitempty"`
+	Name    string             `json:"name,omitempty"`
+	Model   settings.TaskModel `json:"model,omitzero"`
+	SGLive  bool               `json:"sglive,omitempty"`
+	ID      string             `json:"id"`
+	Dir     string             `json:"dir"`
+	Session string             `json:"session,omitempty"`
 	// Sessions are all its conversations, its subagents' too.
-	Sessions []string       `json:"sessions,omitempty"`
-	Turns    []taskTurn     `json:"turns,omitempty"`
-	Words    []string       `json:"words,omitempty"`
-	Prompt   string         `json:"prompt,omitempty"`
-	Added    []string       `json:"added,omitempty"`
-	State    harness.State  `json:"state"`
-	Reason   harness.Reason `json:"reason,omitempty"`
-	Tokens   int            `json:"tokens,omitempty"`
-	Todos    []harness.Todo `json:"todos,omitempty"`
-	Steps    []harness.Step `json:"steps,omitempty"`   // without their inputs
-	Message  string         `json:"message,omitempty"` // its answer, or what it said last
-	Error    string         `json:"error,omitempty"`
-	Started  time.Time      `json:"started"`
-	Ended    time.Time      `json:"ended"`
+	Sessions        []string       `json:"sessions,omitempty"`
+	Turns           []taskTurn     `json:"turns,omitempty"`
+	ResumeTurn      int            `json:"resume_turn,omitempty"`
+	Words           []string       `json:"words,omitempty"`
+	Prompt          string         `json:"prompt,omitempty"`
+	Added           []string       `json:"added,omitempty"`
+	State           harness.State  `json:"state"`
+	Reason          harness.Reason `json:"reason,omitempty"`
+	Tokens          int            `json:"tokens,omitempty"`
+	TurnTokens      int            `json:"turn_tokens,omitempty"`
+	TurnAgentTokens int            `json:"turn_agent_tokens,omitempty"`
+	Todos           []harness.Todo `json:"todos,omitempty"`
+	Steps           []harness.Step `json:"steps,omitempty"`   // without their inputs
+	Message         string         `json:"message,omitempty"` // final reply or a legacy checkpoint
+	Progress        string         `json:"progress,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	Started         time.Time      `json:"started"`
+	Ended           time.Time      `json:"ended"`
+	// Service cleanup is independent of the model reply.
+	StoppedProcesses bool `json:"stopped_processes,omitempty"`
 	// Files are what its last turn changed in Dir.
 	Files  []foldersnap.Change `json:"files,omitempty"`
 	NoDiff bool                `json:"no_diff,omitempty"`
@@ -58,11 +67,9 @@ type savedTask struct {
 
 // record keeps the latest turn, including updates queued when Voxt closes.
 func (item *taskItem) record(snap harness.Snapshot) {
-	if !item.resumeStarted.IsZero() && item.resumeStarted.Equal(snap.Started) && len(snap.Words) > 0 {
+	resumed := !item.resumeStarted.IsZero() && item.resumeStarted.Equal(snap.Started)
+	if resumed && len(snap.Words) > 0 {
 		snap.Words = snap.Words[1:]
-	}
-	if snap.State == harness.Stopped && snap.StoppedProcesses {
-		snap.Result = strings.TrimSpace(snap.Result + " " + i18n.T("Background processes started this turn also stopped."))
 	}
 	old := item.snap
 	again := !taskBegan(old) && strings.Join(old.Words, "\n") == strings.Join(snap.Words, "\n") // continueTask
@@ -70,12 +77,18 @@ func (item *taskItem) record(snap harness.Snapshot) {
 		item.turns = append(item.turns, taskTurn{Words: old.Words, Result: old.Result, NoDiff: item.noDiff})
 	}
 	if !snap.Started.Equal(old.Started) {
+		if resumed && !item.sglive && item.resumeTurn == 0 {
+			item.resumeTurn = len(item.turns)
+		}
 		item.noDiff = false
 		item.followedSteps = 0
 	} else if len(snap.Words) > len(old.Words) {
 		item.followedSteps = len(old.Steps)
 	}
 	item.snap = snap
+	if item.currentMail() == nil {
+		item.mailEdit = nil
+	}
 	item.know(snap)
 }
 
@@ -90,12 +103,14 @@ func taskProgressChanged(old, now harness.Snapshot) bool {
 // For an unfinished turn Ended is the checkpoint time, not a confirmed stop.
 func (item *taskItem) saved(now time.Time) savedTask {
 	snap := item.snap
-	s := savedTask{ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
+	s := savedTask{Name: item.name, SGLive: item.sglive, Model: item.model, ID: item.id, Dir: item.dir, Session: snap.ID, Sessions: item.sessions, Turns: item.turns, Words: snap.Words, State: snap.State, Reason: snap.Reason, Tokens: snap.Tokens, TurnTokens: snap.TurnTokens, TurnAgentTokens: snap.TurnAgentTokens, Todos: snap.Todos, Message: snap.Result, Started: snap.Started, Ended: snap.Ended, Files: item.files, NoDiff: item.noDiff}
+	s.StoppedProcesses = snap.StoppedProcesses
+	s.ResumeTurn = item.resumeTurn
 	if snap.State.Busy() {
 		s.Ended = now
 	}
 	if n := len(snap.Said); n > 0 && s.Message == "" {
-		s.Message = snap.Said[n-1].Text
+		s.Progress = snap.Said[n-1].Text
 	}
 	if snap.Err != nil {
 		s.Error = snap.Err.Error()
@@ -110,7 +125,8 @@ func (item *taskItem) saved(now time.Time) savedTask {
 // item is the task as it was kept: without a conversation, until the user
 // says something to it (sayToTask).
 func (s savedTask) item() *taskItem {
-	snap := harness.Snapshot{ID: s.Session, Words: s.Words, State: s.State, Reason: s.Reason, Tokens: s.Tokens, Todos: s.Todos, Steps: s.Steps, Result: s.Message, Started: s.Started, Ended: s.Ended}
+	snap := harness.Snapshot{ID: s.Session, Words: s.Words, State: s.State, Reason: s.Reason, Tokens: s.Tokens, TurnTokens: s.TurnTokens, TurnAgentTokens: s.TurnAgentTokens, Todos: s.Todos, Steps: s.Steps, Result: s.Message, Started: s.Started, Ended: s.Ended}
+	snap.StoppedProcesses = s.StoppedProcesses
 	if s.Prompt != "" {
 		snap.Words = append([]string{s.Prompt}, s.Added...)
 	}
@@ -125,10 +141,19 @@ func (s savedTask) item() *taskItem {
 	default:
 		snap.State = taskInterrupted
 	}
+	// Older checkpoints stored the last progress update in the answer
+	// field. Never carry it forward as a completed reply after a restart.
+	if snap.State != harness.Waiting && s.Progress == "" {
+		s.Progress, snap.Result = snap.Result, ""
+	}
+	if s.Progress != "" {
+		snap.Said = []harness.Said{{Text: s.Progress}}
+	}
 	if s.Error != "" {
 		snap.Err = errors.New(s.Error)
 	}
-	item := &taskItem{id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
+	item := &taskItem{name: s.Name, sglive: s.SGLive, model: s.Model, id: s.ID, dir: s.Dir, turns: s.Turns, snap: snap, sessions: s.Sessions, files: s.Files, noDiff: s.NoDiff}
+	item.resumeTurn = s.ResumeTurn
 	item.know(snap) // one kept before Sessions were
 	return item
 }

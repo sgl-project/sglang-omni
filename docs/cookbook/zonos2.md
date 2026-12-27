@@ -13,6 +13,7 @@ vocoder` pipeline and is served through the OpenAI-compatible
 
 Install `sglang-omni` by following [Installation](../get_started/installation.md).
 On Ascend NPU, follow [Ascend NPU installation](../other_platforms/installation_npu.md) and use the override command below in place of the default one.
+On Intel CPU, follow [Intel CPU installation](../other_platforms/installation_cpu.md) and use the same override command.
 
 Zonos2 uses the Descript DAC codec, which is not included in the base
 `sglang-omni` package. From the SGLang-Omni repository root, install its
@@ -24,7 +25,8 @@ uv pip install \
   "descript-audio-codec==1.0.0"
 ```
 
-**Ascend NPU:** run this command instead of the one above, so the image's `protobuf`, `torch`, and `torchaudio` stay as installed.
+**Ascend NPU and Intel CPU:** run this command instead of the one above, so the installed `protobuf`, `torch`, and `torchaudio` are kept.
+Without the override, `descript-audiotools` replaces `protobuf` with 3.19.6.
 Let `uv` resolve the rest of the dependency tree:
 
 ```bash
@@ -58,6 +60,44 @@ sgl-omni serve \
   --model-path Zyphra/zonos2 \
   --port 8000
 ```
+
+## Intel CPU
+
+Install as in [Prerequisites](#prerequisites), with the `protobuf` override. `pyproject_cpu.toml` does not install `nemo_text_processing`, so on CPU `language` leaves the text unchanged. Until [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) lands, SGLang's `init_cpu_threads_env` binds the calling stage thread to one core, and the threads the stages start after it inherit that mask, so without the workaround below a first request had not reached prefill after 10 minutes. Start the server with the CPU engine in the background, and widen every server thread left on core 0 back to the cores of NUMA node 0, where SGLang binds the engine's memory:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path Zyphra/zonos2 \
+  --port 8000 &
+SERVER_PID=$!
+NODE0_CPUS=$(cat /sys/devices/system/node/node0/cpulist)
+while kill -0 "$SERVER_PID" 2>/dev/null; do
+  for pid in "$SERVER_PID" $(pgrep -P "$SERVER_PID"); do
+    for task in /proc/"$pid"/task/*; do
+      grep -qx $'Cpus_allowed_list:\t0' "$task/status" 2>/dev/null &&
+        taskset -cp "$NODE0_CPUS" "${task##*/}" > /dev/null
+    done
+  done
+  sleep 2
+done
+```
+
+All four stages run on CPU in one process. The backbone decodes eagerly in bf16 on the `intel_amx` attention backend and SGLang's AMX MoE kernel, without decode graphs or backbone `torch.compile`; only the sampler is compiled, during the first request. fp8 experts need SGLang's Triton fused-MoE kernel, so CPU serves bf16 experts. The speaker encoder and DAC run in fp32.
+
+On CPU the engine caps its KV pool at `max_running_requests` × 6,144 tokens, which is 98,304 tokens or 5.25 GiB by default. Without the cap the CPU engine sizes the pool from free host RAM: 4,045,214 tokens or 216 GiB on a Xeon 6980P with 1 TiB of RAM. An explicit `--tts_engine.engine.max_total_tokens` or `--tts_engine.engine.kv_cache_bytes` takes precedence over the cap.
+
+The [voice cloning](#voice-cloning), [streaming](#streaming) and [language](#language) requests below work unchanged against the CPU server. Speech has been validated on CPU in English, Chinese, Japanese, German and Polish.
+
+Measured one request at a time on one NUMA node (128 cores) of an Intel Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, on a host shared with other jobs:
+
+| Metric | Value |
+|---|---:|
+| Server ready | 31-42 s |
+| RTF, voice cloning | 4.5-8.0 |
+| Time to first audio, streaming voice cloning | 3.3-3.9 s |
+| Peak resident memory of the pipeline process | 29.6 GiB |
+
+Generation runs four to eight times slower than real time: the backbone decodes 20-23 frames per second, against the 86 frames per second of 44.1 kHz audio. The first request also compiles the sampler, which adds about 7 s.
 
 ## Synthesizing Speech
 

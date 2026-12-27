@@ -37,6 +37,7 @@ from sglang_omni.models.irodori_tts.request import (
 from sglang_omni.models.irodori_tts.sampler import FlowBatcher
 from sglang_omni.models.irodori_tts.scheduler import IrodoriGenerationScheduler
 from sglang_omni.models.irodori_tts.text import IrodoriTokenizer
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -85,11 +86,13 @@ def load_clip_decoder(
 
 
 def warm_up_decoder(decoder: ClipDecoder, device: torch.device) -> None:
-    """Build the DACVAE decoder's cuDNN plans for every padded length up to DECODE_WARMUP_FRAMES, or capture the fast decoder's CUDA graphs."""
+    """Build the DACVAE decoder's cuDNN plans for every padded length up to DECODE_WARMUP_FRAMES, or capture the fast decoder's CUDA graphs; on XPU the fast decoder builds its kernels at the same padded lengths."""
     with torch.inference_mode():
         if isinstance(decoder, FastDecoder):
             if device.type == "cuda":
                 decoder.capture_graphs()
+            elif device.type == "xpu":
+                decoder.warm_up_lengths()
             else:
                 pass
         else:
@@ -206,10 +209,19 @@ def create_generation_executor(
             device=resolved_device,
             graph_max_row_frames=cuda_graph_max_row_frames,
         )
-        torch.cuda.empty_cache()
+        # note (siju-samuel): torch.cuda.empty_cache() does nothing on XPU, which would keep the cache of the float32 weight load (about 8 GiB) reserved
+        current_platform.empty_cache()
     return IrodoriGenerationScheduler(
         generator, batcher, resolved_device, max_admit_requests
     )
+
+
+def use_deterministic_onednn(device: torch.device) -> None:
+    """On XPU, sets oneDNN's deterministic mode for the whole stage process: some fp32 GEMM row counts of the fast decoder otherwise change their last bits from run to run."""
+    if device.type == "xpu":
+        torch.backends.mkldnn.deterministic = True
+    else:
+        pass
 
 
 def create_decoder_executor(
@@ -223,6 +235,7 @@ def create_decoder_executor(
     max_batch_frames: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     resolved_device = resolve_concrete_device(device, gpu_id)
+    use_deterministic_onednn(resolved_device)
     with device_guard(resolved_device):
         decoder = load_clip_decoder(codec_path, resolved_device, TORCH_DTYPES[dtype])
         warm_up_decoder(decoder, resolved_device)
