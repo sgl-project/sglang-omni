@@ -136,13 +136,13 @@ var exportedModels = map[string]Model{
 	},
 	ASRSenseVoice: {
 		Name: "SenseVoice Small", Quant: "bf16",
-		Repo: exportedRepo, Revision: "bff1325facc3f1c632670b0ef39916dce84b2e12",
+		Repo: exportedRepo, Revision: "8c54702577ec58ce70d40f7e95bb0dfee8b93022",
 		Files: []File{
 			{"chn_jpn_yue_eng_ko_spectok.bpe.model", 377341, "aa87f86064c3730d799ddf7af3c04659151102cba548bce325cf06ba4da4e6a8", true},
-			{"linux/model.pte", 19408416, "4393fb47032b486471f6444b7de90e5b059809aa8b92e9b29686df29a4820ab8", true},
-			{"model.ptd", 473546816, "1710bf7e21e440b8dc0bde9af02297aa2bb39899761433bc23e2753bca34fa7f", true},
+			{"linux/model.pte", 19424800, "5349043b916a86ba4012d294f59e7c7be2b8edbae4a2815dded9c7ac94ca83b8", true},
+			{"model.ptd", 473546816, "5346157401fe581b3bf32bbe7de26dd90e60052bc943c095ac5b58d0dd0c246d", true},
 			{"settings.json", 47, "cfa8fdea1428ddf136602f3c7f183adbef0b3d6f76bc221048acb43874a4ca86", false},
-			{"windows/model.pte", 34535785, "17806d5bcdb9858476d47e41c3b8b5b14cdb4569aaef8e4ad93993a10d4c35be", true},
+			{"windows/model.pte", 34535785, "77fc8a87b6add2ec478ae2fbe2ba578c6c71a1d99fd47a179857e2146a2c4517", true},
 		},
 	},
 	ASRCohere: {
