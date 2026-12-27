@@ -47,6 +47,8 @@ func (a *app) askClearSessions() {
 			if a.box.open {
 				a.dropBox()
 			}
+			a.askDraft = askDraft{}
+			a.persistAskDraft()
 			a.slotSeq++
 			a.slot = a.slotSeq
 			a.answer, a.under, a.followUp = answerCard{}, answerCard{}, ""

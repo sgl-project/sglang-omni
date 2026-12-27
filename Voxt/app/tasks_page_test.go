@@ -324,7 +324,7 @@ func TestTasksPageBackup(t *testing.T) {
 	if a.prefs.Features.TaskBackup {
 		t.Fatal("backups enabled without asking")
 	}
-	click(t, tt, "Change…")
+	click(t, tt, "Task settings")
 	if err := tt.ClickControl("Back up the folder before each turn"); err != nil {
 		t.Fatal(err)
 	}
@@ -336,18 +336,19 @@ func TestTasksPageBackup(t *testing.T) {
 	}
 }
 
-// TestTasksPageAsksFirst: the page's line leads to Settings → Tasks, whose
-// switch is on: the next task asks before it changes other files, and its
+// TestTasksPageAsksFirst: the page header leads to Settings → Tasks, the
+// one place of its switch. When enabled, the next task asks and its
 // request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	click(t, tt, "Change…")
-	if a.shownPath() != tasksSettingsPath || !a.prefs.Features.TaskAsk || !has(tt, "Ask before changing other files") {
-		t.Fatalf("Change… shows %s, %q", a.shownPath(), tt.Texts())
+	click(t, tt, "Task settings")
+	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
+		t.Fatalf("Task settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
+	checkTaskPresets(t, a, tt)
 	a.navigate(tasksPath)
 	frames(tt)
-	if !a.prefs.Features.TaskAsk || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
+	if a.prefs.Features.TaskPermission != settings.TaskAutomatic || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
 		t.Fatalf("the switch: %+v, %q", a.prefs.Features, tt.Texts())
 	}
 	item := send(t, a, tt, "write a file")
@@ -362,7 +363,7 @@ func TestTasksPageAsksFirst(t *testing.T) {
 	if a.navBadge(tasksPath) != "1" || !has(tt, "Needs your OK") {
 		t.Errorf("badge %q, %q", a.navBadge(tasksPath), tt.Texts())
 	}
-	if !has(tt, command) || has(tt, "danger-full-access") || !has(tt, "Runs once with no limits") {
+	if !has(tt, "entire command") || !has(tt, command) || has(tt, "danger-full-access") || !has(tt, "Runs once with no limits") {
 		t.Errorf("the request is not shown whole, or in JSON: %q", tt.Texts())
 	}
 	click(t, tt, "Don't allow")
@@ -533,29 +534,22 @@ func TestTasksAtWorkAreKept(t *testing.T) {
 	}
 }
 
-// TestTasksAskMeFirstReachesATaskAtRest: the setting holds for the next
-// words of a conversation that is there, which goes on.
-func TestTasksAskMeFirstReachesATaskAtRest(t *testing.T) {
+func TestTaskPresetDoesNotRelaxTheSandbox(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = false })
+	a.setTaskPermission(settings.TaskAll)
 	item := send(t, a, tt, "first")
-	if (*runs)[0].cfg.Approve || (*runs)[0].cfg.Bare {
-		t.Fatal("explicit opt-out lost")
+	if !(*runs)[0].cfg.Approve || !(*runs)[0].cfg.Bare || item.permissions.mode != settings.TaskAll {
+		t.Fatal("unsafe process or missing preset")
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAsk = true })
+	a.setTaskPermission(settings.TaskCritical)
+	if item.permissions.mode != "" {
+		t.Fatal("preset change left a running grant")
+	}
+	answer(a, item, "done")
 	a.talkToTask(item.id)
-	send(t, a, tt, "also this")
-	if len(*runs) != 1 {
-		t.Fatal("a turn at work was broken off")
-	}
-	answer(a, item, "One.")
-	for _, words := range []string{"second", "third"} {
-		a.talkToTask(item.id)
-		send(t, a, tt, words)
-		answer(a, item, "Yes.")
-	}
-	if len(*runs) != 2 || !(*runs)[1].cfg.Approve || (*runs)[1].cfg.ID != "s1" || !slices.Contains((*runs)[0].did, "close") {
-		t.Errorf("went on with %d: %+v", len(*runs), (*runs)[len(*runs)-1].cfg)
+	send(t, a, tt, "next")
+	if len(*runs) != 1 || item.permissions.mode != settings.TaskCritical {
+		t.Fatal("follow-up missed preset")
 	}
 }
 

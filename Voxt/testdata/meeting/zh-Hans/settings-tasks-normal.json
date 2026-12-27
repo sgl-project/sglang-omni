@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "提问",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "改写",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -116,7 +116,7 @@
         },
         {
           "feature": "rewrite",
-          "title": "提问",
+          "title": "改写",
           "note": "需要语音识别模型。需要先设置一个 AI 服务"
         },
         {
@@ -155,7 +155,22 @@
         }
       ],
       "folder": "~/Voxt Tasks",
-      "ask": true
+      "permission": "每次更改前询问",
+      "permissions": [
+        {
+          "code": "automatic",
+          "label": "每次更改前询问"
+        },
+        {
+          "code": "critical",
+          "label": "覆盖已有文档前询问"
+        },
+        {
+          "code": "all",
+          "label": "允许更改文档"
+        }
+      ],
+      "permission_note": "修改任务文件夹和临时文件夹以外的文件前先问"
     }
   }
 }

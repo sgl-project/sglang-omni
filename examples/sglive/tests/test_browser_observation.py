@@ -4,13 +4,18 @@ import asyncio
 import base64
 import io
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from typing import Literal
+from unittest.mock import create_autospec
 
 import httpx
 import pytest
 from gateway.executor import browser, executor, model, wait
 from gateway.executor.executor import Executor, Tabs
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import data_url
 from gateway.executor.screen import (
     ScreenSample,
     VisualChange,
@@ -29,8 +34,7 @@ def offline(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
     monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
-    monkeypatch.setattr(executor, "LISTEN_AHEAD", False)
-    monkeypatch.setattr(executor, "LISTEN_PREFILL", False)
+    monkeypatch.setattr(browser, "DRAFT_STEPS", False)
     monkeypatch.setattr(executor, "DESKTOP", False)
     monkeypatch.setattr(executor, "STYLE", "line")
     monkeypatch.setattr(browser, "DESKTOP", False)
@@ -56,15 +60,27 @@ def runner_for(page):
     async def confirm(action):
         return True
 
-    runner = Executor("", "local", Tabs([page]), emit, confirm)
+    runner = Executor("http://127.0.0.1:1/v1", "local", Tabs([page]), emit, confirm)
     runner.may_act.set()
     return runner
 
 
 @pytest.mark.parametrize(
-    "outcome", ["hit", "miss", "timeout", "navigation", "permission", "opening"]
+    ("outcome", "drafted"),
+    [
+        ("hit", False),
+        ("miss", False),
+        ("timeout", False),
+        ("navigation", False),
+        ("permission", False),
+        ("opening", False),
+        ("hit", True),
+        ("opening", True),
+    ],
 )
-def test_ordinary_settle_handoff(monkeypatch, outcome):
+def test_ordinary_settle_handoff(monkeypatch, outcome, drafted):
+    monkeypatch.setattr(browser, "DRAFT_STEPS", drafted)
+
     async def run():
         html = """<style>
         body{margin:0;background:#141414}
@@ -75,6 +91,8 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
         async with browser_page(html) as page:
             runner = runner_for(page)
             captures, probes, frames, observed = [], [], [], []
+            previews, warmed, deadlines, opening_waits = [], [], [], []
+            prefill_previews = runner.prefill_previews
             screenshot = page.screenshot
             capture = browser.WaitCapture.capture
             settle = runner.observe_settle
@@ -87,6 +105,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 nonlocal opening
                 if opening:
                     opening = False
+                    opening_waits.append((time.monotonic(), seconds))
                     runner.tabs.opening.remove(destination)
                     runner.tabs.opened.append(destination)
                     await sleep(0)
@@ -105,6 +124,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
 
             async def observe(capture, origin, region, probe_at, deadline):
                 nonlocal destination, opening
+                deadlines.append(deadline)
                 sample = await settle(capture, origin, region, probe_at, deadline)
                 probes.append((sample, capture.started_at))
                 if outcome in ("navigation", "permission"):
@@ -128,6 +148,15 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                     pass
                 return sample
 
+            async def preview(*args):
+                before = len(captures)
+                last = await prefill_previews(*args)
+                previews.append(captures[before:])
+                return last
+
+            def warm(self, body, *, retry_until=None):
+                warmed.append(body)
+
             def decide(self, surface, sample, **options):
                 observed.append(options["observed_at"])
                 return decision(self, surface, sample, **options)
@@ -147,6 +176,8 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
             monkeypatch.setattr(page, "screenshot", physical)
             monkeypatch.setattr(browser.WaitCapture, "capture", probe)
             monkeypatch.setattr(runner, "observe_settle", observe)
+            monkeypatch.setattr(runner, "prefill_previews", preview)
+            monkeypatch.setattr(FramePrefill, "warm", warm)
             monkeypatch.setattr(wait.WaitPace, "decision", decide)
             monkeypatch.setattr(Executor, "deltas", deltas)
             if outcome == "opening":
@@ -160,7 +191,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 assert sample is not None
                 assert frames[1] == sample.data == captures[-1]
                 assert observed[1] == started_at
-                assert len(captures) == 3  # Initial look, dispatch check, probe.
+                assert len(captures) == (5 if drafted else 3)
             elif outcome == "opening":
                 assert sample is not None and frames[1] != sample.data
                 assert runner.page is destination
@@ -169,6 +200,11 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 ).getpixel((20, 700))
                 assert blue > 220 and red < 30
                 assert observed[1] != started_at
+                assert len(opening_waits) == 1
+                started, seconds = opening_waits[0]
+                assert seconds == pytest.approx(
+                    max(0, deadlines[0] - started), abs=0.01
+                )
             elif outcome in ("navigation", "permission"):
                 assert (
                     sample is not None
@@ -182,6 +218,14 @@ def test_ordinary_settle_handoff(monkeypatch, outcome):
                 assert len(captures) == (4 if outcome == "miss" else 3)
                 assert observed[1] != started_at or outcome == "timeout"
             assert [metric.action["action"] for metric in runner.metrics] == ["click"]
+            assert len(previews) == int(drafted)
+            if drafted:
+                assert len(previews[0]) == 2
+                assert len(warmed) == 2
+                assert [
+                    body["messages"][1]["content"][0]["image_url"]["url"]
+                    for body in warmed
+                ] == [data_url(shot) for shot in previews[0]]
             if outcome != "navigation":
                 assert await page.evaluate("window.clicks") == 1
 
@@ -470,12 +514,85 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
     asyncio.run(run())
 
 
+@pytest.fixture
+def fresh_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repeated click must be planned on the released frame, even on a slow Chromium host."""
+    capture = browser.WaitCapture.capture
+
+    async def capture_fresh(
+        frame: browser.WaitCapture, deadline: float
+    ) -> ScreenSample | None:
+        sample = await capture(frame, deadline)
+        if sample is not None:
+            frame.started_at = time.monotonic()
+        else:
+            pass
+        return sample
+
+    # These pages update synchronously on click. Leave the full settle interval for capture.
+    monkeypatch.setattr(browser, "ANSWERED_AT_S", 0)
+    monkeypatch.setattr(browser.WaitCapture, "capture", capture_fresh)
+
+
+@pytest.mark.usefixtures("fresh_observation")
+@pytest.mark.parametrize("ready", [True, False])
+def test_repeat_after_early_settle_checks_controls(
+    monkeypatch: pytest.MonkeyPatch, ready: bool
+) -> None:
+    """A second Refresh ran after Finish appeared while the model was answering."""
+
+    async def run() -> None:
+        html = """<style>
+        body{margin:0;background:#222}
+        button{position:absolute;left:150px;top:380px;width:100px;height:40px;outline:none}
+        #panel{position:absolute;left:760px;right:0;top:0;bottom:0}
+        </style>
+        <script>window.refreshes=0</script>
+        <button onclick="panel.style.background='navy';if(++window.refreshes===2)finish.hidden=false">Refresh</button>
+        <section id="panel"><button id="finish" hidden>Finish</button></section>"""
+        async with browser_page(html) as page:
+            runner = runner_for(page)
+            settle = create_autospec(runner.settle, side_effect=runner.settle)
+            screenshot = create_autospec(
+                runner.screenshot, side_effect=runner.screenshot
+            )
+            turn = 0
+
+            async def deltas(
+                self: Executor, client: httpx.AsyncClient, image: str, text: str
+            ) -> AsyncIterator[str]:
+                nonlocal turn
+                turn += 1
+                if turn == 2:
+                    # Initial look and first dispatch. A fallback capture would be a third.
+                    assert screenshot.await_count == 2
+                    await page.evaluate(
+                        "ready => {panel.style.background='purple'; finish.hidden=!ready}",
+                        ready,
+                    )
+                else:
+                    pass
+                yield "click 156 500 Refresh\n" if turn < 3 else "done finished\n"
+
+            monkeypatch.setattr(runner, "settle", settle)
+            monkeypatch.setattr(runner, "screenshot", screenshot)
+            monkeypatch.setattr(Executor, "deltas", deltas)
+            assert await runner.run("Refresh until Finish appears") == "finished"
+            assert await page.evaluate("window.refreshes") == (1 if ready else 2)
+            assert await page.locator("#finish").is_visible()
+            assert settle.await_count == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("fresh_observation")
 @pytest.mark.parametrize(
     "scenario",
     [
         "weak-ready",
         "weak-ticker",
         "strong-animation",
+        "strong-ready",
         "weak-structured-periodic",
         "weak-structured-random",
         "weak-structured-ready",
@@ -522,8 +639,8 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
             wait_capture_end = None
             real_screenshot = page.screenshot
             adaptive = wait.WaitPace.wait
-            stale = scenario in ("weak-ready", "weak-structured-ready")
-            strong_wake = scenario == "strong-animation"
+            stale = scenario.endswith("-ready")
+            strong_wake = scenario.startswith("strong-")
             moved_on, place = runner.moved_on, runner.place
             context_checks, context_results = [], []
             settle_misses = []
@@ -612,6 +729,7 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
                         assert image_from_request(image).getpixel((1200, 600))[0] < 100
                         await page.evaluate(
                             """() => {
+                            document.querySelector('#panel').style.background = '';
                             document.querySelector('#panel').classList.add('ready');
                             document.querySelector('#finish').hidden = false;
                         }"""
@@ -1107,13 +1225,24 @@ def test_wait_navigation_handoff_waits_for_destination_body(monkeypatch, mixed_r
 
 
 @pytest.mark.parametrize(
-    ("mixed_reply", "invalidation"),
-    [(False, mode) for mode in (None, "age", "surface", "navigation", "hold", "aged")]
-    + [(True, None), (True, "surface"), (True, "quiet")],
+    ("mixed_reply", "invalidation", "prefill"),
+    [
+        (False, mode, False)
+        for mode in (None, "age", "surface", "navigation", "hold", "aged")
+    ]
+    + [(True, None, False), (True, "surface", False), (True, "quiet", False)]
+    + [(True, None, True), (False, "navigation", True)],
 )
 def test_releasing_frame_is_handed_to_next_decision_once(
-    monkeypatch, mixed_reply, invalidation
-):
+    monkeypatch: pytest.MonkeyPatch,
+    mixed_reply: bool,
+    invalidation: (
+        Literal["age", "surface", "navigation", "hold", "quiet", "aged"] | None
+    ),
+    prefill: bool,
+) -> None:
+    monkeypatch.setattr(browser, "DRAFT_STEPS", prefill)
+
     async def run():
         html = '<body style="background:black">'
         if mixed_reply:
@@ -1138,6 +1267,8 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 [],
                 [],
             )
+            claim = create_autospec(FramePrefill.claim, side_effect=FramePrefill.claim)
+            warm = create_autospec(FramePrefill.warm, side_effect=FramePrefill.warm)
             adaptive = wait.WaitPace.wait
             physical_capture = page.screenshot
             capture_starts, release_starts, accelerated_delays, wait_capture_counts = (
@@ -1241,8 +1372,18 @@ def test_releasing_frame_is_handed_to_next_decision_once(
             monkeypatch.setattr(Executor, "deltas", deltas)
             if invalidation == "aged":
                 monkeypatch.setattr(wait, "sleep", sleep)
+            monkeypatch.setattr(FramePrefill, "claim", claim)
+            monkeypatch.setattr(FramePrefill, "warm", warm)
             assert await runner.run("Observe the update") == "finished"
             assert len(frames) == 3
+            claimed_images = [
+                call.args[1]["messages"][1]["content"][0]["image_url"]["url"]
+                for call in claim.await_args_list
+            ]
+            assert claimed_images == (
+                [data_url(frame) for frame in frames] if prefill else []
+            )
+            warm.assert_not_called()
             prefix = captured[:4] + anchors if mixed_reply else [frames[0]]
             if invalidation == "aged":
                 assert len(released) == 2 and frames[1:] == released
@@ -1264,6 +1405,8 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 with Image.open(io.BytesIO(frames[1])) as new_surface:
                     red, _, blue = new_surface.getpixel((20, 700))
                     assert blue > 220 and red < 30
+                if invalidation == "navigation":
+                    assert captured == prefix + [released[0], frames[1], frames[2]]
             else:
                 assert captured == prefix + [released[0], frames[1], frames[2]]
 
@@ -1271,38 +1414,48 @@ def test_releasing_frame_is_handed_to_next_decision_once(
 
 
 @pytest.mark.parametrize(
-    "flag,desktop,style,listen,draft,listen_prefill",
+    "event_driven,desktop,style,draft_resolved,eligible",
     [
-        (True, False, "line", False, False, False),
-        (False, False, "line", False, False, False),
-        (True, True, "line", False, False, False),
-        (True, False, "tools", False, False, False),
-        (True, False, "line", True, False, False),
-        (True, False, "line", False, True, False),
-        (True, False, "line", False, False, True),
+        (True, False, "line", None, True),
+        (False, False, "line", None, False),
+        (True, True, "line", None, False),
+        (True, False, "tools", None, False),
+        (True, False, "line", False, True),
+        (True, False, "line", True, True),
+    ],
+    ids=[
+        "browser",
+        "disabled",
+        "desktop",
+        "tools",
+        "pending-adoption",
+        "resolved-adoption",
     ],
 )
-def test_ineligible_modes_keep_original_prompt(
-    monkeypatch, flag, desktop, style, listen, draft, listen_prefill
-):
-    monkeypatch.setattr(executor, "EVENT_DRIVEN", flag)
+def test_adaptive_wait_eligibility_and_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+    event_driven: bool,
+    desktop: bool,
+    style: Literal["line", "tools"],
+    draft_resolved: bool | None,
+    eligible: bool,
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     monkeypatch.setattr(executor, "DESKTOP", desktop)
     monkeypatch.setattr(executor, "STYLE", style)
-    monkeypatch.setattr(executor, "LISTEN_AHEAD", listen)
-    monkeypatch.setattr(executor, "LISTEN_PREFILL", listen_prefill)
 
-    async def run():
+    async def run() -> None:
         runner = runner_for(None)
-        if draft:
+        if draft_resolved is not None:
             runner.drafted = asyncio.get_running_loop().create_future()
+            if draft_resolved:
+                runner.drafted.set_result({"action": "click", "x": 10, "y": 10})
 
         async def step_text(*args):
             return "request"
 
         monkeypatch.setattr(Executor, "step_text", step_text)
-        eligible = flag and not any(
-            (desktop, style != "line", listen, draft, listen_prefill)
-        )
+        assert runner.adaptive_wait_enabled() is eligible
         for model_name in ("local", "claude-sonnet", "deepseek-v4-flash"):
             runner.model = model_name
             upstream_prompt = model.ModelCalls.line_system_prompt(runner)
@@ -1322,16 +1475,18 @@ def test_ineligible_modes_keep_original_prompt(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("flag", [True, False])
-def test_event_driven_wait_turns_off_step_drafts(monkeypatch, flag):
-    monkeypatch.setattr(executor, "EVENT_DRIVEN", flag)
+@pytest.mark.parametrize("event_driven", [False, True])
+def test_event_driven_wait_and_step_drafts_are_independent(
+    monkeypatch: pytest.MonkeyPatch, event_driven: bool
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", event_driven)
     monkeypatch.setattr(browser, "DRAFT_STEPS", True)
 
-    async def run():
+    async def run() -> None:
         runner = runner_for(None)
-        runner.base_url = "http://127.0.0.1:1/v1"
         async with httpx.AsyncClient() as client, runner.prefilling(client):
-            assert (runner.prefill is None) == flag
+            assert runner.adaptive_wait_enabled() is event_driven
+            assert runner.prefill is not None
 
     asyncio.run(run())
 

@@ -109,7 +109,7 @@ func TestLLMDebugPresetUsesItsSavedPrompt(t *testing.T) {
 	if model.SavedPrompt != "Transcribe saved" || model.Edited {
 		t.Fatalf("initial prompt %q, edited %v", model.SavedPrompt, model.Edited)
 	}
-	a.llmDbg.preset = "Ask"
+	a.llmDbg.preset = "Rewrite"
 	model = a.llmDebugModel()
 	if model.SavedPrompt != "Rewrite saved" || model.PromptLabel != "System prompt" || !model.Instruction || model.Edited || a.llmDbg.prompt != "Rewrite saved" {
 		t.Fatalf("rewrite state %+v, local prompt %q", model, a.llmDbg.prompt)
@@ -128,7 +128,7 @@ func TestLLMDebugCloses(t *testing.T) {
 	})
 	a.readUnreadKeys()
 	a.navigate(llmDebugPath)
-	rewrites := func() int { return strings.Count("\x00"+strings.Join(tt.Texts(), "\x00")+"\x00", "\x00Ask\x00") }
+	rewrites := func() int { return strings.Count("\x00"+strings.Join(tt.Texts(), "\x00")+"\x00", "\x00Rewrite\x00") }
 	click(t, tt, "Request")
 	if rewrites() != 1 { // the menu's
 		t.Fatalf("menu not open: %q", tt.Texts())

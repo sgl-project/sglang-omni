@@ -3,15 +3,16 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.hf_transformers import get_tokenizer
+from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
-from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
+from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
 from transformers import PreTrainedTokenizerBase
@@ -20,6 +21,7 @@ from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.amphionlive.config import (
     EXTRA_THINKER_REQUEST_SLOTS,
+    AmphionLiveWindow,
     QuantizationKind,
     thinker_server_defaults,
 )
@@ -37,12 +39,15 @@ from sglang_omni.models.amphionlive.thinker_backbone import (
     DecodeEmbeddingBufferMixin,
     register_amphionlive_models,
 )
+from sglang_omni.models.amphionlive.thinker_state import frame_decode_budget
+from sglang_omni.models.amphionlive.user_fusion import BandedWindowLayer
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     get_decode_cuda_graph_max_bs,
     validate_generation_batch_policy,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.history_cut import attention_kv_cache
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.utils.device import resolve_concrete_device
 
@@ -51,6 +56,8 @@ DEFAULT_OPENING_SYSTEM_TOKENS = 24
 # note (bianyutong): Cover 25 replay frames plus yield and the current frame.
 PREFILL_TOKENS_PER_SESSION = 28
 KV_TOKENS_PER_SESSION = 4096
+# note (wangzihao): SGLang charges a rounding page and needs strictly more than one spare token for ignore_eos.
+WINDOW_ADMISSION_TOKENS = 3
 EngineOverrideValue = str | int | float | bool | list[int] | list[str] | None
 
 
@@ -100,7 +107,12 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         quantization: QuantizationKind | None,
         enable_prefill_cuda_graph: bool,
         prefill_coalesce_wait_ms: float,
+        window: AmphionLiveWindow,
     ) -> None:
+        if window.sliding_window_mode == "basic" and not spec.is_hybrid_backbone:
+            raise ValueError("AmphionLive window requires the 9B hybrid Thinker")
+        else:
+            self.window: AmphionLiveWindow = window
         self.spec: AmphionLiveSpec = spec
         self.max_open_sessions: int = max(1, int(max_open_sessions))
         self.quantization: QuantizationKind | None = quantization
@@ -113,13 +125,28 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         else:
             self.model_arch_override = AMPHIONLIVE_QWEN3_ARCH
 
+    def required_window_tokens(self) -> int:
+        peak_tokens = self.window.window_high_tokens + frame_decode_budget(
+            len(self.layout.header_ids)
+        )
+        if peak_tokens > self.context_length:
+            raise ValueError(
+                f"AmphionLive window and decode burst need {peak_tokens} tokens per session, "
+                f"exceeding context length {self.context_length}"
+            )
+        else:
+            return (peak_tokens + WINDOW_ADMISSION_TOKENS) * self.max_open_sessions
+
     def generation_defaults(
         self, *, dtype: str
     ) -> dict[str, str | int | float | bool | list[int]]:
         # note (bianyutong): Perception and Talker run on the same GPU, so the KV pool is capped by tokens.
-        kv_token_budget = max(
-            self.context_length, self.max_open_sessions * KV_TOKENS_PER_SESSION
-        )
+        if self.window.sliding_window_mode == "basic":
+            kv_token_budget = max(self.context_length, self.required_window_tokens())
+        else:
+            kv_token_budget = max(
+                self.context_length, self.max_open_sessions * KV_TOKENS_PER_SESSION
+            )
         use_prefill_graph = (
             self.enable_prefill_cuda_graph and not self.spec.is_hybrid_backbone
         )
@@ -154,6 +181,16 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        server_config = resolved_view(server_args)
+        if self.window.sliding_window_mode == "basic" and (
+            server_config.page_size != 1
+            or (server_config.chunked_prefill_size or 0) > 0
+        ):
+            raise ValueError(
+                "AmphionLive window requires page_size=1 and unchunked frame prefill"
+            )
+        else:
+            pass
         validate_generation_batch_policy(
             model_name=self.model_name,
             server_args=server_args,
@@ -237,6 +274,30 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             pass
         device = model.get_input_embeddings().weight.device
         self.heads = DuplexHeads.from_spec(self.spec, device=device)
+        if self.window.sliding_window_mode == "basic":
+            # note (wangzihao): Qwen3.5 shares one rotary embedding across its full-attention layers.
+            embeddings = [
+                layer for layer in model.modules() if isinstance(layer, RotaryEmbedding)
+            ]
+            if len(embeddings) != 1:
+                raise ValueError(
+                    "AmphionLive window requires a shared rotary embedding"
+                )
+            else:
+                rotary = embeddings[0]
+            assert rotary.is_neox_style and rotary.position_start == 0
+            cos_sin_cache = rotary.cos_sin_cache
+            if cos_sin_cache.shape[0] < self.context_length:
+                raise ValueError("AmphionLive window exceeds the rotary cache length")
+            else:
+                pass
+            for layer in self.heads.modules():
+                if isinstance(layer, BandedWindowLayer):
+                    layer.avoid_cudnn = device.type == "cuda"
+                else:
+                    pass
+        else:
+            cos_sin_cache = None
         self.adapter = AmphionLiveThinkerAdapter(
             model,
             self.heads,
@@ -244,6 +305,8 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             layout=self.layout,
             tokenizer=self.tokenizer,
             context_length=self.context_length,
+            window=self.window,
+            cos_sin_cache=cos_sin_cache,
             prefill_coalesce_wait_ms=self.prefill_coalesce_wait_ms,
         )
         return None, None
@@ -282,6 +345,27 @@ class AmphionLiveThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         server_args: ServerArgs,
         model_config: ModelConfig,
     ) -> tuple[OmniScheduler[AmphionLiveUnitRequestData], AmphionLiveThinkerRunner]:
+        if self.window.sliding_window_mode == "basic":
+            cache = attention_kv_cache(token_to_kv_pool_allocator.get_kvcache())
+            if (
+                type(cache) is not MHATokenToKVPool
+                or cache.is_quantized_kv_cache
+                or cache.kv_cache_layout != "nhd"
+            ):
+                raise ValueError(
+                    "AmphionLive window requires an NHD full-attention KV pool"
+                )
+            else:
+                required = self.required_window_tokens()
+            if token_to_kv_pool_allocator.size < required:
+                raise ValueError(
+                    f"AmphionLive window requires {required} KV slots for "
+                    f"{self.max_open_sessions} sessions, got {token_to_kv_pool_allocator.size}"
+                )
+            else:
+                pass
+        else:
+            pass
         hidden_output_processor = SGLangOutputProcessor(capture_hidden=True)
         return super().build_runtime(
             model_worker=model_worker,
@@ -305,6 +389,9 @@ def create_thinker_scheduler(
     quantization: QuantizationKind | None,
     enable_prefill_cuda_graph: bool,
     prefill_coalesce_wait_ms: float,
+    sliding_window_mode: Literal["off", "basic"],
+    window_high_tokens: int,
+    window_low_tokens: int,
     server_args_overrides: dict[str, EngineOverrideValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[AmphionLiveUnitRequestData]:
@@ -317,6 +404,11 @@ def create_thinker_scheduler(
         quantization=quantization,
         enable_prefill_cuda_graph=enable_prefill_cuda_graph,
         prefill_coalesce_wait_ms=prefill_coalesce_wait_ms,
+        window=AmphionLiveWindow(
+            sliding_window_mode=sliding_window_mode,
+            window_high_tokens=window_high_tokens,
+            window_low_tokens=window_low_tokens,
+        ),
     )
     return builder.build(
         model_path,

@@ -6,6 +6,7 @@ Transcribe	M	TestMacE2ESessionLocal	none
 Transcribe	M	TestMacHelperCaptureFile	none
 Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a real model's answer format
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
+Transcript clean-up by the language model	L	TestPillUseTranscriptEndToEnd	Real-microphone clicking is checked on the signed build
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
 How it works lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
@@ -99,11 +100,16 @@ Tasks: what is said later goes to the same conversation	L	TestTasksPageIsOneConv
 Tasks: Stop, and Continue	L	TestTasksPageStops	the real runtime is not driven
 Tasks: stop one background service and keep talking	L	TestTasksLeftRunning	the real runtime is not driven
 Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime is not driven
-Tasks: with Ask first on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: file permission presets, refusal, single-file and same-folder grants, revocation within one turn	L	TestTaskFilePermissions	the real runtime is not driven
+Tasks: with Automatic on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
+Tasks: computer access is opt-in and missing Mac permissions are checked together	L	TestTaskComputerSetupSkipsGranted	Mac permission dialogs require a real helper and manual confirmation
+Tasks: same-origin browser reads require an explicit turn grant and stop on handoff, denial or revocation	L	TestTaskBrowserReadGrant	actual browser navigation needs Chrome
+Tasks: approve individual background browser actions	L	TestTaskBrowserApproval	window focus and browser cleanup need a real Chrome session
 Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
 Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field; the check of that field before the paste asks Accessibility and needs a real app
 Tasks: conversations are kept between starts	L	TestTasksAreKept	none
 Tasks: the panel beside another app	L	TestTaskPanelSpeaksToTheTaskAtWork	the panel on a real screen, in another app
+Tasks: reopening the capsule reveals the selected tab	L	TestTaskPanelReopensOnCurrentTab	none
 Tasks: speak a follow-up on the card and review it before sending	L	TestTaskCardVoice	a physical microphone and the native window
 Meeting live captions	L	TestCommitterLive	none
 Meeting live captions	L	TestMeetingPlaythrough	none
@@ -178,6 +184,8 @@ Opening once per major version	L	TestOpeningOff	none
 Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
 Settings and appearance	L	TestAppearanceFont	none
+Main window reading font	L	TestMainWindowReceivesReadingFont	none
+Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none
 Settings and appearance	M	TestTranslationsFit	none
 Feature settings navigation	L	TestMovedPages	none
@@ -255,8 +263,11 @@ Meeting speaker process budgets	L	TestClientFramesAndCancellation	none
 Meeting speaker names across numbering resets	L	TestReprocessKeepsNamesWhenMOSSRestartsNumbering	A matching number alone cannot establish identity
 Meeting voiceprint consent	L	TestVoiceMatchingRequiresConsent	Native confirmation and model picker need a manual check
 Meeting voiceprint matching	L	TestVoiceMatchingReprocess	Similar voices may merge and one speaker can still get multiple labels
+Fill missing speaker labels in a saved recording	L	TestFillSpeakerLabelsWithoutRetranscription	Review the native permission and preview dialogs on a Mac
+Review short speaker suggestions individually	L	TestShortSpeakerRequiresIndividualApproval	Verify that Return skips a short line and Cancel discards the whole review on Mac
 Meeting voiceprint matching on track failure	L	TestVoiceMatchingTrackFailure	none
 Power-saving meeting final pass keeps live speaker numbers	L	TestMergedFinalPassKeepsLiveSpeakers	none
+Independent segments for Chinese MOSS meetings	L	TestIndependentVoiceWindows	Compare generated wording and short turns on independent meetings before making this the default
 Tasks: switch from a recording draft to Rewrite and back	L	TestTaskSessionRoundTrip	native focus across apps
 Tasks: undo one file from the last turn after confirmation	L	TestTasksUndoConfirmation	the real runtime is not driven
 Encrypted Rewrite prompt export and read-only comparison	L	TestSettingsCLIRewrite	none
@@ -277,6 +288,9 @@ Reconnected folder changes and one-way sync	L	TestReceiveOnlyFollowsAcceptedSour
 Local model and shortcut mapping	L	TestModelProjectionAndShortcuts	Physical hotkeys depend on the OS
 Model preference imported into a local MLX session	M	TestSettingsTransferLocalSpeech	Windows CUDA inference needs a separate Windows host
 Tasks: select an OpenAI-compatible model without redirecting saved conversations	L	TestTaskModelSelection	third-party model tool quality
+Tasks: video links and thumbnails	L	TestTaskVideoCard	real YouTube and Bilibili responses depend on network access
+Tasks: local video changes	L	TestTaskLocalVideoChanged	Quick Look needs a supported volume and video on macOS
+Lab: try the saved instructions on your own text, in place	L	TestLabTriesInstructionsInPlace	real model answers
 Settings: try the saved instructions on your own text, in place	L	TestLabTriesInstructionsInPlace	real model answers
 App rules: duplicate a rule	L	TestDuplicateAppRule	none
 Problem report preview without the home folder	L	TestReportPreviewHidesHome	GitHub itself

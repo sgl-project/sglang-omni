@@ -417,7 +417,7 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             },
             {
                 "kCGWindowOwnerPID": 42,
-                "kCGWindowName": "SGLive Agent Subtitle",
+                "kCGWindowName": "SGLive Task Box",
                 "kCGWindowBounds": {"X": 150, "Y": 10, "Width": 200, "Height": 80},
             },
         ]
@@ -426,7 +426,8 @@ def test_panel_mouse_events_do_not_invalidate_actions(
         )
         for on_screen_only in (True, False):
             assert macos_input.window_frames(42, on_screen_only=on_screen_only) == [
-                (10, 10, 110, 50)
+                (10, 10, 110, 50),
+                (150, 10, 350, 90),
             ]
         location = Mock(return_value=Mock(x=20, y=30))
         monkeypatch.setattr(macos_input.Q, "CGEventGetLocation", location)
@@ -436,6 +437,10 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             gateway.stop.assert_not_awaited()
             assert monitor.generation == 1
             location.return_value = Mock(x=200, y=30)
+            monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
+            await asyncio.sleep(0)
+            gateway.stop.assert_not_awaited()
+            location.return_value = Mock(x=400, y=30)
             monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
             await asyncio.sleep(0)
             assert monitor.generation == 2
