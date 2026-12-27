@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+import weakref
 from unittest.mock import Mock
 
 import pytest
@@ -170,6 +171,45 @@ def test_failed_final_leaves_live_streams_ready_for_retry() -> None:
         "2",
     ]
     assert scheduler.outbox.empty()
+
+
+def test_slotted_stream_releases_codes_and_retries_only_unpushed_frames() -> None:
+    """A live stream kept every input frame after its decoder slot consumed it."""
+    scheduler = build_scheduler(1, 68)
+    state = scheduler.stream_states["0"]
+    participants = [("0", state)]
+    pushed = []
+    storage = []
+
+    def advance(streams: list[Zonos3DecoderStream], codes: list[torch.Tensor]) -> None:
+        [stream] = streams
+        [frames] = codes
+        storage.append(weakref.ref(frames.untyped_storage()))
+        if stream.pushed_frame_count == 13:
+            pushed.append(frames[:, :5].clone())
+            stream.pushed_frame_count += 5
+            raise RuntimeError("interrupted slot pass")
+        else:
+            pushed.append(frames.clone())
+            stream.pushed_frame_count += frames.shape[1]
+
+    scheduler.batched_decode.slots.advance = advance
+    scheduler.batched_decode.synthesize_streams = Mock(
+        side_effect=lambda streams, ranges: [
+            torch.ones(stop - start) for start, stop in ranges
+        ]
+    )
+    scheduler.run_step(participants, scheduler.build_step_plan(participants))
+    assert storage[0]() is None
+
+    following = torch.arange(160, dtype=torch.float32).reshape(10, 16)
+    scheduler.ingest("0", state, following.clone())
+    plan = scheduler.build_step_plan(participants)
+    with pytest.raises(RuntimeError, match="interrupted slot pass"):
+        scheduler.run_step(participants, plan)
+    scheduler.run_step(participants, plan)
+    torch.testing.assert_close(torch.cat(pushed[1:], dim=1), following)
+    assert all(reference() is None for reference in storage)
 
 
 def test_retry_with_saved_spectra_does_not_have_a_spare_trunk_row() -> None:

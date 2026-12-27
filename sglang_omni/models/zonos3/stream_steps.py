@@ -36,7 +36,7 @@ FINAL_PLAYBACK_AGE_SECONDS = 2.4
 
 @dataclass(kw_only=True)
 class Zonos3StreamState:
-    """Codes [codebooks, frames] received so far and the audio already sent for one request."""
+    """Buffered codes [codebooks, frames] and cumulative frame and sample counts for one request."""
 
     code_chunks: list[torch.Tensor] = field(default_factory=list)
     frame_count: int = 0
@@ -47,6 +47,14 @@ class Zonos3StreamState:
     is_finished: bool = False
     # Taken at the stream's first decode when a slot is free; the stream then decodes only its new frames.
     decoder_stream: Zonos3DecoderStream | None = None
+
+    def commit_samples(self, stop_sample: int) -> None:
+        """Keep codes until this row commits, since an earlier companion can fail after decoding."""
+        self.emitted_sample_count = stop_sample
+        if self.decoder_stream is not None:
+            self.code_chunks.clear()
+        else:
+            pass
 
 
 class DecodeUrgency(IntEnum):
@@ -183,10 +191,12 @@ def decode_prefixes(
     assert len(final_codes) <= len(participants)
     # note (zhaochenyang20): The final payload can include delayed codebooks missing from the buffered prefix.
     prefixes = list(final_codes)
+    prefix_start_frames = [0] * len(final_codes)
     for _, state in participants[len(final_codes) :]:
         prefix = torch.cat(state.code_chunks, dim=1)
         state.code_chunks = [prefix]
         prefixes.append(prefix)
+        prefix_start_frames.append(state.frame_count - prefix.shape[1])
 
     slots = batched_decode.slots
     decoder_streams: list[Zonos3DecoderStream | None] = []
@@ -206,4 +216,5 @@ def decode_prefixes(
         prefixes,
         sample_ranges,
         decoder_streams=decoder_streams,
+        prefix_start_frames=prefix_start_frames,
     )

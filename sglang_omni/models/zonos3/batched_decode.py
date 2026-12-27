@@ -160,6 +160,7 @@ class Zonos3BatchedDecode:
         sample_ranges: list[tuple[int, int]],
         *,
         decoder_streams: list[Zonos3DecoderStream | None],
+        prefix_start_frames: list[int] | None = None,
     ) -> list[torch.Tensor]:
         """Host samples [start, stop) of each code prefix [codebooks, frames]; a prefix with a decoder stream runs only its new frames through the stream's slot.
 
@@ -182,10 +183,14 @@ class Zonos3BatchedDecode:
             if slotted_indices:
                 assert self.slots is not None
                 slotted_streams = [decoder_streams[index] for index in slotted_indices]
+                # note (shichangs): A failed batch can advance a slot partway through the retained codes. Retry only the unpushed suffix.
+                first_frames = prefix_start_frames or [0] * len(prefixes)
                 self.slots.advance(
                     slotted_streams,
                     [
-                        prefixes[index][:, decoder_stream.pushed_frame_count :]
+                        prefixes[index][
+                            :, decoder_stream.pushed_frame_count - first_frames[index] :
+                        ]
                         for index, decoder_stream in zip(
                             slotted_indices, slotted_streams, strict=True
                         )

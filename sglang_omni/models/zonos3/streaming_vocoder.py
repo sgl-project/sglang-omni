@@ -370,7 +370,7 @@ class Zonos3StreamingVocoderScheduler(
         for (_, state), (_, stop_sample) in zip(
             participants, sample_ranges, strict=True
         ):
-            state.emitted_sample_count = stop_sample
+            state.commit_samples(stop_sample)
         return {
             request_id: waveform
             for (request_id, _), waveform in zip(participants, waveforms, strict=True)
@@ -431,13 +431,13 @@ class Zonos3StreamingVocoderScheduler(
         waveform, *companion_waveforms = decode_prefixes(
             self.batched_decode, participants, final_codes, sample_ranges
         )
-        state.emitted_sample_count = sample_ranges[0][1]
+        state.commit_samples(sample_ranges[0][1])
         for (
             (companion_request_id, companion_state),
             (_, companion_stop_sample),
             companion_waveform,
         ) in zip(participants[1:], sample_ranges[1:], companion_waveforms, strict=True):
-            companion_state.emitted_sample_count = companion_stop_sample
+            companion_state.commit_samples(companion_stop_sample)
             self.mark_stream_emitted(companion_request_id)
             if companion_state.is_finished:
                 self.complete_stream_request(
