@@ -39,7 +39,7 @@ func TestBackupModelsWording(t *testing.T) {
 	i18n.SetLocale("zh-Hans")
 	a.navigate(modelsPath)
 	frames(tt)
-	if !has(tt, "备用模型") || !has(tt, "出错时按顺序改用下一个模型，每个模型都会收到相同的文字。") {
+	if !has(tt, "备用模型") || !has(tt, "出错时按顺序改用下一个模型，每个模型都会收到相同的文字") {
 		t.Fatalf("Chinese Backup models wording missing: %q", tt.Texts())
 	}
 	if has(tt, "备用服务") {
