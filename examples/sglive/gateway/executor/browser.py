@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
+from typing import Protocol
 
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
@@ -413,6 +414,10 @@ def check_hold_time(milliseconds: int) -> None:
         raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
 
 
+class ObservationCapture(Protocol):
+    async def capture(self, deadline: float) -> ScreenSample | None: ...
+
+
 class WaitCapture:
     """A single-attempt capture, with navigation tracked until handoff."""
 
@@ -483,7 +488,7 @@ class BrowserActions:
 
     async def observe_settle(
         self,
-        capture: WaitCapture,
+        capture: ObservationCapture,
         origin: ScreenSample,
         region: NormalizedRegion | None,
         probe_at: float,
@@ -549,6 +554,14 @@ class BrowserActions:
         return sent
 
     async def capture(self) -> bytes:
+        if MACOS:
+            target = self.page.foreground()
+            self.page.check(target)
+            shot = await self.page.screenshot(target=target)
+            self.page.check(target)
+            return shot
+        else:
+            pass
         await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
 
@@ -1271,7 +1284,14 @@ class BrowserActions:
 
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
-        if DRAFT_STEPS and STYLE == "line" and not DESKTOP and not self.claude:
+        if self.prefill is not None:
+            pass
+        elif (
+            DRAFT_STEPS
+            and STYLE == "line"
+            and (not DESKTOP or MACOS)
+            and not self.claude
+        ):
             kind = FramePrefill if is_own_server(self.base_url) else HostedDraft
             self.prefill = kind(self.base_url, client, self.emit, self.key_variable)
         else:

@@ -269,6 +269,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             "prompt_tokens": [],
             "cached_tokens": [],
             "context_characters": [],
+            "capture_ms": [],
+            "encoding_ms": [],
+            "traversal_ms": [],
+            "attribute_ipc_count": [],
+            "first_action_ms": [],
+            "dispatch_to_observation_ms": [],
+            "model_request_ms": [],
+            "model_first_text_ms": [],
         }
         self.listen_ahead = ListenAhead(self) if LISTEN_AHEAD else None
         self.partials = AsrPartials(self, self.listen_ahead) if LISTEN_AHEAD else None
@@ -351,6 +359,31 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         )
 
     async def broadcast(self, event: dict[str, object]) -> None:
+        if event["type"] in (
+            "capture_timing",
+            "ax_timing",
+            "decision_timing",
+            "observation_timing",
+        ):
+            for name in (
+                "capture_ms",
+                "encoding_ms",
+                "traversal_ms",
+                "attribute_ipc_count",
+                "first_action_ms",
+                "dispatch_to_observation_ms",
+            ):
+                value = event.get(name)
+                if isinstance(value, (int, float)):
+                    self.record(name, value)
+        elif event["type"] == "model_call":
+            elapsed, first_text = event.get("elapsed_ms"), event.get("first_text_ms")
+            if isinstance(elapsed, (int, float)):
+                self.record("model_request_ms", elapsed)
+            if isinstance(first_text, (int, float)):
+                self.record("model_first_text_ms", first_text)
+        else:
+            pass
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.

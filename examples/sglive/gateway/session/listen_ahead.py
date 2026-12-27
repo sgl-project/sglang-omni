@@ -18,15 +18,16 @@ import httpx
 from gateway.executor.actions import RISKY
 from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor
-from gateway.executor.options import DESKTOP, STYLE
+from gateway.executor.options import DESKTOP, MACOS, STYLE
 from gateway.executor.page_scripts import ONE_WORD
-from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.executor.prefill import FramePrefill, HostedDraft
+from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
 from playwright.async_api import Error as PlaywrightError
 
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
-if LISTEN_AHEAD and DESKTOP:
+if LISTEN_AHEAD and DESKTOP and not MACOS:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
 elif LISTEN_AHEAD and STYLE == "tick":
     raise RuntimeError("LISTEN_AHEAD=1 cannot plan a step for --executor-style tick")
@@ -98,6 +99,8 @@ class Draft:
     generation: int = 0
     queued: bool = False
     field: str = ""
+    native_prefill: FramePrefill | None = None
+    native_target: str | None = None
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -131,6 +134,9 @@ class ListenAhead:
             self.job.cancel()
         for source in self.sources:
             source.reset()
+        for draft in self.drafts:
+            if draft is not keep and draft.native_prefill is not None:
+                draft.native_prefill.close()
         self.pending_partial = None
         self.job, self.drafts = None, []
         self.generation += 1
@@ -215,6 +221,34 @@ class ListenAhead:
         planner = gateway.make_executor(True, gateway.broadcast, never)
         started = time.perf_counter()
         try:
+            if MACOS:
+                if planner.claude:
+                    draft.done = True
+                    return
+                target = planner.page.foreground()
+                observation = planner.page.observation(
+                    target, 0, lambda: draft.generation == self.generation
+                )
+                sample = await observation.capture(time.monotonic() + 2)
+                if sample is None or observation.controls is None:
+                    draft.done = True
+                    return
+                planner.table = observation.controls
+                draft.shot = sample.data
+                draft.native_target = repr(target)
+                kind = FramePrefill if is_own_server(planner.base_url) else HostedDraft
+                draft.native_prefill = kind(
+                    planner.base_url,
+                    gateway.http,
+                    gateway.broadcast,
+                    planner.key_variable,
+                )
+                body = await planner.step_request(
+                    gateway.look_task(draft.text), [], draft.shot
+                )
+                draft.native_prefill.warm(body)
+                draft.done = True
+                return
             draft.shot = await planner.screenshot()
             prompt = gateway.look_task(draft.text)
             async with aclosing(
@@ -387,6 +421,10 @@ class ListenAhead:
         """Performs a settled draft as the task's first action; returns the note for the executor's prompt, or "".
         settle waits for the page after a click, for an executor that has not looked at the screen yet.
         """
+        if MACOS:
+            executor.prefill = draft.native_prefill
+            executor.native_draft_target = draft.native_target
+            return ""
         action = dict(draft.action)
         await executor.may_act.wait()
         why = "superseded"
@@ -436,6 +474,17 @@ class ListenAhead:
         routed = asyncio.ensure_future(routing)
         routed.add_done_callback(lambda task: task.cancelled() or task.exception())
         try:
+            if MACOS:
+                route = await routed
+                draft = next(
+                    (
+                        d
+                        for d in reversed(self.drafts)
+                        if d.done and d.native_prefill and d.text == text
+                    ),
+                    None,
+                )
+                return (draft if route.get("action") == "look" else None), route
             draft = await self.hear(text, True)
             if draft is not None:
                 return draft, {"action": "look"}

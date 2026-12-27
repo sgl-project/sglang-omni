@@ -63,6 +63,19 @@ class Turn:
 TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
 
 
+@dataclass
+class ModelTiming:
+    started: float
+    first_text_ms: float | None = None
+
+    def text_received(self) -> None:
+        if self.first_text_ms is None:
+            self.first_text_ms = (time.monotonic() - self.started) * 1000
+
+
+MODEL_TIMING: ContextVar[ModelTiming | None] = ContextVar("MODEL_TIMING", default=None)
+
+
 def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) -> None:
     """Names the model calls that follow in this task, and in the tasks it starts, after one turn: the client's
     request when it sent an id, so its client can find them."""
@@ -82,6 +95,8 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     sent_ns = time.time_ns()
     # A cancelled call, as for speech that went on or a step whose stream was left, ends before the server's answer.
     outcome = "returned"
+    timing = ModelTiming(time.monotonic())
+    token = MODEL_TIMING.set(timing)
     try:
         yield call_id
     except (asyncio.CancelledError, GeneratorExit):
@@ -91,6 +106,7 @@ async def model_call(kind: str) -> AsyncIterator[str]:
         outcome = "raised"
         raise
     finally:
+        MODEL_TIMING.reset(token)
         if turn is not None:
             await turn.emit(
                 {
@@ -101,6 +117,8 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "sent_ns": sent_ns,
                     "ended_ns": time.time_ns(),
                     "outcome": outcome,
+                    "elapsed_ms": (time.monotonic() - timing.started) * 1000,
+                    "first_text_ms": timing.first_text_ms,
                 }
             )
         else:

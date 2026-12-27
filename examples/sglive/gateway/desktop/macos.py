@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import re
 import time
 import unicodedata
@@ -40,6 +39,7 @@ from gateway.desktop.macos_input import (
     window_frames,
 )
 from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
+from gateway.desktop.screen_stream import ScreenStream
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.executor.actions import (
     DELETE,
@@ -51,16 +51,15 @@ from gateway.executor.actions import (
     presses_enter,
     presses_focused,
     risky_control,
-    split_shortcut,
 )
 from gateway.executor.browser import check_hold_time
 from gateway.executor.checks import Unanswered
+from gateway.executor.requests import TURN
+from gateway.executor.screen import ScreenSample
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
 from gateway.executor.targets import CHINESE_ROLES
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
-
-logger = logging.getLogger(__name__)
 
 APP_IDS = {
     "textedit": "com.apple.TextEdit",
@@ -316,7 +315,14 @@ def active_displays() -> dict[int, ax.Rectangle]:
 
 
 def screenshot(
-    target: Target, quality: int, *, hidden_process_id: int | None, timeout: float = 0
+    target: Target,
+    quality: int,
+    *,
+    hidden_process_id: int | None,
+    timeout: float = 0,
+    stream: ScreenStream | None = None,
+    not_before: float = 0,
+    timings: dict[str, float] | None = None,
 ) -> bytes:
     deadline_seconds = time.monotonic() + timeout / 1000 if timeout > 0 else None
 
@@ -362,15 +368,30 @@ def screenshot(
         config.setWidth_(width)
         config.setHeight_(height)
         config.setShowsCursor_(False)
-        image_result = Future()
-        SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
-            capture,
-            config,
-            lambda image, error: image_result.set_result((image, error)),
-        )
-        image, error = wait(image_result)
-        if error or image is None:
-            raise PlaywrightError(f"Screen capture failed: {error}")
+        image = None
+        if stream is not None:
+            key = (
+                target.display_id,
+                target.display,
+                target.image_size,
+                target.generation,
+                tuple(sorted(window.windowID() for window in hidden)),
+            )
+            try:
+                image, _ = stream.frame(key, capture, config, not_before)
+            except (RuntimeError, TimeoutError, objc.error) as error:
+                logger.debug(f"Screen stream unavailable: {type(error).__name__}")
+                stream.close()
+        if image is None:
+            image_result = Future()
+            SC.SCScreenshotManager.captureImageWithFilter_configuration_completionHandler_(
+                capture,
+                config,
+                lambda image, error: image_result.set_result((image, error)),
+            )
+            image, error = wait(image_result)
+            if error or image is None:
+                raise PlaywrightError(f"Screen capture failed: {error}")
         encoding_started = time.perf_counter()
         output = AppKit.NSMutableData.data()
         encoder = Q.CGImageDestinationCreateWithData(output, "public.jpeg", 1, None)
@@ -382,10 +403,11 @@ def screenshot(
         if not Q.CGImageDestinationFinalize(encoder):
             raise PlaywrightError("JPEG encoding failed")
         jpeg = bytes(output)
-        logger.debug(
-            f"Screen capture: acquisition_ms={(encoding_started - capture_started) * 1000:.2f} "
-            f"encoding_ms={(time.perf_counter() - encoding_started) * 1000:.2f}"
-        )
+        if timings is not None:
+            timings["capture_ms"] = (encoding_started - capture_started) * 1000
+            timings["encoding_ms"] = (time.perf_counter() - encoding_started) * 1000
+        else:
+            pass
         return jpeg
 
 
@@ -484,6 +506,8 @@ class DesktopPage:
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
         self.hidden_process_id = hidden_process_id
+        self.screen_stream = ScreenStream()
+        self.last_dispatch = 0.0
         self.asked: set[int] = set()
         self.building: set[int] = set()
         self.focused_fields: deque[ax.TextFieldPlace] = deque(maxlen=FOCUSED_FIELDS)
@@ -497,6 +521,17 @@ class DesktopPage:
         if not hasattr(SC, "SCScreenshotManager"):
             raise RuntimeError("Desktop capture requires macOS 14 or later")
         AX.AXUIElementSetMessagingTimeout(AX.AXUIElementCreateSystemWide(), 0.15)
+
+    def observation(
+        self, target: Target, permission: int, is_current: Callable[[], bool]
+    ) -> NativeCapture:
+        return NativeCapture(self, target, permission, is_current)
+
+    def dispatched(self) -> None:
+        self.last_dispatch = time.monotonic()
+
+    async def stop_capture(self) -> None:
+        await asyncio.to_thread(self.screen_stream.close)
 
     def foreground(self) -> Target:
         generation = self.monitor.generation
@@ -607,6 +642,7 @@ class DesktopPage:
         self.leave_system_prompts()
         while True:
             tries -= 1
+            timings: dict[str, float] = {}
             try:
                 image = await asyncio.to_thread(
                     screenshot,
@@ -614,6 +650,9 @@ class DesktopPage:
                     quality,
                     hidden_process_id=self.hidden_process_id,
                     timeout=timeout,
+                    stream=self.screen_stream,
+                    not_before=self.last_dispatch,
+                    timings=timings,
                 )
             except PlaywrightTimeoutError:
                 if not tries:
@@ -621,12 +660,36 @@ class DesktopPage:
             else:
                 # One that came meanwhile can be in the picture.
                 self.leave_system_prompts()
+                turn = TURN.get()
+                if turn is not None:
+                    await turn.emit({"type": "capture_timing", "count": 1, **timings})
+                else:
+                    pass
                 return image
 
     async def elements(self, target: Target) -> list[ax.Control]:
         if target.pid in self.clicked:
             self.clicked[target.pid].seen = True
-        return await asyncio.to_thread(ax.controls, target.pid, target.display)
+        started = time.monotonic()
+        calls = [0]
+        token = ax.AX_CALLS.set(calls)
+        try:
+            controls = await asyncio.to_thread(ax.controls, target.pid, target.display)
+        finally:
+            ax.AX_CALLS.reset(token)
+        turn = TURN.get()
+        if turn is not None:
+            await turn.emit(
+                {
+                    "type": "ax_timing",
+                    "count": 1,
+                    "attribute_ipc_count": calls[0],
+                    "traversal_ms": (time.monotonic() - started) * 1000,
+                }
+            )
+        else:
+            pass
+        return controls
 
     def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
         return ax.in_place(control, *target.point(action["x"], action["y"]))
@@ -1408,7 +1471,6 @@ class DesktopPage:
             await still_ours()
             if kind == "open_app":
                 await open_app(action["name"], still_ours)
-                await asyncio.sleep(SETTLE_S)
             elif is_unseen:
                 await self.paste_unseen(target, action["text"], check_input)
             elif is_typing:
@@ -1420,7 +1482,6 @@ class DesktopPage:
                     accept_rebuilt_field,
                     check_input=check_input,
                 )
-                await asyncio.sleep(KEY_SETTLE_S)
                 return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
                 safari_answers_keyboard("pressed")
@@ -1433,15 +1494,11 @@ class DesktopPage:
                     raise PlaywrightError("Keyboard focus changed; action cancelled")
                 key = "Enter" if kind == "enter" else action["key"]
                 keypress(key)
-                modifiers, name = split_shortcut(key)
-                fast = not modifiers and name not in SLOW_KEYS
-                await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind == "hold":
                 check_hold_time(action["ms"])
                 safari_answers_keyboard("pressed")
                 ax.check_input(ax.focus(target.pid))
                 await hold(action["key"], action["ms"], check_target)
-                await asyncio.sleep(KEY_SETTLE_S)
             elif kind in ("click", "double_click"):
                 # From before this click, which can check twice.
                 seen = target.pid not in self.clicked or self.clicked[target.pid].seen
@@ -1582,9 +1639,6 @@ class DesktopPage:
                     self.typing_deadline = time.monotonic() + TYPING_TARGET_S
                 else:
                     execution_method = "accessibility"
-                if control and control.get("role") == "menu":
-                    # Note (Shuo Huang): a chosen item leaves its menu open for about 0.35 s, and the menu takes the next click.
-                    await asyncio.sleep(SETTLE_S)
                 return {
                     "execution_method": execution_method,
                     "desktop_point": target.point(action["x"], action["y"]),
@@ -1593,7 +1647,6 @@ class DesktopPage:
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
                 await drag(start_x, start_y, end_x, end_y, drag_is_ours)
-                await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
                 if "x" in action:
@@ -1603,7 +1656,45 @@ class DesktopPage:
                 else:
                     point = self.pointer_position(target)
                 scroll(action["dy"])
-                await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer", "desktop_point": point}
             else:
                 raise PlaywrightError(f"Unsupported macOS action {kind!r}")
+
+
+@dataclass
+class NativeCapture:
+    """A post-dispatch observation owned by one target and permission generation."""
+
+    page: DesktopPage
+    target: Target
+    permission: int
+    is_current: Callable[[], bool]
+    started_at: float = 0
+    controls: list[ax.Control] | None = None
+
+    async def capture(self, deadline: float) -> ScreenSample | None:
+        if time.monotonic() >= deadline or not self.is_current():
+            return None
+        try:
+            self.page.check(self.target)
+            self.started_at = time.monotonic()
+            image, controls = await asyncio.gather(
+                self.page.screenshot(target=self.target),
+                self.page.elements(self.target),
+            )
+            self.page.check(self.target)
+        except PlaywrightError:
+            return None
+        if not self.is_current():
+            return None
+        self.controls = controls
+        return ScreenSample(image)
+
+    def reusable(self, target: Target, permission: int) -> bool:
+        return (
+            self.controls is not None
+            and self.is_current()
+            and target == self.target
+            and permission == self.permission
+            and 0 <= time.monotonic() - self.started_at <= 0.1
+        )

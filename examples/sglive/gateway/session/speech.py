@@ -208,6 +208,12 @@ class Speech:
             )
         if self.executor:
             self.executor.may_act.clear()
+            if MACOS:
+                asyncio.create_task(self.tabs.page.stop_capture())
+            else:
+                pass
+        else:
+            pass
 
     def release(self, *, answering: bool = False) -> None:
         if self.speech or (self.pending and not answering):
@@ -252,7 +258,7 @@ class Speech:
         if (
             LISTEN_PREFILL
             and STYLE == "line"
-            and not DESKTOP
+            and (not DESKTOP or MACOS)
             and not model_profile(VISION_MODEL).anthropic_api
             and is_own_server(VISION_URL)
             and not self.dictating
@@ -638,7 +644,13 @@ class Speech:
                         self.pending = None
                 self.hooks.on_speech_end()
                 self.release()
-                await self.broadcast({"type": "speech_stopped"})
+                await self.broadcast(
+                    {
+                        "type": "speech_stopped",
+                        "speech_end_monotonic_ns": time.monotonic_ns()
+                        - int(self.silence_s * 1e9),
+                    }
+                )
             self.notify_speech_change()
 
         if self.front:

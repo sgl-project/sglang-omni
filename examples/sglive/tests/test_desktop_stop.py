@@ -92,6 +92,15 @@ class Desktop:
     async def elements(self, target: Target | None = None) -> list:
         return []
 
+    async def stop_capture(self) -> None:
+        pass
+
+    def dispatched(self) -> None:
+        pass
+
+    def observation(self, target: Target, permission: int, is_current) -> Mock:
+        return Mock(capture=AsyncMock(return_value=None))
+
     def hit(self, target: Target, action: dict) -> None:
         return None
 
