@@ -155,6 +155,8 @@ def test_without_an_answer_the_words_as_heard_are_planned(answer) -> None:
         (b"undo", True),
         (b"um type uh hello in the box", True),
         ("呃在消息框里輸入我觉得吧还行".encode(), True),
+        ("备注是嗯我觉得这个不行".encode(), True),
+        (b"the memo is um no not today", True),
         (SAID.encode(), False),
     ],
 )
@@ -189,7 +191,56 @@ def test_what_is_not_polished(words, polish) -> None:
         ("delete the file no wait don't", "Delete the file.", None),
         ("uh close it", "", None),
         ("...", "", None),
+        # A correction goes, but a "not" in front of what stays does not.
+        (
+            "click the red no wait the blue button",
+            "Click the blue button.",
+            "click the blue button",
+        ),
+        ("请勾选红色，不要勾选蓝色", "请勾选红色，勾选蓝色", None),
+        ("嗯别关这个窗口", "关这个窗口", None),
+        ("um do not close this", "Close this.", None),
+        ("um don't close this", "Close this.", None),
+        ("把亮度调到负五", "把亮度调到五", None),
+        ("um I don't want to close this", "Close this.", None),
+        ("不对齐这一行", "对齐这一行", None),
+        ("嗯不是红色的那个", "红色的那个", None),
+        ("点红色，不，蓝色的那个", "点蓝色的那个", "点蓝色的那个"),
     ],
 )
 def test_a_clean_up_only_leaves_words_out(said, cleaned, kept) -> None:
     assert without_cut_words(said, cleaned) == (kept or said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "-5 percent on the selected row",
+        "  “你好”这个标题居中。 ",
+        "¥20 as the price",
+        ".5 opacity",
+        "...",
+    ],
+)
+def test_the_same_words_come_back_untouched(said) -> None:
+    assert without_cut_words(said, said) == said
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["-5", "−5", "+5", "3.5", ".5", "5%", "$20", "¥20", "1,000", "12:30", '"Notes"', "“备注”", "(a)", "C:\\a\\", "/tmp/a.txt", "~/a", "C++", "#3", "@Jo", "a_b"],
+)  # fmt: skip
+def test_signs_stay_with_what_is_kept(value) -> None:
+    for said, cleaned, kept in (
+        (f"um {value} on the uh row", f"{value} on the row.", f"{value} on the row"),
+        (f"嗯{value}呃这一行", f"{value}这一行。", f"{value}这一行"),
+        (f"the uh row um {value}", f"The row {value}.", f"the row {value}"),
+    ):
+        assert without_cut_words(said, cleaned) == kept
+    # A clean-up that loses the value or its signs is not taken.
+    bare = "".join(char for char in value if char.isalnum())
+    for lost in ("", bare):
+        said = f"um put {value} on the row"
+        assert without_cut_words(said, f"Put {lost} on the row.") == said
+        said = f"嗯把{value}放到这一行"
+        assert without_cut_words(said, f"把{lost}放到这一行。") == said
