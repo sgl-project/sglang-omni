@@ -234,6 +234,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     prefill: FramePrefill | None = None
     # What the model wrote down, each with its page's label; the history shows only its newest lines, every step all of these.
     notes: list[tuple[str, str]] = field(default_factory=list)
+    remind_before_leaving: bool = field(default=False, init=False)
     # The tab and URL of each page, or the window and its title on the desktop, that has a note or that the model was told
     # it is leaving without one.
     noted: set[tuple[Page | int, str]] = field(default_factory=set)
@@ -366,6 +367,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         outcome = ""
         guessed = ""
         noted_page, label, looked_at_metric = None, "", 0
+        held_for_note = None
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
@@ -894,6 +896,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         # A link to a section only changes the fragment.
                         noted_page = (self.page, self.page.url.partition("#")[0])
                         label = f"tab {self.tabs.index + 1}: {title}"
+                    self.remind_before_leaving = held_for_note == noted_page
+                    held_for_note = None
                     if (
                         DESKTOP
                         and left_page not in (None, noted_page)
@@ -1240,9 +1244,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and noted_page not in self.noted
                         ):
                             self.noted.add(noted_page)
+                            if action["action"] == "click":
+                                held_for_note = noted_page
+                                held = f"SKIPPED: {line}   HELD ONCE: this action did not run. You have no note from this window."
+                            else:
+                                held = f"{line}   HELD ONCE: you have no note from this {NOTE_PLACE}."
                             history.append(
-                                f"{line}   HELD ONCE: you have no note from this {NOTE_PLACE}. Note what the request needs from it, "
-                                "then repeat the action; if it has nothing you need, just repeat the action"
+                                f"{held} Note what the request needs from it, then repeat the action; "
+                                "if it has nothing you need, just repeat the action"
                             )
                             results.append(history[-1])
                             break
