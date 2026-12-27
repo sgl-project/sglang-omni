@@ -137,6 +137,10 @@ def test_each_thing_has_one_line_that_changes_in_place() -> None:
         ([{"type": "action_started", "action": SEND}], "等待确认：点击 发送"),
         ([{"type": "action", "step": 0, "action": SEND}], "✓ 点击 发送"),
         (
+            [{"type": "action", "step": 0, "action": SEND, "status": "uncertain"}],
+            "结果待确认：点击 发送",
+        ),
+        (
             [{"type": "action", "step": 0, "action": SEND, "status": "failed"}],
             "执行失败：点击 发送",
         ),

@@ -633,6 +633,7 @@ class Bar:
     def apply(self, event: dict[str, object]) -> BarView:
         kind = event["type"]
         chinese = self.chinese
+        unclear = "结果待确认：" if chinese else "Result unclear: "
         press_count = 0
         if kind == "assistant_message":
             message_kind, text = event.get("kind"), event.get("text")
@@ -761,9 +762,10 @@ class Bar:
             self.status = f"{'准备' if chinese else 'Preparing to'} {describe(event['action'], chinese)}"
         elif kind == "action":
             action = event["action"]
+            status = event.get("status", "succeeded")
             if (
                 self.connected
-                and event.get("status", "succeeded") == "succeeded"
+                and status == "succeeded"
                 and action["action"] in ("click", "double_click", "drag", "scroll")
             ):
                 point = desktop_action_point(event.get("desktop_point"))
@@ -775,14 +777,15 @@ class Bar:
                     self.cursor_point, self.has_acted = point, True
                     if action["action"] in ("click", "double_click"):
                         press_count = 2 if action["action"] == "double_click" else 1
-            description = describe(event["action"], chinese)
-            status = event.get("status", "succeeded")
+            description = describe(action, chinese)
             self.is_asked_done = True
-            self.tell_asked(
-                ("执行失败：" if chinese else "Failed: ")
-                if status == "failed"
-                else "✓ "
-            )
+            if status == "uncertain":
+                mark = unclear
+            elif status == "failed":
+                mark = "执行失败：" if chinese else "Failed: "
+            else:
+                mark = "✓ "
+            self.tell_asked(mark)
             if status == "failed":
                 self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
                 self.status = (
@@ -792,9 +795,9 @@ class Bar:
                     self.status += f" · {event['message']}"
             elif self.is_looking:
                 self.phase = Phase.WORKING
-                self.status = f"{'步骤' if chinese else 'Step'} {event['step'] + 1} · ✓ {description}"
+                self.status = f"{'步骤' if chinese else 'Step'} {event['step'] + 1} · {mark}{description}"
             else:
-                self.phase, self.status = Phase.IDLE, f"✓ {description}"
+                self.phase, self.status = Phase.IDLE, f"{mark}{description}"
         elif kind == "action_feedback":
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
@@ -817,7 +820,9 @@ class Bar:
             self.is_looking, self.phase = False, Phase.IDLE
             self.status = f"{'已取消：' if chinese else 'Cancelled: '}{describe(event['action'], chinese)}"
         elif kind == "done":
-            completed_by_action = not self.is_looking and self.status.startswith("✓ ")
+            completed_by_action = not self.is_looking and self.status.startswith(
+                ("✓ ", unclear)
+            )
             self.is_looking, self.phase = False, Phase.IDLE
             answer = event.get("answer", "")
             outcome = event.get("status", "completed")
