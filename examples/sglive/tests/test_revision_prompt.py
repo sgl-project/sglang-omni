@@ -10,7 +10,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from gateway.session.memory import EventKind, SessionMemory
+from gateway.session.memory import EventKind
 
 
 def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
@@ -119,44 +119,6 @@ def test_first_request_keeps_the_old_wording(prompt_gateway: Gateway) -> None:
     assert "carry on from the current state" in note and "keep every part" not in note
 
 
-def test_only_recorded_actions_can_match_a_replay(prompt_gateway: Gateway) -> None:
-    memory = prompt_gateway.memory
-    memory.record(EventKind.INSTRUCTION, "Open prices")
-    memory.record(EventKind.ACTION, "type first")
-    memory.record(EventKind.ACTION, "type second")
-    memory.record(EventKind.ACTION, "click Pricing")
-    memory.record(EventKind.ACTION, "type third")
-    memory.record(EventKind.ACTION, "FAILED: not visible: click Plans")
-    memory.record(EventKind.RESULT, "Transcript:\n  you: click Buy")
-    executor = prompt_gateway.make_executor(True, prompt_gateway.on_executor_event)
-    prompt_gateway.look_task("Repeat", executor=executor)
-    memory.record(EventKind.ACTION, "click Later")
-    assert executor.earlier_clicks == {"click Pricing"}
-    assert executor.earlier_types == {("type first", "type second")}
-
-
-@pytest.mark.parametrize("alone", [True, False])
-def test_hidden_actions_cannot_match_a_replay(
-    prompt_gateway: Gateway, alone: bool
-) -> None:
-    memory = prompt_gateway.memory = SessionMemory(
-        recent_events=4, budget_characters=5000
-    )
-    memory.record(EventKind.INSTRUCTION, "Replace")
-    for action in ("type Wednesday", "type Friday", "click Replace"):
-        memory.record(EventKind.ACTION, action)
-    memory.record(EventKind.RESULT, "ok")
-    memory.record(EventKind.INSTRUCTION, "Read")
-    for _ in range(6):
-        memory.record(EventKind.ACTION, "scroll 200")
-    executor = prompt_gateway.make_executor(True, prompt_gateway.on_executor_event)
-    task = prompt_gateway.look_task(
-        "Next", alone=alone, superseding=not alone, executor=executor
-    )
-    assert "click Replace" not in task
-    assert not executor.earlier_clicks and not executor.earlier_types
-
-
 def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
     # Under a plain "Previous actions", 1017 took its own click for one of an earlier request: from the second request on
     # "Press Green once" clicked 2 to 25 times.
@@ -205,11 +167,9 @@ async def prompts_of(
 ) -> tuple[list[str], dict]:
     """The prompts of the steps that were started for the words."""
     started: list[str] = []
-    can_replay: list[bool] = []
 
-    async def run(self: Executor, task: str) -> None:
+    async def run(self, task: str) -> None:
         started.append(task)
-        can_replay.append("click Green tea" in self.earlier_clicks)
 
     async def answer(*context, **options) -> dict:
         # The step that does not wait for the route has begun.
@@ -230,7 +190,6 @@ async def prompts_of(
         gateway.start_text(words, time.perf_counter())
         await asyncio.wait_for(gateway.pending, timeout=5)
     await gateway.http.aclose()
-    assert can_replay == ["  you: click Green tea" in task for task in started]
     return started
 
 

@@ -43,7 +43,7 @@ from gateway.session.failures import (
 )
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
-from gateway.session.memory import EventKind, SessionMemory
+from gateway.session.memory import EventKind
 from gateway.session.options import (
     ASR_URL,
     EXECUTOR_MODEL,
@@ -101,24 +101,6 @@ NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
 async def known_route(action: str) -> dict[str, str]:
     """A route that needs no router."""
     return {"action": action}
-
-
-def remember_actions(executor: Executor, memory: SessionMemory) -> None:
-    """Keep only actual browser actions shown to the model, excluding quoted or folded lines."""
-    if DESKTOP or STYLE != "line":
-        return
-    else:
-        pass
-    previous = ""
-    for event in memory.events:
-        current = event.text if event.kind is EventKind.ACTION else ""
-        if current.startswith("click "):
-            executor.earlier_clicks.add(current)
-        elif previous.startswith("type ") and current.startswith("type "):
-            executor.earlier_types.add((previous, current))
-        else:
-            pass
-        previous = current
 
 
 class Routing:
@@ -413,7 +395,6 @@ class Routing:
             self.delegate_received_at = received
             self.confirm_declined = False
             task_started = True
-            remember_actions(self.executor, self.memory)
             session = "\n".join(self.memory.lines())
             self.record("context_characters", len(session))
             session = session or "(nothing yet)"
@@ -1242,9 +1223,9 @@ class Routing:
                 speculation = executor.speculation = Speculation(self.speculation)
                 # The session's lines are read now: once the request is adopted, they have it too.
                 head = self.look_head([] if may_stand_alone else None)
-                rest = self.look_task(
-                    text, alone=may_stand_alone, executor=executor
-                ).removeprefix(head + text)
+                rest = self.look_task(text, alone=may_stand_alone).removeprefix(
+                    head + text
+                )
 
                 async def speculate() -> object:
                     words = await polishing if polishing else text
@@ -1615,12 +1596,7 @@ class Routing:
                     else:
                         pass
                     if not staged and (not run or draft is not None):
-                        task = self.look_task(
-                            words,
-                            earlier,
-                            alone=alone,
-                            executor=self.executor if look else None,
-                        )
+                        task = self.look_task(words, earlier, alone=alone)
                     else:
                         pass
                     previous_memory = deepcopy(self.memory) if look else None
@@ -1661,9 +1637,7 @@ class Routing:
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
-                    task = self.look_task(
-                        words, earlier, superseding=True, executor=executor
-                    )
+                    task = self.look_task(words, earlier, superseding=True)
                     # Note (rickymao-apple): the executor can still reject the new words as a remark.
                     self.judging = None
                     change = self.pending_change = TaskChange(
@@ -1815,7 +1789,6 @@ class Routing:
         *,
         alone: bool = False,
         superseding: bool = False,
-        executor: Executor | None = None,
     ) -> str:
         """alone: the words need no earlier request, so the prompt is that of a first request.
 
@@ -1833,10 +1806,6 @@ class Routing:
             memory.record(EventKind.INTERRUPTION, "superseded")
         else:
             memory = self.memory
-        if executor is not None and not alone:
-            remember_actions(executor, memory)
-        else:
-            pass
         # note (XinhhD): A memory entry can span several lines, including quoted speakers in an answer.
         entries = memory.lines()
         context = [] if alone else entries
