@@ -711,7 +711,7 @@
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>hf<span class="w"> </span>download<span class="w"> </span>kyutai/moshiko-pytorch-bf16
 </pre></div>
 </div>
-<p>Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs.</p>
+<p>Everything runs on one GPU. On an 80 GB H100/H200, the LM reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.3</span></code> and both Mimi codec instances stay under 1 GB each; raise <code class="docutils literal notranslate"><span class="pre">--lm.engine.mem_fraction_static</span></code> on smaller GPUs. On Intel Xeon CPUs, follow the <a class="reference internal" href="personaplex.html#intel-cpu"><span class="std std-ref">PersonaPlex Intel CPU section</span></a> with this checkpoint.</p>
 </section>
 <section id="live-full-duplex-serving">
 <h2>Live full-duplex serving<a class="headerlink" href="#live-full-duplex-serving" title="Link to this heading">#</a></h2>
