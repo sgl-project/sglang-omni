@@ -883,8 +883,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 "interrupt_to_stop_ms",
                 (time.perf_counter() - (since or started)) * 1000,
             )
+
+        async def broadcast_stop(event: dict[str, object]) -> None:
+            # A new page may start speaking during cleanup, even after a reload.
+            if (
+                not DESKTOP
+                and reason in ("button", "disconnect")
+                and speech_generation != self.speech_generation
+            ):
+                event["new_speech"] = True
+            await self.broadcast(event)
+
         if stopped_dictation and not self.dictating:
-            await self.broadcast({"type": "dictation", "on": False})
+            await broadcast_stop({"type": "dictation", "on": False})
         if cancelled_call_id is not None and front is not None and self.front is front:
             outcome = (
                 "Task superseded by a new request."
@@ -917,11 +928,4 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             "gateway_ms": round((time.perf_counter() - started) * 1000, 2),
             "summary": self.summary(),
         }
-        # A second browser can start speaking while the first is still stopping.
-        if (
-            reason == "button"
-            and not DESKTOP
-            and speech_generation != self.speech_generation
-        ):
-            event["new_speech"] = True
-        await self.broadcast(event)
+        await broadcast_stop(event)

@@ -619,6 +619,7 @@ function finishTask(state, label, result = () => "", keepSpeech = false) {
   subtitlesBlocked = true;
   taskActive = false;
   if (!keepSpeech) pendingSpeech = false;
+  else if ($("voiceState").shownText === listeningLabel) showText($("voiceState"), listeningLabel);
   finishPending("cancelled");
   setTaskState(state, label);
   setResult(result);
@@ -959,13 +960,13 @@ ws.onmessage = (message) => {
   if (e.type === "task") startTask(e);
   if (e.type === "dictation") {
     dictating = Boolean(e.on);
-    pendingSpeech = false;
+    if (!e.new_speech) pendingSpeech = false;
     if (e.on) {
       if (!taskActive) startTask({ route: "dictation" });
       taskRoute = "dictation";
       setTaskState("working", () => texts.dictatingTask);
-    } else if (taskRoute === "dictation" && taskActive) finishTask("completed", () => texts.dictationEnded);
-    showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
+    } else if (taskRoute === "dictation" && taskActive) finishTask("completed", () => texts.dictationEnded, undefined, e.new_speech);
+    if (!e.new_speech) showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
   }
   if (e.type === "action_started") {
     updateAgentPoint(e.px, true);
@@ -1046,7 +1047,6 @@ ws.onmessage = (message) => {
     subtitlesBlocked = true;
     if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped, e.new_speech);
     if (!e.new_speech) showText($("voiceState"), () => texts.waitingForCommand);
-    else if ($("voiceState").shownText === listeningLabel) showText($("voiceState"), listeningLabel);
   }
   if (e.type === "done") {
     const answer = friendlyMessage(e.answer);

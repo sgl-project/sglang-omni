@@ -1539,6 +1539,24 @@ console.log(JSON.stringify({ passed: true }));
             {"passed": True},
         )
 
+    def test_dictation_end_keeps_the_next_utterance(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+emit({ type: "dictation", on: true });
+emit({ type: "speech_started" });
+emit({ type: "dictation", on: false, new_speech: true });
+emit({ type: "stopped", reason: "button", new_speech: true });
+const listening = getElement("voiceState").textContent;
+emit({ type: "speech_stopped" });
+console.log(JSON.stringify([listening, getElement("voiceState").textContent,
+  vm.runInNewContext("[pendingSpeech, taskActive, dictating]", sandbox)]));
+"""
+            ),
+            ["正在听你说话…", "正在识别语音…", [True, False, False]],
+        )
+
     def test_only_requested_progress_finishes_the_voice_query(self) -> None:
         """The page kept saying it was processing the question after showing the answer."""
         self.assertEqual(
