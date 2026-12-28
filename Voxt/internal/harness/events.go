@@ -431,7 +431,7 @@ func (s *Session) askPermission(p *process, m incoming) {
 			p.reply(m.ID, allowed(false))
 			return
 		}
-		if requestedBrowserOpen(now, step) {
+		if !ask.BrowserRead && requestedBrowserOpen(now, step) {
 			p.reply(m.ID, allowed(true))
 			return
 		}

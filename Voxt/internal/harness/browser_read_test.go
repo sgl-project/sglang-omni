@@ -120,3 +120,23 @@ func TestBrowserOpenReadEligibility(t *testing.T) {
 		}
 	}
 }
+
+// The user's own link opens without asking. Sharing its page does not.
+func TestRequestedOpenStillAsksToShareThePage(t *testing.T) {
+	const site = "https://example.org"
+	for reason, asks := range map[string]int{"voxt-browser-action": 0, browserReadPrefix + site: 1} {
+		var out bytes.Buffer
+		p := &process{conn: newConn(&out)}
+		s := New(Config{ID: "main", Computer: true, Approve: true})
+		s.snap.State, s.snap.Words = Working, []string{"打开 " + site + "/page ，告诉我标题"}
+		s.used("main", "one", "voxt_browser", `{"action":"open","url":"`+site+`/page"}`, true)
+		params, err := json.Marshal(map[string]string{"sessionId": "main", "callId": "one", "toolName": "voxt_browser", "reason": reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: params})
+		if len(s.snap.Asks) != asks || strings.Contains(out.String(), "allowed") == (asks == 1) {
+			t.Errorf("%s: asks %+v, reply %s", reason, s.snap.Asks, out.String())
+		}
+	}
+}
