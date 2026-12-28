@@ -735,6 +735,7 @@ class SophonFront(FrontHooks):
         if (
             voice_connection is None
             or voice_connection is not gateway.front
+            or (response_id is not None and not isinstance(response_id, str))
             or response_id in gateway.cancelled_response_ids
             or not isinstance(call_id, str)
             or not isinstance(name, str)
@@ -787,12 +788,15 @@ class SophonFront(FrontHooks):
             approve = args.get("approve")
             if isinstance(approve, bool):
                 output, spoken = await self.answer_confirmation(
-                    approve, pending, voice_connection
+                    approve, pending, voice_connection, response_id
                 )
             else:
                 # Only a real true confirms: "false" or "no" as a string must not run the submit.
                 output, spoken = NOT_BOOLEAN, None
-            if voice_connection is not gateway.front:
+            if (
+                voice_connection is not gateway.front
+                or response_id in gateway.cancelled_response_ids
+            ):
                 return
             else:
                 pass
@@ -815,6 +819,7 @@ class SophonFront(FrontHooks):
         approve: bool,
         pending: asyncio.Future[bool] | None,
         voice_connection: websockets.ClientConnection,
+        response_id: str | None,
     ) -> tuple[str, str | None]:
         gateway = self.gateway
         if pending is None or pending.done() or gateway.pending_confirm is not pending:
@@ -830,7 +835,10 @@ class SophonFront(FrontHooks):
                 # Voice after a call made in a pause: the user went on. Seen here too, because a microphone turned off drops the utterance without the silence that ends it.
                 spoke_on = spoke_on or (self.decided and gateway.silence_s == 0)
                 await asyncio.sleep(UTTERANCE_POLL_S)
-                if voice_connection is not gateway.front:
+                if (
+                    voice_connection is not gateway.front
+                    or response_id in gateway.cancelled_response_ids
+                ):
                     return NO_CONFIRMATION, None
                 else:
                     pass
