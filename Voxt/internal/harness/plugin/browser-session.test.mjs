@@ -422,6 +422,26 @@ test('a snapshot has a ceiling and says so', async () => {
     assert.equal(JSON.parse(s.browser.whole()).controls.length, 600);
 });
 
+test('snapshot parts keep complete Unicode characters at both size limits', async () => {
+    const s = fixture();
+    await s.run({ action: 'open', url });
+    const read = async text => {
+        s.document.body.innerText = text;
+        const first = JSON.parse(await s.run({ action: 'read', url }));
+        const parts = [first.text];
+        for (let n = 2; n <= first.parts; n++) parts.push(JSON.parse(s.browser.part(new URL(url), n)).text);
+        assert.ok(parts.every(part => part.length <= 4096 && part.isWellFormed()));
+        return [parts.join(''), first.truncated];
+    };
+    // Moving the first cut back by one also changes the next cut and the part count.
+    const page = '字'.repeat(4095) + '🚀' + '文'.repeat(4095);
+    assert.deepEqual(await read(page), [page, undefined]);
+    const prefix = '字'.repeat(99999);
+    assert.deepEqual(await read(prefix + '🚀'), [prefix, true]);
+    const exact = '字'.repeat(99998) + '🚀';
+    assert.deepEqual(await read(exact), [exact, undefined]);
+});
+
 test('long addresses spread controls over more parts', async () => {
     const s = fixture(), links = Array.from({ length: 60 }, (_, i) => node('a', { href: '/' + i + 'x'.repeat(250) }, 'Link ' + i));
     s.document.querySelectorAll = selector => selector === 'video' ? [] : links;
