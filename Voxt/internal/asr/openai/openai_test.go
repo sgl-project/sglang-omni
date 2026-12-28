@@ -501,3 +501,24 @@ func TestMOSSHostedSendsBoundedKeytermsInsteadOfPrompt(t *testing.T) {
 		t.Errorf("text = %q", res.Text)
 	}
 }
+
+func TestGPTTranscribeFile(t *testing.T) {
+	r := &recorder{status: []int{200}, answers: []string{`{"text":"Voxt","languages":[{"code":"zh"}]}`}}
+	c := newClient(t, serve(t, r), asr.Config{Model: "gpt-transcribe"})
+	res, err := c.Transcribe(t.Context(), asr.FileRequest{
+		Audio: asr.Silence(time.Second), Format: "pcm", Lang: "zh-Hans", LanguageHints: []string{"zh", "en-US"},
+		Hints: []string{"Voxt", "voxt", "SGLang", "<tag>", "a>b"}, Prompt: "A demo.",
+	})
+	if err != nil || res.Text != "Voxt" || res.Lang != "zh" {
+		t.Fatalf("result %+v, %v", res, err)
+	}
+	got := r.log.String()
+	for _, field := range []string{`model: "gpt-transcribe"`, `languages[]: "zh"`, `languages[]: "en"`, `keywords[]: "Voxt"`, `keywords[]: "SGLang"`, `prompt: "A demo."`} {
+		if strings.Count(got, "part "+field) != 1 {
+			t.Errorf("expected %s once in %s", field, got)
+		}
+	}
+	if strings.Contains(got, "part language:") || strings.Count(got, "part keywords[]:") != 2 {
+		t.Errorf("unexpected fields: %s", got)
+	}
+}

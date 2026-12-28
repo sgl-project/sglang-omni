@@ -20,7 +20,8 @@ func TestRemoteSpeechCardStreamingStates(t *testing.T) {
 	}{
 		{"soniox default", settings.Provider{ID: "soniox"}, true, true, true},
 		{"soniox off", settings.Provider{ID: "soniox", Stream: &off}, true, false, true},
-		{"openai default", settings.Provider{ID: "openai"}, true, true, true},
+		{"openai default", settings.Provider{ID: "openai"}, false, false, false},
+		{"openai streaming model", settings.Provider{ID: "openai", Model: "gpt-4o-mini-transcribe"}, true, true, true},
 		{"openai local upload", settings.Provider{ID: "openai", Endpoint: "http://127.0.0.1:8000/v1"}, false, false, false},
 		{"muse off", settings.Provider{ID: "muse", Stream: &off}, true, false, true},
 		{"gemini stream only", settings.Provider{ID: "gemini"}, true, true, false},
@@ -86,15 +87,33 @@ func TestRemoteSpeechOpenAIDialog(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.openProviderDialog(local.ASR, "openai")
 	state := a.remoteDialogModel()
-	if state.Subtitle != "Online speech recognition while you speak" {
+	if state.Subtitle != "Online speech recognition once you stop" {
 		t.Errorf("default OpenAI: %q", state.Subtitle)
 	}
 	if state.Endpoint.Placeholder != "https://api.openai.com/v1/audio/transcriptions" ||
 		state.Endpoint.Info != platformText("Leave it empty for the service's own. Only https://, or http:// to this Mac.") {
 		t.Errorf("OpenAI address: %+v", state.Endpoint)
 	}
+	a.provDlg.model = "gpt-4o-mini-transcribe"
+	if state := a.remoteDialogModel(); state.Subtitle != "Online speech recognition while you speak" {
+		t.Errorf("streaming model: %q", state.Subtitle)
+	}
 	a.provDlg.endpoint = "http://127.0.0.1:8000/v1"
 	if state := a.remoteDialogModel(); state.Subtitle != "Online speech recognition once you stop" {
 		t.Errorf("upload-only endpoint: %q", state.Subtitle)
+	}
+}
+
+func TestSwitchToGPTTranscribeAfterStreaming(t *testing.T) {
+	on := true
+	d := providerDialog{kind: local.ASR, id: "openai"}
+	d.stream, d.model = &on, "gpt-transcribe"
+	p := d.setup()
+	if _, err := providers.NewASR(p, "test-key", nil); err != nil || providers.SpeechStreaming(p) {
+		t.Fatalf("file model with previous streaming preference: %+v, %v", p, err)
+	}
+	d.model = "gpt-4o-transcribe"
+	if p = d.setup(); p.Stream == nil || !*p.Stream {
+		t.Fatal("switching back before saving lost the streaming preference")
 	}
 }

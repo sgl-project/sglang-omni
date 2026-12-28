@@ -397,13 +397,8 @@
                 "id": "openai",
                 "account": "asr.openai",
                 "name": "OpenAI Transcribe",
-                "model": "gpt-4o-mini-transcribe",
+                "model": "gpt-transcribe",
                 "where": "远程",
-                "realtime": true,
-                "streaming": {
-                  "on": true,
-                  "can_change": true
-                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -749,7 +744,7 @@
                 "id": "openai",
                 "account": "llm.openai",
                 "name": "OpenAI",
-                "model": "gpt-4.1-mini",
+                "model": "gpt-6-luna",
                 "where": "",
                 "configured": false,
                 "missing": "key",

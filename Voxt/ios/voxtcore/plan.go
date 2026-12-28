@@ -304,7 +304,11 @@ func resolveOpenAICompatPlan(plan ResolvedASRPlan, pr providers.Speech, rawEP st
 			headers["language"] = isoLang
 		}
 	} else if !pr.Basic && isoLang != "" {
-		fields["language"] = isoLang
+		if plan.Model == "gpt-transcribe" {
+			fields["languages[]"] = isoLang
+		} else {
+			fields["language"] = isoLang
+		}
 	}
 	lowModel := strings.ToLower(plan.Model)
 	mossHosted := openai.IsMOSSHostedTarget(plan.Endpoint, plan.Model)

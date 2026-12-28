@@ -168,7 +168,12 @@ func (d *providerDialog) setup() settings.Provider {
 		p.APIFormat = valueOf(d.gen.api, apiFormats, apiFormatTitle)
 	case local.ASR:
 		p.RecognitionPrompt = strings.TrimSpace(d.recognitionPrompt)
-		p.Stream = d.stream
+		// A different model may only support one route. Carry the card
+		// preference over only when the selected model supports it.
+		stream, file := providers.SpeechRoutes(p)
+		if d.stream != nil && ((*d.stream && stream) || (!*d.stream && file)) {
+			p.Stream = d.stream
+		}
 	}
 	return p
 }

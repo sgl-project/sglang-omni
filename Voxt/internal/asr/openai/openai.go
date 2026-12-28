@@ -29,14 +29,14 @@ const (
 	ID = "openai"
 	// DefaultEndpoint and DefaultModel are OpenAI's.
 	DefaultEndpoint = "https://api.openai.com/v1/audio/transcriptions"
-	DefaultModel    = "gpt-4o-mini-transcribe"
+	DefaultModel    = "gpt-transcribe"
 	// MaxBytes is OpenAI's upload limit (25 MB).
 	MaxBytes  = 25 << 20
 	maxPrompt = 800 // Whisper reads its last 224 tokens only.
 )
 
 // Models are the models offered in the model menu (any id may be typed).
-var Models = []string{"gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"}
+var Models = []string{"gpt-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"}
 
 // Client is a configured transcriber. Goroutine-safe.
 type Client struct {
@@ -264,7 +264,23 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest, responseFo
 		}
 		fields = append(fields, [2]string{"response_format", rf})
 	}
-	if lang := isoLanguage(req.Lang); lang != "" && !c.Basic && !miniMax {
+	if c.model == "gpt-transcribe" && !c.Basic {
+		seen := map[string]bool{}
+		for _, hint := range append([]string{req.Lang}, req.LanguageHints...) {
+			if lang := isoLanguage(hint); lang != "" && !seen[lang] {
+				fields = append(fields, [2]string{"languages[]", lang})
+				seen[lang] = true
+			}
+		}
+		for _, term := range asr.FitHints(req.Hints, 0, 0) {
+			// One invalid keyword causes OpenAI to reject the whole upload.
+			if strings.ContainsAny(term, "<>") {
+				continue
+			}
+			fields = append(fields, [2]string{"keywords[]", term})
+		}
+		req.Hints = nil // The prompt carries free text only.
+	} else if lang := isoLanguage(req.Lang); lang != "" && !c.Basic && !miniMax {
 		fields = append(fields, [2]string{"language", lang})
 	}
 	keyterms := false

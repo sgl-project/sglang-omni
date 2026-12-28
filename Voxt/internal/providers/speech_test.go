@@ -83,7 +83,7 @@ func TestSpeechStreamingChoice(t *testing.T) {
 		{"explicit upload", settings.Provider{ID: "soniox", Stream: &off}, false, true, false},
 		{"muse upload", settings.Provider{ID: "muse", Stream: &off}, false, true, false},
 		{"openai upload", settings.Provider{ID: "openai", Stream: &off}, false, true, false},
-		{"openai stream", settings.Provider{ID: "openai", Stream: &on}, true, true, false},
+		{"openai stream", settings.Provider{ID: "openai", Model: "gpt-4o-mini-transcribe", Stream: &on}, true, true, false},
 		{"stream only cannot upload", settings.Provider{ID: "gemini", Stream: &off}, false, false, true},
 		{"upload only cannot stream", settings.Provider{ID: "mimo", Stream: &on}, false, false, true},
 		{"streaming model cannot upload", settings.Provider{ID: "doubao", Stream: &off}, false, false, true},
@@ -173,7 +173,7 @@ func TestServicesSpeech(t *testing.T) {
 	if len(list) != 3 || list[0].ID != localASR.ID || list[1].ID != "doubao" || list[1].Name != "asr:doubao" || list[1].Kind != local.ASR || len(svc.Installed(local.LLM)) != 0 {
 		t.Fatalf("installed %+v", list)
 	}
-	if !list[1].Stream || !list[2].Stream {
+	if !list[1].Stream || list[2].Stream {
 		t.Errorf("streams: doubao %v, openai %v", list[1].Stream, list[2].Stream)
 	}
 	if _, m, err := svc.ASR(context.Background(), ""); err != nil || m.ID != localASR.ID || opened != "" {

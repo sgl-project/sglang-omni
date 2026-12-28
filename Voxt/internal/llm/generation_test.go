@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -226,5 +227,20 @@ func TestThinkOffUnder(t *testing.T) {
 	}
 	if got := js(bodyFor(t, "zhipu", "glm-4.6", Generation{Thinking: Thinking{Mode: ThinkOn}}, Request{Messages: msgs("hi"), InputChars: 20})["thinking"]); got != `{"type":"enabled"}` {
 		t.Errorf("option off, short input: thinking = %s", got)
+	}
+}
+
+func TestOpenAIModelMenu(t *testing.T) {
+	p, _ := LookupPreset("openai")
+	want := []string{"gpt-6-luna", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-6.2-sol"}
+	if p.DefaultModel != want[0] || !slices.Equal(p.Models, want) {
+		t.Fatalf("OpenAI default %q, menu %v", p.DefaultModel, p.Models)
+	}
+	// An existing configuration can still select a model outside the menu.
+	for _, model := range append(want, "gpt-4.1-mini") {
+		body := bodyFor(t, p.ID, model, Generation{}, Request{Messages: msgs("hi"), MaxTokens: 100})
+		if body["model"] != model || body["max_completion_tokens"] != 100.0 {
+			t.Errorf("%s request: %s", model, js(body))
+		}
 	}
 }
