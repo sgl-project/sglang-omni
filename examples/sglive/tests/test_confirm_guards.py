@@ -225,13 +225,20 @@ def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
     run_on_page(MAIL, check)
 
 
-def test_confirmation_cannot_send_a_changed_message() -> None:
-    """An edit while the user answered sent a different message under the old approval."""
+@pytest.mark.parametrize(
+    "change",
+    [
+        "document.querySelector('textarea').value = 'Blue'",
+        "document.querySelector('button').setAttribute('form', 'other')",
+    ],
+)
+def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
+    """A change while the user answered sent a different message under the old approval."""
 
     async def check(page) -> None:
         async def confirm(action: dict) -> bool:
             assert action["again"]
-            await page.evaluate("document.querySelector('textarea').value = 'Blue'")
+            await page.evaluate(change)
             return True
 
         runner = Executor("", "", Tabs([page]), no_events, confirm)
@@ -243,7 +250,10 @@ def test_confirmation_cannot_send_a_changed_message() -> None:
                 await runner.allowed({"action": "enter"}, None)
             assert await runner.allowed({"action": "enter"}, None)
 
-    run_on_page("<form><textarea>Red</textarea><button>Send</button></form>", check)
+    run_on_page(
+        "<form><textarea>Red</textarea><button>Send</button></form><form id=other></form>",
+        check,
+    )
 
 
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:

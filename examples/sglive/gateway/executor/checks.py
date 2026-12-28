@@ -540,7 +540,7 @@ class PageChecks:
                     "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
                     "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
                     "const field=fields?.length===1?fields[0]:null;"
-                    "return {b,label:t(b),field,text:field?.value??field?.innerText??''}}"
+                    "return {b,form:b.form,label:t(b),field,text:field?.value??field?.innerText??''}}"
                 )
             )
 
@@ -843,29 +843,6 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if sensitive and self.send_buttons and self.send_buttons[-1][0] is action:
-            # An edit before the question is a new draft. An edit during it needs a fresh decision.
-            current = await self.send_button(action)
-            if current is None:
-                unchanged = False
-            else:
-                self.handles.append(current)
-                unchanged = await self.answered(
-                    current.evaluate(
-                        "(now,old)=>now&&old&&now.b===old.b&&now.label===old.label&&"
-                        "now.field===old.field&&now.text===old.text",
-                        self.send_buttons[-1][1],
-                    )
-                )
-            if not unchanged:
-                self.forget_press(action)
-                raise PlaywrightError("The confirmation target changed")
-            else:
-                pass
-        else:
-            pass
-        if addresses and addresses != await self.addresses(action):
-            raise PlaywrightError("The confirmation target changed")
         # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
         permission = decision_permission
         if STYLE == "tick" and (sensitive or permission is None):
@@ -881,6 +858,27 @@ class PageChecks:
                 pressed.evaluate("same=>same()")
             ):
                 raise PlaywrightError("The confirmation target changed")
+            if sensitive and self.send_buttons and self.send_buttons[-1][0] is action:
+                # An edit before the question is a new draft. An edit during it needs a fresh decision.
+                current = await self.send_button(action)
+                if current is None:
+                    unchanged = False
+                else:
+                    self.handles.append(current)
+                    unchanged = await self.answered(
+                        current.evaluate(
+                            "(now,old)=>now&&old&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
+                            "now.field===old.field&&now.text===old.text",
+                            self.send_buttons[-1][1],
+                        )
+                    )
+                if not unchanged:
+                    self.forget_press(action)
+                    raise PlaywrightError("The confirmation target changed")
+                else:
+                    pass
+            else:
+                pass
             if sensitive and not DESKTOP and addresses != await self.addresses(action):
                 raise PlaywrightError("The confirmation target changed")
             else:
