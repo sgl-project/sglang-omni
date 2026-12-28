@@ -37,7 +37,7 @@ public struct KeyboardView: View {
     static let sideDistance: CGFloat = 36
 
     private var theme: VoxtTheme {
-        VoxtTheme(colorScheme: scheme, contrast: contrast)
+        VoxtTheme(colorScheme: scheme, contrast: contrast, foundationV2: model.uiLab.designFoundationV2)
     }
 
     #if os(iOS)
@@ -130,20 +130,30 @@ public struct KeyboardView: View {
         VoxtGlassContainer(spacing: 12) {
             if model.stage == .listening {
                 HStack(spacing: 8) {
-                    Button {
-                        let next: DictationFeature = model.choice == .transcribe ? .translate : .transcribe
-                        VoxtHaptics.selection()
-                        model.select(next)
-                    } label: {
+                    if model.uiLab.designFoundationV2 {
                         VoxtStatusPill(
                             model.choice == .translate ? K("Translate") : K("Transcribe"),
                             useGlass: true,
                             leading: { VoxtRecordingDot() },
                             trailing: { VoxtElapsedTimer(since: model.startedAt) }
                         )
+                        .voxtGlassID("kb.top", in: stageNamespace)
+                    } else {
+                        Button {
+                            let next: DictationFeature = model.choice == .transcribe ? .translate : .transcribe
+                            VoxtHaptics.selection()
+                            model.select(next)
+                        } label: {
+                            VoxtStatusPill(
+                                model.choice == .translate ? K("Translate") : K("Transcribe"),
+                                useGlass: true,
+                                leading: { VoxtRecordingDot() },
+                                trailing: { VoxtElapsedTimer(since: model.startedAt) }
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .voxtGlassID("kb.top", in: stageNamespace)
                     }
-                    .buttonStyle(.plain)
-                    .voxtGlassID("kb.top", in: stageNamespace)
 
                     if let rawDevice = model.activeInputDevice {
                         let label = AudioInputDisplay.shortLabel(for: rawDevice)
@@ -196,29 +206,29 @@ public struct KeyboardView: View {
                     let active = model.stage == .choosing ? model.choice : model.preferredChoice
                     // Balanced 3-zone top rail: Open Voxt (top-left), Mode Switcher (center),
                     // and wide Delete ⌫ pill (top-right, ~150 pt away from bottom-right Return/Send).
-                    ZStack {
-                        VoxtSegmentedControl(
-                            options: [
-                                VoxtSegmentOption(.transcribe, title: K("Transcribe")),
-                                VoxtSegmentOption(.translate, title: K("Translate")),
-                            ],
-                            selection: Binding(
-                                get: { active },
-                                set: { newChoice in
-                                    guard model.stage != .choosing else { return }
-                                    model.select(newChoice)
-                                }
-                            ),
-                            style: .glass,
-                            isEnabled: model.stage != .choosing
-                        )
-                        .voxtGlassID("kb.top", in: stageNamespace)
+                    let modeSwitcher = VoxtSegmentedControl(
+                        options: [
+                            VoxtSegmentOption(.transcribe, title: K("Transcribe")),
+                            VoxtSegmentOption(.translate, title: K("Translate")),
+                        ],
+                        selection: Binding(
+                            get: { active },
+                            set: { newChoice in
+                                guard model.stage != .choosing else { return }
+                                model.select(newChoice)
+                            }
+                        ),
+                        style: .glass,
+                        isEnabled: model.stage != .choosing
+                    )
+                    .voxtGlassID("kb.top", in: stageNamespace)
 
+                    if model.uiLab.designFoundationV2 {
                         if model.stage == nil {
-                            HStack {
+                            HStack(spacing: 6) {
                                 VoxtDockKey(
                                     style: .standard,
-                                    width: 48,
+                                    width: 44,
                                     height: 40,
                                     isCapsule: true,
                                     accessibilityLabel: K("Open Voxt"),
@@ -228,19 +238,58 @@ public struct KeyboardView: View {
                                         .font(.system(size: 16.5, weight: .medium))
                                 }
 
-                                Spacer()
+                                Spacer(minLength: 4)
+
+                                modeSwitcher
+                                    .layoutPriority(1)
+
+                                Spacer(minLength: 4)
 
                                 VoxtRepeatingDockKey(
-                                    width: 56,
+                                    width: 52,
                                     height: 40,
                                     isCapsule: true,
                                     accessibilityLabel: K("Delete"),
                                     action: model.deleteBackward
                                 )
                             }
+                            .frame(maxWidth: .infinity)
+                        } else {
+                            modeSwitcher
+                                .frame(maxWidth: .infinity)
                         }
+                    } else {
+                        ZStack {
+                            modeSwitcher
+
+                            if model.stage == nil {
+                                HStack {
+                                    VoxtDockKey(
+                                        style: .standard,
+                                        width: 48,
+                                        height: 40,
+                                        isCapsule: true,
+                                        accessibilityLabel: K("Open Voxt"),
+                                        action: model.openMainApp
+                                    ) {
+                                        Image(systemName: "arrow.up.forward.app")
+                                            .font(.system(size: 16.5, weight: .medium))
+                                    }
+
+                                    Spacer()
+
+                                    VoxtRepeatingDockKey(
+                                        width: 56,
+                                        height: 40,
+                                        isCapsule: true,
+                                        accessibilityLabel: K("Delete"),
+                                        action: model.deleteBackward
+                                    )
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
                 }
             }
         }
@@ -425,6 +474,31 @@ public struct KeyboardView: View {
                         model.undo()
                     }
                 }
+
+                if model.uiLab.polishFailRepolishEnabled, model.failedPolishRawText != nil {
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        model.repolishFailedTake()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if model.isRepolishing {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(theme.colors.onInk.color)
+                            }
+                            Text(K("Re-polish"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(theme.colors.onInk.color)
+                        .padding(.horizontal, 11)
+                        .frame(height: 30)
+                        .background(Capsule().fill(theme.colors.ink.color))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isRepolishing)
+                    .accessibilityIdentifier("keyboard.repolish")
+                }
             }
 
         case .undo:
@@ -506,11 +580,11 @@ public struct KeyboardView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Circle())
+                    .frame(width: model.uiLab.designFoundationV2 ? 34 : 22, height: model.uiLab.designFoundationV2 ? 34 : 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 4)
+            .padding(.trailing, model.uiLab.designFoundationV2 ? 0 : 4)
             .accessibilityLabel(K("Dismiss"))
             .accessibilityIdentifier("keyboard.recovery.dismiss")
         }
@@ -562,14 +636,14 @@ public struct KeyboardView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Circle())
+                    .frame(width: model.uiLab.designFoundationV2 ? 34 : 22, height: model.uiLab.designFoundationV2 ? 34 : 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(K("Dismiss"))
         }
         .padding(.leading, 10)
-        .padding(.trailing, 5)
+        .padding(.trailing, model.uiLab.designFoundationV2 ? 0 : 5)
         .frame(height: 30)
         .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.94)))
         .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
@@ -609,14 +683,14 @@ public struct KeyboardView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Circle())
+                    .frame(width: model.uiLab.designFoundationV2 ? 34 : 22, height: model.uiLab.designFoundationV2 ? 34 : 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(K("Dismiss"))
         }
         .padding(.leading, 10)
-        .padding(.trailing, 5)
+        .padding(.trailing, model.uiLab.designFoundationV2 ? 0 : 5)
         .frame(height: 30)
         .background(Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.94) : Color.white.opacity(0.94)))
         .overlay(Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
@@ -624,6 +698,27 @@ public struct KeyboardView: View {
     }
 
     private var listeningStage: some View {
+        Group {
+            switch model.uiLab.keyboardRecordingUX {
+            case .legacy:
+                legacyListeningStage
+            case .canvas:
+                if !model.liveTranscript.isEmpty {
+                    canvasListeningStage
+                } else {
+                    legacyListeningStage
+                }
+            case .ribbon:
+                if !model.liveTranscript.isEmpty {
+                    ribbonListeningStage
+                } else {
+                    legacyListeningStage
+                }
+            }
+        }
+    }
+
+    private var legacyListeningStage: some View {
         VStack(spacing: 8) {
             VoxtGlassContainer(spacing: 16) {
                 ViewThatFits(in: .horizontal) {
@@ -695,6 +790,131 @@ public struct KeyboardView: View {
         .padding(.horizontal, VoxtSpacing.sp4)
     }
 
+    private var canvasListeningStage: some View {
+        let softPacing = model.uiLab.transcriptPacing == .soft && !reduceMotion
+        return VStack(spacing: 6) {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Spacer(minLength: 0)
+                        Text(model.liveTranscript)
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .lineSpacing(3)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 12)
+                            .padding(.horizontal, 4)
+                            .animation(softPacing ? .easeOut(duration: 0.22) : nil, value: model.liveTranscript)
+                        Color.clear
+                            .frame(height: 1)
+                            .id("kbStreamBottom")
+                    }
+                    .frame(minHeight: 80)
+                }
+                .frame(height: 80)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.24),
+                            .init(color: .black, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .onChange(of: model.liveTranscript) { _, _ in
+                    if softPacing {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("kbStreamBottom", anchor: .bottom)
+                        }
+                    } else {
+                        proxy.scrollTo("kbStreamBottom", anchor: .bottom)
+                    }
+                }
+                .accessibilityIdentifier("keyboard.canvas.stream")
+            }
+
+            HStack(spacing: 12) {
+                VoxtCancelConfirmButton(
+                    cancelAccessibilityLabel: K("Cancel"),
+                    confirmTitle: K("Discard?"),
+                    height: 44
+                ) {
+                    model.cancel()
+                }
+                .voxtGlassID("kb.cancel", in: stageNamespace)
+
+                KeyboardSlimFinishCapsule(
+                    model: model,
+                    doneTitle: K("Done"),
+                    accessibilityLabel: K("Finish")
+                ) {
+                    VoxtHaptics.mediumImpact()
+                    model.finish()
+                }
+
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal, VoxtSpacing.sp3)
+    }
+
+    private var ribbonListeningStage: some View {
+        let softPacing = model.uiLab.transcriptPacing == .soft && !reduceMotion
+        return VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                VoxtCancelConfirmButton(
+                    cancelAccessibilityLabel: K("Cancel"),
+                    confirmTitle: K("Discard?"),
+                    height: 44
+                ) {
+                    model.cancel()
+                }
+                .voxtGlassID("kb.cancel", in: stageNamespace)
+
+                KeyboardSlimFinishCapsule(
+                    model: model,
+                    doneTitle: K("Done"),
+                    accessibilityLabel: K("Finish")
+                ) {
+                    VoxtHaptics.mediumImpact()
+                    model.finish()
+                }
+
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .accessibilityHidden(true)
+            }
+
+            Text(LiveTranscriptWindow.tailDisplay(model.liveTranscript, maxChars: 160))
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(theme.colors.textPrimary.color)
+                .lineLimit(2)
+                .lineSpacing(2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 44, alignment: .bottom)
+                .padding(.horizontal, 6)
+                .animation(softPacing ? .easeOut(duration: 0.22) : nil, value: model.liveTranscript)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.32),
+                            .init(color: .black, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .accessibilityIdentifier("keyboard.ribbon.stream")
+        }
+        .padding(.horizontal, VoxtSpacing.sp3)
+    }
+
     private var listeningCancelButton: some View {
         VoxtCancelConfirmButton(
             cancelAccessibilityLabel: K("Cancel"),
@@ -718,41 +938,120 @@ public struct KeyboardView: View {
     }
 
     private func processingStage(translating: Bool) -> some View {
-        VStack(spacing: 8) {
-            VoxtGlassContainer(spacing: 16) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 14) {
-                        processingCancelButton
-                        processingCapsule(translating: translating, width: 196)
+        let preview = !model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? model.rawSpeech
+            : model.liveTranscript
+        let softPacing = model.uiLab.transcriptPacing == .soft && !reduceMotion
+        return Group {
+            if model.uiLab.keyboardRecordingUX != .legacy && !preview.isEmpty {
+                VStack(spacing: 6) {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Spacer(minLength: 0)
+                            Text(preview)
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(theme.colors.textPrimary.color.opacity(0.62))
+                                .lineSpacing(3)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 10)
+                                .padding(.horizontal, 4)
+                                .animation(softPacing ? .easeOut(duration: 0.28) : nil, value: preview)
+                        }
+                        .frame(minHeight: 80)
+                    }
+                    .frame(height: 80)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black, location: 0.24),
+                                .init(color: .black, location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .accessibilityIdentifier("keyboard.processing.streamPreview")
+
+                    HStack(spacing: 12) {
+                        VoxtIconButton(
+                            symbol: "xmark",
+                            style: .glass,
+                            diameter: 44,
+                            accessibilityLabel: K("Cancel")
+                        ) {
+                            VoxtHaptics.lightImpact()
+                            model.cancelProcessing()
+                        }
+                        .voxtGlassID("kb.cancel", in: stageNamespace)
+
+                        if model.showSlowPolishSkip && model.canUseRawNow {
+                            Button {
+                                VoxtHaptics.mediumImpact()
+                                model.useRawNow()
+                            } label: {
+                                Text(K("Use raw text"))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(theme.colors.onInk.color)
+                                    .padding(.horizontal, 18)
+                                    .frame(height: 44)
+                                    .background(Capsule().fill(theme.colors.ink.color))
+                            }
+                            .buttonStyle(VoxtTactilePressStyle())
+                            .accessibilityIdentifier("keyboard.useRawNow")
+                        } else {
+                            processingCapsule(translating: translating, width: 164)
+                                .frame(height: 44)
+                        }
+
                         Color.clear
-                            .frame(width: 48, height: 48)
+                            .frame(width: 44, height: 44)
                             .accessibilityHidden(true)
                     }
-                    HStack(spacing: 12) {
-                        processingCancelButton
-                        processingCapsule(translating: translating, width: 184)
+                }
+                .padding(.horizontal, VoxtSpacing.sp3)
+            } else {
+                VStack(spacing: 8) {
+                    VoxtGlassContainer(spacing: 16) {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 14) {
+                                processingCancelButton
+                                processingCapsule(translating: translating, width: 196)
+                                Color.clear
+                                    .frame(width: 48, height: 48)
+                                    .accessibilityHidden(true)
+                            }
+                            HStack(spacing: 12) {
+                                processingCancelButton
+                                processingCapsule(translating: translating, width: 184)
+                            }
+                        }
+                    }
+
+                    if model.showSlowPolishSkip && model.canUseRawNow {
+                        VoxtKeyPill(K("Use raw text")) {
+                            VoxtHaptics.mediumImpact()
+                            model.useRawNow()
+                        }
+                        .accessibilityIdentifier("keyboard.useRawNow")
+                    } else if !preview.isEmpty {
+                        Text(LiveTranscriptWindow.tailDisplay(preview, maxChars: 160))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 26)
+                            .accessibilityIdentifier("keyboard.processing.streamPreview")
+                    } else {
+                        Color.clear
+                            .frame(height: 26)
                     }
                 }
-            }
-
-            let preview = !model.rawSpeech.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? model.rawSpeech
-                : model.liveTranscript
-            if !preview.isEmpty {
-                Text(LiveTranscriptWindow.tailDisplay(preview, maxChars: 160))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(theme.colors.textPrimary.color)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 26)
-                    .accessibilityIdentifier("keyboard.processing.streamPreview")
-            } else {
-                Color.clear
-                    .frame(height: 26)
+                .padding(.horizontal, VoxtSpacing.sp4)
             }
         }
-        .padding(.horizontal, VoxtSpacing.sp4)
     }
 
     private var processingCancelButton: some View {
@@ -1061,6 +1360,10 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$idleTimeoutMinutes.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$closedByIdleTimeout.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$inKeyboardMicPausedForLocalSpeech.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$uiLab.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$showSlowPolishSkip.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$failedPolishRawText.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$isRepolishing.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
         ]
 
         Publishers.MergeMany(structural)
@@ -1105,6 +1408,66 @@ private struct KeyboardListeningCapsule: View {
             observeScenePhase: false,
             action: onFinish
         )
+        .onReceive(model.$status) { status in
+            if case .recording(let next) = status {
+                level = next
+            } else if level != 0 {
+                level = 0
+            }
+        }
+    }
+}
+
+/// Compact 44 pt bottom-center live finish bar used when the hero mic orb minimizes
+/// to make room for the borderless live transcript canvas (Plan A) or soft ribbon (Plan B).
+private struct KeyboardSlimFinishCapsule: View {
+    let model: KeyboardModel
+    let doneTitle: String
+    let accessibilityLabel: String
+    let onFinish: () -> Void
+
+    @Environment(\.voxtTheme) private var theme
+    @State private var level: Float = 0
+
+    var body: some View {
+        let capsuleFill: Color = {
+            if theme.isDark {
+                return theme.foundationV2
+                    ? Color(.sRGB, red: 46.0 / 255.0, green: 46.0 / 255.0, blue: 50.0 / 255.0, opacity: 1.0)
+                    : Color(white: 0.16)
+            }
+            return Color(white: 0.09)
+        }()
+        let borderOpacity = theme.isDark ? (theme.foundationV2 ? 0.18 : 0.14) : 0.10
+
+        Button(action: onFinish) {
+            HStack(spacing: 8) {
+                VoxtSiriWave(
+                    level: level,
+                    foregroundColor: .white,
+                    useAdditiveBlending: true,
+                    isActive: true,
+                    observeScenePhase: false
+                )
+                .frame(width: 56, height: 20)
+                .clipShape(Capsule())
+
+                Text(doneTitle)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .frame(minWidth: 132, minHeight: 44, maxHeight: 44)
+            .background(Capsule().fill(capsuleFill))
+            .overlay(
+                Capsule().strokeBorder(Color.white.opacity(borderOpacity), lineWidth: 0.75)
+            )
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.24 : 0.12), radius: 4, y: 1.5)
+        }
+        .buttonStyle(VoxtTactilePressStyle())
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier("keyboard.slimFinish")
         .onReceive(model.$status) { status in
             if case .recording(let next) = status {
                 level = next

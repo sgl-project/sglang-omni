@@ -82,6 +82,29 @@ private final class CodexRotationBridge: @unchecked Sendable {
 /// session.
 @MainActor
 public final class AppModel: ObservableObject {
+    /// True strictly in private UI Lab testing builds (`VoxtUILabEnabled = true` in Info.plist)
+    /// so public testers never see unreleased experiment toggles.
+    public static var isUILabPinnedInInfoPlist: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "VoxtUILabEnabled") as? Bool == true
+    }
+
+    public static var isUILabAvailable: Bool {
+        #if DEBUG
+        return true
+        #else
+        return isUILabPinnedInInfoPlist
+        #endif
+    }
+
+    private var isLoadingUILab = false
+
+    @Published public var uiLab: UILabConfig = .classic {
+        didSet {
+            guard !isLoadingUILab, uiLab != oldValue else { return }
+            try? channel?.setUILabConfig(uiLab)
+        }
+    }
+
     @Published public var settings: AppSettings {
         willSet {
             if newValue.general.language != settings.general.language {
@@ -569,6 +592,11 @@ public final class AppModel: ObservableObject {
             TelemetryAnalytics.recordInterruptedBackgroundRun(killedBG)
         }
         try? channel?.setLanguage(loaded.general.language)
+        if let channel {
+            isLoadingUILab = true
+            uiLab = channel.uiLabConfig()
+            isLoadingUILab = false
+        }
         // Fall back to Apple Speech if a restored backup selected Qwen3-ASR ANE on an unsupported device.
         if loaded.speech.engine == .onDevice,
            loaded.speech.effectiveLocalModel == .qwen3ASR17BANE,

@@ -600,7 +600,15 @@ public struct VoxtVoiceCaptureCapsule: View {
         }()
         // Flat, weightless monochrome capsule with a single hairline border
         // (no heavy double-bezel or thick drop shadow) and our clean 3-filament wave.
-        let capsuleFill = theme.isDark ? theme.colors.elevatedCard.color : Color(white: 0.09)
+        let capsuleFill: Color = {
+            if theme.isDark {
+                return theme.foundationV2
+                    ? Color(.sRGB, red: 46.0 / 255.0, green: 46.0 / 255.0, blue: 50.0 / 255.0, opacity: 1.0)
+                    : theme.colors.elevatedCard.color
+            }
+            return Color(white: 0.09)
+        }()
+        let capsuleBorderOpacity = theme.isDark ? (theme.foundationV2 ? 0.18 : 0.14) : 0.10
         let capsuleForeground = Color.white
 
         Button(action: action) {
@@ -610,7 +618,7 @@ public struct VoxtVoiceCaptureCapsule: View {
                     .frame(width: width, height: height)
                     .overlay(
                         Capsule().strokeBorder(
-                            Color.white.opacity(theme.isDark ? 0.14 : 0.10),
+                            Color.white.opacity(capsuleBorderOpacity),
                             lineWidth: 0.75
                         )
                     )

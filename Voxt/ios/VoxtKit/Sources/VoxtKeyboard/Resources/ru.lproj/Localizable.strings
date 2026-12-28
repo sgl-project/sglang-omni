@@ -49,3 +49,6 @@
 "Polishing…" = "Обработка…";
 "Finishing previous…" = "Завершаем предыдущее…";
 "Inserted raw text (polish failed)" = "Вставлен исходный текст (сбой обработки)";
+
+"Re-polish" = "Повторить";
+"Use raw text" = "Исходный текст";

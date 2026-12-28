@@ -194,6 +194,14 @@ public struct VoxtPalette: Equatable, Sendable {
     public let warning: VoxtColorValue
     /// Soft neutral notice wash (`gray2`).
     public let warningSoft: VoxtColorValue
+    /// Calibrated WCAG AA semantic red for destructive actions and errors (aligned with desktop `Danger`).
+    public let danger: VoxtColorValue
+    /// Pressed fill for destructive semantic red controls.
+    public let dangerPressed: VoxtColorValue
+    /// High-contrast foreground drawn on `danger`.
+    public let onDanger: VoxtColorValue
+    /// Soft translucent wash behind error notices.
+    public let dangerSoft: VoxtColorValue
 
     // MARK: Translucent / Liquid Glass fallback surfaces
     /// Capsule track behind segmented controls and status pills.
@@ -212,6 +220,10 @@ public struct VoxtPalette: Equatable, Sendable {
         let textSecondary = highContrast ? g.gray8 : g.gray7
         let divider = highContrast ? (dark ? g.gray5 : g.gray4) : g.gray3
         let border = highContrast ? g.gray5 : (dark ? g.gray4 : g.gray3)
+        let danger = dark ? VoxtColorValue(hex: 0xff6b6b) : VoxtColorValue(hex: 0xc62828)
+        let dangerPressed = dark ? VoxtColorValue(hex: 0xe85d5d) : VoxtColorValue(hex: 0xa81f1f)
+        let onDanger = dark ? VoxtColorValue(hex: 0x151515) : VoxtColorValue(hex: 0xffffff)
+        let dangerSoft = danger.opacity(dark ? 0.14 : 0.09)
 
         return VoxtPalette(
             greys: g,
@@ -240,6 +252,10 @@ public struct VoxtPalette: Equatable, Sendable {
             live: g.gray9,
             warning: highContrast ? g.gray9 : g.gray8,
             warningSoft: g.gray2,
+            danger: danger,
+            dangerPressed: dangerPressed,
+            onDanger: onDanger,
+            dangerSoft: dangerSoft,
             pillTrack: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.09) : VoxtColorValue(hex: 0x000000, alpha: 0.06),
             pillThumb: dark ? VoxtColorValue(hex: 0x474749) : VoxtColorValue(hex: 0xffffff),
             chromeHairline: dark ? VoxtColorValue(hex: 0xffffff, alpha: 0.12) : VoxtColorValue(hex: 0x000000, alpha: 0.09),

@@ -49,3 +49,6 @@
 "Polishing…" = "다듬는 중…";
 "Finishing previous…" = "이전 항목 마무리 중…";
 "Inserted raw text (polish failed)" = "원문을 바로 넣었습니다 (다듬기 실패)";
+
+"Re-polish" = "다시 다듬기";
+"Use raw text" = "원문 사용";

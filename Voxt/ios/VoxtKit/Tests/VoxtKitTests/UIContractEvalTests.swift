@@ -356,7 +356,7 @@ struct UIContractEvalTests {
         #expect(kbView.contains("model.$rawSpeech"))
         #expect(kbView.contains("K(\"Polishing…\")"))
         #expect(kbView.contains("\"keyboard.processing.streamPreview\""))
-        #expect(!kbView.contains("model.useRawNow()"))
+        #expect(kbView.contains("if model.showSlowPolishSkip && model.canUseRawNow"))
     }
 
     @Test func processingCapsuleIsInertAntiCancelContract() throws {

@@ -1263,3 +1263,24 @@
 "Streams text back after you stop speaking." = "说完上传，文字分段返回。";
 "Returns the full text once after you stop speaking." = "说完一次上传，返回完整结果。";
 "Personal dictionary" = "个人词典";
+
+"Canvas" = "画布";
+"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "画布模式会在开口后将录音按钮收起为 44 pt 细条，释放上方可滚动的实时转录区。双行模式会在细条下方展示克制的 2 行预览。";
+"Design foundation" = "设计地基";
+"Design foundation V2" = "设计地基 V2";
+"Enable all Track 2 experiments" = "一键开启全部实验体验";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "开启等宽数字、无框图标、校准语义红、深色高对比胶囊、防碰撞顶栏布局和纯状态录音胶囊。";
+"Instant" = "即时";
+"Keyboard recording" = "键盘录音体验";
+"Original" = "原版";
+"Polishing & recovery" = "整理和恢复";
+"Private testing" = "私人测试";
+"Re-polish after failure" = "整理失败后提供重新整理";
+"Reset to defaults" = "恢复默认";
+"Ribbon" = "双行";
+"Slow polish raw shortcut" = "慢整理快捷采用原文";
+"Soft pace" = "柔和流速";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "开关会立即同步到主应用和 Voxt 键盘，仅在私人测试版中提供。";
+"Transcript pacing" = "转录呈现节奏";
+"UI Lab" = "UI Lab";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "当整理超过 2.5 秒时出现快捷采用原文入口。整理失败时保留原文并提供不覆盖当前文字的重新整理入口。";

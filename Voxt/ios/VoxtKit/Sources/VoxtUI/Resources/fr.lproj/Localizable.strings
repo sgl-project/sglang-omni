@@ -1263,3 +1263,24 @@
 "Streams text back after you stop speaking." = "Envoie après l'arrêt et renvoie le texte progressivement.";
 "Returns the full text once after you stop speaking." = "Envoie une fois après l'arrêt et renvoie le texte complet.";
 "Personal dictionary" = "Dictionnaire personnel";
+
+"Canvas" = "Canevas";
+"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "Canevas réduit le bouton d'enregistrement en barre de 44 pt pour libérer au-dessus une transcription défilable en direct. Ruban affiche un aperçu sobre de 2 lignes sous la barre.";
+"Design foundation" = "Socle design";
+"Design foundation V2" = "Socle design V2";
+"Enable all Track 2 experiments" = "Activer toutes les expériences Track 2";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "Active les chiffres tabulaires, les icônes sans cadre, le rouge sémantique calibré, les capsules sombres contrastées, la barre supérieure anti-collision et les pastilles d'état pures.";
+"Instant" = "Instantané";
+"Keyboard recording" = "Enregistrement clavier";
+"Original" = "Original";
+"Polishing & recovery" = "Amélioration et reprise";
+"Private testing" = "Tests privés";
+"Re-polish after failure" = "Réessayer l'amélioration après échec";
+"Reset to defaults" = "Réinitialiser";
+"Ribbon" = "Ruban";
+"Slow polish raw shortcut" = "Raccourci texte brut si lent";
+"Soft pace" = "Rythme doux";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Les réglages s'appliquent immédiatement à l'app et au clavier Voxt. Réservé aux versions de test privées.";
+"Transcript pacing" = "Rythme d'affichage";
+"UI Lab" = "UI Lab";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "Si la mise au point dépasse 2,5 secondes, un bouton propose le texte brut. En cas d'échec, le texte brut reste en place avec une action de reprise sans écrasement.";

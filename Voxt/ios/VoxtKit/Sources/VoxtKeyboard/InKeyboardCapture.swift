@@ -67,6 +67,12 @@ public protocol InKeyboardVoiceBackend: AnyObject {
     @discardableResult
     func useRawNow() -> Bool
 
+    /// Re-runs LLM polish on raw ASR text after polish failure without overwriting already-typed text.
+    func repolishRawText(
+        _ rawText: String,
+        onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+    ) -> Bool
+
     /// Optional callback reporting the active microphone label once capture starts.
     func setInputDeviceHandler(_ handler: (@MainActor (String?) -> Void)?)
 
@@ -104,6 +110,12 @@ public extension InKeyboardVoiceBackend {
     func setPolishDegradedHandler(_ handler: (@MainActor (String) -> Void)?) {}
     @discardableResult
     func useRawNow() -> Bool { false }
+    func repolishRawText(
+        _ rawText: String,
+        onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+    ) -> Bool {
+        false
+    }
     func setInputDeviceHandler(_ handler: (@MainActor (String?) -> Void)?) {}
     func setStartedHandler(_ handler: (@MainActor () -> Void)?) {}
     func setNoisyEnvironmentHandler(_ handler: (@MainActor () -> Void)?) {}

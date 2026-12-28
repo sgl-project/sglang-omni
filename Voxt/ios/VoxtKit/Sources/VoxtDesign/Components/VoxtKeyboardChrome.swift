@@ -129,9 +129,13 @@ public struct VoxtDockKey<Label: View>: View {
 
             switch style {
             case .standard:
+                let fill = theme.foundationV2
+                    ? theme.colors.keySurface.color
+                    : (theme.isDark ? Color(white: 0.16, opacity: 0.92) : Color.white.opacity(0.94))
+                let stroke = theme.foundationV2 ? theme.colors.chromeHairline.color : theme.colors.divider.color
                 content
-                    .background(shape.fill(theme.isDark ? Color(white: 0.16, opacity: 0.92) : Color.white.opacity(0.94)))
-                    .overlay(shape.strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+                    .background(shape.fill(fill))
+                    .overlay(shape.strokeBorder(stroke, lineWidth: VoxtBorder.hairline))
                     .shadow(color: Color.black.opacity(theme.isDark ? 0.28 : 0.06), radius: 4, y: 1.5)
             case .prominent:
                 content
@@ -183,12 +187,16 @@ public struct VoxtRepeatingDockKey: View {
     public var body: some View {
         let radius = isCapsule ? height / 2 : VoxtRadius.key
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let fill = theme.foundationV2
+            ? theme.colors.keySurface.color
+            : (theme.isDark ? Color(white: 0.16, opacity: 0.92) : Color.white.opacity(0.94))
+        let stroke = theme.foundationV2 ? theme.colors.chromeHairline.color : theme.colors.divider.color
         Image(systemName: symbol)
             .font(.system(size: isCapsule ? 15.5 : 17, weight: .medium))
             .foregroundStyle(theme.colors.textPrimary.color)
             .frame(width: width, height: height)
-            .background(shape.fill(theme.isDark ? Color(white: 0.16, opacity: 0.92) : Color.white.opacity(0.94)))
-            .overlay(shape.strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline))
+            .background(shape.fill(fill))
+            .overlay(shape.strokeBorder(stroke, lineWidth: VoxtBorder.hairline))
             .shadow(color: Color.black.opacity(theme.isDark ? 0.28 : 0.06), radius: 4, y: 1.5)
             .scaleEffect(pressed && !reduceMotion ? 0.95 : 1.0)
             .animation(VoxtMotion.resolved(VoxtMotion.press, reduceMotion: reduceMotion), value: pressed)

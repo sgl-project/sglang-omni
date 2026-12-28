@@ -374,8 +374,8 @@ import AppKit
                 // Pure UIKit UIActivityViewController wrappers carry no SwiftUI controls.
                 if body.contains("LibraryShareSheet(") { continue }
                 checkedCount += 1
-                if !body.contains(".voxtThemed()") {
-                    violations.append("\(url.lastPathComponent):\(line) .sheet(...) missing .voxtThemed() — modal toggles/controls will leak iOS green/blue tint")
+                if !body.contains(".voxtThemed(") {
+                    violations.append("\(url.lastPathComponent):\(line) .sheet(...) missing .voxtThemed(...) — modal toggles/controls will leak iOS green/blue tint")
                 }
             }
         }

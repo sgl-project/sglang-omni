@@ -1263,3 +1263,24 @@
 "Streams text back after you stop speaking." = "Sendet nach dem Stoppen und liefert Text schrittweise.";
 "Returns the full text once after you stop speaking." = "Sendet einmalig nach dem Stoppen und liefert das volle Ergebnis.";
 "Personal dictionary" = "Persönliches Wörterbuch";
+
+"Canvas" = "Fläche";
+"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "Fläche verkleinert die Aufnahmetaste zu einer 44-pt-Leiste und gibt darüber ein scrollbares Live-Transkript frei. Band zeigt darunter eine ruhige 2-zeilige Vorschau.";
+"Design foundation" = "Design-Basis";
+"Design foundation V2" = "Design-Basis V2";
+"Enable all Track 2 experiments" = "Alle Track-2-Experimente aktivieren";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "Aktiviert Tabellenziffern, rahmenlose Symbole, kalibriertes Rot, kontrastreiche dunkle Kapseln, eine kollisionssichere obere Leiste und reine Statusanzeigen.";
+"Instant" = "Sofort";
+"Keyboard recording" = "Tastaturaufnahme";
+"Original" = "Original";
+"Polishing & recovery" = "Feinschliff und Wiederherstellung";
+"Private testing" = "Privater Test";
+"Re-polish after failure" = "Nach Fehler erneut überarbeiten";
+"Reset to defaults" = "Zurücksetzen";
+"Ribbon" = "Band";
+"Slow polish raw shortcut" = "Rohtext-Abkürzung bei Verzögerung";
+"Soft pace" = "Sanftes Tempo";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Schalter wirken sofort in dieser App und der Voxt-Tastatur. Nur in privaten Testbuilds verfügbar.";
+"Transcript pacing" = "Texttempo";
+"UI Lab" = "UI Lab";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "Dauert die Überarbeitung über 2,5 Sekunden, bietet eine Schaltfläche den Rohtext an. Schlägt sie fehl, bleibt der Rohtext sicher erhalten und lässt sich ohne Überschreiben erneut überarbeiten.";

@@ -1263,3 +1263,24 @@
 "Streams text back after you stop speaking." = "Sube al detener y devuelve el texto por partes.";
 "Returns the full text once after you stop speaking." = "Sube una vez al detener y devuelve el texto completo.";
 "Personal dictionary" = "Diccionario personal";
+
+"Canvas" = "Lienzo";
+"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "Lienzo reduce el botón de grabación a una barra de 44 pt para mostrar arriba una transcripción desplazable en directo. Cinta muestra una vista previa tranquila de 2 líneas debajo.";
+"Design foundation" = "Base de diseño";
+"Design foundation V2" = "Base de diseño V2";
+"Enable all Track 2 experiments" = "Activar todos los experimentos Track 2";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "Activa dígitos tabulares, iconos sin marco, rojo semántico calibrado, cápsulas oscuras de alto contraste, barra superior sin solapamientos y pastilla de estado pura.";
+"Instant" = "Instantáneo";
+"Keyboard recording" = "Grabación en teclado";
+"Original" = "Original";
+"Polishing & recovery" = "Pulido y recuperación";
+"Private testing" = "Pruebas privadas";
+"Re-polish after failure" = "Volver a pulir si falla";
+"Reset to defaults" = "Restablecer valores";
+"Ribbon" = "Cinta";
+"Slow polish raw shortcut" = "Acceso rápido al texto original si tarda";
+"Soft pace" = "Ritmo suave";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "Los cambios se aplican al instante en la app y el teclado Voxt. Disponible solo en compilaciones privadas de prueba.";
+"Transcript pacing" = "Ritmo de texto";
+"UI Lab" = "UI Lab";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "Si el pulido supera los 2,5 segundos, aparece un botón para usar el texto original. Si falla, el original se conserva con una opción para volver a pulir sin sobrescribir.";

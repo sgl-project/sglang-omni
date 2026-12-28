@@ -49,3 +49,6 @@
 "Polishing…" = "整形中…";
 "Finishing previous…" = "前の音声を処理中…";
 "Inserted raw text (polish failed)" = "原文をそのまま挿入しました（整形に失敗）";
+
+"Re-polish" = "再整形";
+"Use raw text" = "原文を使用";

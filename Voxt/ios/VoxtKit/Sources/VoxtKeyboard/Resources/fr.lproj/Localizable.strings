@@ -49,3 +49,6 @@
 "Polishing…" = "Mise en forme…";
 "Finishing previous…" = "Finalisation de la précédente…";
 "Inserted raw text (polish failed)" = "Texte brut inséré (échec de la mise au point)";
+
+"Re-polish" = "Repolir";
+"Use raw text" = "Utiliser le brut";

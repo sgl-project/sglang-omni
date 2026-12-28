@@ -128,6 +128,17 @@ public final class KeyboardModel: ObservableObject {
     /// Live streaming partial transcript mirrored from the host while recording.
     @Published public private(set) var liveTranscript = ""
     @Published public private(set) var rawSpeech = ""
+    /// Private UI Lab experiment flags synced from the container app through the App Group.
+    @Published public private(set) var uiLab: UILabConfig = .classic
+    /// True once LLM polish exceeds `slowPolishDelay` while `uiLab.slowPolishSkipEnabled` is on.
+    @Published public private(set) var showSlowPolishSkip = false
+    /// Raw ASR text preserved after a degraded polish run so the user can trigger a safe non-overwriting re-polish.
+    @Published public private(set) var failedPolishRawText: String?
+    /// True while a user-initiated re-polish request is in flight.
+    @Published public private(set) var isRepolishing = false
+    /// Delay before offering the slow-polish "Use raw text" escape hatch.
+    public var slowPolishDelay: Duration = .milliseconds(2500)
+    private var slowPolishTimer: Task<Void, Never>?
 
     /// True while processing can be interrupted to insert the raw ASR transcript immediately.
     public var canUseRawNow: Bool {
@@ -318,6 +329,7 @@ public final class KeyboardModel: ObservableObject {
             if self.rawSpeech != text {
                 self.rawSpeech = text
             }
+            self.scheduleSlowPolishSkipIfNeeded()
         }
         inKeyboardBackend?.setPolishDegradedHandler { [weak self] _ in
             guard let self else { return }
@@ -342,6 +354,7 @@ public final class KeyboardModel: ObservableObject {
         learnedNoticeTask?.cancel()
         connectingHintTask?.cancel()
         updateProbeTask?.cancel()
+        slowPolishTimer?.cancel()
     }
 
     /// The keyboard is on screen: follows the app's state, re-attaches to any
@@ -349,6 +362,10 @@ public final class KeyboardModel: ObservableObject {
     /// while briefly dismissed if the user returned to the same text field.
     public func appear() {
         onScreen = true
+        if let channel {
+            let nextLab = channel.uiLabConfig()
+            if uiLab != nextLab { uiLab = nextLab }
+        }
         let now = Date()
         if now.timeIntervalSince(lastAppearedWriteAt) >= 0.25 {
             lastAppearedWriteAt = now
@@ -580,6 +597,8 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         inKeyboardPolishDegraded = false
+        failedPolishRawText = nil
+        resetSlowPolishSkip()
         inKeyboardError = nil
         noisyEnvironmentNudge = false
         updateProbeTask?.cancel()
@@ -753,6 +772,7 @@ public final class KeyboardModel: ObservableObject {
                 self.inKeyboardProcessing = false
                 self.inKeyboardStoppedByDismiss = false
                 self.inKeyboardPolishDegraded = false
+                self.resetSlowPolishSkip()
                 self.sessionWasResumedAfterDismiss = false
                 self.rawSpeech = ""
                 self.liveTranscript = ""
@@ -791,6 +811,9 @@ public final class KeyboardModel: ObservableObject {
                         }
                         if !polishNote.isEmpty {
                             self.note = polishNote
+                            if self.uiLab.polishFailRepolishEnabled {
+                                self.failedPolishRawText = trimmed
+                            }
                         } else if !dismissNote.isEmpty && !wasResumedAfterDismiss && !wasStoppedByDismiss {
                             self.note = dismissNote
                         }
@@ -927,7 +950,12 @@ public final class KeyboardModel: ObservableObject {
                         } else {
                             self.persistRecovery(trimmed, documentID: nil, note: polishNote.isEmpty ? nil : polishNote)
                         }
-                        if !polishNote.isEmpty { self.note = polishNote }
+                        if !polishNote.isEmpty {
+                            self.note = polishNote
+                            if self.uiLab.polishFailRepolishEnabled {
+                                self.failedPolishRawText = trimmed
+                            }
+                        }
                         self.show(.ready)
                     } else {
                         self.inKeyboardError = nil
@@ -1153,6 +1181,7 @@ public final class KeyboardModel: ObservableObject {
             inKeyboardProcessing = false
             inKeyboardStoppedByDismiss = false
             inKeyboardPolishDegraded = false
+            resetSlowPolishSkip()
             stage = nil
             liveTranscript = ""
             rawSpeech = ""
@@ -1180,6 +1209,7 @@ public final class KeyboardModel: ObservableObject {
 
     /// Cancels slow in-flight LLM cleanup and inserts the raw ASR transcript immediately.
     public func useRawNow() {
+        resetSlowPolishSkip()
         if usingInKeyboardBackend || inKeyboardProcessing {
             let handled = inKeyboardBackend?.useRawNow() ?? false
             if handled {
@@ -1189,6 +1219,65 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         send(.useRaw)
+    }
+
+    /// Re-runs LLM polish on the raw text from a degraded take and offers the result
+    /// via the safe non-overwriting recovery pill (`Insert`).
+    public func repolishFailedTake() {
+        guard let raw = failedPolishRawText, !isRepolishing else { return }
+        guard let backend = inKeyboardBackend else { return }
+        isRepolishing = true
+        let started = backend.repolishRawText(raw) { [weak self] outcome in
+            guard let self else { return }
+            self.isRepolishing = false
+            switch outcome {
+            case .success(let polished):
+                let trimmed = polished.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    self.note = Self.K("Inserted raw text (polish failed)", language: self.language)
+                    return
+                }
+                self.failedPolishRawText = nil
+                self.note = ""
+                self.persistRecovery(trimmed, documentID: nil, note: nil)
+                self.show(.ready)
+            case .failure:
+                self.note = Self.K("Inserted raw text (polish failed)", language: self.language)
+                self.show(.ready)
+            }
+        }
+        if !started {
+            isRepolishing = false
+        }
+    }
+
+    private func scheduleSlowPolishSkipIfNeeded() {
+        guard uiLab.slowPolishSkipEnabled,
+              case .processing(translating: false) = status,
+              canUseRawNow,
+              !showSlowPolishSkip,
+              slowPolishTimer == nil else {
+            return
+        }
+        let delay = slowPolishDelay
+        slowPolishTimer = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.slowPolishTimer = nil
+            if case .processing(translating: false) = self.status,
+               self.uiLab.slowPolishSkipEnabled,
+               self.canUseRawNow {
+                self.showSlowPolishSkip = true
+            }
+        }
+    }
+
+    private func resetSlowPolishSkip() {
+        slowPolishTimer?.cancel()
+        slowPolishTimer = nil
+        if showSlowPolishSkip {
+            showSlowPolishSkip = false
+        }
     }
 
     /// Opens the Voxt app when no session is alive; otherwise refreshes state
@@ -1733,6 +1822,7 @@ public final class KeyboardModel: ObservableObject {
     public func undo() {
         guard let insertion else { return }
         self.insertion = nil
+        failedPolishRawText = nil
         clearDictionaryLearningState(clearTracked: true)
         let field = Field(input)
         guard field.id == insertion.after.id, Self.answerAtCaret(readBack: field.before, answer: insertion.text),
@@ -1849,6 +1939,11 @@ public final class KeyboardModel: ObservableObject {
         if status != new {
             status = new
         }
+        if case .processing(translating: false) = new {
+            scheduleSlowPolishSkipIfNeeded()
+        } else {
+            resetSlowPolishSkip()
+        }
     }
 
     /// Reads the app's state: types a new answer, then shows the state.
@@ -1887,6 +1982,8 @@ public final class KeyboardModel: ObservableObject {
                 waitingMessage = ""
             }
         }
+        let nextLab = channel.uiLabConfig()
+        if uiLab != nextLab { uiLab = nextLab }
         let state = channel.state()
         let phase = state?.phase
         let phaseChanged = phase != lastPhase

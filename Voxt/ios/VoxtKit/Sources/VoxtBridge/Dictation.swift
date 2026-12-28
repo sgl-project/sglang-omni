@@ -1222,6 +1222,61 @@ public struct LiveActivityCommand: Codable, Equatable, Sendable {
 }
 
 /// The files and notifications between the keyboard and the app.
+/// Private UI Lab switch selecting how the 248 pt keyboard renders live recording.
+public enum UILabKeyboardRecordingUX: String, Codable, Equatable, Sendable, CaseIterable {
+    case legacy
+    case canvas
+    case ribbon
+}
+
+/// Private UI Lab switch selecting how live transcripts and polished text settle.
+public enum UILabTranscriptPacing: String, Codable, Equatable, Sendable, CaseIterable {
+    case instant
+    case soft
+}
+
+/// Non-secret private UI Lab experiment switches shared across Main App and Keyboard Extension.
+/// Defaults to `.classic` so standard builds and eval suites keep identical baseline behavior.
+public struct UILabConfig: Codable, Equatable, Sendable {
+    public var keyboardRecordingUX: UILabKeyboardRecordingUX
+    public var transcriptPacing: UILabTranscriptPacing
+    public var slowPolishSkipEnabled: Bool
+    public var polishFailRepolishEnabled: Bool
+    public var designFoundationV2: Bool
+
+    public init(
+        keyboardRecordingUX: UILabKeyboardRecordingUX = .legacy,
+        transcriptPacing: UILabTranscriptPacing = .instant,
+        slowPolishSkipEnabled: Bool = false,
+        polishFailRepolishEnabled: Bool = false,
+        designFoundationV2: Bool = false
+    ) {
+        self.keyboardRecordingUX = keyboardRecordingUX
+        self.transcriptPacing = transcriptPacing
+        self.slowPolishSkipEnabled = slowPolishSkipEnabled
+        self.polishFailRepolishEnabled = polishFailRepolishEnabled
+        self.designFoundationV2 = designFoundationV2
+    }
+
+    public static let classic = UILabConfig()
+
+    public static let dreamPreset = UILabConfig(
+        keyboardRecordingUX: .canvas,
+        transcriptPacing: .soft,
+        slowPolishSkipEnabled: true,
+        polishFailRepolishEnabled: true,
+        designFoundationV2: true
+    )
+
+    public var isAnyExperimentActive: Bool {
+        self != .classic
+    }
+
+    public var isAllDreamEnabled: Bool {
+        self == .dreamPreset
+    }
+}
+
 public final class DictationChannel: @unchecked Sendable {
     public enum Signal: String, Sendable {
         case command
@@ -1301,6 +1356,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let ackURL: URL
     private let languageURL: URL
     private let experimentalMicURL: URL
+    private let uiLabURL: URL
     private let diagEnabledURL: URL
     private let keyboardDiagURL: URL
     /// Shared SQLite3 WAL diagnostics database used by both Main App and Keyboard Extension.
@@ -1337,6 +1393,7 @@ public final class DictationChannel: @unchecked Sendable {
         ackURL = directory.appendingPathComponent("ack.json")
         languageURL = directory.appendingPathComponent("language.json")
         experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
+        uiLabURL = directory.appendingPathComponent("ui_lab.json")
         diagEnabledURL = directory.appendingPathComponent("diag_enabled.json")
         keyboardDiagURL = directory.appendingPathComponent("keyboard_diag.json")
         diagnosticsDatabaseURL = directory.appendingPathComponent("diagnostics.sqlite")
@@ -1472,6 +1529,17 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads the app's UI language preference, or "" when unset.
     public func language() -> String {
         read(LanguagePreference.self, from: languageURL)?.language ?? ""
+    }
+
+    /// Stores private UI Lab experiment switches shared between Main App and Keyboard Extension.
+    public func setUILabConfig(_ config: UILabConfig) throws {
+        try write(config, to: uiLabURL)
+        post(.state)
+    }
+
+    /// Reads private UI Lab experiment switches, defaulting to `.classic` when unset.
+    public func uiLabConfig() -> UILabConfig {
+        read(UILabConfig.self, from: uiLabURL) ?? .classic
     }
 
     /// Stores the non-secret Developer Option config for optional experimental

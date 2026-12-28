@@ -97,6 +97,24 @@ struct SettingsView: View {
                 }
             }
 
+            if AppModel.isUILabPinnedInInfoPlist && (query.isEmpty || matches(L("UI Lab"), "ui lab", "lab", "track 2", "实验", "预览")) {
+                Section {
+                    NavigationLink {
+                        UILabView(model: model)
+                    } label: {
+                        VoxtSettingRow(
+                            symbol: "slider.horizontal.3",
+                            title: L("UI Lab"),
+                            value: model.uiLab.isAnyExperimentActive ? L("Active") : L("Original")
+                        )
+                    }
+                    .accessibilityIdentifier("settings.uiLab")
+                } header: {
+                    VoxtSectionHeader(L("Private testing"))
+                        .textCase(nil)
+                }
+            }
+
             // Group 1: Capture & Writing (4 rows)
             if showCaptureSection {
                 Section {
@@ -398,6 +416,15 @@ struct SettingsView: View {
             if query.isEmpty && model.settings.developer.enabled {
                 #if DEBUG
                 Section {
+                    NavigationLink {
+                        UILabView(model: model)
+                    } label: {
+                        VoxtSettingRow(
+                            symbol: "slider.horizontal.3",
+                            title: L("UI Lab"),
+                            value: model.uiLab.isAnyExperimentActive ? L("Active") : L("Original")
+                        )
+                    }
                     NavigationLink {
                         VoxtDesignCatalogView()
                     } label: {

@@ -49,3 +49,6 @@
 "Polishing…" = "Wird verfeinert…";
 "Finishing previous…" = "Vorherige wird fertiggestellt…";
 "Inserted raw text (polish failed)" = "Rohtext eingefügt (Überarbeitung fehlgeschlagen)";
+
+"Re-polish" = "Erneut glätten";
+"Use raw text" = "Rohtext nutzen";

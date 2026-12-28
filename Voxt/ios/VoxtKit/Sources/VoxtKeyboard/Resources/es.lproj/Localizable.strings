@@ -49,3 +49,6 @@
 "Polishing…" = "Puliendo…";
 "Finishing previous…" = "Terminando la anterior…";
 "Inserted raw text (polish failed)" = "Texto original insertado (el pulido falló)";
+
+"Re-polish" = "Pulir de nuevo";
+"Use raw text" = "Usar original";

@@ -842,6 +842,43 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         return true
     }
 
+    func repolishRawText(
+        _ rawText: String,
+        onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+    ) -> Bool {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let config = channel?.experimentalMicConfig() else {
+            return false
+        }
+        let cachedLLM = cachedKeys[config.llmKeyAccount] ?? ""
+        Task.detached(priority: .userInitiated) {
+            let activityDone = Self.beginExpiringActivity(reason: "voxt.keyboard.repolish")
+            defer { activityDone.signal() }
+            let llmKey: String
+            if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLM.isEmpty || config.llmKeyOptional) {
+                llmKey = cachedLLM
+            } else {
+                llmKey = (Self.readKeychainKey(account: config.llmKeyAccount) ?? cachedLLM)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let res = await Self.maybeProcessLLM(
+                speech: trimmed,
+                feature: .transcribe,
+                config: config,
+                apiKey: llmKey
+            )
+            let cleaned = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            await MainActor.run {
+                if res.status == "ok" && !cleaned.isEmpty {
+                    onComplete(.success(cleaned))
+                } else {
+                    onComplete(.failure(PipelineError.httpStatus(502, "Polish failed (\(res.status))")))
+                }
+            }
+        }
+        return true
+    }
+
     nonisolated private static func beginExpiringActivity(reason: String) -> DispatchSemaphore {
         let done = DispatchSemaphore(value: 0)
         ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in

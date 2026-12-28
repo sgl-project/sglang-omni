@@ -49,3 +49,6 @@
 "Polishing…" = "正在整理…";
 "Finishing previous…" = "正在完成上一条…";
 "Inserted raw text (polish failed)" = "已直接写入原文（润色未完成）";
+
+"Re-polish" = "重新整理";
+"Use raw text" = "直接采用原文";

@@ -1263,3 +1263,24 @@
 "Streams text back after you stop speaking." = "녹음 후 업로드해 텍스트를 순차 반환합니다.";
 "Returns the full text once after you stop speaking." = "녹음 후 한 번에 업로드해 전체 결과를 반환합니다.";
 "Personal dictionary" = "개인 사전";
+
+"Canvas" = "캔버스";
+"Canvas shrinks the record button into a slim 44 pt bar to reveal a scrollable live transcript above it. Ribbon shows a calm 2-line preview below the bar." = "캔버스는 녹음 버튼을 44 pt 슬림 바로 줄여 위쪽에 스크롤 가능한 실시간 전사를 표시합니다. 리본은 바 아래에 차분한 2줄 미리보기를 보여줍니다.";
+"Design foundation" = "디자인 기반";
+"Design foundation V2" = "디자인 기반 V2";
+"Enable all Track 2 experiments" = "Track 2 실험 기능 모두 켜기";
+"Enables tabular digits, frameless icons, calibrated semantic red, high-contrast dark capsules, collision-safe top bar layout, and pure status recording pills." = "고정폭 숫자, 프레임 없는 아이콘, 보정된 시맨틱 레드, 고대비 다크 캡슐, 충돌 없는 상단 바 레이아웃 및 순수 상태 녹음 필을 활성화합니다.";
+"Instant" = "즉시";
+"Keyboard recording" = "키보드 녹음 경험";
+"Original" = "원본";
+"Polishing & recovery" = "다듬기 및 복구";
+"Private testing" = "비공개 테스트";
+"Re-polish after failure" = "실패 시 다시 다듬기 제공";
+"Reset to defaults" = "기본값으로 재설정";
+"Ribbon" = "리본";
+"Slow polish raw shortcut" = "지연 시 원문 바로 사용";
+"Soft pace" = "부드러운 흐름";
+"Switches apply immediately across this app and the Voxt keyboard. Available only in private testing builds." = "스위치는 이 앱과 Voxt 키보드에 즉시 적용됩니다. 비공개 테스트 빌드에서만 제공됩니다.";
+"Transcript pacing" = "텍스트 표시 속도";
+"UI Lab" = "UI Lab";
+"When polishing takes over 2.5 seconds, a single shortcut offers the raw transcript. If polishing fails, raw text lands safely with a non-overwriting re-polish action." = "다듬기가 2.5초를 넘기면 원문을 바로 사용할 수 있는 버튼을 표시합니다. 실패 시 원문을 유지하고 덮어쓰지 않는 다시 다듬기 동작을 제공합니다.";
