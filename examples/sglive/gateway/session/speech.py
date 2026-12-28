@@ -479,6 +479,11 @@ class Speech:
             pass
 
     async def on_mic(self, pcm: bytes) -> None:
+        # Note (guoeho): Give a scheduled stop a turn before a buffered microphone packet can replace it in hold.
+        if self.pending_text and is_stop(self.pending_text):
+            await asyncio.sleep(0)
+        else:
+            pass
         if self.microphone_held:
             return
         seconds = len(pcm) / 2 / MIC_RATE
@@ -692,7 +697,10 @@ class Speech:
                 )
             self.notify_speech_change()
 
-        if self.front:
+        front = self.front
+        if front is None:
+            return
+        else:
             await self.front_send(
                 {
                     "type": "input_audio_buffer.append",
@@ -700,6 +708,9 @@ class Speech:
                     "sglang": {"seq": self.front_seq},
                 }
             )
+        if self.front is front:
             self.front_seq += 1
             # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
             self.mic_ms += seconds * 1000
+        else:
+            pass

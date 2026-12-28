@@ -103,6 +103,8 @@ Some buttons only open a page or a dialog, and the gateway asks before them beca
 
 `report.py` counts success over all runs, by family and by tag. Its times are the median of the passing runs of each task, over the tasks that both variants pass at least once, so a variant does not look fast by failing early. A task flips when it passes in more than half of its runs in one variant and not in the other.
 
+With `--clarify`, `did not ask` counts all runs with no recorded clarification question, including runs that timed out or failed before taking any action.
+
 ### Step tokens from SGLang
 
 A cancelled draft can cost tokens before the first reply. A stream can also close after reporting only part of its output. To count both, start a local SGLang server with `--enable-request-time-stats-logging`, save its log, then run the report after the server has logged the last step.

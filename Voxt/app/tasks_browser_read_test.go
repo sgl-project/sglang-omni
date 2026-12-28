@@ -41,6 +41,9 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 			if r.a.panel.open {
 				t.Fatal("automatic read reopened panel")
 			}
+			if r.view().Capsule.Tone == toneNeed || r.a.tasksAsking() != 0 || r.a.panelTaskKey() {
+				t.Fatal("an automatic read still requested attention or captured the shortcut")
+			}
 			read("again2", site, true)
 			r.change(item, func(s *harness.Snapshot) {
 				s.Asks = []harness.Ask{{ID: "command", Step: harness.Step{Tool: "bash", Input: `{"command":"pwd"}`}}}
@@ -83,10 +86,19 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 			read("follow-up", site, false)
 			r.a.allowTaskReads(item.id, "follow-up")
 			other := r.begin("separate task")
+			r.a.panelShowTask(other.id)
+			r.a.panelFold()
+			read("background", site, true)
+			if r.a.panel.current != other.id || r.a.taskListening() != other.id {
+				t.Fatal("a background read redirected the folded task or voice input")
+			}
 			r.change(other, func(s *harness.Snapshot) {
 				s.State = harness.Asking
 				s.Asks = []harness.Ask{{ID: "another", Matched: true, BrowserOrigin: site, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"read","url":"https://mail.google.com/"}`}}}
 			})
+			if r.a.panel.current != other.id || !r.a.panel.open || r.a.panel.keyed || r.a.tasksAsking() != 1 {
+				t.Fatal("the other task must still ask for permission without taking focus")
+			}
 			if slices.Contains(other.run.(*fakeTask).did, "allow another") || item.permissions.browser != site {
 				t.Fatal("read grant not isolated by task")
 			}
@@ -211,6 +223,13 @@ func TestTaskMailReadGrant(t *testing.T) {
 	consent.Step.ID = "revoked"
 	request("deny-session", consent, false)
 	r.a.replyTask(item.id, "deny-session", false)
+	r.change(item, func(s *harness.Snapshot) {
+		consent.ID = "session-retry"
+		s.Asks = []harness.Ask{consent}
+	})
+	if !slices.Contains(run.did, "refuse session-retry") || item.needsTaskReply("session-retry") {
+		t.Fatal(run.did)
+	}
 	request("after-denial", read, false)
 	r.a.allowTaskReads(item.id, "after-denial")
 	r.change(item, func(s *harness.Snapshot) {
@@ -242,5 +261,46 @@ func TestTaskMailReadGrant(t *testing.T) {
 	r.a.stopTask(item.id)
 	if item.permissions.mailCall != "" {
 		t.Fatal("grant survived stop")
+	}
+}
+
+func TestTaskControlRefusalLastsOneTurn(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("read a page")
+	run := item.run.(*fakeTask)
+	request := func(id, url string) {
+		r.change(item, func(s *harness.Snapshot) {
+			s.State = harness.Asking
+			s.Asks = []harness.Ask{{ID: id, Step: harness.Step{ID: id, Tool: "voxt_browser", Input: `{"action":"read","url":"` + url + `"}`}}}
+		})
+	}
+	const page = "https://mail.google.com/mail/u/0/"
+	request("first", page)
+	r.a.replyTask(item.id, "first", false)
+	r.a.panelFold()
+	request("retry", page)
+	if r.a.panel.open || !slices.Contains(run.did, "refuse retry") || item.needsTaskReply("retry") {
+		t.Fatalf("repeated prompt: open=%t, calls=%v", r.a.panel.open, run.did)
+	}
+	r.change(item, func(s *harness.Snapshot) {
+		other := s.Asks[0]
+		other.ID, other.MailProvider = "login", "Gmail"
+		s.Asks = []harness.Ask{other}
+	})
+	if !r.a.panel.open || !item.needsTaskReply("login") {
+		t.Fatal("login consent must remain separate")
+	}
+	request("other", "https://example.org/two")
+	if !item.needsTaskReply("other") {
+		t.Fatal("new destination must ask")
+	}
+	r.change(item, func(s *harness.Snapshot) {
+		s.State = harness.Working
+		s.Asks = nil
+		s.Started = s.Started.Add(time.Second)
+	})
+	request("new", page)
+	if !item.needsTaskReply("new") {
+		t.Fatal("refusal crossed turns")
 	}
 }

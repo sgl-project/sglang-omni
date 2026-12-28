@@ -33,6 +33,7 @@ tests/
     │   ├── test_pr_labeler.py
     │   ├── test_publish_docs.py
     │   ├── test_run_accelerator_unit_tests.py
+    │   ├── test_sglive_voxt_auto_merge.py
     │   ├── test_stale_branch_hint.py
     │   └── test_workflows.py
     ├── cli/

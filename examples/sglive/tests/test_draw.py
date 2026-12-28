@@ -16,7 +16,7 @@ from gateway.executor import browser as executor_browser
 from gateway.executor import options
 from gateway.executor import prompts as executor_prompts
 from gateway.executor.actions import parse_action
-from gateway.executor.executor import Executor
+from gateway.executor.executor import WAIT_INSTRUCTION, Executor
 from gateway.executor.model import STROKE_START, FilteredReply
 from gateway.executor.page_scripts import STROKES_JS
 from gateway.executor.tabs import Tabs
@@ -533,7 +533,9 @@ def test_the_commands_are_offered_only_where_they_are_needed(
         prompt = body["messages"][0]["content"]
         assert (executor_prompts.DRAW_LINE_HELP in prompt) == draw
         assert (executor_prompts.MOUSE_HOLD_HELP in prompt) == hold
-        assert (prompt == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
+        assert prompt.count(WAIT_INSTRUCTION) == 1
+        plain = prompt.replace(WAIT_INSTRUCTION + "\n", "")
+        assert (plain == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
 
     on_page(check)
 
@@ -609,20 +611,23 @@ def test_the_pen_waits_while_the_user_speaks(monkeypatch: pytest.MonkeyPatch) ->
     on_page(check)
 
 
-@pytest.mark.parametrize("error", [httpx.ReadError("gone"), FilteredReply("cut")])
+@pytest.mark.parametrize("error", [None, httpx.ReadError("gone"), FilteredReply("cut")])
 def test_a_drawing_whose_reply_breaks_off_is_reported_as_unfinished(
-    monkeypatch: pytest.MonkeyPatch, error: Exception
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None
 ) -> None:
     prompts = []
 
     async def deltas(self, client, image, text, system="", max_tokens=300):
-        self.cut_off = False
+        self.cut_off = self.has_refused = False
         prompts.append(text)
         if system != executor_prompts.DRAW_PROMPT:
             yield "draw 500 450 lines\n" if len(prompts) == 1 else "done"
         else:
             yield "Lines\nM 100 100 L 300 100 M 100 200"
-            raise error
+            if error is None:
+                self.has_refused = True
+            else:
+                raise error
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
@@ -632,7 +637,8 @@ def test_a_drawing_whose_reply_breaks_off_is_reported_as_unfinished(
         gateway.executor.reasoning = "none"
         await gateway.executor.run("Draw lines")
         assert await page.evaluate("strokes.length") == 1
-        assert "the rest is missing" in prompts[-1]
+        # A refusal ends the task, so nothing more is asked.
+        assert ("the rest is missing" in prompts[-1]) is (error is not None)
 
     on_page(check)
 

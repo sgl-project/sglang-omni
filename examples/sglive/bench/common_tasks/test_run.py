@@ -652,7 +652,7 @@ def test_clarify_tasks_answer_first_question_and_log_extra_questions(
     assert "| asked a question | 2/2 (100.0%) |" in clarify_report
     assert "| asked before first action | 2/2 (100.0%) |" in clarify_report
     assert "| passed after asking | 2/2 (100.0%) |" in clarify_report
-    assert "| guessed without asking | 0/2 (0.0%) |" in clarify_report
+    assert "| did not ask | 0/2 (0.0%) |" in clarify_report
     assert "| runs with an extra question | 1/2 (50.0%) |" in clarify_report
     assert move_question in clarify_report
     assert dim_first in clarify_report
@@ -1138,7 +1138,7 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     shown = report([*rows, *clarify], "--clarify")
     assert "| **all** | 0/1 (0%) | 1/1 (100%) |" in shown
     assert "| asked a question | 0/1 (0.0%) | 1/1 (100.0%) |" in shown
-    assert "| guessed without asking | 1/1 (100.0%) | 0/1 (0.0%) |" in shown
+    assert "| did not ask | 1/1 (100.0%) | 0/1 (0.0%) |" in shown
     assert "| new | clarify.move_visit | yes | Which date? |" in shown
 
     shown = report([*rows[:3], row("new", "shop.order", True, 100, session="0.0")])

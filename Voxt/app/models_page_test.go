@@ -47,7 +47,6 @@ func reopenModels(a *app) {
 
 func TestModelsPage(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800) // the retired models are below the speech model cards
 	a.navigate(modelsPath)
 	frames(tt)
 	frames(tt)
@@ -232,13 +231,13 @@ func TestModelsPageSystemDictation(t *testing.T) {
 // list, which has no Hide.
 func TestHideModel(t *testing.T) {
 	a, fs, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800)
 	seedModels(t, a, models.ASRFast, models.VADSilero)
 	a.dictation.SetHelper(fs) // System dictation after the speech model: not in use
 	systemDictation := uitext.ModelName(dictation.ModelID)
 	offered := func() bool {
 		t.Helper()
 		a.navigate("/settings/transcribe")
+		scrollSettingsToText(tt, "Speech model for Transcribe")
 		clickControl(t, tt, "Speech model for Transcribe")
 		texts := tt.Texts()
 		tt.Key(0, ui.KeyEscape)
@@ -651,7 +650,6 @@ func TestModelCardsManualTestDoc(t *testing.T) {
 // Qwen3-ASR drops the note (#4067). MOSS takes the dictionary since #4418.
 func TestSpeechContextNoteWithoutTaker(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800)
 	seedModels(t, a, models.ASRCohere, models.ASRAccurate, models.VADSilero)
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Transcribe.ASR, s.Features.Translate.ASR, s.Features.Rewrite.ASR = models.ASRCohere, models.ASRCohere, models.ASRCohere
