@@ -573,5 +573,10 @@
   "Never switches": "不切换",
   "LLM": "LLM",
   "%.1f s": "%.1f 秒",
-  "30 days": "30 天"
+  "30 days": "30 天",
+  "Windows search": "Windows 搜索",
+  "File Explorer": "文件资源管理器",
+  "switching the input language": "切换输入语言",
+  "Task view": "任务视图",
+  "one of its Win key shortcuts": "Win 键快捷键"
 }

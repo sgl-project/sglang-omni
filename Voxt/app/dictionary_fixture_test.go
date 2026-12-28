@@ -76,7 +76,11 @@ func TestDictionaryFixtureCoverage(t *testing.T) {
 		}
 		delete(requiredNoteProblems, hotkey.ProblemDuplicate) // Notes has one binding, so duplicate is unreachable.
 		assertMeetingFixtureSet(t, locale+" notes problem codes", requiredNoteProblems, noteProblems)
-		assertMeetingFixtureSet(t, locale+" notes system problem codes", meetingNamedConstants(t, "internal/hotkey/check.go", "System"), noteSystems)
+		requiredSystems := meetingNamedConstants(t, "internal/hotkey/check.go", "System")
+		// Windows's table alone has it, and the fixtures are made on macOS and
+		// Linux; TestSystemShortcutsByPlatform and TestSystemShortcutNamesOnWindows cover it.
+		delete(requiredSystems, hotkey.SystemWinKey)
+		assertMeetingFixtureSet(t, locale+" notes system problem codes", requiredSystems, noteSystems)
 	}
 }
 

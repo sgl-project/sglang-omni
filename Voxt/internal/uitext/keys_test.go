@@ -4,6 +4,7 @@ import (
 	"errors"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -135,5 +136,33 @@ func TestShortcutTextExplicitLocale(t *testing.T) {
 	conflict := "切换到会话 2 用了相同的按键和触发方式，两者只有一个会生效"
 	if got := HotkeyProblemsFor(translator, features, hotkey.Session1)[0]; !slices.Contains(got, conflict) {
 		t.Errorf("session conflict = %q, want %q", got, conflict)
+	}
+}
+
+// TestSystemShortcutNamesOnWindows: a refused shortcut on Windows names
+// Windows's feature, never macOS's (#6048: Win+Space was "Spotlight").
+func TestSystemShortcutNamesOnWindows(t *testing.T) {
+	tr := i18n.CurrentTranslator()
+	codes := []string{hotkey.SystemSpotlight, hotkey.SystemFinderSearch, hotkey.SystemInputSource,
+		hotkey.SystemAppSwitcher, hotkey.SystemWindows, hotkey.SystemEditing, hotkey.SystemWinKey}
+	want := map[string]string{
+		hotkey.SystemSpotlight:    "Windows search",
+		hotkey.SystemFinderSearch: "File Explorer",
+		hotkey.SystemWindows:      "Task view",
+		hotkey.SystemWinKey:       "one of its Win key shortcuts",
+	}
+	for _, sys := range codes {
+		got := systemShortcutNameOn("windows", tr, sys)
+		if w, ok := want[sys]; ok && got != w {
+			t.Errorf("Windows %s: %q, want %q", sys, got, w)
+		}
+		for _, mac := range []string{"Spotlight", "Finder", "input sources", "app switcher"} {
+			if strings.Contains(got, mac) {
+				t.Errorf("Windows %s: %q names macOS's %s", sys, got, mac)
+			}
+		}
+	}
+	if got := systemShortcutNameOn("darwin", tr, hotkey.SystemSpotlight); got != "Spotlight" {
+		t.Errorf("macOS spotlight: %q", got)
 	}
 }

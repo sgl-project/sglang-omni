@@ -147,8 +147,32 @@ func ParseErrorTextFor(translator *i18n.Translator, err error) string {
 	return translator.T("Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.")
 }
 
-// systemShortcutNameFor names what macOS uses keys for.
+// systemShortcutNameFor names what the system uses keys for.
 func systemShortcutNameFor(translator *i18n.Translator, sys string) string {
+	return systemShortcutNameOn(runtime.GOOS, translator, sys)
+}
+
+// systemShortcutNameOn is systemShortcutNameFor with goos's names: the
+// codes are macOS's, and on Windows they stand for its shortcuts of the
+// same kind (hotkey.windowsChords).
+func systemShortcutNameOn(goos string, translator *i18n.Translator, sys string) string {
+	if goos == "windows" {
+		switch sys {
+		case hotkey.SystemSpotlight:
+			return translator.T("Windows search")
+		case hotkey.SystemFinderSearch:
+			return translator.T("File Explorer")
+		case hotkey.SystemInputSource:
+			return translator.T("switching the input language")
+		case hotkey.SystemAppSwitcher:
+			return translator.T("switching windows")
+		case hotkey.SystemWindows:
+			return translator.T("Task view")
+		case hotkey.SystemWinKey:
+			return translator.T("one of its Win key shortcuts")
+		}
+		return translator.T("copy, paste and other editing commands")
+	}
 	switch sys {
 	case hotkey.SystemSpotlight:
 		return translator.T("Spotlight")
