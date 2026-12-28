@@ -83,9 +83,13 @@ def main() -> int:
         txt = screen_eval.read_text(encoding="utf-8")
         for screen in REQUIRED_SCREENS:
             if screen not in txt:
-                errors.append(f"Primary screen '{screen}' missing from ScreenQualityEvalTests.swift")
+                errors.append(
+                    f"Primary screen '{screen}' missing from ScreenQualityEvalTests.swift"
+                )
 
-    principles_eval = ios_dir / "VoxtKit/Tests/VoxtKitTests/ProductPrinciplesEvalTests.swift"
+    principles_eval = (
+        ios_dir / "VoxtKit/Tests/VoxtKitTests/ProductPrinciplesEvalTests.swift"
+    )
     if not principles_eval.is_file():
         errors.append("Missing ProductPrinciplesEvalTests.swift")
 
@@ -118,21 +122,31 @@ def main() -> int:
     else:
         ci_txt = mac_ci.read_text(encoding="utf-8")
         if "audit-gate-integrity.py" not in ci_txt:
-            errors.append(".github/workflows/mac-ci.yaml missing audit-gate-integrity.py check")
+            errors.append(
+                ".github/workflows/mac-ci.yaml missing audit-gate-integrity.py check"
+            )
         if "VOXT_LOCAL=1" not in ci_txt or "VOXT_LOCAL=0" not in ci_txt:
-            errors.append(".github/workflows/mac-ci.yaml missing dual-mode VOXT_LOCAL=1 / VOXT_LOCAL=0 tests")
+            errors.append(
+                ".github/workflows/mac-ci.yaml missing dual-mode VOXT_LOCAL=1 / VOXT_LOCAL=0 tests"
+            )
 
     gen_sc = (ios_dir / "scripts/generate-shortcuts.py").read_text(encoding="utf-8")
     if "range(1, 4)" not in gen_sc or "time.sleep" not in gen_sc:
-        errors.append("generate-shortcuts.py missing retry/backoff loop for transient sign errors")
+        errors.append(
+            "generate-shortcuts.py missing retry/backoff loop for transient sign errors"
+        )
 
     audit_py = (ios_dir / "scripts/audit-ios-bundle.py").read_text(encoding="utf-8")
     if 'b"AEA1"' not in audit_py:
-        errors.append("audit-ios-bundle.py missing AEA1 signed-header check for .shortcut fallbacks")
+        errors.append(
+            "audit-ios-bundle.py missing AEA1 signed-header check for .shortcut fallbacks"
+        )
 
     proj_yml = (ios_dir / "App/project.yml").read_text(encoding="utf-8")
     if "--require-sign" not in proj_yml:
-        errors.append("App/project.yml missing --require-sign on Release shortcut generation")
+        errors.append(
+            "App/project.yml missing --require-sign on Release shortcut generation"
+        )
 
     compare_py = (ios_dir / "scripts/compare-diag-zips.py").read_text(encoding="utf-8")
     if "MAX_ANE_LOAD_MS" not in compare_py or "MAX_ANE_MEM_PEAK_MB" not in compare_py:
@@ -141,17 +155,31 @@ def main() -> int:
     # Producer-to-consumer sibling pipeline checks (mechanical enforcement of AGENTS.md Invariant #9).
     sibling_checks = [
         ("VoxtKit/Sources/VoxtKit/Session/VoiceSession.swift", "recordTelemetryRun"),
-        ("App/Keyboard/ExperimentalWebKit/KeyboardDirectPipeline.swift", "recordKeyboardTelemetryRun"),
+        (
+            "App/Keyboard/ExperimentalWebKit/KeyboardDirectPipeline.swift",
+            "recordKeyboardTelemetryRun",
+        ),
         ("VoxtKit/Sources/VoxtKit/Speech/ModelLoad.swift", "recordTelemetryRun"),
-        ("VoxtKit/Sources/VoxtKit/Speech/Qwen3ASRANE/Qwen3ASRANESpeechEngine.swift", "recordTelemetryRun"),
-        ("VoxtKit/Sources/VoxtUI/DeveloperTelemetryView.swift", "ingestPendingKeyboardHistory"),
+        (
+            "VoxtKit/Sources/VoxtKit/Speech/Qwen3ASRANE/Qwen3ASRANESpeechEngine.swift",
+            "recordTelemetryRun",
+        ),
+        (
+            "VoxtKit/Sources/VoxtUI/DeveloperTelemetryView.swift",
+            "ingestPendingKeyboardHistory",
+        ),
         ("VoxtKit/Sources/VoxtUI/DeveloperTelemetryView.swift", "scenePhase"),
-        ("VoxtKit/Sources/VoxtKit/Diagnostics/VoxtCrashRecorder.swift", "MXMetricPayload"),
+        (
+            "VoxtKit/Sources/VoxtKit/Diagnostics/VoxtCrashRecorder.swift",
+            "MXMetricPayload",
+        ),
     ]
     for rel, needle in sibling_checks:
         p = ios_dir / rel
         if not p.is_file() or needle not in p.read_text(encoding="utf-8"):
-            errors.append(f"Sibling pipeline check failed: Voxt/ios/{rel} missing '{needle}'")
+            errors.append(
+                f"Sibling pipeline check failed: Voxt/ios/{rel} missing '{needle}'"
+            )
 
     # Anti-hollow-test gate: TelemetryAnalyticsTests must exercise real producers and legacy migration.
     perf_tests = ios_dir / "VoxtKit/Tests/VoxtKitTests/TelemetryAnalyticsTests.swift"
@@ -159,29 +187,45 @@ def main() -> int:
         errors.append("Missing TelemetryAnalyticsTests.swift")
     else:
         pt_txt = perf_tests.read_text(encoding="utf-8")
-        for token in ["VoiceSession(", "DictationChannel(", "AppModel(", "CREATE TABLE telemetry_runs"]:
+        for token in [
+            "VoiceSession(",
+            "DictationChannel(",
+            "AppModel(",
+            "CREATE TABLE telemetry_runs",
+        ]:
             if token not in pt_txt:
-                errors.append(f"Anti-hollow-test gate: TelemetryAnalyticsTests.swift missing real E2E marker '{token}'")
+                errors.append(
+                    f"Anti-hollow-test gate: TelemetryAnalyticsTests.swift missing real E2E marker '{token}'"
+                )
 
     # Pre-commit hook parity gate: every commit must run TelemetryAnalyticsTests E2E suite.
     pre_commit = ios_dir / "scripts/githooks/pre-commit"
-    if pre_commit.is_file() and "TelemetryAnalyticsTests" not in pre_commit.read_text(encoding="utf-8"):
-        errors.append("Pre-commit hook missing TelemetryAnalyticsTests in fast test filter")
+    if pre_commit.is_file() and "TelemetryAnalyticsTests" not in pre_commit.read_text(
+        encoding="utf-8"
+    ):
+        errors.append(
+            "Pre-commit hook missing TelemetryAnalyticsTests in fast test filter"
+        )
 
     # No-upload-implying copy gate across all 10 Localizable.strings files.
     import re
+
     line_re = re.compile(r'^"((?:\\.|[^"\\])*)"\s*=\s*"((?:\\.|[^"\\])*)";\s*$')
     res_dir = ios_dir / "VoxtKit/Sources/VoxtUI/Resources"
     for strings_file in sorted(res_dir.glob("*.lproj/Localizable.strings")):
         loc = strings_file.parent.name
-        for lineno, line in enumerate(strings_file.read_text(encoding="utf-8").splitlines(), 1):
+        for lineno, line in enumerate(
+            strings_file.read_text(encoding="utf-8").splitlines(), 1
+        ):
             m = line_re.match(line.strip())
             if not m:
                 continue
             val_lower = m.group(2).lower()
             for word in BANNED_TELEMETRY_WORDS:
                 if word in val_lower:
-                    errors.append(f"Copy gate: {loc}/Localizable.strings:{lineno} contains upload-implying term '{word}'")
+                    errors.append(
+                        f"Copy gate: {loc}/Localizable.strings:{lineno} contains upload-implying term '{word}'"
+                    )
 
     try:
         changed = subprocess.check_output(
