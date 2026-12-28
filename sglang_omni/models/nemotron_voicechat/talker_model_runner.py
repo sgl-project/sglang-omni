@@ -233,5 +233,6 @@ class NemotronVoiceChatTalkerModelRunner(VoiceChatTalkerModelRunner):
             inputs = request.data.talker_model_inputs
             codes = codes_BQ[index : index + 1]
             inputs["prev_codes"] = codes
-            inputs["codes_rows"].append(codes[0])
+            # note (shichangs): History must neither pin the device batch nor alias the outgoing host row.
+            inputs["codes_rows"].append(host_codes_BQ[index].clone())
             inputs["stream_chunk"] = host_codes_BQ[index : index + 1]

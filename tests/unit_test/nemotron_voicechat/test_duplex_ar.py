@@ -519,6 +519,7 @@ def test_thinker_routes_tool_call_out_and_forces_response_in(
 def test_talker_samples_the_batch_once_and_gives_each_request_its_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A request's history used to keep the entire sampled batch alive."""
     sampled_row_counts: list[int] = []
 
     def sample_codes(
@@ -568,6 +569,11 @@ def test_talker_samples_the_batch_once_and_gives_each_request_its_row(
         torch.testing.assert_close(inputs["codes_rows"], [row_codes[0]])
         torch.testing.assert_close(inputs["stream_chunk"], row_codes)
         assert inputs["stream_chunk"].device.type == "cpu"
+        history_row = inputs["codes_rows"][0]
+        assert history_row.device.type == "cpu"
+        assert history_row.untyped_storage().nbytes() == history_row.nbytes
+        inputs["stream_chunk"].zero_()
+        torch.testing.assert_close(history_row, row_codes[0])
 
 
 def make_code_sampler() -> tuple[EarTtsTalker, MoGHead]:
