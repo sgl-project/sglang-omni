@@ -19,6 +19,7 @@ def in_simplified(text: str) -> str:
     return text.translate(TO_SIMPLIFIED)
 
 
+OWN_NAME = r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)"
 STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
     re.IGNORECASE,
@@ -139,16 +140,33 @@ def only_vocabulary(text: str) -> bool:
     return len(parts) >= 2 and all(part in terms for part in parts)
 
 
+def split_last_sentence(text: str) -> tuple[str, str]:
+    """What was said before the last sentence, empty for a single one, and the last sentence."""
+    starts = [
+        match.end() for match in re.finditer(r"[.!?。！？](?!\d)\s*(?=.*\w)", text)
+    ]
+    cut = starts[-1] if starts else 0
+    return text[:cut].strip(), text[cut:].strip()
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)
-    sentences = [
-        part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
-    ]
-    return bool(MISHEARD_STOP.fullmatch(text)) or any(
-        STOP_WORDS.search(sentence)
-        or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
-        for sentence in [text, *sentences[-1:]]
+    parts = re.split(r"(?<=[.!?。！？])\s*", text)
+    sentences = [text, *[part.strip() for part in parts if part.strip()][-1:]]
+    # Note (Jiaxin Deng): the model took "Lunch is in the fridge. SGLive, stop." for side talk as a whole.
+    for name in [*re.finditer(OWN_NAME, text, re.IGNORECASE)][-1:]:
+        lead = re.split(r"[^\w\s']", text[: name.start()])[-1]
+        sentences.append(f"{lead} {text[name.end() :]}".strip(" ,，.。!！、:："))
+    return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
+
+
+def says_stop(sentence: str) -> bool:
+    """Whether a sentence, or every part of it between commas, is a stop: "先停一下，别点了"."""
+    sentence = sentence.rstrip(".!?。！？ ")
+    return any(
+        all(STOP_WORDS.search(part) or STOP_SENTENCE.fullmatch(part) for part in parts)
+        for parts in ([sentence], re.split(r"[,，、]\s*", sentence))
     )
 
 

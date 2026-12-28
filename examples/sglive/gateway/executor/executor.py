@@ -236,11 +236,45 @@ class StepMetric:
 
 
 class ActionPermission(asyncio.Event):
+    """Set while the executor may act. While words are not understood, only a step that can be undone may start."""
+
     def __init__(self):
         super().__init__()
         self.generation = 0
+        self.is_careful = False
+        # Whether anything but a careful step keeps the executor from acting.
+        self.is_held = True
+        # Cleared from the first sound or typed letter until the words are judged or lost. A task reports its end only while this is set.
+        self.understood = asyncio.Event()
+        self.understood.set()
+
+    def user_speaks(self) -> None:
+        self.understood.clear()
+        self.be_careful(self.is_careful)
+
+    def user_types(self) -> None:
+        """The user is typing or has typed something for the task, so it waits at once."""
+        self.understood.clear()
+        self.clear()
+
+    def be_careful(self, is_careful: bool = True) -> None:
+        """Says whether the next step may lose something or needs an answer, so that it waits for words that may be a stop."""
+        self.is_careful = is_careful
+        if self.understood.is_set() or self.is_held:
+            pass
+        elif is_careful:
+            self.clear()
+            self.is_held = False
+        else:
+            super().set()
+
+    def set(self) -> None:
+        self.is_held = False
+        self.understood.set()
+        super().set()
 
     def clear(self) -> None:
+        self.is_held = True
         if self.is_set():
             self.generation += 1
         super().clear()
@@ -258,7 +292,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     accept_request: AcceptRequest | None = field(default=None, kw_only=True)
     clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
-    # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
+    # Cleared by a change, by words that nobody understood, and while the user types; see ActionPermission for speech.
     may_act: ActionPermission = field(default_factory=ActionPermission)
     untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
         default=None, init=False
@@ -289,6 +323,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     approves_all: bool = APPROVE_ALL
     # Marked sends that the model was told to decide on again.
     reminded: list[dict] = field(default_factory=list)
+    # The action that is being done; it stays here if a new request cuts it off.
+    cut_off_action: dict | None = field(default=None, init=False)
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
@@ -483,12 +519,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 await self.drop_drawing()
                 step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
+                self.may_act.be_careful(False)
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
                         break
-                    await self.may_act.wait()
+                    # Note (Jiaxin Deng): after lost words a task stays held, and this one has no step left to go on with.
+                    await self.may_act.understood.wait()
                     if self.stopped.is_set():
                         return None
+                    elif not self.may_act.is_set():
+                        break
                     terminal_permission = self.may_act.generation
                     if self.prefill is not None:
                         self.prefill.close()
@@ -1355,6 +1395,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # note (Haoling Pu): the rest of a long text belongs to the action that typed its start, and must not land in another field.
                             typing_started = time.perf_counter()
                             failure = ""
+                            self.may_act.be_careful(False)
                             try:
                                 moved = await self.moved_on(
                                     shot,
@@ -2220,6 +2261,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         execution_method = None
                         typed_in_rebuilt_field = False
                         observed_wait = False
+                        self.cut_off_action = action
                         try:
                             if send_needs_check and not looks_same(
                                 ScreenSample(shot), ScreenSample(send_shot)
@@ -2372,6 +2414,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             await frame_scope.aclose()
                                     else:
                                         self.page_step = None
+                                        # The screenshot before a send takes time, in which the user can begin to speak.
+                                        self.check_uninterrupted()
                                         try:
                                             observation = await self.execute(action)
                                             if isinstance(observation, dict):
@@ -2456,6 +2500,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"
                                 results[-1] = history[-1]
+                        self.cut_off_action = None
                         if status == "succeeded" and action["action"] != "wait":
                             successful_actions += 1
                             terminal_result_count = len(results)
@@ -2716,6 +2761,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         pass
                 if pending_question is not None:
                     # Note (Jinyan): release the model stream before a human may take minutes to answer.
+                    self.may_act.be_careful()
                     await self.may_act.wait()
                     if self.stopped.is_set():
                         return None
