@@ -111,6 +111,7 @@ class Routing:
     listen_ahead: ListenAhead | None
     speech: list[bytes]
     pending_audio: bytes
+    speech_caption: int | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -922,9 +923,22 @@ class Routing:
             pass
         return {"action": "look" if verdict == "change" else verdict}
 
+    def transcript(self, text: str, partial: bool) -> dict:
+        event = {"type": "user_text", "text": text, "partial": partial}
+        # A stop heard on its own does not include the carried audio.
+        if (
+            not partial
+            and self.pending is asyncio.current_task()
+            and self.pending_text is None
+            and self.speech_caption is not None
+            and not is_stop(text)
+        ):
+            event["caption_id"] = self.speech_caption
+        return event
+
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
-            await self.broadcast({"type": "user_text", "text": text, "partial": False})
+            await self.broadcast(self.transcript(text, False))
 
     async def route_utterance(
         self,
@@ -944,7 +958,7 @@ class Routing:
             if not stopping and question_id is None and REQUEST_ID.get() is None
             else None
         )
-        transcript = {"type": "user_text", "text": text, "partial": partial}
+        transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
             await self.broadcast(transcript)
         else:

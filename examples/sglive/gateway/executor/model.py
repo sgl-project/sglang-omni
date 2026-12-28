@@ -9,6 +9,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
+from itertools import groupby
 
 import anthropic
 import httpx
@@ -73,6 +74,10 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+CLICK_FORMAT = (
+    "a click needs coordinates: find the target on this screen and write click X Y NAME, "
+    "or scroll if it is out of view"
+)
 TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
@@ -1009,6 +1014,28 @@ class ModelCalls:
             )
         else:
             pass
+        # Group before hiding SKIPPED. A skipped action also breaks a run of format errors.
+        if not DESKTOP and STYLE == "line":
+            failure = f"   FAILED: {CLICK_FORMAT}"
+            compact = []
+            for line, group in groupby(history):
+                if not line.startswith("click ") or not line.endswith(failure):
+                    compact.extend(group)
+                    continue
+                command = line.removesuffix(failure)
+                copies = list(group)
+                # Even the full error message could be part of a valid button name.
+                if (
+                    len(copies) > 1
+                    and self.read_action(command)["action"] == "unreadable"
+                ):
+                    compact.append(
+                        f"{command}   FAILED: rejected {len(copies)} times without clicking. "
+                        "Write click X Y NAME with spaces, without brackets or commas."
+                    )
+                else:
+                    compact.extend(copies)
+            history = compact
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]

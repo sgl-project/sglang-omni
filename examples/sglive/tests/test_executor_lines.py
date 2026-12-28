@@ -120,6 +120,75 @@ def test_malformed_line_is_a_failed_step(
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
 
+def test_invalid_click_retries_keep_the_previous_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run of rejected click lines pushed the last executed click out of the model history."""
+    valid = "click 500 500 Target"
+    invalid = "click [324, 522] Open review"
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Finished"
+        assert await page.title() == "1"
+        assert valid in texts[-1]
+        assert "rejected 12 times without clicking" in texts[-1]
+        assert texts[-1].count(invalid) == 1
+        assert "click X Y NAME" in texts[-1]
+        assert len(set(texts)) == len(texts)
+
+    run_script(
+        monkeypatch,
+        [valid + "\n"] + [invalid + "\n"] * 12 + ["done Finished"],
+        check,
+        "<button style='position:absolute;inset:0' onclick='document.title=String(++n)'>Target</button><script>let n=0</script>",
+        events=events,
+    )
+    assert (
+        sum(e["type"] == "action_feedback" and e["status"] == "failed" for e in events)
+        == 12
+    )
+
+
+def test_a_wait_separates_identical_click_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = "click [324, 522] Open review"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert texts[-1].count(invalid) == 2
+        assert texts[-1].count("rejected 2 times") == 2
+        assert "wait" in texts[-1]
+        assert answer == "Finished"
+
+    misses = [invalid + "\n"] * 2
+    run_script(monkeypatch, [*misses, "wait\n", *misses, "done Finished"], check)
+
+
+def test_only_adjacent_rejected_clicks_are_grouped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = "click [324, 522] Open review"
+
+    async def check(page, runner, answer, texts) -> None:
+        failure = texts[1].splitlines()[-1]
+        other = failure.replace("324", "420")
+        skipped = "SKIPPED: click"
+        # A real button name can contain the same feedback as a rejected command.
+        valid = failure.replace("[324, 522]", "324 522")
+        lines = [failure, skipped, failure, other, valid, valid, skipped]
+        text = await runner.step_text("request", lines)
+        assert text.endswith(
+            "\n".join([failure, failure, other, valid, valid, skipped])
+        )
+        monkeypatch.setattr(model, "DESKTOP", True)
+        runner.offers = AsyncMock(return_value=("", "", ""))
+        text = await runner.step_text("request", [failure, failure])
+        assert text.endswith(f"{failure}\n{failure}")
+
+    run_script(monkeypatch, [invalid + "\n", "done Finished"], check)
+
+
 def test_an_open_line_in_the_browser_fails_the_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3052,6 +3121,51 @@ def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
     # After a wait the same small changes say that something did happen.
     waited = screen.no_effect(sample(True), sample(False), ["wait"])
     assert waited == (screen.WAITED_NOTE if note == "NO EFFECT" else "")
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG"])
+def test_screen_change_detects_equal_luminance_colors(image_format: str) -> None:
+    """A status indicator that changes color was reported as having no effect."""
+
+    def sample(box_color: tuple[int, int, int], size: int) -> screen.ScreenSample:
+        image = Image.new("RGB", (1280, 720), "white")
+        image.paste(box_color, (266, 150, 266 + size, 150 + size))
+        buffer = io.BytesIO()
+        image.save(buffer, image_format, quality=70)
+        return screen.ScreenSample(buffer.getvalue())
+
+    red, green = (255, 0, 0), (0, 130, 0)
+    before, after = sample(red, 10), sample(green, 10)
+    assert screen.looks_same(before, after)
+    assert screen.classify_wait_change(before, after) is screen.VisualChange.UNCHANGED
+    changed_area = screen.small_change(before, after, pixels=True)
+    if image_format == "PNG":
+        assert changed_area == "266 150 to 276 160"
+    else:
+        assert changed_area
+    assert screen.no_effect(after, before, ["click 210 215 Status"]).startswith(
+        "SMALL CHANGE"
+    )
+    assert screen.no_effect(after, before, ["wait"]) == ""
+    assert (
+        screen.no_effect(sample(green, 300), sample(red, 300), ["click 210 215 Status"])
+        == ""
+    )
+    assert screen.no_effect(after, after, ["click 210 215 Status"]).startswith(
+        "NO EFFECT"
+    )
+
+
+def test_color_noise_does_not_hide_an_unchanged_screen() -> None:
+    def sample(color: tuple[int, int, int]) -> screen.ScreenSample:
+        buffer = io.BytesIO()
+        Image.new("RGB", (128, 80), color).save(buffer, "PNG")
+        return screen.ScreenSample(buffer.getvalue())
+
+    before, after = sample((128, 128, 128)), sample((130, 127, 128))
+    assert screen.no_effect(after, before, ["click 210 215 Status"]).startswith(
+        "NO EFFECT"
+    )
 
 
 @pytest.mark.parametrize("wanted", [8, 99])

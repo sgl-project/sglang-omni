@@ -388,6 +388,7 @@ let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
+let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
@@ -472,8 +473,13 @@ function log(text, cls) {
   $("log").prepend(line);
   while ($("log").children.length > 150) $("log").lastChild.remove();
 }
-function caption(text, cls) {
+function caption(text, cls, id) {
+  if (id != null) {
+    const previous = [...$("captions").children].find(line => line.captionId === id);
+    if (previous) return showText(previous, text);
+  }
   const line = document.createElement("div");
+  line.captionId = id;
   line.className = cls;
   showText(line, text);
   $("captions").appendChild(line);
@@ -600,7 +606,7 @@ function startTask(e) {
   pendingAction = null;
 }
 function completedLabel() {
-  const steps = actionRows.size;
+  const steps = $("activity").children.length;
   // A page that connected in the middle of a task does not know when it was asked.
   const seconds = taskFrom && ((performance.now() - taskFrom) / 1000).toFixed(1);
   return () => [texts.taskDone, steps && texts.steps(steps), seconds && texts.seconds(seconds)].filter(Boolean).join(" · ");
@@ -925,12 +931,14 @@ ws.onmessage = (message) => {
   }
   if (e.type === "speech_started") {
     pendingSpeech = true;
+    hasSpeechText = false;
     showText($("heard"), () => "…");
     const isActing = taskActive;
     showText($("voiceState"), () => isActing ? texts.listeningActionsOnHold : texts.listening);
   }
-  if (e.type === "speech_stopped" && pendingSpeech) showText($("voiceState"), () => texts.phases.recognizing);
+  if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
   if (e.type === "user_text") {
+    if (pendingSpeech) hasSpeechText = Boolean(e.text);
     showText($("heard"), () => e.text || "—");
     // A dictation action can finish after the next sentence starts. End recognition on the final transcript.
     if (!e.partial && taskActive && taskRoute === "dictation" && pendingQuestionId === null) {
@@ -939,7 +947,7 @@ ws.onmessage = (message) => {
     } else showText($("voiceState"), () => e.partial ? texts.phases.recognizing : texts.phases.routing);
     if (!e.partial) {
       requestedAt = performance.now();
-      caption(() => texts.youSaid(e.text), "you");
+      caption(() => texts.youSaid(e.text), "you", e.caption_id);
     }
   }
   if (e.type === "phase" && texts.phases[e.phase]) {

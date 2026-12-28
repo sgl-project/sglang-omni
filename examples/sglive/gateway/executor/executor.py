@@ -49,6 +49,7 @@ from gateway.executor.checks import (
 )
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import (
+    CLICK_FORMAT,
     REQUEST,
     ModelCalls,
     list_rows,
@@ -1613,8 +1614,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             explanation = action.get(
                                 "message",
                                 (
-                                    "a click needs coordinates: find the target on this screen and write click X Y NAME, "
-                                    "or scroll if it is out of view"
+                                    CLICK_FORMAT
                                     if line.startswith("click ")
                                     else "not a valid command, write it exactly in one of the forms above"
                                 ),
