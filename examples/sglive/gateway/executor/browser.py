@@ -1145,7 +1145,10 @@ class BrowserActions:
                 await page.keyboard.press("ControlOrMeta+a")
                 if focused is not None and not await self.answered(
                     focused.evaluate(
-                        "e=>e.isConnected&&e.ownerDocument.hasFocus()&&e.getRootNode().activeElement===e"
+                        "(e,replace)=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
+                        "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
+                        kind == "type",
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")
