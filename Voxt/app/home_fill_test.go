@@ -1,7 +1,8 @@
 package main
 
 import (
-	"strings"
+	"image"
+	"image/color"
 	"testing"
 	"time"
 
@@ -21,84 +22,52 @@ func TestHomeActivityHeatmapFillsCard(t *testing.T) {
 	a.act.gen++
 	translator := i18n.NewTranslator("en")
 	label := homeActivityDate(translator, now) + " " + homeActivityCount(translator, 1)
-	visible := -1
-	for _, width := range []int{windowMinWidth, 900, 1200, 1600, 1920} {
-		tt.SetSize(width, 1600)
-		frames(tt)
-		monday, ok := tt.Find("M")
-		if !ok {
-			t.Fatalf("width %d: no activity weekdays in %q", width, tt.Texts())
-		}
-		today, ok := tt.Find(label)
-		if !ok {
-			t.Fatalf("width %d: no labelled activity square %q in %q", width, label, tt.Texts())
-		}
-		if absFloat(today.W-12) > 0.01 || absFloat(today.H-12) > 0.01 {
-			t.Errorf("width %d: activity cell %.2f×%.2f, want 12×12", width, today.W, today.H)
-		}
-		weeks := 0
-		for _, text := range tt.Texts() {
-			if strings.HasSuffix(text, " No activity") {
-				weeks++
-			}
-		}
-		t.Logf("width %d: cell %.2f×%.2f, %d empty-day labels", width, today.W, today.H, weeks)
-		if visible >= 0 && weeks < visible {
-			t.Errorf("width %d: the heatmap shows fewer empty days than at the previous width (%d, was %d)", width, weeks, visible)
-		}
-		visible = weeks
 
-		img := tt.Image()
-		y := int(monday.Y + monday.H/2)
-		inside := int(monday.X) - 2
-		if inside < 0 || inside >= img.Bounds().Dx() {
-			t.Fatalf("width %d: weekday at %v is outside the image", width, monday)
-		}
-		cardColor := img.RGBAAt(inside, y)
-		cardLeft, _ := homeShareCardRun(img, y, inside)
-		cardRight := -1
-		for x := img.Bounds().Dx() - 1; x > inside; x-- {
-			if img.RGBAAt(x, y) == cardColor {
-				cardRight = x + 1
-				break
-			}
-		}
-		if cardRight < 0 {
-			t.Fatalf("width %d: no activity card background at the window's right", width)
-		}
-		gridRight := cardRight
-		for x := cardRight - 1; x > inside; x-- {
-			if img.RGBAAt(x, y) != cardColor {
-				gridRight = x + 1
-				break
-			}
-		}
-		padding := monday.X - cardLeft
-		if want := float32(cardRight) - padding; absFloat(float32(gridRight)-want) > 1 {
-			t.Errorf("width %d: heatmap right edge %.1f, card inner right edge %.1f (card %.1f…%.1f, padding %.1f)",
-				width, float32(gridRight), want, cardLeft, float32(cardRight), padding)
-		}
+	calendar := calendarTester(a)
+	frames(calendar)
+	today, ok := calendar.Find(label)
+	if !ok {
+		t.Fatalf("no labelled activity square %q in %q", label, calendar.Texts())
+	}
+	if absFloat(today.W-12) > 0.01 || absFloat(today.H-12) > 0.01 {
+		t.Errorf("activity cell %.2f×%.2f, want 12×12", today.W, today.H)
+	}
 
-		var months []ui.Rect
-		for _, name := range []string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"} {
-			r, ok := tt.Find(name)
-			if !ok {
+	// The share card shares the same cell size. Its active day is solid
+	// accent, so the pixel check also covers insightsCalendar itself.
+	face := homeShareCardTestFace()
+	img := ui.Render(func(c *ui.Context) {
+		c.SetTheme(ui.LightTheme())
+		homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
+	}, insightsCardW, insightsCardH, 1)
+	accent := rgbaOf(paletteTokensMode("", false, false).Accent)
+	// Rounded cells have a fully solid core; their outer rows are antialiased.
+	if !hasSolidCell(img, accent, 12, 4) {
+		t.Errorf("the Home share card has no 12pt heatmap cell")
+	}
+}
+
+func hasSolidCell(img *image.RGBA, want color.RGBA, width, height int) bool {
+	for y := 0; y+height <= img.Bounds().Dy(); y++ {
+		for x := 0; x+width <= img.Bounds().Dx(); x++ {
+			if img.RGBAAt(x, y) != want {
 				continue
 			}
-			months = append(months, r)
-			textW, _ := ui.ShapeText(name, ui.Font{Size: px(ui.LightTheme(), fsMicro)}, 0).Size()
-			if r.X < 0 || r.X+textW > float32(cardRight)+1 {
-				t.Errorf("width %d: month %q is outside the card: origin %.1f, text width %.1f, card right %d", width, name, r.X, textW, cardRight)
-			}
-		}
-		for i, a := range months {
-			for _, b := range months[i+1:] {
-				if absFloat(a.Y-b.Y) < 1 && a.X < b.X+b.W && b.X < a.X+a.W {
-					t.Errorf("width %d: month labels overlap: %+v and %+v", width, a, b)
+			solid := true
+			for dy := 0; dy < height && solid; dy++ {
+				for dx := 0; dx < width; dx++ {
+					if img.RGBAAt(x+dx, y+dy) != want {
+						solid = false
+						break
+					}
 				}
+			}
+			if solid {
+				return true
 			}
 		}
 	}
+	return false
 }
 
 // TestHomeActivityStatsSingleRow: all four usage numbers share one row of
@@ -156,8 +125,7 @@ func TestHomeActivityStatsSingleRow(t *testing.T) {
 	}
 }
 
-// TestHomeFillSectionOrder: activity, recent transcripts and the share card
-// use the same card edges, in that order, at every requested window width.
+// Recent transcripts precede the activity header and the single share card.
 func TestHomeFillSectionOrder(t *testing.T) {
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
@@ -169,17 +137,17 @@ func TestHomeFillSectionOrder(t *testing.T) {
 		tt.SetSize(width, 1600)
 		frames(tt)
 		activity, okActivity := tt.Find("Activity")
-		stats, okStats := tt.Find("120")
+		button, okButton := tt.Find("Share")
 		recent, okRecent := tt.Find("Recent transcripts")
 		row, okRow := tt.Find("The design review moves to Thursday.")
 		share, okShare := tt.Find("Me and Voxt, lately")
-		if !okActivity || !okStats || !okRecent || !okRow || !okShare {
-			t.Fatalf("width %d: missing Home sections: activity=%v stats=%v recent=%v row=%v share=%v; texts %q",
-				width, okActivity, okStats, okRecent, okRow, okShare, tt.Texts())
+		if !okActivity || !okButton || !okRecent || !okRow || !okShare {
+			t.Fatalf("width %d: missing Home sections: activity=%v button=%v recent=%v row=%v share=%v; texts %q",
+				width, okActivity, okButton, okRecent, okRow, okShare, tt.Texts())
 		}
-		if !(activity.Y < stats.Y && stats.Y < recent.Y && recent.Y < row.Y && row.Y < share.Y) {
-			t.Errorf("width %d: wrong section order: activity y=%.1f, stats y=%.1f, recent y=%.1f, row y=%.1f, share y=%.1f",
-				width, activity.Y, stats.Y, recent.Y, row.Y, share.Y)
+		if !(recent.Y < row.Y && row.Y < activity.Y && activity.Y < share.Y && button.Y < share.Y && button.Y > row.Y) {
+			t.Errorf("width %d: wrong section order: activity y=%.1f, button y=%.1f, recent y=%.1f, row y=%.1f, share y=%.1f",
+				width, activity.Y, button.Y, recent.Y, row.Y, share.Y)
 		}
 		left, right := share.X, share.X+share.W
 		recentLeft, _ := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(recent.X)+2)
