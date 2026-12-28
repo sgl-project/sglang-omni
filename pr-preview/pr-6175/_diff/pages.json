@@ -1,6 +1,24 @@
 {
   "changed": [
     {
+      "page": "basic_usage/asr.html",
+      "title": "ASR Model Usage",
+      "added": 12,
+      "removed": 3
+    },
+    {
+      "page": "basic_usage/audio_translations.html",
+      "title": "Audio Translations",
+      "added": 2,
+      "removed": 0
+    },
+    {
+      "page": "basic_usage/tts.html",
+      "title": "TTS Model Usage",
+      "added": 13,
+      "removed": 1
+    },
+    {
       "page": "cookbook/amphionlive.html",
       "title": "AmphionLive-1.0",
       "added": 2,
@@ -13,9 +31,57 @@
       "removed": 0
     },
     {
+      "page": "cookbook/fun_asr.html",
+      "title": "Fun-ASR-Nano",
+      "added": 6,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/fun_cosyvoice3.html",
+      "title": "Fun-CosyVoice3",
+      "added": 6,
+      "removed": 4
+    },
+    {
+      "page": "cookbook/higgs_tts.html",
+      "title": "Higgs TTS",
+      "added": 5,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/minimax_music3.html",
+      "title": "MiniMax Music 3",
+      "added": 36,
+      "removed": 0
+    },
+    {
       "page": "cookbook/nemotron3_5_asr.html",
       "title": "Nemotron 3.5 ASR",
       "added": 9,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/nemotron_voicechat.html",
+      "title": "NemotronLabs VoiceChat",
+      "added": 29,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/personaplex.html",
+      "title": "PersonaPlex",
+      "added": 2,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/sglive.html",
+      "title": "SGLive: Voice Computer Use",
+      "added": 37,
+      "removed": 0
+    },
+    {
+      "page": "cookbook/sophon_realtime_v2.html",
+      "title": "Sophon-Realtime v2",
+      "added": 85,
       "removed": 0
     },
     {
@@ -25,12 +91,39 @@
       "removed": 59
     },
     {
+      "page": "developer_reference/ci_labels.html",
+      "title": "CI Workflows and Labels",
+      "added": 8,
+      "removed": 2
+    },
+    {
+      "page": "developer_reference/config.html",
+      "title": "Config",
+      "added": 3,
+      "removed": 2
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 13,
+      "removed": 10
+    },
+    {
       "page": "other_platforms/installation_cpu.html",
       "title": "Installation \u2014 Intel CPU",
-      "added": 10,
+      "added": 13,
+      "removed": 0
+    },
+    {
+      "page": "other_platforms/installation_xpu.html",
+      "title": "Installation \u2014 Intel XPU",
+      "added": 1,
       "removed": 0
     }
   ],
-  "added": [],
+  "added": [
+    "cookbook/companies/kyutai.html",
+    "cookbook/moshi.html"
+  ],
   "removed": []
 }
