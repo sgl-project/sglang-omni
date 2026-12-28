@@ -717,6 +717,30 @@ def real_stages(controller, relay, *, reasoner_script, generator_script):
     return stages, crossed
 
 
+@pytest.mark.parametrize("stop_before_start", [True, False])
+def test_output_relay_honors_shutdown(
+    monkeypatch: pytest.MonkeyPatch, stop_before_start: bool
+) -> None:
+    """The relay picked up work after shutdown or forwarded a result received during shutdown."""
+    relay = create_umm_output_stage()
+    relay.inbox.put(IncomingMessage("req", "new_request", initial()))
+    receive = relay.inbox.get
+
+    def receive_during_shutdown(timeout: float | None = None) -> IncomingMessage:
+        assert not stop_before_start, "received work after shutdown"
+        message = receive(timeout=timeout)
+        relay.stop()
+        return message
+
+    monkeypatch.setattr(relay.inbox, "get", receive_during_shutdown)
+    if stop_before_start:
+        relay.stop()
+    else:
+        pass
+    relay.start()
+    assert relay.outbox.empty()
+
+
 def start_relay():
     relay = create_umm_output_stage()
 

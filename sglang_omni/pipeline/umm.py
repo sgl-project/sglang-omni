@@ -711,19 +711,21 @@ class UMMOutputRelay:
     def __init__(self) -> None:
         self.inbox: queue.Queue[IncomingMessage] = queue.Queue()
         self.outbox: queue.Queue[OutgoingMessage] = queue.Queue()
-        self.running = False
+        # note (shichangs): The stage can stop the relay between warmup and start.
+        self.running = True
 
     def warm_up_serving_thread(self) -> None:
         """Keep the scheduler contract. The relay has nothing to warm."""
 
     def start(self) -> None:
-        self.running = True
         while self.running:
             try:
                 message = self.inbox.get(timeout=0.1)
             except queue.Empty:
                 continue
-            if message.type == "stream_chunk":
+            if not self.running:
+                break
+            elif message.type == "stream_chunk":
                 item = message.data
                 assert isinstance(item, StreamItem), "stages deliver StreamItem chunks"
                 self.outbox.put(
