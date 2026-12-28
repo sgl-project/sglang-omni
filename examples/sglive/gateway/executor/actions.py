@@ -23,6 +23,7 @@ ENDS_STEP = (
     "drag",
     "hold",
     "draw",
+    "annotate",
     "long_press",
     "open_app",
     "wait",
@@ -131,6 +132,7 @@ LINE_COMMANDS = (
     "double",
     "drag",
     "draw",
+    "annotate",
     "open",
     "type",
     "append",
@@ -208,6 +210,8 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
+    elif kind == "annotate":
+        return not DESKTOP and not in_text
     elif kind == "draw":
         return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
@@ -298,6 +302,25 @@ def parse_action(line: str) -> dict:
             "to_x": int(coordinates_match.group(3)),
             "to_y": int(coordinates_match.group(4)),
             "element": (coordinates_match.group(5) or "").strip(),
+        }
+    elif kind == "annotate" and not DESKTOP:
+        if rest == "clear":
+            return {"action": kind, "kind": "clear"}
+        shape, _, target = rest.partition(" ")
+        text, _, note = target.partition(" | ")
+        if shape not in ("highlight", "circle", "ring", "arrow") or not text.strip():
+            raise ValueError(
+                "Expected annotate highlight/circle/ring/arrow TEXT or annotate clear"
+            )
+        if len(text) > 512 or len(note) > 80:
+            raise ValueError(
+                "Use up to 512 characters of page text and 80 characters for the label"
+            )
+        return {
+            "action": kind,
+            "kind": shape,
+            "text": text.strip(),
+            "note": note.strip(),
         }
     elif kind == "draw" and (drawing := DRAW_LINE.match(rest)):
         return {
