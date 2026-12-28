@@ -45,8 +45,10 @@ def flow() -> cfm.ConditionalFlowMatching:
     torch.manual_seed(SEED)
     with torch.device("cuda"):
         flow = cfm.ConditionalFlowMatching()
+    # note (XXXXRT666): a conversion after the fusion would leave the fused weights in float32, and the next PyTorch step would fuse them again without FP8.
+    flow.half()
     flow.estimator.fuse_projections(fp8=True)
-    return flow.half().eval().requires_grad_(False)
+    return flow.eval().requires_grad_(False)
 
 
 def noise_ratio(actual: torch.Tensor, expected: torch.Tensor) -> float:
