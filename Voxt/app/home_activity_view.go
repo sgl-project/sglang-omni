@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	activityCell   = 10 // the legend's squares
-	activityGap    = 4  // a third of a square: each day reads apart
-	activityRadius = 3
+	activityCell    = 10 // the legend's squares
+	activityCellMax = 12 // the calendar's, at most
+	activityGap     = 4  // a third of a square: each day reads apart
+	activityRadius  = 3
 	// activityEmpty is a day without results: the accent, faint, so the
 	// calendar keeps to the theme's color rather than a gray of its own.
 	activityEmpty = 0.1
@@ -30,7 +31,8 @@ const (
 
 func homeActivitySection(c *ui.Context, state *homeViewState, actions homeActions) {
 	t := c.Theme()
-	if state.Insights == nil {
+	act := state.Activity
+	if act == nil {
 		return // the log is on its way
 	}
 	ui.Row(c.Key("activity-title")).AlignItems(ui.Center).Children(func() {
@@ -44,22 +46,15 @@ func homeActivitySection(c *ui.Context, state *homeViewState, actions homeAction
 		caption(c, i18n.T("History is off, so nothing is counted."))
 		return
 	}
-	// Keep the header in view when scrolled to the bottom of a short window.
-	_, height := c.Size()
-	available := height - titleBarHeight - px(t, 40+sp4+44)
-	if available >= insightsCardH || height <= 0 {
-		homeInsights(c, state)
-		return
-	}
-	scale := max(float32(.5), available/insightsCardH)
-	slot := ui.Box(c.Key("overview-fit")).FillWidth().Shrink(0).Height(insightsCardH * scale)
-	width := slot.Bounds().W
-	if width <= 0 {
-		width = insightsCardW
-	}
-	slot.Children(func() {
-		ui.Box(c.Key("overview-face")).Absolute().Left(0).Top(0).Size(width/scale, insightsCardH).
-			TransformOrigin(0, 0).Scale(scale, scale).Children(func() { homeInsights(c, state) })
+	fillCard(c.Key("home-activity")).Children(func() {
+		// The numbers sit on the calendar's middle line: the legend over the
+		// squares is as tall as the months under them.
+		ui.Row(c.Key("activity-body")).Gap(px(t, sp6)).AlignItems(ui.Center).Children(func() {
+			ui.Column(c.Key("activity-calendar")).Gap(px(t, activityGap)).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				homeActivityCalendar(c, act, actions)
+			})
+			homeActivityNumbers(c, act.Stats, actions)
+		})
 	})
 }
 
@@ -82,20 +77,28 @@ func homeActivityCalendar(c *ui.Context, act *homeActivityViewState, actions hom
 	homeActivityGrid(c, act, actions)
 }
 
-// homeActivityNumbers is the four usage numbers below the calendar, in
-// small cards with their values on one baseline.
+// homeActivityGridW is the widest the calendar grows: its weekdays'
+// column and its weeks at activityCellMax.
+func homeActivityGridW(c *ui.Context, act *homeActivityViewState) float32 {
+	t := c.Theme()
+	return px(t, activityDayW) + float32(len(act.Weeks))*(px(t, activityCellMax)+px(t, activityGap))
+}
+
+// homeActivityNumbers is the four usage numbers beside the calendar,
+// after a hairline.
 func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actions homeActions) {
 	t := c.Theme()
 	k := tok(t)
-	ui.Row(c.Key("activity-numbers")).Gap(px(t, sp2)).Children(func() {
+	ui.Box(c.Key("numbers-line")).Width(1).AlignSelf(ui.Stretch).Background(k.Line).Shrink(0)
+	ui.Column(c.Key("activity-numbers")).Gap(px(t, sp4)).Justify(ui.Center).Padding(0, px(t, sp2)).Shrink(0).Children(func() {
 		for index, stat := range stats {
-			card(c.Key(index)).Grow(1).Basis(0).MinWidth(0).Padding(px(t, sp2), px(t, sp3)).Gap(px(t, 2)).Label(stat.Value + " " + stat.Label).Children(func() {
+			ui.Row(c.Key(index)).Gap(px(t, 8)).AlignItems(ui.End).Label(stat.Value + " " + stat.Label).Children(func() {
 				// Keep the same line height when CJK glyphs use a fallback font.
-				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4).MinWidth(0).Ellipsis("…")
+				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4)
 				if index == 1 {
-					ghostBase(c.Key("stats-range")).Label(stat.Label).Gap(px(t, 3)).AlignSelf(ui.Start).Margin(-1, 0).Children(func() {
-						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().MinWidth(0).Ellipsis("…")
-						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3).Shrink(0)
+					ghostBase(c.Key("stats-range")).Label(stat.Label).Gap(px(t, 3)).Margin(0, 0, px(t, 3), 0).Children(func() {
+						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine()
+						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
 					}).Menu(func(menu *ui.Menu) {
 						for _, p := range []struct{ id, label string }{{"1d", i18n.T("1 day")}, {"1w", i18n.T("Last week")}, {"", i18n.T("30 days")}, {"1y", i18n.T("Last year")}, {"all", i18n.T("All time")}} {
 							if menu.Item(p.label).Checked(p.id == stat.Period).Chosen() {
@@ -105,7 +108,7 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 					})
 					return
 				}
-				ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().MinWidth(0).Ellipsis("…")
+				ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Margin(0, 0, px(t, 3), 0)
 			})
 		}
 	})
@@ -113,13 +116,13 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 
 // homeActivityGrid is a row a weekday (its name, then that day of each
 // week), and the months under the weeks they start in. The squares share
-// the card's full width. When it appears, the days with results light up
-// a week after another, from left to right.
+// the card's width, up to activityCellMax each. When it appears, the days
+// with results light up a week after another, from left to right.
 func homeActivityGrid(c *ui.Context, act *homeActivityViewState, actions homeActions) {
 	t := c.Theme()
 	k := tok(t)
 	gap := px(t, activityGap)
-	grid := ui.Column(c.Key("activity-grid")).Gap(gap)
+	grid := ui.Column(c.Key("activity-grid")).Gap(gap).MaxWidth(homeActivityGridW(c, act))
 	tl := grid.Timeline("light", ui.TimelineOptions{})
 	lit := make([]float32, len(act.Weeks))
 	for week := range lit {

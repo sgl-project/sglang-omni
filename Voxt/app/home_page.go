@@ -21,23 +21,14 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 			if state.Error != "" {
 				notice(c, "home-history-error", noticeError, i18n.T("Could not read the history."), state.Error, nil, nil)
 			}
+			homeActivitySection(c, state, actions)
 			homeRecent(c, state, actions)
 			homeReadiness(c, state, actions)
 			homeSteps(c, state, actions)
 			homeModels(c, state, actions)
 			homeNext(c, state, actions)
-			homeActivitySection(c, state, actions)
 		})
 	})
-}
-
-// homeInsights is the share card's own face, directly on Home. It uses the
-// same component and settled layout as Share, without opening the deck.
-func homeInsights(c *ui.Context, state *homeViewState) {
-	if state.Insights == nil || !state.KeepHistory {
-		return
-	}
-	insightsCardFace(c, state.Insights, insightsSettled, false, insightsAppPalette(c))
 }
 
 // homeSection is a card under its title, with trailing at the title's right.

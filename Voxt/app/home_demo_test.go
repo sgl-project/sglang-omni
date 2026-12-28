@@ -16,6 +16,7 @@ func TestHomeDemoActionControls(t *testing.T) {
 		want    []string
 	}{
 		{name: "share stats", fixture: "en/home-normal", steps: historySteps("Share"), want: []string{"openInsightsShare"}},
+		{name: "stats range", fixture: "en/home-normal", steps: []historyDemoStep{{label: "30 days"}, {label: "All time", menu: true}}, want: []string{"setHomeStatsRange all"}},
 		{name: "recent copy", fixture: "en/home-recent", steps: historySteps("Copy: Transcribe in Slack, 2 minutes ago"), want: []string{`copyHistoryText "The design review moves to Thursday."`}},
 		{name: "recent open", fixture: "en/home-recent", steps: []historyDemoStep{{label: "The design review moves to Thursday.", click: true}}, want: []string{"navigate /history", "openHistoryDetail slack"}},
 		{name: "add shortcut", fixture: "en/home-shortcut-missing", steps: historySteps("Add a shortcut to start"), want: []string{"addHomeShortcut"}},
@@ -76,12 +77,12 @@ func TestHomeDemoUsage(t *testing.T) {
 	}
 	selectMeetingDemoFixture(t, host, "en/home-normal")
 	tester := newMeetingDemoTester(t, host)
-	for _, text := range []string{"Activity", "Me and Voxt, lately", "Share", "151", "Fixture speech model", "Get the most out of Voxt", "1 of 5 done"} {
+	for _, text := range []string{"Activity", "30 days", "Latency", "150", "Fixture speech model", "Get the most out of Voxt", "1 of 5 done"} {
 		if !tester.HasText(text) {
 			t.Errorf("no %q in %q", text, tester.Texts())
 		}
 	}
-	for _, text := range []string{"Recent results", "Try it", "By feature", "Last 30 days", "Looking back", "View activity details", "Show overview", "Earlier weeks", "30 days", "Latency"} {
+	for _, text := range []string{"Recent results", "Try it", "By feature", "Last 30 days", "Looking back"} {
 		if tester.HasText(text) {
 			t.Errorf("removed Home section %q is still visible", text)
 		}
@@ -95,7 +96,7 @@ func TestHomeDemoUsage(t *testing.T) {
 
 	selectMeetingDemoFixture(t, host, "en/home-history-off")
 	tester = newMeetingDemoTester(t, host)
-	if !tester.HasText("History is off, so nothing shows here") || tester.HasText("characters a minute") || tester.HasText("View activity details") || tester.HasText("Me and Voxt, lately") {
+	if !tester.HasText("History is off, so nothing shows here") || tester.HasText("characters a minute") {
 		t.Fatalf("history-off Home: %q", tester.Texts())
 	}
 }
