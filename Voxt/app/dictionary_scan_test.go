@@ -135,7 +135,7 @@ func TestScanButtonNeedsTheTranscribeLanguageModel(t *testing.T) {
 			if a.dictUI.scanOpen || has(tt, "开始") {
 				t.Fatalf("the button opened the dialog: %q", tt.Texts())
 			}
-			if !has(tt, "先给转录选一个语言模型") {
+			if !has(tt, "请先为转录选择语言模型") {
 				t.Errorf("no explanation: %q", tt.Texts())
 			}
 			clickControl(t, tt, "打开模型")
@@ -152,7 +152,7 @@ func TestScanButtonOpensAndShowsWhatItWillSend(t *testing.T) {
 	if !a.dictUI.scanOpen || !has(tt, want) {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
-	if has(tt, "先给转录选一个语言模型") {
+	if has(tt, "请先为转录选择语言模型") {
 		t.Error("the note is on with a model chosen")
 	}
 }

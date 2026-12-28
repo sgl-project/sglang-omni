@@ -22,7 +22,7 @@
       false,
       false
     ],
-    "title": "试一试转录",
+    "title": "试用转录",
     "subtitle": "转录把你说的话写成文字。按下快捷键（或点“开始”），读下面这句话，再按一次结束。",
     "recording": false,
     "try": {
@@ -45,7 +45,7 @@
         "AudioSmith 的“转录”也在用"
       ],
       "passed": false,
-      "sample_title": "读这句话，或者随便说点什么",
+      "sample_title": "请朗读下面的句子，也可以说任意内容",
       "sample_text": "嗯，那个设计评审改到周四下午，不对，周五上午，议程我今晚发出来。",
       "sample_action": false,
       "hint": "",

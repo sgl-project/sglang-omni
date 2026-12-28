@@ -7,7 +7,7 @@
       "groups": [
         {
           "key": "remote-mine",
-          "title": "已设置",
+          "title": "设置",
           "cards": [
             {
               "kind": "llm",

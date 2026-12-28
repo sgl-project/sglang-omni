@@ -383,7 +383,7 @@ func TestTaskPermissionChinese(t *testing.T) {
 		{"bash", `{"command":"cat $(pwd)"}`, "具体影响无法确认", ""},
 		{"write", `{"file_path":"/tmp/a","content":""}`, "要写入 a", "原有内容会被清空"},
 		{"grep", `{"pattern":"合同","path":"/tmp/docs"}`, "在文件内容中搜索 合同", "搜索范围：/tmp/docs"},
-		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "它想发邮件给 a@example.org", "邮件主题：日程"},
+		{"send_email", `{"to":"a@example.org","subject":"日程"}`, "请求发送邮件给 a@example.org", "邮件主题：日程"},
 	} {
 		v := buildTaskAsk(translator, harness.Ask{Step: harness.Step{Tool: tc.tool, Input: tc.input}}, taskStateInput{})
 		if tc.tool == "send_email" && v.Confirm != "允许" {

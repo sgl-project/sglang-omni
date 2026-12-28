@@ -6,7 +6,7 @@
     "groups": [
       {
         "key": "remote-asr-mine",
-        "title": "已设置",
+        "title": "设置",
         "cards": [
           {
             "kind": "asr",

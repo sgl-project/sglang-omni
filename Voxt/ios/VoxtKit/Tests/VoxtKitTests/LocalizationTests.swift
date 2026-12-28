@@ -88,6 +88,9 @@ import VoxtBridge
         #expect(zh["Providers"] == "模型提供方")
         let allowedYu = try NSRegularExpression(pattern: #"与(?:默认|这台|现有|桌面端|词条|主|此|之|其他|它|该)"#)
         for (key, value) in zh {
+            for word in ["搞定", "随便", "随手"] {
+                #expect(!value.contains(word), "colloquial UI wording \(word) (\(key)): \(value)")
+            }
             #expect(!value.contains("语音模型"), "speech models are 语音识别模型: \(value)")
             #expect(!value.contains("服务商"), "providers should use neutral 模型提供方/提供方, not 服务商: \(value)")
             #expect(!value.contains("提供商"), "providers should use neutral 模型提供方/提供方, not 提供商: \(value)")

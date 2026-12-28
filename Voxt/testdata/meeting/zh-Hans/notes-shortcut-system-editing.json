@@ -45,7 +45,7 @@
       "system_codes": [
         "editing"
       ],
-      "empty_hint": "选一个键，开始记笔记"
+      "empty_hint": "请选择快捷键，即可在任意 App 中记录笔记"
     },
     "shortcuts": {
       "prefix": "tr",
