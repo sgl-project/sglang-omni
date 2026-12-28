@@ -555,23 +555,38 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 pending = None
                 if MACOS:
                     self.image_size = fence.image_size
-                    screenshot_task = asyncio.create_task(
-                        self.page.screenshot(target=fence)
-                    )
-                    elements_task = asyncio.create_task(self.page.elements(fence))
-                    try:
-                        shot = await screenshot_task
-                        controls = await elements_task
-                    finally:
-                        for capture_task in (screenshot_task, elements_task):
-                            if not capture_task.done():
-                                capture_task.cancel()
-                            else:
-                                pass
-                        await asyncio.gather(
-                            screenshot_task, elements_task, return_exceptions=True
+                    foreground_changed = False
+                    for attempt in range(2):
+                        screenshot_task = asyncio.create_task(
+                            self.page.screenshot(target=fence)
                         )
-                    if self.page.foreground() != fence:
+                        elements_task = asyncio.create_task(self.page.elements(fence))
+                        try:
+                            shot = await screenshot_task
+                            controls = await elements_task
+                        finally:
+                            for capture_task in (screenshot_task, elements_task):
+                                if not capture_task.done():
+                                    capture_task.cancel()
+                                else:
+                                    pass
+                            await asyncio.gather(
+                                screenshot_task, elements_task, return_exceptions=True
+                            )
+                        if self.page.foreground() != fence:
+                            foreground_changed = True
+                            break
+                        else:
+                            pass
+                        after_focus = self.page.focus(fence)
+                        if after_focus == focus:
+                            break
+                        elif attempt == 0:
+                            # Note (zhenliuxc): reading the control tree or a user click can move focus during capture; recapture once so the screenshot matches the new focus.
+                            focus = after_focus
+                        else:
+                            pass
+                    if foreground_changed:
                         repetitions = 0
                         continue
                     else:
