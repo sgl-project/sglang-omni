@@ -11,16 +11,14 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// TestWindowScreenshotEndToEnd: with "Send the window to the language
-// model" on, the helper's screenshot of the app in front (Slack, pid 812)
-// goes with the text to the language model; without Screen Recording the
-// model gets the text alone and the translation still lands.
+// TestWindowScreenshotEndToEnd: Translate never captures or attaches the
+// target window automatically, even with the legacy screenshot setting on.
 func TestWindowScreenshotEndToEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name, opts string
 		image      bool
 	}{
-		{"allowed", "", true},
+		{"allowed", "", false},
 		{"no Screen Recording", ",no-screen", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

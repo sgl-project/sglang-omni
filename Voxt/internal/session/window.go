@@ -1,72 +1,19 @@
 package session
 
-import (
-	"context"
-	"sync"
-	"time"
+import "context"
 
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
-)
-
-// windowTimeout bounds taking the picture: the language model never
-// waits longer for it.
-const windowTimeout = 3 * time.Second
-
-// shootWindow starts taking a picture of the target app's window for
-// Translate or Transcribe clean-up when Privacy.SendWindow is on. Rewrite
-// returns before any capture: its pictures come only from the composer.
-// Not for a try, nor in Voxt itself, nor for Transcribe without its
-// clean-up (no language model), nor when the picture would not be sent.
+// shootWindow is the disabled legacy automatic-capture hook. Callers may
+// remain in old retry paths, but every feature now captures nothing here.
 func (r *run) shootWindow() {
-	// Rewrite takes pictures only from the composer's paste or drop path.
-	// In particular, opening its shortcut must not capture the target window.
-	if r.kindNow() == store.KindRewrite {
-		return
-	}
-	cfg := r.m.cfg
-	t := r.req.Target
-	noLLM := r.req.Kind == store.KindTranscribe && !r.windowCleanup()
-	if r.shot != nil || !r.settings.Privacy.SendWindow || noLLM || cfg.Window == nil || r.req.Try || t.PID == 0 || t.PID == cfg.Self ||
-		len(r.req.Images) > 0 || r.clip != nil {
-		return
-	}
-	done := make(chan []byte, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(r.ctx, windowTimeout)
-		defer cancel()
-		jpeg, err := cfg.Window(ctx, t.PID)
-		if err != nil {
-			r.logf("warning", "no picture of the window: %v", err)
-		}
-		done <- jpeg
-	}()
-	r.shot = sync.OnceValue(func() []byte { return <-done })
+	// Automatic window capture is disabled for every feature. Opening a
+	// shortcut never captures a picture, including with a selection.
+	// Images enter through the composer's paste or drop path only.
 }
 
-// readClipboardImage is the legacy automatic-image hook. Rewrite returns
-// before any clipboard access; manual paste and drop use the composer's
-// own helper call instead.
+// readClipboardImage is the disabled legacy automatic-clipboard hook.
 func (r *run) readClipboardImage() {
-	// A Rewrite shortcut is not permission to inspect the clipboard. Only
-	// the composer's own paste action attaches a picture to a Rewrite.
-	if r.kindNow() == store.KindRewrite {
-		return
-	}
-	cfg := r.m.cfg
-	if !r.settings.Privacy.SendClipboardImage || cfg.ClipboardImage == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.ctx, windowTimeout)
-	defer cancel()
-	jpeg, err := cfg.ClipboardImage(ctx)
-	if err != nil {
-		r.logf("warning", "no picture from the clipboard: %v", err)
-		return
-	}
-	if jpeg != nil {
-		r.logf("info", "the clipboard's picture goes to the language model (%d bytes)", len(jpeg))
-	}
-	r.clip = jpeg
+	// Automatic clipboard reads are disabled for every feature. Only the
+	// composer's own paste action reads the clipboard to attach a picture.
 }
 
 // previewClip shows the clipboard's picture in the box once it is known

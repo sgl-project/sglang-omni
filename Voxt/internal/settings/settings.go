@@ -92,13 +92,13 @@ type Privacy struct {
 	// what they and Export text get.
 	HistoryAccess    bool `json:"historyAccess,omitempty"`
 	HistorySelection bool `json:"historySelection,omitempty"`
-	// SendWindow sends a picture of the window the user speaks into to
-	// Translate or Transcribe clean-up (session/window.go); off by default.
-	// Rewrite never uses it: only a composer paste or drop attaches an image.
+	// Deprecated: no feature captures a window automatically. This field
+	// remains only so older settings documents still decode; it has no effect.
+	// A composer paste or drop is the only way to attach an image.
 	SendWindow bool `json:"sendWindow,omitempty"`
-	// Deprecated: Rewrite no longer reads the clipboard or attaches a
-	// selection's image automatically. These fields remain only so older
-	// settings documents still decode; nothing reads them anymore.
+	// Deprecated: no feature reads the clipboard or attaches a selection's
+	// image automatically. These fields remain only so older settings
+	// documents still decode; nothing reads them anymore.
 	SendClipboardImage              bool `json:"sendClipboardImage,omitempty"`
 	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
 }

@@ -155,7 +155,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepHistory` | bool | `true` | History and storage → Keep a history |
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
-| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with Translate or Transcribe clean-up text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone. Rewrite never attaches a screenshot automatically | In this file only (legacy; no Settings switch) |
+| `privacy.sendWindow` | bool | `false` | Deprecated and ignored. No feature captures or attaches a window screenshot automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
 | `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. Rewrite never reads the clipboard automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | Deprecated and ignored. A selection's image is not attached to a Rewrite automatically | No effect; kept for older settings documents |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |

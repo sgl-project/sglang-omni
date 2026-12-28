@@ -297,8 +297,7 @@ func (r *run) main() {
 	}
 	r.logf("info", "start %s in %s", kind, r.req.Target.BundleID)
 	r.readStartFocus()
-	// Only other features capture a window here. Rewrite never does:
-	// its pictures come from the composer's paste or drop path.
+	// Automatic window capture is disabled for every feature.
 	if kind != store.KindRewrite {
 		r.shootWindow()
 	}
@@ -343,8 +342,8 @@ func (r *run) main() {
 		r.selDone, r.listened = selDone, listened
 		r.m.mu.Unlock()
 		go func() {
-			// Both calls return immediately for Rewrite. Only the
-			// composer's paste or drop path attaches its pictures.
+			// Both calls return immediately for every feature. Only the
+			// composer's paste or drop path attaches pictures.
 			r.readClipboardImage()
 			if !r.req.Box {
 				r.shootWindow()

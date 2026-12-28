@@ -8,25 +8,34 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// Rewrite takes pictures only from its composer's paste or drop path. The
-// shortcut itself must not read the clipboard or capture the target window,
-// even when the older automatic-image settings are still enabled.
-func TestRewriteShortcutDoesNotAttachAutomaticImages(t *testing.T) {
+// No feature shortcut may read the clipboard or capture a window, even with
+// a selection or the older automatic-image settings enabled. Pictures enter
+// only through the composer's paste or drop path.
+func TestShortcutsDoNotAttachAutomaticImages(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
+		kind                    store.Kind
 		box, typed, clip, image bool
+		selection               string
 	}{
 		{name: "input card", box: true, clip: true},
 		{name: "input card typed", box: true, typed: true, clip: true},
 		{name: "direct rewrite", clip: true},
 		{name: "window only"},
 		{name: "selected image", box: true, image: true},
+		{name: "translate selection", kind: store.KindTranslate, selection: "selected text"},
+		{name: "translate clipboard", kind: store.KindTranslate, clip: true},
+		{name: "transcribe cleanup", kind: store.KindTranscribe, clip: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			model := &fakeLLM{text: "We ship on Friday."}
+			answer := "We ship on Friday."
+			if kind := tc.kind; kind == store.KindTranslate {
+				answer = "你好"
+			}
+			model := &fakeLLM{text: answer}
 			var clipboardReads, windowReads int
 			h := newHarness(t, &fakeFile{text: "make it polite"}, model, func(c *Config, s *settings.Settings) {
-				selector := &fakeSelector{}
+				selector := &fakeSelector{text: tc.selection}
 				if tc.image {
 					selector.copyText = "[Image]"
 					selector.copyImage = []byte{0xff, 0xd8, 'i', 0xff, 0xd9}
@@ -45,7 +54,11 @@ func TestRewriteShortcutDoesNotAttachAutomaticImages(t *testing.T) {
 					return []byte{0xff, 0xd8, 'w', 0xff, 0xd9}, nil
 				}
 			})
-			req := StartRequest{Kind: store.KindRewrite, Box: tc.box, Target: slack}
+			kind := tc.kind
+			if kind == "" {
+				kind = store.KindRewrite
+			}
+			req := StartRequest{Kind: kind, Box: tc.box, Target: slack}
 			if tc.typed {
 				req.Text = &TextInput{Raw: "make it polite"}
 			}
@@ -53,11 +66,11 @@ func TestRewriteShortcutDoesNotAttachAutomaticImages(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !tc.typed {
+			if !tc.typed && tc.selection == "" {
 				h.speak(id, 3)
 			}
 			end := h.rec.wait(t)
-			if end.State != Done || end.Result != "We ship on Friday." {
+			if end.State != Done || end.Result != answer {
 				t.Fatalf("end %s %q %+v", end.State, end.Result, end.Problem)
 			}
 			if clipboardReads != 0 || windowReads != 0 {
