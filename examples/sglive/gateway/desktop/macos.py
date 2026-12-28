@@ -880,6 +880,7 @@ class DesktopPage:
                         }
                     )
 
+    @timing.timed("screenshot")
     async def capture_sample(
         self, target: Target, deadline: float, *, not_before: float = 0
     ) -> NativeSample:

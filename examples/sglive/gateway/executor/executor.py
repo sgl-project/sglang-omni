@@ -2454,9 +2454,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and action["action"] != "wait"
                         ):
                             settle_origin = action_origin
-                            started = monotonic()
-                            settle_surface = (fence, self.may_act.generation, started)
-                            settle_until = started + settle_seconds(action)
+                            settle_from = monotonic()
+                            settle_surface = (
+                                fence,
+                                self.may_act.generation,
+                                settle_from,
+                            )
+                            settle_until = settle_from + settle_seconds(action)
                             needs_settle = True
                         elif status == "succeeded" and (
                             clicked or (not DESKTOP and action["action"] == "enter")

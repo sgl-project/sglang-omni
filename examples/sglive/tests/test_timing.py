@@ -9,6 +9,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -293,6 +294,40 @@ def test_the_time_of_a_click_is_not_the_models(writer: timing.Writer) -> None:
     assert 90 <= waited < 250
     [spent] = by_task(found).values()
     assert spent["model"] < 250 and spent["dispatch"] >= 550
+
+
+def test_the_time_of_an_input_on_the_mac_is_counted(writer: timing.Writer) -> None:
+    requests = Requests(["write it"], True)
+    act = requests.desktop.act
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.2)
+        return await act(*args, **kwargs)
+
+    requests.desktop.act = slow
+    result = requests.run()
+    assert result.wasSuccessful(), result.errors + result.failures
+    drain(writer)
+    [dispatch] = [row for row in rows(writer.path.parent) if row["name"] == "dispatch"]
+    assert dispatch["ms"] >= 190
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS capture adapter")
+def test_a_native_capture_is_one_screenshot(
+    writer: timing.Writer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from gateway.desktop import macos
+
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.screen_stream = SimpleNamespace(generation=0)
+    page.action_generation = page.last_dispatch = 0
+    page.hidden_process_id, page.dispatching = None, False
+    page.leave_system_prompts = lambda: None
+    monkeypatch.setattr(macos, "screenshot", lambda *args, **kwargs: "sample")
+    capture = page.capture_sample(object(), time.monotonic() + 2)
+    assert asyncio.run(capture) == "sample"
+    drain(writer)
+    assert [row["name"] for row in rows(writer.path.parent)] == ["screenshot"]
 
 
 def test_only_the_first_action_of_a_step_is_the_first() -> None:
