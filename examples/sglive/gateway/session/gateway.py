@@ -685,11 +685,22 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             self.task_actions.append(description[:200])
-            if event.get("status") != "failed":
-                self.task_steps.append(event["action"])
-            else:
-                pass
+            self.task_steps.append(
+                {
+                    "action": event["action"],
+                    "status": event.get("status"),
+                    "step": event.get("step", -1),
+                }
+            )
             event = {**event, "summary": self.summary()}
+        elif event["type"] == "action_feedback":
+            self.task_steps.append(
+                {
+                    "action": event.get("action", {}),
+                    "status": event.get("status"),
+                    "step": event.get("step", -1),
+                }
+            )
         elif event["type"] == "action_text":
             action = event["action"]
             self.memory.replace_action(f"{action['action']} {action['text']}"[:200])

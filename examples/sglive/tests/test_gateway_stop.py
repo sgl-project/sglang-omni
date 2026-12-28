@@ -14,6 +14,7 @@ from gateway import server
 from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
+from gateway.session.failures import stopped_at
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind
 from gateway.session.progress import TaskProgress
@@ -1768,3 +1769,71 @@ def test_a_long_dictation_stays_one_utterance() -> None:
     """The user's own voice must not become the noise level that speech is compared with."""
     dictation = [2500, 1800, 900, 2600, 1200, 700, 150] * 60
     assert speech_events(dictation) == ["speech_started"]
+
+
+class TestStopSummarySteps(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_actions_count_in_the_stop_summary(self) -> None:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        for status in ("failed", "succeeded"):
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "status": status,
+                    "action": {"action": "click"},
+                    "model_ms": 0,
+                    "prompt_tokens": 0,
+                }
+            )
+        self.assertEqual(len(gateway.task_steps), 2)
+
+
+class TestStopSummaryDetails(unittest.IsolatedAsyncioTestCase):
+    async def test_two_actions_in_one_reply_count_separately(self) -> None:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        for step in (0, 1):
+            await gateway.on_executor_event(
+                {
+                    "type": "action",
+                    "status": "succeeded",
+                    "action": {"action": "click"},
+                    "step": step,
+                    "model_ms": 0,
+                    "prompt_tokens": 0,
+                }
+            )
+        summary = stopped_at(gateway.task_steps, False, True)
+        self.assertIn("执行 2 步", summary)
+
+    async def test_no_action_reply_has_no_steps(self) -> None:
+        self.assertIn("未完成任何操作", stopped_at([], False, True))
+
+    async def test_skipped_action_counts(self) -> None:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        await gateway.on_executor_event(
+            {
+                "type": "action_feedback",
+                "status": "skipped",
+                "action": {"action": "click"},
+                "step": 0,
+            }
+        )
+        self.assertEqual(len(gateway.task_steps), 1)
+
+    async def test_a_failed_last_action_is_reported_as_failed(self) -> None:
+        gateway = Gateway()
+        await gateway.http.aclose()
+        await gateway.on_executor_event(
+            {
+                "type": "action",
+                "status": "failed",
+                "action": {"action": "click"},
+                "step": 0,
+                "model_ms": 0,
+                "prompt_tokens": 0,
+            }
+        )
+        summary = stopped_at(gateway.task_steps, False, True)
+        self.assertIn("（失败）", summary)

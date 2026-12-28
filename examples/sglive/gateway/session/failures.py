@@ -164,13 +164,24 @@ def stopped_at(steps: list[dict[str, object]], may_repeat: bool, chinese: bool) 
             else "Stopped before any step was done."
         )
     else:
-        action = one_line(describe(steps[-1], chinese), LONGEST_ACTION)
+        last = steps[-1]
+        action = one_line(describe(last.get("action", {}), chinese), LONGEST_ACTION)
+        count = last.get("step", 0) + 1
+        failed = last.get("status") == "failed"
     if chinese:
-        place = f"执行 {len(steps)} 步后停止，最后一步：{action}。"
+        place = (
+            f"执行 {count} 步后停止，最后一步：{action}（失败）。"
+            if failed
+            else f"执行 {count} 步后停止，最后一步：{action}。"
+        )
         warning = "部分操作可能已生效，请先检查，再决定是否重做。"
     else:
-        count = "1 step" if len(steps) == 1 else f"{len(steps)} steps"
-        place = f"Stopped after {count}, the last one: {action}."
+        step_count = "1 step" if count == 1 else f"{count} steps"
+        place = (
+            f"Stopped after {step_count}, the last one: {action} (failed)."
+            if failed
+            else f"Stopped after {step_count}, the last one: {action}."
+        )
         warning = (
             " Some actions may have taken effect, so check before you repeat them."
         )
