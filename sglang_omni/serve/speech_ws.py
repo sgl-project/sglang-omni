@@ -552,11 +552,8 @@ class SpeechWebSocketSession:
                 await cancel_tasks(disconnect_task)
                 return generation_task.result()
             else:
-                pass
-
-            await cancel_tasks(generation_task)
-            disconnect_task.result()
-            raise WebSocketDisconnect
+                disconnect_task.result()
+                return await generation_task
         except asyncio.CancelledError:
             await cancel_tasks(generation_task, disconnect_task)
             raise
@@ -565,7 +562,11 @@ class SpeechWebSocketSession:
             raise
 
     async def watch_client_disconnect(self) -> None:
-        while True:
+        """Stop reading when the buffer fills so the transport can apply backpressure."""
+        while (
+            len(self.buffered_receive_messages)
+            < MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION
+        ):
             message = await self.websocket.receive()
             if message.get("type") == "websocket.disconnect":
                 raise WebSocketDisconnect
@@ -573,9 +574,7 @@ class SpeechWebSocketSession:
                 pass
             message_size = self.receive_message_size(message)
             if (
-                len(self.buffered_receive_messages)
-                >= MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION
-                or message_size > MAX_TEXT_MESSAGE_BYTES
+                message_size > MAX_TEXT_MESSAGE_BYTES
                 or self.buffered_receive_message_bytes + message_size
                 > MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION
             ):
