@@ -39,12 +39,6 @@ func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.
 	if snapshot.Presenting {
 		return meetingCaptionRows(snapshot.Captions, false)
 	}
-	committed := map[meeting.Source]string{}
-	for _, segment := range snapshot.Segments {
-		if strings.TrimSpace(segment.Text) != "" {
-			committed[segment.Source] = joinMeetingOverlayText(committed[segment.Source], segment.Text)
-		}
-	}
 	var lastEnd, systemEnd time.Duration
 	add := func(row meetingOverlayTranscriptRow, start time.Duration, joinable bool) {
 		if count := len(rows); count > 0 {
@@ -84,10 +78,6 @@ func meetingOverlayTranscriptRows(translator *i18n.Translator, snapshot meeting.
 	}
 	for _, source := range []meeting.Source{meeting.SourceMic, meeting.SourceSystem} {
 		if text := snapshot.Live[source]; text != "" {
-			text = meeting.LiveAfterCommit(committed[source], text)
-			if text == "" {
-				continue // the committed row above already shows this sentence
-			}
 			speaker := snapshot.LiveSpeakers[source]
 			if source == meeting.SourceSystem && !snapshot.StreamSpeakers {
 				// The classifier can lag behind a reply or run ahead of a blocked recognizer.

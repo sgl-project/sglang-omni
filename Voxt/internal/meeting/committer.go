@@ -156,13 +156,6 @@ func (c *Committer) Piece(text string, start, end time.Duration) (Segment, bool)
 	return Segment{Text: tail, Start: start, End: end}, true
 }
 
-// LiveAfterCommit returns the part of a live ASR preview that follows the
-// text already committed on its track. The meeting card and the committer
-// share it, so a final sentence never also shows as its own stale preview.
-func LiveAfterCommit(committed, live string) string {
-	return uncommittedSuffix(live, committed)
-}
-
 // uncommittedSuffix is the tail of cumulative that was not committed yet.
 func uncommittedSuffix(cumulative, committed string) string {
 	cumulative = strings.TrimSpace(cumulative)

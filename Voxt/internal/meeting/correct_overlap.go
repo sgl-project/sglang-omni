@@ -217,16 +217,6 @@ func (m *Manager) publishCorrections(id string) {
 		m.mu.Unlock()
 		return
 	}
-	liveTails := map[Source]string{}
-	for _, seg := range m.snap.Segments {
-		corrected, correcting := fixed[seg.Text]
-		if !correcting || corrected == seg.Text || seg.polished {
-			continue
-		}
-		if live := m.snap.Live[seg.Source]; live != "" {
-			liveTails[seg.Source] = LiveAfterCommit(seg.Text, live)
-		}
-	}
 	m.snap.Segments = slices.Clone(m.snap.Segments)
 	changed := false
 	for i := range m.snap.Segments {
@@ -238,18 +228,6 @@ func (m *Manager) publishCorrections(id string) {
 			seg.Text, seg.polished = text, true
 			changed = true
 		}
-	}
-	if changed && len(liveTails) > 0 {
-		live := make(map[Source]string, len(m.snap.Live))
-		maps.Copy(live, m.snap.Live)
-		for src, tail := range liveTails {
-			if tail == "" {
-				delete(live, src)
-			} else {
-				live[src] = tail
-			}
-		}
-		m.snap.Live = live
 	}
 	s := m.snap
 	m.mu.Unlock()

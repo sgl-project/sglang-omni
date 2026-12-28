@@ -20,6 +20,28 @@ func correctionDisplayFixture(t *testing.T) *Manager {
 	return m
 }
 
+// The commit and the next live update need not be consecutive snapshots: the
+// commit itself takes away only the preview of the track it commits.
+func TestCommitSegmentClearsOnlyItsOwnPreview(t *testing.T) {
+	m, _, _ := correctFixture(t)
+	m.snap.Live = map[Source]string{SourceMic: "old preview", SourceSystem: "other preview"}
+	previous := m.Current()
+
+	m.commitSegment(Segment{ID: "a", Source: SourceMic, Speaker: "me", Text: "The plan is ready."}, nil)
+	m.segWrites.Wait()
+
+	got := m.Current()
+	if _, ok := got.Live[SourceMic]; ok {
+		t.Errorf("the committed track still shows its old preview: %q", got.Live[SourceMic])
+	}
+	if got.Live[SourceSystem] != "other preview" {
+		t.Errorf("another track's preview changed: %q", got.Live[SourceSystem])
+	}
+	if previous.Live[SourceMic] != "old preview" {
+		t.Errorf("an earlier snapshot lost its preview: %q", previous.Live[SourceMic])
+	}
+}
+
 // A piece correction that already runs while recording replaces the same
 // committed sentence on the meeting card, without waiting for the final pass.
 func TestLiveCorrectionReplacesTheCommittedSentence(t *testing.T) {
@@ -36,14 +58,21 @@ func TestLiveCorrectionReplacesTheCommittedSentence(t *testing.T) {
 	}
 }
 
-func TestLiveCorrectionReplacesItsOwnPreviewOnly(t *testing.T) {
-	for _, tc := range []struct{ live, want string }{{"Box one", ""}, {"Box one and more", "and more"}} {
+// Publishing a correction changes only its committed row. Live is already an
+// uncommitted tail, so neither the corrected sentence nor a new one is a prefix
+// to strip from it.
+func TestLiveCorrectionKeepsTheNextSentencesPrefix(t *testing.T) {
+	for _, live := range []string{"Box one", "Box two"} {
 		m := correctionDisplayFixture(t)
-		m.snap.Live = map[Source]string{SourceMic: tc.live}
+		m.snap.Live = map[Source]string{SourceMic: live}
 		m.feedCorrection("m", []Segment{m.snap.Segments[0]})
 		m.cfg.correctOverlap.take()
-		if got := m.Current().Live[SourceMic]; got != tc.want {
-			t.Errorf("live %q after correction = %q, want %q", tc.live, got, tc.want)
+
+		if got := m.Current().Segments[0].Text; got != "Voxt one" {
+			t.Fatalf("the committed sentence was not corrected: %q", got)
+		}
+		if got := m.Current().Live[SourceMic]; got != live {
+			t.Errorf("live %q after correction = %q, want the whole preview", live, got)
 		}
 	}
 }
