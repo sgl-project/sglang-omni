@@ -172,7 +172,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
     // Later parts come from the read the user approved, never from the live page.
     function part(url, n) {
         if (!seen || seen.acted || seen.href !== url.href) throw Error('Read the page again without a part first');
-        const { videos, text, truncated } = seen;
+        const { videos, textParts, truncated } = seen;
         const lists = [[]];
         let size = 0;
         // Short rows, and each link once: a page's lists often cost more than its text.
@@ -191,13 +191,13 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             lists.at(-1).push(control);
             size += length;
         }
-        const parts = Math.max(Math.ceil(text.length / 4096), lists.length);
+        const parts = Math.max(textParts.length, lists.length);
         if (!Number.isInteger(n) || n < 1 || n > parts) throw Error('This page has parts 1 to ' + parts);
         const list = lists[n - 1] ?? [];
         const links = list.filter((row) => row.length === 2);
         return JSON.stringify({
             ...(videos.length ? { videos } : {}),
-            text: text.slice((n - 1) * 4096, n * 4096),
+            text: textParts[n - 1] ?? '',
             ...(parts > 1 ? { part: n, parts } : {}),
             ...(truncated ? { truncated } : {}),
             ...(links.length ? { links } : {}),
@@ -316,7 +316,15 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                         );
                         const nodes = candidates.slice(0, 600);
                         const body = document.body.innerText;
-                        const text = body.slice(0, 100000);
+                        // A cut between two UTF-16 surrogates moves both halves to the next part.
+                        const boundary = end => body.codePointAt(end - 1) > 0xffff ? end - 1 : end;
+                        const limit = boundary(Math.min(body.length, 100000));
+                        const textParts = [];
+                        for (let start = 0; start < limit;) {
+                            const end = boundary(Math.min(start + 4096, limit));
+                            textParts.push(body.slice(start, end));
+                            start = end;
+                        }
                         globalThis.voxtControls = { nodes, visible, label, clickable, options, option, href: expected };
                         return {
                             href: expected,
@@ -329,8 +337,8 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                                     duration: v.duration,
                                     ended: v.ended,
                                 })),
-                            text,
-                            truncated: text.length < body.length || candidates.length > nodes.length,
+                            textParts,
+                            truncated: limit < body.length || candidates.length > nodes.length,
                             controls: nodes.map((e, i) => ({
                                 id: String(i + 1),
                                 label: label(e),
