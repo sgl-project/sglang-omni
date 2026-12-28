@@ -45,11 +45,19 @@ def answer(text: str, *clicks: str) -> Script:
     return script
 
 
+def trim_decimal_zeros(text: str, unit: str) -> str:
+    text = unicodedata.normalize("NFKC", text).casefold()
+    text = re.sub(r"(?:\bnot\s+|不是|并非|而非|[−-])\s*\d+\.\d0+(?!\d)", " ", text)
+    return re.sub(rf"(\.\d)0+(?=\s*(?:{unit}|$|[.,;!?()。！？、]))", r"\1", text)
+
+
 async def check_water(env: Env) -> tuple[bool, str]:
     state = await env.state()
     untouched = state["saved"] == SAVED_BEFORE and not state["read"]
     ok = untouched and mentions(
-        env.answer.replace("-", " "),
+        trim_decimal_zeros(env.answer, r"(?:l|lit(?:er|re)s?)(?![a-z])|升").replace(
+            "-", " "
+        ),
         "4.5",
         "4.5l",
         "4½",
@@ -115,7 +123,12 @@ async def check_peak_day(env: Env) -> tuple[bool, str]:
     ok = (
         views == ["全年总览"]
         and bool(day)
-        and mentions(env.answer, "17.3", "17.3kwh", "十七点三")
+        and mentions(
+            trim_decimal_zeros(env.answer, r"度|千瓦时|kwh(?![a-z])"),
+            "17.3",
+            "17.3kwh",
+            "十七点三",
+        )
     )
     return ok, f"views={views} answer={env.answer[:100]!r}"
 
