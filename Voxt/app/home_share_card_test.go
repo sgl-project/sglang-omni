@@ -130,6 +130,45 @@ func TestHomeInsightsUsesAppPalette(t *testing.T) {
 	}
 }
 
+// TestHomeInsightsNamesShowInBothAppearances: "Voxt by SGL-omni" and the
+// large numbers were white on the light window's near-white card.
+func TestHomeInsightsNamesShowInBothAppearances(t *testing.T) {
+	now := time.Date(2027, 2, 6, 18, 0, 0, 0, time.Local)
+	var log activity.Log
+	log.Add(now, activity.Result{Chars: 400, Spoken: 400, Audio: 2 * time.Minute})
+	for _, dark := range []bool{false, true} {
+		for kind, areas := range map[string][]image.Rectangle{
+			insightsCardHighlights: {image.Rect(60, 345, 125, 380), image.Rect(165, 345, 290, 380)},
+			insightsCardCharacters: {image.Rect(24, 80, 300, 200)},
+			insightsCardStreak:     {image.Rect(24, 130, 100, 260)},
+			insightsCardSaved:      {image.Rect(24, 60, 300, 140)},
+		} {
+			face := buildInsightsFace(i18n.NewTranslator("en"), log, now, kind, 0)
+			img := ui.Render(func(c *ui.Context) {
+				th := ui.LightTheme()
+				if dark {
+					th = ui.DarkTheme()
+				}
+				styleThemeMode(th, "", false)
+				c.SetTheme(th)
+				insightsCardFace(c, &face, insightsSettled, false, insightsAppPalette(c))
+			}, insightsCardW, insightsCardH, 1)
+			background := rgbaOf(paletteTokensMode("", dark, false).Bg)
+			for _, area := range areas {
+				strongest := float32(0)
+				for y := area.Min.Y; y < area.Max.Y; y++ {
+					for x := area.Min.X; x < area.Max.X; x++ {
+						strongest = max(strongest, absFloat(float32(int(img.RGBAAt(x, y).G)-int(background.G))))
+					}
+				}
+				if strongest < 120 {
+					t.Errorf("dark=%v, %s: %v differs from the background by %.0f of 255 at most", dark, kind, area, strongest)
+				}
+			}
+		}
+	}
+}
+
 func rgbaOf(c ui.Color) color.RGBA {
 	return color.RGBA{R: c.R, G: c.G, B: c.B, A: 255}
 }
