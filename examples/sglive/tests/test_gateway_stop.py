@@ -195,6 +195,39 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(running.cancelled(), spoken)
                 self.assertIsNone(gateway.pending)
 
+    async def test_dictation_end_reports_new_browser_speech(self) -> None:
+        """Both events from the old browser could reset the next utterance."""
+        gateway = self.gateway
+
+        async def during_cleanup() -> bool:
+            if spoken:
+                await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            return False
+
+        with patched("session", "DESKTOP", False):
+            gateway.executor = gateway.make_executor(False, gateway.on_executor_event)
+            for reason in ("button", "disconnect"):
+                for spoken in (False, True):
+                    with (
+                        self.subTest(reason=reason, spoken=spoken),
+                        patch.object(gateway.executor, "stop_loading", during_cleanup),
+                        patch.object(gateway, "start_connecting"),
+                    ):
+                        gateway.dictating = True
+                        if reason == "disconnect":
+                            await self.send({"type": "hello"})
+                        else:
+                            await gateway.stop(reason)
+                        off, stopped = gateway.broadcast.await_args_list[-2:]
+                        self.assertEqual(off.args[0]["type"], "dictation")
+                        self.assertFalse(off.args[0]["on"])
+                        self.assertEqual(stopped.args[0]["reason"], reason)
+                        for event in (stopped, off):
+                            self.assertEqual(
+                                event.args[0].get("new_speech"),
+                                True if spoken else None,
+                            )
+
     async def test_late_speech_does_not_stop_loading_after_the_task_ends(self) -> None:
         gateway = self.gateway
         gateway.executor = gateway.make_executor(False, gateway.on_executor_event)
