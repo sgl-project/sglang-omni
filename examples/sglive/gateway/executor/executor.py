@@ -378,6 +378,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_failure = ""
         send_needs_check = False
         send_shot = None
+        send_pixel = None
         unseen_send = ""
         questioned_unseen_send = False
         pattern: list[tuple[int, int, str | tuple]] = []
@@ -1486,10 +1487,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             for metric in self.metrics
                             if metric.action["action"] != "wait"
                         ][-1:]
+                        send_seen_late = (
+                            action["action"] == "done"
+                            and send_needs_check
+                            and reacted_to_send(
+                                ScreenSample(send_shot), ScreenSample(shot), send_pixel
+                            )
+                        )
+                        if send_seen_late:
+                            successful_actions = max(successful_actions, 1)
                         if (
                             action["action"] == "done"
                             and send_needs_check
-                            and looks_same(ScreenSample(shot), ScreenSample(send_shot))
+                            and not send_seen_late
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
                             )
@@ -2143,6 +2153,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 send_needs_check = True
                                 unseen_send = message
                                 send_shot = shot
+                                send_pixel = pixel
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"
                                 results[-1] = history[-1]

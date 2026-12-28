@@ -459,6 +459,27 @@ def test_slow_send_change_releases_the_block_for_other_clicks(
     assert agent.execute.await_count == 2
 
 
+def test_a_short_message_that_shows_up_late_confirms_the_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bubble came after the 2 s check and is too small to move the screen's mean."""
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["click 953 944 发送\n", "done 已回复并发送。\n"]
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "pointer"})
+    agent.emit = AsyncMock()
+
+    def shot():
+        return chat_screen(
+            sent=any("没看到发出去" in str(call) for call in agent.emit.await_args_list)
+        )
+
+    agent.screenshot = AsyncMock(side_effect=shot)
+    agent.may_act.set()
+    assert asyncio.run(agent.run("回复好的，然后发出去")) == "已回复并发送。"
+    assert agent.execute.await_count == 1
+
+
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
