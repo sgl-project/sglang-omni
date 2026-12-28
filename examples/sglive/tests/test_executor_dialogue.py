@@ -1465,3 +1465,62 @@ def test_a_candidate_screenshot_cannot_stop_the_previous_tasks_loading(
         agent.accept_request.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def test_a_give_up_is_retried_with_a_new_screenshot_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["done I cannot finish this task.", "click 500 500 Advance", "done Finished."],
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == "Finished."
+    assert any("Retrying 1/2" in prompt for prompt in prompts)
+    assert len(agent.metrics) == 1
+
+
+def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "done I cannot finish this task.",
+            "done I still cannot finish this task.",
+            "done I cannot finish this task.",
+        ],
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == "I cannot finish this task."
+    assert sum("Retrying" in prompt for prompt in prompts) >= 1
+    assert len(agent.metrics) == 0
+
+
+@pytest.mark.parametrize("case", ["stopped", "refused", "irreversible", "step_cap"])
+def test_a_give_up_is_not_retried_when_it_must_not_be(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["done I cannot finish this task."]
+    )
+    if case == "stopped":
+        agent.stopped.set()
+    elif case == "refused":
+        agent.has_refused = True
+    elif case == "irreversible":
+        agent.irreversible.append({"action": "click"})
+    elif case == "step_cap":
+        patch_all(monkeypatch, "executor", "MAX_STEPS", 0)
+    agent.may_act.set()
+    asyncio.run(agent.run("Do it"))
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_a_model_question_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = AsyncMock(return_value="One")
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["question Which one?", "done Finished."], ask
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == "Finished."
+    ask.assert_awaited_once()
+    assert not any("Retrying" in prompt for prompt in prompts)

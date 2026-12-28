@@ -433,6 +433,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
+        give_up_retries = 0
         idle_scrolls_since: float | None = None
         communication_history_count = 0
         previous_shot = None
@@ -1716,6 +1717,39 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         can_check = (
                             CHECKS and checks < MAX_CHECKS and step + 1 < MAX_STEPS
                         )
+                        give_up_answer = action.get("answer") or guessed
+                        if (
+                            action["action"] == "done"
+                            and give_up_retries < 2
+                            and not self.stopped.is_set()
+                            and not self.has_refused
+                            and not self.irreversible
+                            and step < MAX_STEPS
+                            and re.search(
+                                r"做不成|做不到|无法完成|没有完成|不能完成|放弃|没做成|没能完成|give up|giving up|can't|cannot|unable to|couldn't",
+                                give_up_answer,
+                                re.I,
+                            )
+                        ):
+                            # Re-read the screen and ask for a different approach, without
+                            # repeating an irreversible action that already happened.
+                            give_up_retries += 1
+                            previous_shot = None
+                            needs_settle = False
+                            pending_frame = None
+                            retry_note = (
+                                f"progress Retrying {give_up_retries}/2: "
+                                f"the previous attempt failed: {give_up_answer}"
+                            )
+                            history.append(retry_note)
+                            await self.emit(
+                                {
+                                    "type": "assistant_message",
+                                    "kind": "progress",
+                                    "text": retry_note,
+                                }
+                            )
+                            continue
                         if action["action"] == "done" and (
                             len(results) > communication_results
                             or (can_check and checked_done is None)
