@@ -85,6 +85,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Slow local Qwen3-ASR on an M1 Pro** (#5425): the result took 3 to 4 seconds after you stopped, and hardly any words showed as you spoke. The small task that keeps the GPU at full speed while you record was holding recognition up; it now pauses while the speech model works.
 - **Diagnostics on Windows**: Settings → About and Copy diagnostics now show the Windows version and build, the processor and the installed memory. They were blank or 0 GB.
 - **Quitting waits for every local speech server to stop**: the quit did not wait for a speech server you had switched away from or unloaded during a dictation or a meeting, nor for one being stopped as idle. Such a server normally exits by itself once Voxt has gone, but one that hung while stopping could keep running, with its GPU memory. Quit now stops these servers too and waits for them, ending one that does not stop.
+- **A missing speech model is not replaced by a remote service**: when a feature names an on-device speech model that is not installed (deleted, not downloaded yet, or one this computer cannot run), Voxt says the model is missing, in Transcribe, Translate, Rewrite, meetings and `Voxt transcribe`. It used to send the audio to a remote speech service set up for something else, and Home showed that service as ready.
 - **Dictionary terms with a remote MOSS-Transcribe-Diarize**: a hosted or self-hosted MOSS-Transcribe-Diarize service got none of the dictionary's terms. Voxt now sends the 20 most recently changed terms of at most 30 characters as hotwords, and a self-hosted server whose model is named `…/MOSS-Transcribe-Diarize` no longer has its instruction replaced by the recognition prompt.
 - A meeting no longer loses its whole speaker transcript when one short part of the recording still ran past the speech model's limit after being halved. That part keeps what the model wrote for it, and the rest of the meeting is transcribed as usual.
 - A long meeting is no longer left without its speaker transcript when one two-minute part runs past the speech model's token limit ("speaker diarization reached the token limit"): that part is transcribed in halves.
@@ -196,6 +197,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **M1 Pro 上本地 Qwen3-ASR 很慢**（#5425）：松键后要等 3 到 4 秒才出结果，说话时的实时文字也几乎不出现。原因是 Voxt 为保持 GPU 高速而加的任务挡住了识别，现在识别时会暂停它。
 - **Windows 上的诊断信息**：“设置 → 诊断与关于”和“复制诊断信息”现在会显示 Windows 版本、处理器和已安装的内存，之前是空的或 0 GB。
 - **退出时会等所有本机语音识别服务停下**：在转录或会议进行中切换或卸载的语音识别模型的服务，以及正在因空闲而停止的服务，退出时不会等它们。这些服务通常会在 Voxt 退出后自行结束，但停止时卡住的服务可能一直运行并占着显存。现在退出也会停掉并等待它们，停不下来的会被强制结束。
+- **缺少的语音识别模型不会被远程服务顶替**：某个功能指定的本机语音识别模型没有安装（已删除、还没下载，或这台电脑跑不了）时，转录、翻译、改写、会议和 `Voxt transcribe` 都会提示缺少这个模型，不再把音频发给为别的用途设置的远程语音识别服务；首页也不再把那个服务显示为就绪。
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。
 - **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
 - **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。
