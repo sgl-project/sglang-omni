@@ -181,7 +181,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.judging: asyncio.Task | None = None
         self.pending_change: TaskChange | None = None
         self.held_change: TaskChange | None = None
-        self.pending_confirm: asyncio.Future | None = None
+        self.pending_confirm: asyncio.Future[bool] | None = None
         self.confirm_is_extra = False
         # Words during a task that no model could read: the task waits, because they may have been a stop.
         self.is_unheard = False
@@ -451,15 +451,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             or self.held_progress is not self.current_progress()
         ):
             return
-        elif (
-            event["type"] == "confirm_request"
-            and self.pending_confirm is not None
-            and self.pending_confirm.done()
-        ):
-            return
         else:
             kind, speech_text = spoken
-            await self.tts.speak(speech_text, kind)
+            if kind == "confirm":
+                await self.tts.speak(
+                    speech_text, kind, confirmation=self.pending_confirm
+                )
+            else:
+                await self.tts.speak(speech_text, kind)
 
     def record(self, name: str, value: float) -> None:
         self.samples[name].append(value)
