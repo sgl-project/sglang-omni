@@ -7,10 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.layers import vocab_parallel_embedding
 from sglang.srt.layers.logits_processor import LogitsProcessor
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.models import hunyuan_v3
 from sglang.srt.runtime_context import get_context
+from sglang.srt.utils import cpu_has_amx_support
 from transformers import HYV3Config
 
 from sglang_omni.models.hy_simulmt import sglang_model, stages
@@ -120,10 +122,15 @@ def test_other_decoder_dtypes_reach_the_shared_validation(
     assert validated == [server_args]
 
 
+@pytest.mark.skipif(
+    not cpu_has_amx_support(), reason="needs an AMX CPU and the SGLang CPU kernels"
+)
 def test_cpu_output_head_scores_tokens_with_the_checkpoint_weights(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A CPU server answered 200 with unrelated tokens in many scripts instead of a translation."""
+    monkeypatch.setattr(sglang_model, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(vocab_parallel_embedding, "_is_cpu", True)
     monkeypatch.setattr(
         hunyuan_v3, "HYV3Model", lambda *args, **kwargs: torch.nn.Identity()
     )
