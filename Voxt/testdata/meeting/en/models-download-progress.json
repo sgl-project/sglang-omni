@@ -271,18 +271,18 @@
           {
             "id": "asr.xasr",
             "kind": "asr",
-            "name": "X-ASR Zipformer (int8)",
+            "name": "X-ASR Zipformer (int8, CPU)",
             "default": false,
             "installed": false,
             "size_text": "173.6 MB download",
             "status_text": "Not downloaded",
-            "languages": "Chinese and English",
+            "languages": "Chinese and English · CPU only, no custom vocabulary",
             "actions": [
               {
                 "kind": "download",
                 "model_id": "asr.xasr",
                 "label": "Download",
-                "accessibility_label": "Download X-ASR Zipformer (int8)"
+                "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
               }
             ]
           }

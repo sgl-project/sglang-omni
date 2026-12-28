@@ -346,7 +346,7 @@ var catalog = []Model{
 		},
 	},
 	{
-		ID: ASRXASR, Name: "X-ASR Zipformer (int8)", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
+		ID: ASRXASR, Name: "X-ASR Zipformer (int8, CPU)", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
 		Family: "xasr", Quant: "int8",
 		Repo: "Qun1023/x-asr-zipformer-int8-onnx", Revision: "fedf94d12b93452d446e15899e335d65aa61bf01",
 		Files: []File{
