@@ -256,6 +256,22 @@ def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
     )
 
 
+def test_an_approved_repeat_on_a_row_goes_through() -> None:
+    """A row named Send is no button, so the check of the draft refused every approval."""
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        async with runner.reading():
+            assert await runner.allowed(dict(action), None)
+            assert await runner.allowed(dict(action), None)
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(f'<ul><li style="{PLACE}">Send</li></ul>', check)
+
+
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)

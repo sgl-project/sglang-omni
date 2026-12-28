@@ -860,6 +860,7 @@ class PageChecks:
                 raise PlaywrightError("The confirmation target changed")
             if sensitive and self.send_buttons and self.send_buttons[-1][0] is action:
                 # An edit before the question is a new draft. An edit during it needs a fresh decision.
+                # A row that is no button has nothing to compare here.
                 current = await self.send_button(action)
                 if current is None:
                     unchanged = False
@@ -867,7 +868,7 @@ class PageChecks:
                     self.handles.append(current)
                     unchanged = await self.answered(
                         current.evaluate(
-                            "(now,old)=>now&&old&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
+                            "(now,old)=>!old||!!now&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
                             "now.field===old.field&&now.text===old.text",
                             self.send_buttons[-1][1],
                         )
