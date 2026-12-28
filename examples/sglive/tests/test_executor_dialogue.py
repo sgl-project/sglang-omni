@@ -353,7 +353,7 @@ def test_chinese_send_button_also_requires_a_page_change(
     assert any(event.get("status") == "failed" for event in events)
 
 
-@pytest.mark.parametrize("retry", ["enter\n", "key cmd+Enter\n"])
+@pytest.mark.parametrize("retry", ["enter\n", "key cmd+Enter\n", "key space\n"])
 def test_unconfirmed_send_is_not_retried_or_submitted_again(
     monkeypatch: pytest.MonkeyPatch, retry: str
 ) -> None:
@@ -376,6 +376,31 @@ def test_unconfirmed_send_is_not_retried_or_submitted_again(
     agent.execute.assert_awaited_once()
     events = [call.args[0] for call in agent.emit.await_args_list]
     assert any(event.get("status") == "failed" for event in events)
+
+
+@pytest.mark.parametrize("closing", ["done 已回复并发送。\n", "done 没有发送成功。\n"])
+def test_text_typed_before_an_unseen_send_does_not_vouch_for_it(
+    monkeypatch: pytest.MonkeyPatch, closing: str
+) -> None:
+    """The typing succeeded, so in Chrome the reply was reported as sent on a page that never changed."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 300 正文\n",
+            "click 500 600 发送\n",
+            "key space\n",
+            "done 已回复并发送。\n",
+            closing,
+            closing,
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.may_act.set()
+    answer = asyncio.run(agent.run("回复这封信，说明天见，然后发出去"))
+    assert agent.execute.await_count == 2
+    assert answer in ("没看到发出去，请核对", "没有发送成功。")
+    done = agent.emit.await_args_list[-1].args[0]
+    assert (done["type"], done["answer"]) == ("done", answer)
 
 
 def test_slow_send_change_releases_the_block_for_other_clicks(

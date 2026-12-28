@@ -25,7 +25,6 @@ from gateway.executor.actions import (
     ENDS_STEP,
     SENDS,
     one_word,
-    presses_enter,
     presses_focused,
     same_action,
 )
@@ -378,6 +377,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_failure = ""
         send_needs_check = False
         send_shot = None
+        unseen_send = ""
+        questioned_unseen_send = False
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1486,6 +1487,35 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ][-1:]
                         if (
                             action["action"] == "done"
+                            and send_needs_check
+                            and looks_same(ScreenSample(shot), ScreenSample(send_shot))
+                            and SAYS_SENT.search(
+                                SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
+                            )
+                        ):
+                            # Note (Jiaxin Deng): text typed before the send counts as a successful action, so the check
+                            # below let this claim through.
+                            if questioned_unseen_send:
+                                await accept()
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "completed",
+                                        "answer": unseen_send,
+                                    }
+                                )
+                                return unseen_send
+                            history.append(
+                                f"done   NOT CONFIRMED: {unseen_send}. The page has not changed since you pressed Send. "
+                                "Do not press it again; write done and say that you did not see it go out"
+                            )
+                            communication_history_count += 1
+                            questioned_unseen_send = True
+                            guessed = ""
+                            last_screen_history_index = len(history) - 1
+                            break
+                        if (
+                            action["action"] == "done"
                             and successful_actions == 0
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
@@ -1902,7 +1932,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ):
                                 send_needs_check = False
                             if send_needs_check and (
-                                presses_enter(action)
+                                presses_focused(action)
                                 or (
                                     action["action"] == "click"
                                     and SENDS.fullmatch(
@@ -2111,6 +2141,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else "Not confirmed as sent; please check"
                                 )
                                 send_needs_check = True
+                                unseen_send = message
                                 send_shot = shot
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"
