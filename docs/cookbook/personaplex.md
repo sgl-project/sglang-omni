@@ -120,7 +120,7 @@ In realtime sessions FP8 saves memory but does not add a session. On one L40S, e
 
 *One conversation at a time with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4`, 20,480 KV positions and the LM thread held on one CPU core. Mean of two runs on fresh servers with 20 Full-Duplex-Bench v1.5 pairs.*
 
-FP8 weights take less GPU time but about a third more CPU cycles to launch a step, so they depend more on the host. When the system was free to move the LM thread between CPU cores, 16% of the units were late with FP8 weights and 4% with BF16. The quality of full-duplex conversations was not measured, and the scales of FP8 KV are fixed at 1.0.
+FP8 weights take less GPU time but about a third more CPU cycles to launch a step, so they depend more on the host. When the system was free to move the LM thread between CPU cores, 16% of the units were late with FP8 weights and 4% with BF16. In transcripts of the 40 calls per precision, no reply was empty or broken, and omissions and WER did not differ measurably from BF16. That sample is too small to show small losses. The scales of FP8 KV are fixed at 1.0.
 
 ## Known limitations
 
