@@ -211,6 +211,13 @@ func TestTaskMailReadGrant(t *testing.T) {
 	consent.Step.ID = "revoked"
 	request("deny-session", consent, false)
 	r.a.replyTask(item.id, "deny-session", false)
+	r.change(item, func(s *harness.Snapshot) {
+		consent.ID = "session-retry"
+		s.Asks = []harness.Ask{consent}
+	})
+	if !slices.Contains(run.did, "refuse session-retry") || item.needsTaskReply("session-retry") {
+		t.Fatal(run.did)
+	}
 	request("after-denial", read, false)
 	r.a.allowTaskReads(item.id, "after-denial")
 	r.change(item, func(s *harness.Snapshot) {
@@ -242,5 +249,46 @@ func TestTaskMailReadGrant(t *testing.T) {
 	r.a.stopTask(item.id)
 	if item.permissions.mailCall != "" {
 		t.Fatal("grant survived stop")
+	}
+}
+
+func TestTaskControlRefusalLastsOneTurn(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("read a page")
+	run := item.run.(*fakeTask)
+	request := func(id, url string) {
+		r.change(item, func(s *harness.Snapshot) {
+			s.State = harness.Asking
+			s.Asks = []harness.Ask{{ID: id, Step: harness.Step{ID: id, Tool: "voxt_browser", Input: `{"action":"read","url":"` + url + `"}`}}}
+		})
+	}
+	const page = "https://mail.google.com/mail/u/0/"
+	request("first", page)
+	r.a.replyTask(item.id, "first", false)
+	r.a.panelFold()
+	request("retry", page)
+	if r.a.panel.open || !slices.Contains(run.did, "refuse retry") || item.needsTaskReply("retry") {
+		t.Fatalf("repeated prompt: open=%t, calls=%v", r.a.panel.open, run.did)
+	}
+	r.change(item, func(s *harness.Snapshot) {
+		other := s.Asks[0]
+		other.ID, other.MailProvider = "login", "Gmail"
+		s.Asks = []harness.Ask{other}
+	})
+	if !r.a.panel.open || !item.needsTaskReply("login") {
+		t.Fatal("login consent must remain separate")
+	}
+	request("other", "https://example.org/two")
+	if !item.needsTaskReply("other") {
+		t.Fatal("new destination must ask")
+	}
+	r.change(item, func(s *harness.Snapshot) {
+		s.State = harness.Working
+		s.Asks = nil
+		s.Started = s.Started.Add(time.Second)
+	})
+	request("new", page)
+	if !item.needsTaskReply("new") {
+		t.Fatal("refusal crossed turns")
 	}
 }
