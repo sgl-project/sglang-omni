@@ -123,12 +123,13 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 	case model.Radius == meetingPillRadius:
 	case state.Shape == meetingShapeStrip:
 		// As high before the first words as with them.
-		body = meetingCaptionLineH + meetingCaptionBottom - meetingCaptionUp
+		scale := float32(state.Scale)
+		body = meetingCaptionLineH*scale + meetingCaptionBottom - meetingCaptionUp
 		if state.TargetTitle != "" && !state.OnlyTranslation {
-			body += 4 + meetingCaptionSubH
+			body += 4 + meetingCaptionSubH*scale
 		}
 	case state.Note != "":
-		body = meetingCardTitleH + meetingCardPadX
+		body = meetingCardTitleH*float32(state.Scale) + meetingCardPadX
 	default:
 		width := float32(model.FaceW - 2*meetingCardPadX)
 		if !state.NoSpeakers {
@@ -187,28 +188,30 @@ func meetingPillWidth(state meetingOverlayViewState, over bool) int {
 }
 
 func meetingMemoHeight(state meetingOverlayViewState, width float32) float32 {
+	scale := float32(state.Scale)
 	if len(state.Rows) == 0 {
-		return meetingCardLineH + 12
+		return meetingCardLineH*scale + 12
 	}
 	height := float32(12 + meetingMemoGap*(len(state.Rows)-1))
 	for _, row := range state.Rows {
-		height += meetingCardLineH * textLines(row.Text, state.Font, 13, 0, width)
+		height += meetingCardLineH * scale * textLines(row.Text, state.Font, 13*scale, 0, width)
 	}
 	return height
 }
 
 func meetingLinesHeight(state meetingOverlayViewState, width float32) float32 {
+	scale := float32(state.Scale)
 	height := float32(12)
 	for index, row := range state.Rows {
 		if index > 0 {
 			height += meetingCardGap
 		}
 		if row.First && row.Who != "" {
-			height += meetingCardSubH
+			height += meetingCardSubH * scale
 		}
-		height += meetingCardLineH * textLines(row.Text, state.Font, 13, 0, width)
+		height += meetingCardLineH * scale * textLines(row.Text, state.Font, 13*scale, 0, width)
 		if row.Translation != "" {
-			height += 1 + meetingCardSubH*textLines(row.Translation, "", 12, 0, width)
+			height += 1 + meetingCardSubH*scale*textLines(row.Translation, "", 12*scale, 0, width)
 		}
 	}
 	return height

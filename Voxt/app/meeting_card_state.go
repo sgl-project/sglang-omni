@@ -107,6 +107,7 @@ type meetingOverlayViewState struct {
 	Rows             []meetingOverlayTranscriptRow `json:"rows"`                  // of captions, the newest pair; of a voice memo, seen under the pointer
 	Levels           []float64                     `json:"levels,omitempty"`      // a voice memo's waveform, oldest first
 	Font             string                        `json:"-"`                     // the reading font
+	Scale            float64                       `json:"-"`                     // Appearance.Scale, for the body's text
 	Size             settings.CardFrame            `json:"-"`                     // the open card's; H 0: as high as its lines
 }
 
@@ -148,6 +149,7 @@ type meetingCardInput struct {
 	// AutoTarget is the language Automatic translates into now.
 	AutoTarget string
 	Size       settings.CardFrame
+	Scale      float64 // Appearance.Scale; zero is the usual size
 }
 
 // meetingTargetAuto is the language list's Automatic.
@@ -156,6 +158,15 @@ const meetingTargetAuto = "auto"
 // meetingCardLines is how many of the last lines the card shows, but for one
 // the user made higher: it has as many as fit.
 const meetingCardLines = 3
+
+// meetingTextScale is Appearance.Scale for the meeting's body; fixtures and
+// the settings default leave it at zero for the usual size.
+func meetingTextScale(scale float64) float32 {
+	if scale <= 0 {
+		return 1
+	}
+	return float32(scale)
+}
 
 // meetingMemoLines is how many a voice memo shows under the pointer.
 const meetingMemoLines = 2
@@ -169,7 +180,7 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		Visible: snapshot.State.Active() || input.After, ID: snapshot.ID, State: string(snapshot.State), Mode: string(snapshot.Mode),
 		Shape: meetingShapeChat, AtEdge: captions && !folded, CaptionsTop: input.CaptionsTop && captions, OnlyTranslation: input.OnlyTranslation && captions,
 		Dot: meetingDotOff, ElapsedText: formatMeetingOverlayElapsed(snapshot.Elapsed),
-		Collapsed: folded, Starting: starting, Paused: paused, Font: input.Font, Size: input.Size,
+		Collapsed: folded, Starting: starting, Paused: paused, Font: input.Font, Size: input.Size, Scale: float64(meetingTextScale(input.Scale)),
 		ModeTitle: meetingOverlayModeTitle(translator, snapshot.Mode),
 	}
 	if live || starting {
@@ -262,7 +273,8 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if memo {
 		lines = meetingMemoLines
 	} else if !captions && input.Size.H > 0 {
-		lines = max(lines, int(float32(input.Size.H-meetingCardRowH)/(meetingCardLineH+meetingCardGap))+1)
+		lineH := meetingCardLineH * meetingTextScale(state.Scale)
+		lines = max(lines, int(float32(input.Size.H-meetingCardRowH)/(lineH+meetingCardGap))+1)
 	}
 	state.NoSpeakers = memo || !captions && !meetingOverlayOthersSpoke(snapshot)
 	state.Rows = meetingOverlayTranscriptRows(translator, snapshot)
