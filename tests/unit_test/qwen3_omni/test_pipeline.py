@@ -456,7 +456,6 @@ def test_qwen_preprocessor_two_videos_and_audio_with_real_processor(
     pre.default_video_max_pixels = 28 * 28
     pre.default_video_total_pixels = total_pixels
     pre.video_decode_threads = 16
-    pre.video_frame_size_multiple = 32
     pre.processor = processor
     payload = StagePayload(
         request_id="two-videos-and-audio",
@@ -553,7 +552,6 @@ def test_qwen_preprocessor_passes_embedded_video_audio_to_processor(
     pre.default_video_max_pixels = None
     pre.default_video_total_pixels = None
     pre.video_decode_threads = 16
-    pre.video_frame_size_multiple = 32
     pre.processor = FakeProcessor()
     payload = StagePayload(
         request_id="embedded-audio",
@@ -684,7 +682,6 @@ def test_qwen_preprocessor_limit_is_the_checkpoint_thinker_context(
                 get_vocab=lambda: {"token": 0},
                 backend_tokenizer=SimpleNamespace(normalizer=NFC()),
             ),
-            video_processor=SimpleNamespace(patch_size=16, merge_size=2),
             chat_template=None,
         ),
     )
@@ -726,7 +723,6 @@ def test_qwen_preprocessor_retries_without_special_token_compat(
                 get_vocab=lambda: {"token": 0},
                 backend_tokenizer=SimpleNamespace(normalizer=NFC()),
             ),
-            video_processor=SimpleNamespace(patch_size=16, merge_size=2),
             chat_template=None,
         )
 
@@ -791,7 +787,6 @@ def test_qwen_preprocessor_rejects_text_too_long_to_fit_before_tokenizing(
     for name in ("fps", "max_frames", "min_pixels", "max_pixels", "total_pixels"):
         setattr(pre, "default_video_" + name, None)
     pre.video_decode_threads = 16
-    pre.video_frame_size_multiple = 32
     pre.processor = FakeProcessor()
     payload = StagePayload(
         request_id="long-text",
@@ -2321,7 +2316,6 @@ def decoded_audio_preprocessor(monkeypatch):
     for name in ("fps", "max_frames", "min_pixels", "max_pixels", "total_pixels"):
         setattr(pre, "default_video_" + name, None)
     pre.video_decode_threads = 16
-    pre.video_frame_size_multiple = 32
     loaded = {"audio": [np.zeros(10000, dtype=np.float32)], "video": [], "loads": 0}
 
     async def audio_loader(raw, **kwargs):
@@ -2523,7 +2517,6 @@ def run_video_request(
         audio_target_sr: int,
         resource_connector: MultiModalResourceConnector,
         video_decode_threads: int,
-        frame_size_multiple: int,
     ) -> tuple[list[torch.Tensor], list[float], None]:
         return [frames], [2.0], None
 
@@ -2918,7 +2911,6 @@ def test_threaded_preprocessing_loads_repeated_remote_images(monkeypatch):
     for name in ("fps", "max_frames", "min_pixels", "max_pixels", "total_pixels"):
         setattr(pre, "default_video_" + name, None)
     pre.video_decode_threads = 16
-    pre.video_frame_size_multiple = 32
     monkeypatch.setattr(qwen_stages, "Qwen3OmniPreprocessor", lambda **_: pre)
     # Isolate the old global client so this catches cross-request loop reuse.
     monkeypatch.setattr(
@@ -3078,7 +3070,6 @@ def bare_preprocessor(processor: Mock) -> preprocessor_mod.Qwen3OmniPreprocessor
     ):
         setattr(pre, name, None)
     pre.video_decode_threads = 16
-    pre.video_frame_size_multiple = 32
     return pre
 
 

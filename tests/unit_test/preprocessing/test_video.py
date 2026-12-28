@@ -451,17 +451,6 @@ def test_video_requests_over_the_server_budget_are_rejected(
     assert is_bad_request_error(excinfo.value)
 
 
-def test_loaded_frames_have_the_sides_the_model_asks_for(mpeg4_video: Path) -> None:
-    """Frames sized to multiples of 28 for a model with merged patches of 32 pixels were resized a second time by its processor."""
-    [frames], _, _ = asyncio.run(
-        video.ensure_video_list_async(
-            mpeg4_video, fps=2, video_decode_threads=16, frame_size_multiple=32
-        )
-    )
-
-    assert [side % 32 for side in frames.shape[2:]] == [0, 0]
-
-
 @pytest.mark.parametrize("tensor_index", [0, 1, 2])
 @pytest.mark.parametrize("extract_audio", [False, True])
 def test_a_processed_video_before_a_file_keeps_every_video_in_place(

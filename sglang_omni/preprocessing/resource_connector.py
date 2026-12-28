@@ -712,7 +712,6 @@ class MultiModalResourceConnector:
         extract_audio: bool = False,
         audio_target_sr: int = 16000,
         decode_threads: int,
-        frame_size_multiple: int,
     ) -> tuple[torch.Tensor, float, npt.NDArray[np.float32] | None]:
         """Asynchronously load video from a URL.
 
@@ -728,7 +727,6 @@ class MultiModalResourceConnector:
             extract_audio: If True, extract audio from video and return as third element.
             audio_target_sr: Target sample rate for audio extraction (default: 16000).
             decode_threads: FFmpeg threads this video's torchcodec decoders may use together.
-            frame_size_multiple: Pixels both frame sides are rounded to a multiple of.
 
         Returns:
             Tuple of (video_tensor, sample_fps, audio_or_None).
@@ -745,7 +743,6 @@ class MultiModalResourceConnector:
             extract_audio=extract_audio,
             audio_target_sr=audio_target_sr,
             decode_threads=decode_threads,
-            frame_size_multiple=frame_size_multiple,
             **self.media_io_kwargs.get("video", {}),
         )
 
