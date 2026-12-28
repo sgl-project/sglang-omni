@@ -693,14 +693,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 }
             )
             event = {**event, "summary": self.summary()}
-        elif event["type"] == "action_feedback":
-            self.task_steps.append(
-                {
-                    "action": event.get("action", {}),
-                    "status": event.get("status"),
-                    "step": event.get("step", -1),
-                }
-            )
         elif event["type"] == "action_text":
             action = event["action"]
             self.memory.replace_action(f"{action['action']} {action['text']}"[:200])

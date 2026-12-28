@@ -1809,19 +1809,6 @@ class TestStopSummaryDetails(unittest.IsolatedAsyncioTestCase):
     async def test_no_action_reply_has_no_steps(self) -> None:
         self.assertIn("未完成任何操作", stopped_at([], False, True))
 
-    async def test_skipped_action_counts(self) -> None:
-        gateway = Gateway()
-        await gateway.http.aclose()
-        await gateway.on_executor_event(
-            {
-                "type": "action_feedback",
-                "status": "skipped",
-                "action": {"action": "click"},
-                "step": 0,
-            }
-        )
-        self.assertEqual(len(gateway.task_steps), 1)
-
     async def test_a_failed_last_action_is_reported_as_failed(self) -> None:
         gateway = Gateway()
         await gateway.http.aclose()

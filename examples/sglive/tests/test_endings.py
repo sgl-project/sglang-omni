@@ -108,8 +108,14 @@ def make_gateway(task: str, irreversible: list[dict]) -> Gateway:
 
 
 async def end(gateway: Gateway, actions: list[dict], reason: str) -> dict:
-    for action in actions:
-        event = {"type": "action", "action": action, "model_ms": 1, "prompt_tokens": 0}
+    for step, action in enumerate(actions):
+        event = {
+            "type": "action",
+            "action": action,
+            "model_ms": 1,
+            "prompt_tokens": 0,
+            "step": step,
+        }
         await gateway.on_executor_event({**event, "status": "succeeded"})
     await gateway.on_executor_event(
         {"type": "done", "status": "stuck", "reason": reason, "answer": "Stuck: 'x'"}
@@ -145,6 +151,28 @@ def test_the_end_says_where_why_and_what_to_do_in_the_language_of_the_request(
     assert view.notice.endswith(advice_chinese if chinese else advice)
 
 
+def test_a_no_effect_feedback_before_the_end_is_ignored() -> None:
+    async def run() -> dict:
+        gateway = make_gateway("保存这份文件", [])
+        await gateway.on_executor_event(
+            {
+                "type": "action",
+                "action": CLICK,
+                "status": "succeeded",
+                "step": 0,
+                "model_ms": 1,
+                "prompt_tokens": 0,
+            }
+        )
+        await gateway.on_executor_event(
+            {"type": "action_feedback", "status": "no_effect", "action_id": 1}
+        )
+        return await end(gateway, [], "no_command")
+
+    answer = asyncio.run(run())["answer"]
+    assert "执行 1 步" in answer and "（失败）" not in answer
+
+
 def test_the_end_warns_about_a_send_that_asked_for_no_confirmation() -> None:
     async def run(task: str, actions: list[dict]) -> str:
         return (await end(make_gateway(task, actions), actions, "no_command"))["answer"]
@@ -171,7 +199,7 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
     async def run() -> dict:
         gateway = make_gateway("保存这份文件", [])
         gateway.chinese = bar_is_chinese
-        gateway.task_steps = [CLICK]
+        gateway.task_steps = [{"action": CLICK, "status": "succeeded", "step": 0}]
 
         async def fail(*args, **kwargs) -> None:
             gateway.task, gateway.pending = asyncio.current_task(), None
