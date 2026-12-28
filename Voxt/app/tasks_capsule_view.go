@@ -13,7 +13,7 @@ import (
 // tone, and the line.
 func panelCapsule(c *ui.Context, capsule *taskPanelCapsule, k *tokens, look taskPanelLook, dismiss func()) ui.Element {
 	color := toneColor(k, capsule.Tone)
-	face := overlaySurface(ui.ButtonBase(c.Key("panel-capsule")).Shrink(0), k, panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
+	face := voiceFace(c, ui.ButtonBase(c.Key("panel-capsule")).Shrink(0), panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
 	// The overlay's notice, as it looks (overlay_face.go): its padding,
 	// icon slot and text; it stays and changes as the tasks go.
 	face.Padding(0, layout.PillPadX-layout.Border).MaxWidth(panelCapsuleW)

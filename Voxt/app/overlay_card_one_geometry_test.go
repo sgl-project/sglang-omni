@@ -85,6 +85,8 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 									snapshot.Partial = text
 									record("preview")
 								}
+								snapshot.State = session.Recognizing
+								record("working")
 								snapshot.State = session.Composing
 								snapshot.Card = true
 								snapshot.Draft = text
@@ -109,14 +111,24 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 								}
 								wantWidth := wantContentWidth + 2*layout.Pad
 								first := frames[0]
+								answerStart := -1
+								for i, frame := range frames {
+									if frame.step == "result" {
+										answerStart = i
+										break
+									}
+								}
 								// A one-line preview without a saved recording frame has its
 								// own content-driven width; it still has to keep that width
 								// through the answer instead of resizing to the card default.
 								checkConfiguredWidth := liveLines || step > 0 || dragged
-								for _, frame := range frames {
-									if checkConfiguredWidth && frame.width != wantWidth {
+								for i, frame := range frames {
+									if checkConfiguredWidth && (answerStart < 0 || i < answerStart) && frame.width != wantWidth {
 										t.Errorf("%s used window width %d, want %d from the card's size setting; all frames: %+v", frame.step, frame.width, wantWidth, frames)
 									}
+									// The preview reserves the finished footer's room. Every
+									// frame, including the done result, keeps its left and right
+									// edges; streaming and finishing never resize the card.
 									if frame.x != first.x || frame.width != first.width {
 										t.Errorf("%s moved the window from x=%d width=%d to x=%d width=%d (content %d → %d); all frames: %+v",
 											frame.step, first.x, first.width, frame.x, frame.width, first.contentWidth, frame.contentWidth, frames)
