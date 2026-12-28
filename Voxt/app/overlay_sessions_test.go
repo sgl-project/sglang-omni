@@ -285,6 +285,9 @@ func TestOverlayCheckSteps(t *testing.T) {
 		if st.name != "card-gone" {
 			want[st.name] = ovAnswer
 		}
+		if st.name == "draft" {
+			want[st.name] = ovRecording // selected-text Translate writes in its preview first
+		}
 	}
 	var first mygo.Rectangle
 	for _, lang := range []string{"en", "zh-Hans"} {
