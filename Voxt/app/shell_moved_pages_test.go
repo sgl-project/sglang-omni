@@ -46,13 +46,13 @@ func TestMovedPages(t *testing.T) {
 func TestSidebarItems(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
-	for _, name := range []string{"Home", "History", "Features", "Notes", "Meetings", "Tasks", "Across features", "Dictionary", "Snippets", "Settings"} {
+	for _, name := range []string{"Home", "History", "Features", "Notes", "Transcribe", "Translate", "Rewrite", "Meetings", "Tasks", "Across features", "Dictionary", "Snippets", "Settings"} {
 		if !hasExact(tt, name) {
 			t.Errorf("no %s: %q", name, tt.Texts())
 		}
 	}
 	a.navigate("/history")
-	for _, name := range []string{"Transcribe", "Translate", "Rewrite", "App rules", "Lab", "Logs"} {
+	for _, name := range []string{"App rules", "Lab", "Logs"} {
 		if r, ok := tt.Find(name); ok && r.X < 100 {
 			t.Errorf("the sidebar has %s at %+v", name, r)
 		}

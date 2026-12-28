@@ -90,7 +90,10 @@ from sglang.srt.mem_cache.memory_pool import (
     MHATokenToKVPool,
     ReqToTokenPool,
 )
-from sglang.srt.observability.metrics_collector import DPCooperationInfo
+from sglang.srt.observability.metrics_collector import (
+    DPCooperationInfo,
+    SchedulerMetricsCollector,
+)
 from sglang.srt.runtime_context import (
     get_device,
     get_model,
@@ -519,8 +522,10 @@ class OmniScheduler(Generic[RequestDataT]):
     """
 
     model_runner: ModelRunner[RequestDataT] | None = None
+    metrics_collector: SchedulerMetricsCollector | None = None
     session_bridge: ARSessionBridge | None = None
     scheduler_thread_id: int | None = None
+    stop_requested: bool = False
     result_executor: ThreadPoolExecutor | None = None
     # note (zhumengzhiren): Cancelled jobs still own their host buffers until the worker discards them.
     max_pending_result_bytes = 128 * 1024 * 1024
@@ -623,7 +628,6 @@ class OmniScheduler(Generic[RequestDataT]):
         self.request_finished_callback = request_finished_callback
         self.shutdown_callback = shutdown_callback
         self.shutdown_lock = threading.Lock()
-        self.stop_requested: bool = False
         self.request_admission_lock = threading.RLock()
         self.prompt_cache_epoch = 0
         from sglang.srt.runtime_context import get_memory, get_schedule
@@ -1067,7 +1071,6 @@ class OmniScheduler(Generic[RequestDataT]):
         self.is_entry_rank = self.tp_rank == 0
 
         # Misc
-        self.metrics_collector = None
         self.pad_input_ids_func = None
         self.decode_mem_cache_buf_multiplier = 0
         self.decode_offload_manager = None
@@ -2641,6 +2644,11 @@ class OmniScheduler(Generic[RequestDataT]):
                 event_name="scheduler_queue_enter",
             )
             enqueue_seconds = time.perf_counter()
+            metrics_collector = self.metrics_collector
+            if metrics_collector is not None:
+                req.time_stats.set_metrics_collector(metrics_collector)
+            else:
+                pass
             for row_data in request_rows:
                 row = row_data.req
                 if row is not req:
@@ -4538,7 +4546,7 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def start(self) -> None:
         with self.shutdown_lock:
-            if self.enable_overlap and self.stop_requested:
+            if self.stop_requested:
                 return
             else:
                 self.scheduler_thread_id = threading.get_ident()
@@ -4641,10 +4649,10 @@ class OmniScheduler(Generic[RequestDataT]):
         self.start()
 
     def stop(self) -> None:
+        with self.shutdown_lock:
+            self.stop_requested = True
+            has_scheduler_thread = self.scheduler_thread_id is not None
         if self.enable_overlap:
-            with self.shutdown_lock:
-                self.stop_requested = True
-                has_scheduler_thread = self.scheduler_thread_id is not None
             if has_scheduler_thread:
                 if self.is_entry_rank:
                     self.inbox.put(IncomingMessage(request_id="", type="stop"))
@@ -5470,6 +5478,16 @@ class OmniScheduler(Generic[RequestDataT]):
             return {
                 "success": False,
                 "message": "weight updates would leave the speculative draft stale",
+            }
+        else:
+            pass
+        # note (emre570): refuse before the pause, because pausing and aborting drop active requests for an update that can not run.
+        blocked_reason = self.model_worker.weight_update_blocked_reason()
+        if blocked_reason is not None:
+            return {
+                "success": False,
+                "message": blocked_reason,
+                "error": blocked_reason,
             }
         else:
             pass
@@ -6425,9 +6443,10 @@ class OmniScheduler(Generic[RequestDataT]):
         while self.running:
             self.increment_scheduler_iterations()
             self.process_admin_requests()
-            recv_reqs = self.recv_requests()
-            self.process_ready_requests(recv_reqs)
-            if self.pause_state.paused:
+            self.drain_ready_requests()
+            if not self.running and self.tp_size == 1:
+                break
+            elif self.pause_state.paused:
                 self.process_admin_requests()
                 self.resolve_pending_async()
                 time.sleep(0.001)

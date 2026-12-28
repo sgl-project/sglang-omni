@@ -25,6 +25,8 @@ from patching import patch_all
         ("输入法切回中文", None),
         ("输入法改为英文", None),
         ("输入法怎么切换？", None),
+        ("输入法是软件吗？", None),
+        ("输入框有多少个？", None),
         ("输入法的设置在哪？", None),
         ("输入法语单词 bonjour", "法语单词 bonjour"),
         ("输入框架设计", "框架设计"),
@@ -157,6 +159,7 @@ def test_stop_is_offered_only_while_a_task_runs() -> None:
         ("I cannot tell.", "ignore"),
         ("It is not a change, so ignore.", "ignore"),
         ("The words are a change.", "change"),
+        ("resume", "ignore"),
     ],
 )
 def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -> None:
@@ -187,12 +190,58 @@ def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -
     (body,) = sent
     asked = body["messages"][1]["content"]
     assert "tools" not in body
+    assert "resume" not in body["messages"][0]["content"]
     assert (
         asked.index("查周五的机票")
         < asked.index("只要直飞的")
         < asked.index("改成周六的")
     )
     assert "Steps so far: 30" in asked and "click 25" not in asked
+
+
+@pytest.mark.parametrize(
+    ("words", "content", "finish_reason", "verdict"),
+    [
+        ("continue", "resume", "stop", "resume"),
+        ("yeah", "<think>yes</think>Resume.", "stop", "resume"),
+        ("继续吧", '{"tool": "resume"}', "stop", "resume"),
+        ("never mind", "stop", "stop", "stop"),
+        ("actually, for two", "change", "stop", "change"),
+        ("thanks", "ignore", "stop", "ignore"),
+        ("maybe", "resume or stop", "stop", "ignore"),
+        ("wait", "Do not resume.", "stop", "ignore"),
+        ("go on", "resume", "length", "ignore"),
+    ],
+)
+def test_only_a_clear_answer_can_resume_a_paused_task(
+    words: str, content: str, finish_reason: str, verdict: str
+) -> None:
+    """The judge needs the open question to recognize a short answer as permission to resume."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        messages = json.loads(request.content)["messages"]
+        assert "resume" in messages[0]["content"]
+        assert "paused" in messages[0]["content"]
+        assert words in messages[1]["content"]
+        choice = {"finish_reason": finish_reason, "message": {"content": content}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            heard = await router.judge_for_task(
+                http,
+                "http://model/v1",
+                "model",
+                words,
+                ["Book a flight to Osaka"],
+                [],
+                "",
+                "",
+                resume_question=True,
+            )
+            assert heard == verdict
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
@@ -416,3 +465,62 @@ def test_a_window_that_is_not_known_does_not_continue_a_dictation() -> None:
     asyncio.run(gateway.http.aclose())
     assert gateway.request_target is None
     assert not gateway.is_typed_window()
+
+
+DICTATED = ['User: "第一条"', "  you: type_text 第一条"]
+
+
+@pytest.mark.parametrize(
+    ("log", "arguments", "expected"),
+    [
+        ([], {"look_back": "no"}, {"action": "look", "alone": True}),
+        ([], {"look_back": False}, {"action": "look", "alone": True}),
+        (
+            [],
+            {"look_back": "no", "key": "look"},
+            {"action": "look", "alone": True},
+        ),
+        ([], {"look_back": "yes"}, {"action": "look"}),
+        ([], {"look_back": True}, {"action": "look"}),
+        ([], {"key": "look"}, {"action": "look"}),
+        ([], {}, {"action": "look"}),
+        (DICTATED, {"look_back": "no"}, {"action": "look"}),
+    ],
+    ids=[
+        "no",
+        "false",
+        "no and more",
+        "yes",
+        "true",
+        "another argument",
+        "no answer",
+        "dictating",
+    ],
+)
+@pytest.mark.parametrize("is_xml", [False, True], ids=["tool call", "written"])
+def test_the_router_tells_whether_the_words_need_earlier_requests(
+    log: list[str], arguments: dict, expected: dict, is_xml: bool
+) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        # The prompt of a running dictation stays without it, and there the session always goes along.
+        assert ("look_back" in tool_parameters(body["tools"])["look"]) == (not log)
+        assert ("\nlook_back of look:" in body["messages"][0]["content"]) == (not log)
+        if is_xml:
+            written = "".join(
+                f"<parameter={key}>{value}</parameter>"
+                for key, value in arguments.items()
+            )
+            message = {"content": f"<function=look>{written}</function>"}
+        else:
+            call = {"function": {"name": "look", "arguments": json.dumps(arguments)}}
+            message = {"tool_calls": [call]}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    async def run() -> dict:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            return await router.route_request(
+                http, "http://model/v1", "model", "再来一杯", log, "", ""
+            )
+
+    assert asyncio.run(run()) == expected

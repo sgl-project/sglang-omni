@@ -597,6 +597,52 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.calls[0][2])
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
+    async def test_correction_cannot_release_the_original_speculative_action(
+        self,
+    ) -> None:
+        """A late answer for the first request must not type the old name during a correction."""
+        correction_started = asyncio.Event()
+        original_answered = asyncio.Event()
+        confirm_change = asyncio.Event()
+
+        async def deltas(agent: Executor, client: object, image: str, text: str):
+            self.calls.append((agent, client, self.route_returned))
+            if len(self.calls) == 1:
+                self.model_called.set()
+                await correction_started.wait()
+                original_answered.set()
+                yield "type Ada"
+            elif len(self.calls) == 2:
+                correction_started.set()
+                await confirm_change.wait()
+                yield "type Grace"
+            else:
+                yield "done ok"
+
+        with (
+            patch.object(Executor, "deltas", deltas),
+            patch.object(routing, "judge_for_task", AsyncMock(return_value="change")),
+        ):
+            self.utterance("Fill in Ada")
+            await asyncio.wait_for(self.model_called.wait(), 2)
+            original = self.calls[0][0]
+            self.route_gate.set()
+            await asyncio.wait_for(original.may_act.wait(), 2)
+            self.utterance("Change the name to Grace")
+            await asyncio.wait_for(correction_started.wait(), 2)
+            self.assertIs(self.gateway.executor, original)
+            await asyncio.wait_for(original_answered.wait(), 2)
+            self.page.keyboard.type.assert_not_awaited()
+            confirm_change.set()
+            await self.finish()
+        self.assertIsNot(self.gateway.executor, original)
+        self.assertIs(self.gateway.executor, self.calls[1][0])
+        self.page.keyboard.type.assert_awaited_once_with("Grace")
+        self.assertEqual(self.gateway.speculation["started"], 1)
+        self.assertEqual(self.gateway.speculation["adopted"], 1)
+        self.assertEqual(self.gateway.speculation["discarded"], 0)
+        self.assert_no_leak()
+
     async def test_flag_off_routes_first(self) -> None:
         with patch.object(routing, "SPECULATE", False, create=True):
             self.utterance("把名字填成 Ada")

@@ -78,30 +78,6 @@ type General struct {
 	CopyResult bool `json:"copyResult,omitempty"`
 }
 
-// Appearance: the main window's visual settings.
-type Appearance struct {
-	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
-	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
-	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
-	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
-	Font               string  `json:"font,omitempty"`     // "" (default) | "serif" | "mono"
-	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
-	// Opening plays Voxt's mark at each start of the app (on by default),
-	// in OpeningMillis: one of OpeningLengths.
-	Opening       bool `json:"opening"`
-	OpeningMillis int  `json:"openingMillis"`
-	// Rail shows the sidebar as icons only. Without it the sidebar is
-	// automatic (icons only in a narrow window) unless RailChosen: the
-	// user chose names and icons. SidebarWidth is its width in DIPs at
-	// 100 % (0 = the default).
-	Rail               bool    `json:"rail,omitempty"`
-	RailChosen         bool    `json:"railChosen,omitempty"`
-	SidebarWidth       float64 `json:"sidebarWidth,omitempty"`
-	HistoryDetailWidth float64 `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
-	// HomeHidden are the features Home no longer suggests ("meetings").
-	HomeHidden []string `json:"homeHidden,omitempty"`
-}
-
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
 type Privacy struct {
 	// KeepHistory saves each result in the history; KeepAudio also saves
@@ -381,7 +357,7 @@ func Defaults() Settings {
 	return Settings{
 		Version:    Version,
 		General:    General{MenuBar: true, CloseToTray: true},
-		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Opening: true, OpeningMillis: DefaultOpeningMillis},
+		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Font: FontSerif, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
 		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
@@ -399,6 +375,22 @@ func Defaults() Settings {
 		AppEnhancement: AppEnhancement{Enabled: true},
 		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
 		Setup:          Setup{PicksHoldOnce: true},
+	}
+}
+
+// migrateReadingFont keeps the old system-sans choice in stored documents.
+// Fresh installs start with serif; an existing empty or absent value stays
+// sans even when it used to be only the implicit default.
+func migrateReadingFont(data []byte, s *Settings) {
+	var doc struct {
+		Appearance struct {
+			Font string `json:"font"`
+		} `json:"appearance"`
+	}
+	// Migrate has already decoded data successfully.
+	_ = json.Unmarshal(data, &doc)
+	if doc.Appearance.Font == "" {
+		s.Appearance.Font = FontDefault
 	}
 }
 
@@ -432,6 +424,7 @@ func Migrate(data []byte) (Settings, error) {
 	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
 	migratePanelPlace(&s)
+	migrateReadingFont(data, &s)
 	migrateReturnFinishes(data, &s.Features)
 	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)

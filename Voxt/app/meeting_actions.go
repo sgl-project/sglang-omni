@@ -23,6 +23,7 @@ type meetingsActions interface {
 	meetingReprocess(id string)
 	continueMeeting(id string)
 	meetingReprocessSpeech(id string)
+	meetingFillSpeakers(id string)
 	meetingCorrect(id string)
 	showMeetingInFinder(id string)
 	regenerateMeetingSummary(id string)

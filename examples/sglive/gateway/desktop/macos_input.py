@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import os
 import threading
@@ -75,6 +76,7 @@ EVENT_MASK = sum(
         Q.kCGEventScrollWheel,
     )
 )
+MODIFIER_FLAGS = Q.kCGEventFlagMaskSecondaryFn | sum(MODIFIER_KEY_CODES)
 MARKER = int.from_bytes(b"SGLive", "big")
 # The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
 VOXT_MARKER = int.from_bytes(b"VOXT", "big")
@@ -85,6 +87,8 @@ DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.
 HOLD_CHECK_S = 0.1
+# Let a queued Stop cross the socket and focus changes land between typing chunks.
+TYPE_CHUNK_SLEEP_S = 0.05
 
 
 def post(event: Q.CGEventRef) -> None:
@@ -195,14 +199,26 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
             post(event)
 
 
-def type_characters(text: str) -> None:
-    """Press one key per character, whatever the keyboard layout."""
-    for character in text:
-        for down in (True, False):
-            event = Q.CGEventCreateKeyboardEvent(None, 0, down)
-            Q.CGEventSetFlags(event, 0)
-            Q.CGEventKeyboardSetUnicodeString(event, len(character), character)
-            post(event)
+async def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
+    """Type in small chunks, yielding so a queued Stop can run between them."""
+    if "\n" in text or "\r" in text:
+        raise PlaywrightError(
+            "The clipboard could not be backed up, so typing newlines is refused"
+        )
+    for start in range(0, len(text), 16):
+        if check is not None:
+            result = check()
+            if inspect.isawaitable(result):
+                await result
+        for character in text[start : start + 16]:
+            for down in (True, False):
+                event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+                Q.CGEventSetFlags(event, 0)
+                length = len(character.encode("utf-16-le")) // 2
+                Q.CGEventKeyboardSetUnicodeString(event, length, character)
+                post(event)
+        if start + 16 < len(text):
+            await asyncio.sleep(TYPE_CHUNK_SLEEP_S)
 
 
 def modifier_flags(names: list[str]) -> int:
@@ -330,9 +346,10 @@ def window_frames(
     )
     frames = []
     for window in windows or []:
-        if window.get("kCGWindowOwnerPID") == pid and window.get(
-            "kCGWindowName"
-        ) not in ("SGLive Agent Pointer", "SGLive Agent Subtitle"):
+        if (
+            window.get("kCGWindowOwnerPID") == pid
+            and window.get("kCGWindowName") != "SGLive Agent Pointer"
+        ):
             rect = window["kCGWindowBounds"]
             frames.append(
                 (
@@ -364,6 +381,9 @@ class OnInput(Protocol):
 
 class InputMonitor:
     """Listen on a dedicated run loop. Never suppress physical input."""
+
+    # False while the user has another shortcut for stopping.
+    escape_stops = True
 
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
@@ -433,6 +453,15 @@ class InputMonitor:
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
                 == KEYS["escape"]
             )
+            if is_escape and not self.escape_stops:
+                if not Q.CGEventGetFlags(event) & MODIFIER_FLAGS:
+                    # It may close something on the screen, but it is for the app in front.
+                    self.generation += 1
+                    return
+                else:
+                    is_escape = False
+            else:
+                pass
             is_bar_input = False
             if self.ignored_process_id is not None and not is_escape:
                 target_pid = Q.CGEventGetIntegerValueField(

@@ -20,6 +20,7 @@ const (
 	taskFixCompatible  = "compatible"
 	taskFixCancelSetup = "cancel-setup" // stop the download
 	taskFixModel       = "model"
+	taskFixBrowser     = "browser"
 	taskFixService     = "service"
 	taskFixKey         = "key"      // Models → DeepSeek
 	taskFixTold        = "told"     // Got it
