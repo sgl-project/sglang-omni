@@ -19,7 +19,7 @@ export function checkAction({ action, url: raw }, target) {
     }
 }
 
-export async function extensionBrowser() {
+export async function extensionBrowser(onDisconnect) {
     const root = join(await realpath(homedir()), 'Library/Application Support/Voxt/ChromeBridge');
     const path = join(root, 'bridge.sock');
     try {
@@ -36,9 +36,11 @@ export async function extensionBrowser() {
     function close() {
         if (closed) return;
         closed = true;
+        onDisconnect?.();
         socket.destroy();
         pending?.finish(Error(refused));
     }
+    socket.on('end', close);
     socket.on('error', close);
     socket.on('close', close);
     socket.setEncoding('utf8');
@@ -84,5 +86,9 @@ export async function extensionBrowser() {
         if (closed || pending) throw Error(refused);
         checkAction(args, target);
     }
-    return { run, close, check };
+    return { run, check, close() {
+        // Host cleanup after a completed task is not a refusal.
+        onDisconnect = undefined;
+        close();
+    } };
 }

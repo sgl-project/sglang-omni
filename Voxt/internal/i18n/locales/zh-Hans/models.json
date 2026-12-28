@@ -74,7 +74,6 @@
   "Built into macOS": "macOS 自带",
   "Built into Windows": "Windows 自带",
   "Not downloaded": "未下载",
-  "Transcribe clean-up": "转录整理",
   "Could not use the model: %v": "无法使用这个模型：%v",
   "Used by %s": "用于%s"
 }

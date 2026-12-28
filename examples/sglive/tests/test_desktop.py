@@ -81,6 +81,9 @@ class Desktop:
     def security_switch(self, target, action, hits, controls, entry) -> None:
         return None
 
+    async def surrounding_text(self, action: dict) -> None:
+        return None
+
     def leave_system_prompts(self) -> None:
         pass
 
@@ -338,7 +341,7 @@ def test_the_page_decides_whether_a_confirmed_target_is_still_the_same(
     desktop: Desktop, same: bool
 ) -> None:
     async def run() -> None:
-        hits = iter([(1, "Send"), (2, "")])
+        hits = iter([(1, "Pay"), (2, "")])
         desktop.hit = lambda target, action: next(hits)
         desktop.same_hits = lambda target, before, after: same
         confirm = AsyncMock(return_value=True)
@@ -366,7 +369,9 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
 
         confirm.side_effect = changed
         with pytest.raises(PlaywrightError, match="window changed"):
-            await runner.allowed({"action": "key", "key": "Command+w"}, 1, 2)
+            await runner.allowed(
+                {"action": "key", "key": "Command+Shift+Backspace"}, 1, 2
+            )
         confirm.side_effect = None
         runner.stopped.set()
         assert not await runner.allowed({"action": "key", "key": "Enter"}, 2, 2)
@@ -377,40 +382,40 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
 @pytest.mark.parametrize(
     "key,asks",
     [
-        # macOS deletion, Empty Trash, Delete Immediately and Force Quit shortcuts.
-        ("Command+Backspace", True),
-        ("Command + Backspace", True),
-        ("Cmd+Backspace", True),
-        ("Meta+Backspace", True),
+        # Emptying the Trash and Delete Immediately cannot be undone.
         ("Command+Shift+Backspace", True),
         ("Command+Option+Backspace", True),
+        ("ControlOrMeta+Shift+Backspace", True),
         ("Command+Option+Shift+Backspace", True),
         ("Shift+Command+Backspace", True),
         ("Option+Command+Backspace", True),
-        ("Command+Option+Escape", True),
-        ("Command+Option+Esc", True),
-        ("Cmd+Alt+Esc", True),
-        ("Option+Command+Escape", True),
-        ("Command+Option+Shift+Escape", True),
-        # Existing destructive, close and modified-submit shortcuts.
-        ("Delete", True),
-        ("ForwardDelete", True),
-        ("Delete+Tab", True),
-        ("Ctrl+Alt+Delete", True),
-        ("Alt+F4", True),
-        ("Alt+F4+Tab", True),
-        ("Command+w", True),
-        ("Shift+Command+q", True),
-        ("ControlOrMeta+w", True),
-        ("Command+Enter", True),
-        ("Command+NumpadEnter", True),
-        ("Shift+Enter+Tab", True),
-        ("Enter+Tab", True),
-        ("Command+Backspace+Tab", True),
-        ("Command+Option+Escape+Tab", True),
-        # The focus of this desktop is outside a text field.
-        ("Backspace", True),
-        # Ordinary editing, navigation and zoom shortcuts must not ask.
+        ("Shift+Delete", True),
+        # What the Trash keeps, and closing, which an app asks about itself when work is unsaved.
+        ("Command+Backspace", False),
+        ("Command + Backspace", False),
+        ("Cmd+Backspace", False),
+        ("Meta+Backspace", False),
+        ("Command+Option+Escape", False),
+        ("Command+Option+Esc", False),
+        ("Cmd+Alt+Esc", False),
+        ("Option+Command+Escape", False),
+        ("Command+Option+Shift+Escape", False),
+        ("Delete", False),
+        ("ForwardDelete", False),
+        ("Delete+Tab", False),
+        ("Ctrl+Alt+Delete", False),
+        ("Alt+F4", False),
+        ("Alt+F4+Tab", False),
+        ("Command+w", False),
+        ("Shift+Command+q", False),
+        ("ControlOrMeta+w", False),
+        ("Command+Enter", False),
+        ("Command+NumpadEnter", False),
+        ("Shift+Enter+Tab", False),
+        ("Enter+Tab", False),
+        ("Command+Backspace+Tab", False),
+        ("Command+Option+Escape+Tab", False),
+        ("Backspace", False),
         ("Option+Backspace", False),
         ("Alt+Backspace", False),
         ("Control+Backspace", False),
@@ -433,38 +438,7 @@ def test_confirmation_is_bound_to_target_and_interruption(desktop: Desktop) -> N
 def test_destructive_shortcuts_require_confirmation(
     desktop: Desktop, key: str, asks: bool
 ) -> None:
-    """macOS deletion and force-quit shortcuts must ask for confirmation without flagging safe edits."""
-
-    async def run() -> None:
-        confirm = AsyncMock(return_value=False)
-        runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
-        runner.may_act.set()
-        allowed = await runner.allowed({"action": "key", "key": key}, 1, 2)
-        assert allowed is (not asks)
-        assert confirm.await_count == int(asks)
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize(
-    "platform,key,asks",
-    [
-        ("darwin", "ControlOrMeta+Backspace", True),
-        ("win32", "ControlOrMeta+Backspace", False),
-        ("linux", "ControlOrMeta+Backspace", False),
-        ("win32", "ControlOrMeta+w", True),
-        ("linux", "ControlOrMeta+q", True),
-    ],
-)
-def test_control_or_meta_shortcuts_follow_host_platform(
-    desktop: Desktop,
-    monkeypatch: pytest.MonkeyPatch,
-    platform: str,
-    key: str,
-    asks: bool,
-) -> None:
-    """ControlOrMeta+Backspace is Command-based only on macOS, while w and q always ask."""
-    monkeypatch.setattr(sys, "platform", platform)
+    """Only a shortcut that deletes for good asks."""
 
     async def run() -> None:
         confirm = AsyncMock(return_value=False)
@@ -488,7 +462,7 @@ def test_whitespace_padded_activation_keys_check_focused_control(
             return 1
 
         async def focused_label(self) -> str:
-            return "Send"
+            return "Pay"
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -1105,9 +1079,11 @@ def test_hold_during_command_then_confirm_once(
         monkeypatch.setattr(
             routing,
             "route_request",
-            AsyncMock(return_value={"action": "press_key", "key": "Command+w"}),
+            AsyncMock(
+                return_value={"action": "press_key", "key": "Command+Shift+Backspace"}
+            ),
         )
-        gateway.start_text("close the window", 0)
+        gateway.start_text("empty the trash", 0)
         request = gateway.pending
         await asyncio.wait_for(asked.wait(), 1)
         assert not desktop.actions
@@ -1275,7 +1251,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
             "route_request",
             AsyncMock(
                 return_value=(
-                    {"action": "press_key", "key": "Alt+F4"}
+                    {"action": "press_key", "key": "Shift+Delete"}
                     if asks == "confirm_request"
                     else {"action": "look"}
                 )
@@ -1289,7 +1265,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
             server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
         )
         send(type="hello", pid=pid)
-        send(type="text", text="close the window")
+        send(type="text", text="delete the file for good")
         await asyncio.wait_for(asked.wait(), 1)
         if kind in ("KeyDown", "Escape"):
             key_filter(
@@ -1320,6 +1296,35 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
         await gateway.http.aclose()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
+@pytest.mark.parametrize(
+    ("escape_stops", "modifier", "calls"),
+    [(True, 0, [True]), (True, 0x12, [True]), (False, 0, []), (False, 0x12, [False])],
+)
+def test_windows_escape_with_another_shortcut_for_stopping(
+    monkeypatch: pytest.MonkeyPatch,
+    escape_stops: bool,
+    modifier: int,
+    calls: list[bool],
+) -> None:
+    """Escape alone is then for the app in front, and one with a modifier is the user taking over."""
+    user32 = Mock()
+    user32.GetAsyncKeyState.side_effect = lambda key: 0x8000 * (key == modifier)
+    monkeypatch.setattr(windows_desktop, "user32", user32)
+    callback = Mock()
+    with (
+        patch("gateway.desktop.windows.keyboard.Listener") as keyboard_listener,
+        patch("gateway.desktop.windows.mouse.Listener"),
+    ):
+        listeners = on_physical_input(callback)
+    listeners.escape_stops = escape_stops
+    key_filter = keyboard_listener.call_args.kwargs["win32_event_filter"]
+
+    key_filter(windows_desktop.WM_KEYDOWN, Mock(flags=0, vkCode=0x1B))
+
+    assert [call.args[0] for call in callback.call_args_list] == calls
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
@@ -3544,6 +3549,43 @@ def test_scrolling_after_the_fingers_left_the_trackpad_does_not_stop_the_task(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize(
+    ("escape_stops", "has_option", "is_agent", "calls"),
+    [
+        (True, False, False, [True]),
+        (True, True, False, [True]),
+        (False, False, False, []),
+        (False, True, False, [False]),
+        (False, True, True, []),
+    ],
+)
+def test_escape_with_another_shortcut_for_stopping(
+    escape_stops: bool, has_option: bool, is_agent: bool, calls: list[bool]
+) -> None:
+    """Escape alone is then for the app in front, and one with a modifier is the user taking over."""
+    q = macos_input.Q
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monitor.composing = False
+    monitor.ignored_process_id = monitor.client_process_id = None
+    monitor.escape_stops = escape_stops
+    event = q.CGEventCreateKeyboardEvent(None, macos_input.KEYS["escape"], True)
+    q.CGEventSetFlags(event, q.kCGEventFlagMaskAlternate if has_option else 0)
+    if is_agent:
+        q.CGEventSetIntegerValueField(
+            event, q.kCGEventSourceUserData, macos_input.MARKER
+        )
+    else:
+        pass
+
+    monitor.receive(None, q.kCGEventKeyDown, event, None)
+
+    assert [call.args[0] for call in monitor.callback.call_args_list] == calls
+    assert monitor.generation == (0 if is_agent else 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
 @pytest.mark.parametrize("is_supervised", [False, True])
 def test_a_shortcut_that_voxt_swallows_does_not_reach_the_monitor(
     monkeypatch: pytest.MonkeyPatch, is_supervised: bool
@@ -3748,7 +3790,7 @@ def test_only_input_on_the_client_answers_what_the_gateway_asks(
             "route_request",
             AsyncMock(
                 return_value=(
-                    {"action": "press_key", "key": "Command+w"}
+                    {"action": "press_key", "key": "Command+Shift+Backspace"}
                     if asks == "confirm_request"
                     else {"action": "look"}
                 )
@@ -3785,13 +3827,13 @@ def test_declining_sensitive_label_from_hit_test_does_not_activate_target(
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def run() -> None:
-        monkeypatch.setattr(desktop, "hit", lambda target, action: (8, "Submit"))
+        monkeypatch.setattr(desktop, "hit", lambda target, action: (8, "Place order"))
         confirm = AsyncMock(return_value=False)
         runner = Executor("", "", Tabs([desktop]), AsyncMock(), confirm)
         runner.may_act.set()
         action = {"action": "click", "element": "OK", "x": 400, "y": 200}
         assert not await runner.allowed(action, 1, 2)
-        assert confirm.await_args.args[0]["target"] == "Submit"
+        assert confirm.await_args.args[0]["target"] == "Place order"
 
     asyncio.run(run())
 
@@ -3802,7 +3844,7 @@ def test_drag_onto_risky_destination_requires_confirmation_and_binds_both_endpoi
     async def run() -> None:
         point_hits: dict[tuple[int, int], tuple[int, str]] = {
             (200, 250): (1, "Draft.txt"),
-            (700, 500): (9, "Delete"),
+            (700, 500): (9, "Delete forever"),
         }
         monkeypatch.setattr(
             desktop,
@@ -3824,7 +3866,7 @@ def test_drag_onto_risky_destination_requires_confirmation_and_binds_both_endpoi
         runner.may_act.set()
 
         assert not await runner.allowed(drag_action, 1, 2)
-        assert confirm.await_args.args[0]["target"] == "Delete"
+        assert confirm.await_args.args[0]["target"] == "Delete forever"
 
         async def approve_unchanged(prompt: dict) -> bool:
             return True
@@ -3914,6 +3956,306 @@ def test_paste_keeps_the_clipboard_contents_checked_before_dispatch(
             assert board.stringForType_(text_type) == "original"
     finally:
         board.releaseGlobally()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_skips_unreadable_format_and_restores_readable_contents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One unreadable declared format must not abort Chinese input or lose readable data."""
+    string_type = AppKit.NSPasteboardTypeString
+    readable_text = "copied by user"
+    readable = AppKit.NSData.dataWithBytes_length_(
+        readable_text.encode(), len(readable_text.encode())
+    )
+    original = Mock()
+    original.types.return_value = [string_type, "com.example.unreadable"]
+    original.dataForType_.side_effect = lambda kind: (
+        readable if kind == string_type else None
+    )
+
+    board = Mock()
+    board.pasteboardItems.return_value = [original]
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = True
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好"):
+        pass
+
+    writes = board.writeObjects_.call_args_list
+    assert len(writes) == 2
+    assert writes[0].args[0][0].stringForType_(string_type) == "你好"
+    restored = writes[1].args[0]
+    assert len(restored) == 1
+    assert restored[0].stringForType_(string_type) == readable_text
+    assert "com.example.unreadable" not in restored[0].types()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+@pytest.mark.parametrize("declared_without_item", [False, True])
+def test_paste_with_no_readable_format_uses_unicode_and_keeps_clipboard(
+    monkeypatch: pytest.MonkeyPatch, declared_without_item: bool
+) -> None:
+    original = Mock()
+    original.types.return_value = ["com.example.unreadable"]
+    original.dataForType_.return_value = None
+    board = Mock()
+    board.pasteboardItems.return_value = [] if declared_without_item else [original]
+    board.types.return_value = ["com.example.unreadable"]
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好") as paste:
+        assert paste.use_unicode is True
+
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_set_data_false_uses_unicode_without_clearing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A readable format that cannot be saved makes clipboard replacement unsafe."""
+    original = Mock()
+    original.types.return_value = ["com.example.good", "com.example.bad"]
+    original.dataForType_.side_effect = lambda kind: object()
+    saved = Mock()
+    saved.types.return_value = ["com.example.good"]
+    saved.setData_forType_.side_effect = lambda data, kind: kind == "com.example.good"
+    monkeypatch.setattr(
+        ax.AppKit,
+        "NSPasteboardItem",
+        Mock(new=Mock(return_value=saved)),
+    )
+    board = Mock()
+    board.pasteboardItems.return_value = [original]
+    board.types.return_value = ["com.example.good", "com.example.bad"]
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = True
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with ax.Paste("你好") as paste:
+        assert paste.use_unicode is True
+
+    assert [call.args[1] for call in saved.setData_forType_.call_args_list] == [
+        "com.example.good",
+        "com.example.bad",
+    ]
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_paste_write_error_does_not_suggest_permissions_or_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = []
+    board.clearContents.return_value = 6
+    board.changeCount.side_effect = [5, 5, 6]
+    board.writeObjects_.return_value = False
+    monkeypatch.setattr(
+        ax.AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board)
+    )
+
+    with pytest.raises(PlaywrightError) as caught:
+        with ax.Paste("你好"):
+            pass
+
+    message = str(caught.value)
+    assert "not a clipboard permission problem" in message
+    assert "do not retry" in message
+    assert "do not ask the user to enable permissions" in message
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_unreadable_clipboard_types_unicode_without_touching_clipboard(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    typed: list[str] = []
+
+    async def type_characters(text: str, check=None) -> None:
+        typed.append(text)
+        if check is not None:
+            await check()
+
+    monkeypatch.setattr(macos, "type_characters", type_characters)
+
+    async def wait_for_paste(element, before) -> None:
+        return None
+
+    monkeypatch.setattr(ax, "wait_for_paste", wait_for_paste)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你好"}))
+
+    assert typed == ["你好"]
+    assert "key" not in events
+    board.clearContents.assert_not_called()
+    board.writeObjects_.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_stops_before_the_seventeenth_character_when_focus_changes(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtong's repro: a second field in the same window must not receive the rest."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+
+    def posted_keys() -> int:
+        return sum(event in ("key", "release") for event in events)
+
+    monkeypatch.setattr(ax, "focus", lambda pid: 1 if posted_keys() < 32 else 2)
+    with pytest.raises(PlaywrightError, match="focus changed while typing"):
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert posted_keys() == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_rechecks_secure_input_between_chunks(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Secure Input can open while the same field keeps its focus."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_check = ax.check_input
+
+    def posted_keys() -> int:
+        return sum(event in ("key", "release") for event in events)
+
+    def check_input(element, *args, **kwargs):
+        if posted_keys() >= 32:
+            raise PlaywrightError("Secure Input is enabled")
+        return original_check(element, *args, **kwargs)
+
+    monkeypatch.setattr(ax, "check_input", check_input)
+    with pytest.raises(PlaywrightError, match="Secure Input"):
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert posted_keys() == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+@pytest.mark.parametrize("count", [16, None])
+def test_typing_checks_character_growth_when_the_field_reports_it(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    count: int | None,
+) -> None:
+    """Chrome can lag its focus report; a readable count must still advance."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+
+    def attribute(element, name):
+        if name == "AXNumberOfCharacters":
+            return count
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+
+    def posted_keys() -> int:
+        return sum(event in ("key", "release") for event in events)
+
+    if count is None:
+        asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+        assert posted_keys() == 64
+    else:
+        with pytest.raises(PlaywrightError, match="Text did not change"):
+            asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+        assert posted_keys() == 32
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_allows_the_first_chunk_to_replace_selected_text(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Selecting the old text makes the first chunk shrink the field, not fail."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+    counts = iter([5, 3])
+
+    def attribute(element, name):
+        if name == "AXNumberOfCharacters":
+            return next(counts)
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert sum(event in ("key", "release") for event in events) == 64
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
+def test_typing_allows_replacing_a_sixteen_character_selection(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtong's 16-character selection has no count growth but new content."""
+    page, target, events = quartz_page
+    board = Mock()
+    board.pasteboardItems.return_value = []
+    board.types.return_value = ["com.example.unreadable"]
+    board.changeCount.return_value = 5
+    monkeypatch.setattr(AppKit, "NSPasteboard", Mock(generalPasteboard=lambda: board))
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", lambda pid: 1)
+    original_attribute = ax.attribute
+    values = iter(["old-old-old-old-old-old", "new-new-new-new-new-new"])
+
+    def attribute(element, name):
+        if name == "AXNumberOfCharacters":
+            return 16
+        if name == "AXValue":
+            return next(values)
+        return original_attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", attribute)
+    asyncio.run(page.act(target, {"action": "type_text", "text": "你" * 32}))
+    assert sum(event in ("key", "release") for event in events) == 64
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS pasteboard")
@@ -4103,6 +4445,9 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
                     sys.executable,
                     "-m",
                     bar_control.BAR_MODULE,
+                    "--bar-theme",
+                    "dark",
+                    *(["--bar-font", "serif"] if sys.platform == "darwin" else []),
                     "--controls",
                     "--cursor",
                     *(["--reply-seconds", "12.5"] if reply_seconds else []),
@@ -4287,228 +4632,6 @@ def test_macos_plus_and_numpad_enter_settle_pacing(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize(
-    "key,attrs,settable,errors,has_focus,asks",
-    [
-        # TextEdit document and other editable fields skip confirmation for plain Command+Backspace.
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXSelectedText": True},
-            {},
-            True,
-            False,
-        ),
-        (
-            "Cmd+Backspace",
-            {"AXRole": "AXTextField", "AXEnabled": True},
-            {"AXValue": True},
-            {},
-            True,
-            False,
-        ),
-        (
-            "Meta+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXValue": True},
-            {},
-            True,
-            False,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXGroup", "AXEnabled": True, "AXIsEditable": True},
-            {},
-            {},
-            True,
-            False,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXGroup", "AXEnabled": True, "AXEditable": True},
-            {},
-            {},
-            True,
-            False,
-        ),
-        # Empty Trash, Delete Immediately and extra-key combos still ask even inside TextEdit.
-        (
-            "Command+Shift+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXSelectedText": True},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Option+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXSelectedText": True},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Option+Shift+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXSelectedText": True},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace+Tab",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXSelectedText": True},
-            {},
-            True,
-            True,
-        ),
-        # Outside editable text fields, or when read-only, disabled, secure, errored or unknown, fail closed.
-        (
-            "Command+Backspace",
-            {"AXRole": "AXOutline", "AXEnabled": True},
-            {},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXValue": False, "AXSelectedText": False},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True, "AXIsEditable": False},
-            {"AXValue": True},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True, "AXEditable": False},
-            {"AXValue": True},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextField", "AXEnabled": 0},
-            {"AXValue": True},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {
-                "AXRole": "AXTextField",
-                "AXEnabled": True,
-                "AXSubrole": "AXSecureTextField",
-            },
-            {"AXValue": True},
-            {},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextField"},
-            {"AXValue": True},
-            {"AXEnabled": -25204},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextField", "AXEnabled": True},
-            {"AXValue": True},
-            {"AXSubrole": -25204},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextField", "AXEnabled": True},
-            {"AXValue": True},
-            {"AXIsEditable": -25204},
-            True,
-            True,
-        ),
-        (
-            "Command+Backspace",
-            {"AXRole": "AXTextField", "AXEnabled": True},
-            {"AXValue": True},
-            {"AXEditable": -25204},
-            True,
-            True,
-        ),
-        ("Command+Backspace", {}, {}, {}, False, True),
-        # Backspace deletes the selected message of a mail app or file, as Delete does.
-        (
-            "Backspace",
-            {"AXRole": "AXTextArea", "AXEnabled": True},
-            {"AXSelectedText": True},
-            {},
-            True,
-            False,
-        ),
-        ("Backspace", {"AXRole": "AXTable", "AXEnabled": True}, {}, {}, True, True),
-        ("Backspace", {}, {}, {}, False, True),
-    ],
-)
-def test_macos_backspace_asks_only_outside_text_field(
-    quartz_page,
-    monkeypatch: pytest.MonkeyPatch,
-    key: str,
-    attrs: dict[str, object],
-    settable: dict[str, bool],
-    errors: dict[str, int],
-    has_focus: bool,
-    asks: bool,
-) -> None:
-    """Backspace, alone or with Command, must not prompt in editable macOS text fields but must fail closed outside them."""
-    patch_all(monkeypatch, "executor", "DESKTOP", True)
-    patch_all(monkeypatch, "executor", "MACOS", True)
-    page, target, _ = quartz_page
-    page.pointer_bar = None
-    focused = object() if has_focus else None
-
-    def fake_copy_attribute(element, name: str, out) -> tuple[int, object]:
-        if name in errors:
-            return errors[name], None
-        if name in attrs:
-            return ax.AX.kAXErrorSuccess, attrs[name]
-        return ax.AX.kAXErrorAttributeUnsupported, None
-
-    def fake_settable(element, name: str, out) -> tuple[int, bool]:
-        if name in settable:
-            return ax.AX.kAXErrorSuccess, settable[name]
-        return ax.AX.kAXErrorAttributeUnsupported, False
-
-    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", fake_copy_attribute)
-    monkeypatch.setattr(ax.AX, "AXUIElementIsAttributeSettable", fake_settable)
-    monkeypatch.setattr(page, "foreground", lambda: target)
-    monkeypatch.setattr(page, "focus", lambda current: focused)
-    confirm = AsyncMock(return_value=False)
-
-    async def run() -> None:
-        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
-        runner.may_act.set()
-        allowed = await runner.allowed({"action": "key", "key": key}, target, focused)
-        assert allowed is (not asks)
-        assert confirm.await_count == int(asks)
-
-    asyncio.run(run())
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
-@pytest.mark.parametrize(
     "change,error_match",
     [
         ("moved_during_check", "Keyboard focus changed"),
@@ -4518,21 +4641,21 @@ def test_macos_backspace_asks_only_outside_text_field(
         ("stop_during_check", "Action interrupted by user input"),
         ("speech_during_check", "Action interrupted by user input"),
         ("user_input", "Action interrupted by user input"),
-        ("confirmed_finder", ""),
+        ("in_finder", ""),
     ],
 )
-def test_macos_exempted_command_backspace_revalidates_text_focus_before_keypress(
+def test_macos_command_backspace_in_a_text_checks_the_text_again_before_the_press(
     quartz_page, monkeypatch: pytest.MonkeyPatch, change: str, error_match: str
 ) -> None:
-    """An unconfirmed Command+Backspace must recheck text focus, foreground and stop state before keypress."""
+    """Command+Backspace must recheck text focus, foreground and stop state before the press."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, log = quartz_page
     page.pointer_bar = None
     editor = object()
     finder = object()
-    current = finder if change == "confirmed_finder" else editor
-    editable = change != "confirmed_finder"
+    current = finder if change == "in_finder" else editor
+    editable = change != "in_finder"
     attrs = {
         editor: {"AXRole": "AXTextArea", "AXEnabled": True},
         finder: {"AXRole": "AXOutline", "AXEnabled": True},
@@ -4602,8 +4725,8 @@ def test_macos_exempted_command_backspace_revalidates_text_focus_before_keypress
         runner.may_act = may_act
         runner.stopped = stopped
         assert await runner.allowed(action, target, current)
-        if change == "confirmed_finder":
-            assert confirm.await_count == 1
+        if change == "in_finder":
+            assert confirm.await_count == 0
             assert runner.approved_desktop_text_focus is None
             await page.act(
                 target,
@@ -4635,8 +4758,8 @@ def test_macos_exempted_command_backspace_revalidates_text_focus_before_keypress
 @pytest.mark.parametrize(
     "key,label,asks",
     [
-        ("NumpadEnter", "Send", True),
-        (" NumpadEnter ", "Delete", True),
+        ("NumpadEnter", "Pay", True),
+        (" NumpadEnter ", "Delete forever", True),
         ("NumpadEnter", "Cancel", False),
     ],
 )
@@ -4647,7 +4770,7 @@ def test_macos_numpad_enter_checks_focused_control_for_confirmation(
     label: str,
     asks: bool,
 ) -> None:
-    """Bare NumpadEnter on macOS must inspect the focused control before activating Send or Delete."""
+    """Bare NumpadEnter on macOS must inspect the focused control before activating Pay or Delete forever."""
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", True)
     page, target, _ = quartz_page
@@ -5047,7 +5170,7 @@ class ButtonDesktop(Desktop):
         ("drag 500 500 700 500 card", True, []),
         ("drag #1 700 500", True, []),
         # A control from the list is checked by its accessibility element when it is clicked.
-        ("click #1", True, ["Send"]),
+        ("click #1", True, ["Pay"]),
         # With a held key the pointer clicks the old place, so the window is checked first.
         ("click Shift #1", False, ["Save"]),
         ("click Shift #1", True, []),
@@ -5068,7 +5191,7 @@ def test_an_action_in_a_window_whose_content_changed_is_skipped(
         if len(texts) == 1:
             if changed:
                 # The same window shows something else by the time the model has answered.
-                page.label = "Send"
+                page.label = "Pay"
             yield f"{line}\n"
         else:
             yield "done looked again"
@@ -5280,7 +5403,7 @@ def test_a_press_the_app_did_not_answer_is_not_reported_as_failed(
 
     async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
         texts.append(text)
-        yield "click #1\nenter\n" if len(texts) < 3 else "done sent"
+        yield "ask click #1\nenter\n" if len(texts) < 3 else "done sent"
 
     async def act(target, action: dict, control: dict | None = None, **kwargs) -> None:
         desktop.actions.append(action["action"])
@@ -5803,6 +5926,7 @@ def test_a_rebuilt_field_gets_no_enter_meant_for_another_conversation(
     field = RebuiltField(change)
     field.install(monkeypatch, page, target)
     monkeypatch.setattr(page, "action_hits", AsyncMock(return_value=()))
+    monkeypatch.setattr(page, "surrounding_text", AsyncMock(return_value=None))
     asks = "ask" in action
 
     async def confirm(question: dict[str, str | int | bool]) -> bool:
@@ -6067,7 +6191,7 @@ def test_only_chromium_is_asked_for_its_page_and_waited_for_once(
         (["page"] * 6, "button", True, False),
         (["button"], "page", True, False),
         (["form"], "button", True, True),
-        (["form"], "Delete", True, False),
+        (["form"], "Delete forever", True, False),
     ],
 )
 def test_the_first_guess_of_a_browser_is_not_a_changed_target(
@@ -6083,7 +6207,7 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
     parents = {
         "its text": "button",
         "button": "form",
-        "Delete": "form",
+        "Delete forever": "form",
         "form": "page",
         "other button": "page",
     }
@@ -6091,7 +6215,7 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
     monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
     monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
     monkeypatch.setattr(
-        ax, "label", lambda element: element if element == "Delete" else ""
+        ax, "label", lambda element: element if element == "Delete forever" else ""
     )
     roles = {"page": "AXWebArea"}
     monkeypatch.setattr(
@@ -6118,10 +6242,15 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
 @pytest.mark.parametrize(
     "point,asks",
     [
-        ("text in Delete", True),
-        ("icon in Delete", True),
-        ("Delete", True),
+        ("text in Delete forever", True),
+        ("icon in Delete forever", True),
+        ("Delete forever", True),
         ("text in Save", False),
+        ("inside transfer", True),
+        ("payment icon", True),
+        ("message", False),
+        ("subject", False),
+        ("permanent", True),
         ("text in the row", False),  # the row is named by its Delete button
         ("text in the page", False),
     ],
@@ -6134,14 +6263,21 @@ def test_a_click_on_the_text_in_a_risky_button_asks_first(
     page, target, _ = quartz_page
     page.pointer_bar = None
     tree = {
-        "text in Delete": ("AXStaticText", "", "span"),
-        "icon in Delete": ("AXImage", "Bin", "Delete"),
-        "span": ("AXGroup", "", "Delete"),
-        "Delete": ("AXButton", "Delete", "row"),
+        "inside transfer": ("AXStaticText", "Continue", "transfer"),
+        "transfer": ("AXButton", "Transfer", "row"),
+        "payment icon": ("AXImage", "", "payment"),
+        "payment": ("AXButton", "立即付款", "row"),
+        "message": ("AXStaticText", "The memo says pay now", "row"),
+        "subject": ("AXLink", "Re: your latest payment", "row"),
+        "permanent": ("AXButton", "永久删除", "row"),
+        "text in Delete forever": ("AXStaticText", "", "span"),
+        "icon in Delete forever": ("AXImage", "Bin", "Delete forever"),
+        "span": ("AXGroup", "", "Delete forever"),
+        "Delete forever": ("AXButton", "Delete forever", "row"),
         "text in Save": ("AXStaticText", "", "Save"),
         "Save": ("AXButton", "Save", "row"),
         "text in the row": ("AXStaticText", "", "row"),
-        "row": ("AXRow", "Draft Delete", "page"),
+        "row": ("AXRow", "Draft Delete forever", "page"),
         "text in the page": ("AXStaticText", "", "page"),
         "page": ("AXWebArea", "How to delete a file", "window"),
         "window": ("AXWindow", "How to delete a file", None),
@@ -7014,6 +7150,63 @@ def test_arithmetic_is_pressed_only_where_there_is_no_text_field(
         assert ("".join(typed), pasted) == (keys, [])
     else:
         assert pasted == [text] and len(typed) == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "action_kind,attribute,change",
+    [
+        ("type", "AXSelectedTextRange", "move"),
+        ("type_text", "AXSelectedTextRange", "lose focus"),
+        ("type_text", "AXSelectedTextRange", "secure input"),
+        ("type", "AXSubrole", "move"),
+        ("type", "AXValue", "move"),
+        ("type_text", "AXNumberOfCharacters", "move"),
+        ("type_text", "AXValue", "secure input"),
+    ],
+)
+def test_arithmetic_stops_if_focus_or_secure_input_changes(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    action_kind: Literal["type", "type_text"],
+    attribute: str,
+    change: Literal["move", "lose focus", "secure input"],
+) -> None:
+    """Reading the initial text or its length can outlast the control's focus."""
+    page, target, events = quartz_page
+    focus = Mock(return_value=1)
+    secure_input = Mock(return_value=False)
+    paste = MagicMock()
+    selection_read = False
+
+    def read_attribute(element: int, name: str, out: None) -> tuple[int, None]:
+        nonlocal selection_read
+        selection_read = selection_read or name == "AXSelectedTextRange"
+        if selection_read and name == attribute:
+            if change == "secure input":
+                secure_input.return_value = True
+            else:
+                focus.return_value = 2 if change == "move" else None
+        else:
+            pass
+        return ax.AX.kAXErrorAttributeUnsupported, None
+
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(ax, "focus", focus)
+    monkeypatch.setattr(ax, "secure_input", secure_input)
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", read_attribute)
+    monkeypatch.setattr(ax, "Paste", paste)
+    expected_error = "Secure input" if change == "secure input" else "focus changed"
+    with pytest.raises(PlaywrightError, match=expected_error):
+        asyncio.run(
+            page.act(
+                target,
+                {"action": action_kind, "text": "534263"},
+                expected_text_focus=1,
+            )
+        )
+    assert "key" not in events and "release" not in events
+    paste.assert_not_called()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
@@ -9345,3 +9538,148 @@ def test_macos_modified_space_on_focused_risky_control_asks_first(
         "focused-delete-element",
         "Delete",
     )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "name, nearby, asks",
+    [
+        ("Subscribe", "$12/month", True),
+        ("Subscribe", "Newsletter", False),
+        ("Upgrade plan", "每月 18 元", True),
+        ("Delete", "Trash", True),
+        ("Delete", "Inbox", False),
+        ("删除", "此操作无法撤销", True),
+        ("删 除", "此操作无法撤销", True),
+    ],
+)
+def test_ax_control_uses_nearby_static_text(monkeypatch, name, nearby, asks):
+    tree = {
+        "button": {"AXRole": "AXButton", "AXParent": "group", "AXTitle": name},
+        "group": {"AXRole": "AXGroup", "AXChildren": ["text", "button"]},
+        "text": {"AXRole": "AXStaticText", "AXValue": nearby},
+    }
+    monkeypatch.setattr(ax, "attribute", lambda node, key: tree.get(node, {}).get(key))
+    assert macos.DesktopPage.presses_checkout(("button", name)) is asks
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "changes,shown",
+    [
+        ({}, ["Shop", "OK", "Amount due $36.00"]),
+        ({"frame": {"AXRole": "AXWebArea"}}, None),
+        ({"text": None}, None),
+        ({"text": {"AXRole": "AXImage"}}, None),
+        (
+            {
+                "page": {
+                    "AXRole": "AXGroup",
+                    "AXParent": "window",
+                    "AXChildren": ["button", "text"],
+                }
+            },
+            ["Shop", "Billing", "OK"],
+        ),
+    ],
+    ids=["read", "frame still empty", "no answer", "no text", "native window"],
+)
+def test_the_text_around_a_control_is_read_whole_or_not_at_all(
+    monkeypatch: pytest.MonkeyPatch, changes: dict, shown: list[str] | None
+) -> None:
+    tree = {
+        "window": {"AXTitle": "Shop", "AXChildren": ["tab", "page"]},
+        "tab": {"AXRole": "AXRadioButton", "AXTitle": "Billing"},
+        "page": {
+            "AXRole": "AXWebArea",
+            "AXParent": "window",
+            "AXChildren": ["button", "frame"],
+        },
+        "button": {
+            "AXRole": "AXButton",
+            "AXParent": "page",
+            "AXTitle": "OK",
+            "AXWindow": "window",
+        },
+        "frame": {
+            "AXRole": "AXWebArea",
+            "AXParent": "page",
+            "AXChildren": ["text", "password"],
+        },
+        "text": {"AXRole": "AXStaticText", "AXValue": "Amount due $36.00"},
+        "password": {
+            "AXRole": "AXTextField",
+            "AXSubrole": "AXSecureTextField",
+            "AXValue": "secret",
+        },
+    } | changes
+
+    def copy(node: str, name: str, _: None) -> tuple:
+        if tree[node] is None:
+            return ax.AX.kAXErrorCannotComplete, None
+        elif name in tree[node]:
+            return ax.AX.kAXErrorSuccess, tree[node][name]
+        else:
+            return ax.AX.kAXErrorNoValue, None
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", copy)
+    text = ax.surrounding_text("button")
+    assert (text and text.split("\n")[:3]) == shown
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "parts,needless",
+    [
+        (["This", ["cannot"], "be undone"], False),
+        (["We charge your credit", ["card"], "today"], False),
+        (["You pay $", ["36.00"], "now", "Thank you"], False),
+        (["此操作", ["无法"], "撤销"], False),
+        (["This pull request", ["cannot"], "be merged yet"], True),
+    ],
+)
+def test_a_warning_split_by_a_link_or_a_bold_word_is_still_read(
+    monkeypatch: pytest.MonkeyPatch, parts: list, needless: bool
+) -> None:
+    tree: dict[str, dict] = {"window": {"AXTitle": "Page"}}
+
+    def add(node: str, children: list, **attributes: str) -> str:
+        names = []
+        for index, child in enumerate(children):
+            name = f"{node}.{index}"
+            if isinstance(child, str):
+                tree[name] = {"AXRole": "AXStaticText", "AXValue": child}
+            else:
+                add(name, child, AXRole="AXLink")
+            names.append(name)
+        tree[node] = {**attributes, "AXChildren": names, "AXWindow": "window"}
+        return node
+
+    def copy(node: str, name: str, _: None) -> tuple:
+        found = name in tree[node]
+        error = ax.AX.kAXErrorSuccess if found else ax.AX.kAXErrorNoValue
+        return error, tree[node].get(name)
+
+    page = add("page", parts, AXRole="AXWebArea")
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", copy)
+    shown = ax.surrounding_text(page)
+    assert executor_actions.opens_only("Continue", shown) is needless
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("kind", ["click", "double_click"])
+def test_safari_does_not_queue_a_click_on_a_hung_page(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    page, target, events = quartz_page
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "com.apple.Safari")
+    hit = Mock(side_effect=[(ax.AX.kAXErrorCannotComplete, None), (0, 1)])
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyElementAtPosition", hit)
+    action = {"action": kind, "x": 150, "y": 150}
+    with pytest.raises(PlaywrightError, match="Safari"):
+        asyncio.run(page.act(target, action))
+    assert "down" not in events
+    asyncio.run(page.act(target, action))
+    assert events.count("down") == (2 if kind == "double_click" else 1)

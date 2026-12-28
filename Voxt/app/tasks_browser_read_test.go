@@ -172,3 +172,75 @@ func TestTaskOpenAndReadPage(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskMailReadGrant(t *testing.T) {
+	r := newPanelRig(t)
+	item := r.begin("read Apple Mail")
+	run := item.run.(*fakeTask)
+	read := harness.Ask{Matched: true, MailRead: true, ComputerConsent: "voxt-action", Step: harness.Step{Tool: "voxt_computer", Input: `{"app":"com.apple.mail","action":"read"}`}}
+	request := func(id string, ask harness.Ask, auto bool) {
+		t.Helper()
+		ask.ID = id
+		if ask.Step.ID == "" {
+			ask.Step.ID = id
+		}
+		r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
+		if slices.Contains(run.did, "allow "+id) != auto || item.needsTaskReply(id) == auto {
+			t.Fatalf("%s: %v", id, run.did)
+		}
+	}
+	request("once", read, false)
+	click(t, r.tt, "Allow this action")
+	request("grant", read, false)
+	r.a.allowTaskReads(item.id, "once")
+	if item.permissions.mailCall != "" {
+		t.Fatal("stale decision granted reads")
+	}
+	click(t, r.tt, "Allow reads for this turn")
+	consent := read
+	consent.MailRead = false
+	consent.Step.ID = "grant"
+	consent.ComputerConsent = "Allow computer use to launch if needed, read, capture, and control Mail?"
+	request("session", consent, false)
+	click(t, r.tt, "Allow for session")
+	request("second", read, true)
+	request("third", read, true)
+	r.a.revokeTaskPermissions()
+	request("revoked", read, false)
+	r.a.allowTaskReads(item.id, "revoked")
+	consent.Step.ID = "revoked"
+	request("deny-session", consent, false)
+	r.a.replyTask(item.id, "deny-session", false)
+	request("after-denial", read, false)
+	r.a.allowTaskReads(item.id, "after-denial")
+	r.change(item, func(s *harness.Snapshot) {
+		s.Asks = []harness.Ask{read, read}
+	})
+	if item.permissions.mailCall != "" {
+		t.Fatal("grant survived parallel requests")
+	}
+	request("single", read, false)
+	for _, step := range []harness.Step{
+		{Tool: "voxt_computer", Input: `{"app":"com.apple.mail","action":"invoke","element":"e1"}`},
+		{Tool: "voxt_computer", Input: `{"app":"com.apple.mail","action":"fill","element":"e1","value":"hello"}`},
+		{Tool: "voxt_computer", Input: `{"app":"com.apple.Safari","action":"read"}`},
+		{Tool: "bash", Input: `{"command":"osascript -e 'return 1'"}`},
+	} {
+		id := step.Input
+		r.a.allowTaskReads(item.id, item.snap.Asks[0].ID)
+		if item.permissions.mailCall == "" {
+			t.Fatal("missing grant")
+		}
+		request(id, harness.Ask{Step: step, ComputerConsent: "voxt-action"}, false)
+		if item.permissions.mailCall != "" {
+			t.Fatal("grant survived a different action")
+		}
+		r.a.replyTask(item.id, id, false)
+		request("after-"+id, read, false)
+	}
+	r.a.allowTaskReads(item.id, item.snap.Asks[0].ID)
+	r.a.stopTask(item.id)
+	if item.permissions.mailCall != "" {
+		t.Fatal("grant survived stop")
+	}
+}
