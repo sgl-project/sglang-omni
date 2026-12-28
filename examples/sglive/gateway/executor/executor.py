@@ -1397,9 +1397,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 continue
                         elif (
                             action["action"] == "type"
-                            and "inserted" not in action
                             and calls
-                            and calls[-1].startswith(("type ", "type_json "))
+                            and calls[-1].startswith(
+                                ("type ", "type_json ", "append ", "append_json ")
+                            )
                             and STYLE == "line"
                             and not DESKTOP
                         ):
@@ -2750,7 +2751,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     review = None
                 dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
-                if not calls:
+                if not calls or self.has_refused:
                     if self.stopped.is_set():
                         return None
                     elif self.lost_reply is not None:

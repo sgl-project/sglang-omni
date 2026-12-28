@@ -3547,6 +3547,68 @@ def test_look_again_before_a_second_type_in_the_same_reply(
     run_script(monkeypatch, replies, check, FIELDS)
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected_second"),
+    [
+        (
+            "type Wednesday",
+            "type Friday is the release day, so please send the notes by Thursday.",
+            "Friday is the release day, so please send the notes by Thursday.",
+        ),
+        (
+            'type_json "Wednesday"',
+            'type_json "Friday is the release day, so please send the notes by Thursday."',
+            "Friday is the release day, so please send the notes by Thursday.",
+        ),
+        ("append Wednesday", "type Friday", "Friday"),
+        ('append_json "Wednesday"', 'type_json "Friday"', "Friday"),
+    ],
+)
+def test_look_again_before_a_streamed_or_post_append_type(
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str, expected_second: str
+) -> None:
+    """The first part of a streamed second type, or a type after append, must not overwrite the first field."""
+    replies = [
+        f"click 500 125 Find\n{first}\n{second}\n",
+        f"click 500 625 Replace\n{second}\n",
+        "done",
+    ]
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        reply = replies[len(texts) - 1]
+        for start in range(0, len(reply), 8):
+            yield reply[start : start + 8]
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(FIELDS)
+            runner = Executor(
+                "", "local", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+            )
+            runner.may_act.set()
+            try:
+                await asyncio.wait_for(runner.run("request"), timeout=30)
+                assert "Wednesday" in texts[1] and "Friday" not in texts[1]
+                values = await page.evaluate(READ_FIELDS)
+                assert values[0] == "Wednesday"
+                assert values[2] == expected_second
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
 def test_the_command_after_a_text_of_several_lines_still_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
