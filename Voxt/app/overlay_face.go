@@ -180,8 +180,17 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 	pill := &state.Pill
 	centered := pill.Kind == "transcribe" || pill.Kind == "translate"
 	centerWord := centered && !look.lines
+	// Where the capsule has room for × from the start, neither the word nor Use
+	// transcript moves when × shows, so no click meant for the button lands on ×.
+	measure := func(k ovSized) (float32, bool) { w, _ := c.MeasureText(k.wrap, k.span()); return w, true }
+	wordW, _ := measure(glowText(pill.WorkingLabel))
+	slow := *pill
+	slow.Slow = true
+	full, _ := workingCapsuleW(&slow, measure)
+	keepCancel := centerWord && pill.CanSkip && full <= look.w+1
+	overCancel := centerWord && !pill.CanSkip && wordW+2*(layout.WorkGap+layout.CtrlBtn+layout.WorkEndPad) <= float32(look.w)
 	rightPad := float32(layout.WorkEndPad)
-	if centered && !pill.Slow {
+	if centered && !pill.Slow && !keepCancel {
 		rightPad = layout.WorkPadX
 	}
 	row := ui.Row(c.Key("ov-working")).Fill().AlignItems(ui.Center).Gap(layout.WorkGap).
@@ -206,7 +215,7 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 			if pill.CanSkip {
 				controls += pillSkipWidthAtMeasure(c)
 			}
-			if cancel {
+			if cancel || keepCancel {
 				if pill.CanSkip {
 					controls += layout.WorkGap
 				}
@@ -214,6 +223,9 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 			}
 			if controls > 0 {
 				right += layout.WorkGap + controls
+			}
+			if overCancel {
+				right = layout.WorkPadX
 			}
 			ui.Box(c).Absolute().Left(layout.WorkPadX).Right(right).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(word)
 		} else {
@@ -223,6 +235,8 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 		if centerWord {
 			if cancel {
 				pillControls(c, false, pill.CancelTip, actions)
+			} else if keepCancel {
+				ui.Box(c).Width(layout.CtrlBtn).Shrink(0)
 			}
 			return
 		}
