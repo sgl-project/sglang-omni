@@ -26,7 +26,7 @@ func TestHomeInsightsSharesActivityEdges(t *testing.T) {
 		if !ok {
 			t.Fatalf("width %d: the home insights card is missing", width)
 		}
-		left, right := share.X-insightsPad, share.X+share.W+insightsPad
+		left, right := share.X, share.X+share.W
 		for _, cardTitle := range []string{"Activity", "Models"} {
 			title, ok := tt.Find(cardTitle)
 			if !ok {
@@ -54,6 +54,61 @@ func TestHomeInsightsSharesActivityEdges(t *testing.T) {
 			if absFloat(left-cardLeft) > 2 || absFloat(right-cardRight) > 2 {
 				t.Errorf("width %d: insights edges %.1f…%.1f, %s edges %.1f…%.1f", width, left, right, cardTitle, cardLeft, cardRight)
 			}
+		}
+	}
+}
+
+// TestHomeInsightsVisibleCardSharesActivityEdges: the white card content on
+// Home shares the activity card's edges. The root can fill the page column
+// while the visible content is still inset by the share card's own padding.
+func TestHomeInsightsVisibleCardSharesActivityEdges(t *testing.T) {
+	a, tt := homeTester(t)
+	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
+	tt.SetScale(2)
+	for _, width := range []int{windowMinWidth, 1000, 1400, 1572} {
+		tt.SetSize(width, 1600)
+		frames(tt)
+		activity, ok := tt.Find("Activity")
+		if !ok {
+			t.Fatalf("width %d: no Activity card", width)
+		}
+		share, ok := tt.Find("Me and Voxt, lately")
+		if !ok {
+			t.Fatalf("width %d: the home insights card is missing", width)
+		}
+		scale := float32(tt.Image().Bounds().Dx()) / float32(width)
+		img := tt.Image()
+		activityY := int((activity.Y + 45) * scale)
+		activityLeft, activityRight := homeShareCardRun(img, activityY, int((activity.X+4)*scale))
+		activityColor := img.RGBAAt(int(activityLeft)+8, activityY)
+
+		// Find a row crossing both stat tiles, away from their borders. The
+		// visible card edges are the tile edges, not the share face's root.
+		leftX := int(share.X*scale) + 8
+		rightX := int((share.X+share.W)*scale) - 8
+		bestWidth, shareLeft, shareRight := float32(-1), float32(0), float32(0)
+		bestY := 0
+		for dy := float32(20); dy < insightsCardH-20; dy++ {
+			y := int((share.Y + dy) * scale)
+			if y >= img.Bounds().Dy() {
+				break
+			}
+			if img.RGBAAt(leftX, y) != activityColor || img.RGBAAt(rightX, y) != activityColor {
+				continue
+			}
+			left, leftEnd := homeShareCardRun(img, y, leftX)
+			right, rightEnd := homeShareCardRun(img, y, rightX)
+			width := leftEnd - left + rightEnd - right
+			if width > bestWidth {
+				bestWidth, shareLeft, shareRight, bestY = width, left, rightEnd, y
+			}
+		}
+		if bestWidth < 0 {
+			t.Fatalf("width %d: no share stat row in %v", width, share)
+		}
+		if absFloat(shareLeft-activityLeft) > 2 || absFloat(shareRight-activityRight) > 2 {
+			t.Errorf("width %d, y %d: visible insights edges %.1f…%.1f, Activity edges %.1f…%.1f",
+				width, bestY, shareLeft, shareRight, activityLeft, activityRight)
 		}
 	}
 }

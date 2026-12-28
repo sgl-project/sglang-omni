@@ -131,7 +131,7 @@ func TestHomeFillSectionOrder(t *testing.T) {
 			t.Errorf("width %d: wrong section order: activity y=%.1f, stats y=%.1f, recent y=%.1f, row y=%.1f, share y=%.1f",
 				width, activity.Y, stats.Y, recent.Y, row.Y, share.Y)
 		}
-		left, right := share.X-insightsPad, share.X+share.W+insightsPad
+		left, right := share.X, share.X+share.W
 		recentLeft, _ := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(recent.X)+2)
 		_, recentRight := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(right)-10)
 		if absFloat(recentLeft-left) > 2 || absFloat(recentRight-right) > 2 {

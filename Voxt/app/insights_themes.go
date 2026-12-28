@@ -62,6 +62,15 @@ type insightsInks struct {
 	Panel, PanelLine                                   ui.Color
 }
 
+// horizontalPad is the face's horizontal inset. Home uses the page column's
+// full content width; the share deck and exports keep the card canvas inset.
+func (inks insightsInks) horizontalPad() float32 {
+	if inks.App {
+		return 0
+	}
+	return insightsPad
+}
+
 // insightsCardPalette is the colors one surface passes to the shared card
 // face. A gradient palette carries its painted background; the app palette
 // carries a solid background from the window's tokens instead.

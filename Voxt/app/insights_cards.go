@@ -74,7 +74,7 @@ func insightsCardFace(c *ui.Context, face *insightsFaceViewState, elapsed time.D
 // insightsFoot is the card's foot: the lockup on one side, the day on
 // the other.
 func insightsFoot(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration, lockupRight bool) {
-	ui.Row(c.Key("insights-foot")).Absolute().Left(insightsPad).Right(insightsPad).Top(insightsCardH - 24 - insightsLockupH).
+	ui.Row(c.Key("insights-foot")).Absolute().Left(inks.horizontalPad()).Right(inks.horizontalPad()).Top(insightsCardH - 24 - insightsLockupH).
 		Height(insightsLockupH).AlignItems(ui.Center).Children(func() {
 		date := func() {
 			ui.Text(c, face.Date).FontSize(13).FontWeight(500).TextColor(inks.Soft).FontFeatures("tnum").SingleLine()
@@ -111,7 +111,7 @@ func insightsRise(e ui.Element, progress float32) ui.Element {
 // calendar. Each tile rises after the one before, and the calendar's
 // weeks come one after another.
 func insightsHighlightsCard(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration) {
-	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(22, insightsPad).Gap(10).Children(func() {
+	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(22, inks.horizontalPad()).Gap(10).Children(func() {
 		insightsTitle(c, face.Title, inks).Margin(0, 0, 4, 0)
 		for row := 0; row < 2; row++ {
 			ui.Row(c.Key("row-" + strconv.Itoa(row))).Gap(10).Children(func() {
@@ -191,7 +191,7 @@ func insightsCharactersCard(c *ui.Context, face *insightsFaceViewState, inks ins
 	if face.Number >= 1000000 {
 		size = 88
 	}
-	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(30, insightsPad+4).Children(func() {
+	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(30, inks.horizontalPad()+4).Children(func() {
 		insightsLabel(c, face.Title, inks)
 		ui.Row(c.Key("number")).Gap(12).AlignItems(ui.End).Margin(2, 0, 0, 0).Children(func() {
 			ui.Text(c, insightsCount(face.Number, count)).FontSize(size).FontWeight(800).TextColor(inks.Bright).
@@ -217,13 +217,13 @@ func insightsCharactersCard(c *ui.Context, face *insightsFaceViewState, inks ins
 // insightsStreakCard is the streak's days, large, over the last seven
 // days, which pop in one by one. Its lockup is at the top.
 func insightsStreakCard(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration) {
-	ui.Row(c.Key("head")).Absolute().Left(insightsPad).Right(insightsPad).Top(24).Height(insightsLockupH).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("head")).Absolute().Left(inks.horizontalPad()).Right(inks.horizontalPad()).Top(24).Height(insightsLockupH).AlignItems(ui.Center).Children(func() {
 		insightsLockup(c, insightsLockupH, face.Move, elapsed, inks)
 		ui.Spacer(c)
 		ui.Text(c, face.Date).FontSize(13).FontWeight(500).TextColor(inks.Soft).FontFeatures("tnum").SingleLine()
 	})
 	count := insightsProgress(elapsed, 150*insightsMS, 800*insightsMS)
-	ui.Column(c.Key("body")).Absolute().Left(insightsPad + 4).Top(82).Children(func() {
+	ui.Column(c.Key("body")).Absolute().Left(inks.horizontalPad() + 4).Top(82).Children(func() {
 		insightsLabel(c, face.Title, inks)
 		ui.Row(c.Key("number")).Gap(12).AlignItems(ui.End).Children(func() {
 			ui.Text(c, insightsCount(face.Number, count)).FontSize(120).FontWeight(800).TextColor(inks.Bright).
@@ -231,7 +231,7 @@ func insightsStreakCard(c *ui.Context, face *insightsFaceViewState, inks insight
 			ui.Text(c, face.Unit).FontSize(28).FontWeight(700).TextColor(inks.Title.Alpha(.9)).SingleLine().Margin(0, 0, 25, 0)
 		})
 	})
-	tile := insightsTile(c.Key("week"), inks).Absolute().Left(insightsPad).Right(insightsPad).Top(insightsCardH-insightsPad-92).
+	tile := insightsTile(c.Key("week"), inks).Absolute().Left(inks.horizontalPad()).Right(inks.horizontalPad()).Top(insightsCardH-insightsPad-92).
 		Height(92).Padding(0, 22)
 	tile.Children(func() {
 		ui.Row(c.Key("week-row")).Grow(1).AlignItems(ui.Center).Children(func() {
@@ -300,7 +300,7 @@ func insightsArc(cx, cy, r float32, start, sweep float64) *ui.Path {
 // to it, eight typing speeds being the dial's end.
 func insightsSpeedCard(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration) {
 	grow := insightsProgress(elapsed, 200*insightsMS, 1200*insightsMS)
-	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(26, insightsPad).Children(func() {
+	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(26, inks.horizontalPad()).Children(func() {
 		insightsTitle(c, face.Title, inks)
 		insightsTile(c.Key("tile"), inks).Margin(18, 0, 0, 0).Height(212).Padding(0, 30).Children(func() {
 			ui.Row(c.Key("row")).Grow(1).AlignItems(ui.Center).Children(func() {
@@ -350,7 +350,7 @@ func insightsDial(c *ui.Context, face *insightsFaceViewState, inks insightsInks,
 // insightsSavedCard is the time saved, large, over two bars that grow:
 // how long typing it would have taken, and how long saying it did.
 func insightsSavedCard(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration) {
-	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(28, insightsPad).Children(func() {
+	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(28, inks.horizontalPad()).Children(func() {
 		insightsLabel(c, face.Title, inks).Margin(0, 0, 0, 4)
 		ui.Row(c.Key("saved")).Margin(2, 0, 0, 4).Children(func() {
 			insightsParts(c, face.Parts, 64, 22, inks.Bright, inks.Title.Alpha(.86))
@@ -387,7 +387,7 @@ func insightsSavedCard(c *ui.Context, face *insightsFaceViewState, inks insights
 // after another, beside the active days and the longest streak.
 func insightsDaysCard(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration) {
 	const cell, gap = 17, 4
-	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(26, insightsPad).Children(func() {
+	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(26, inks.horizontalPad()).Children(func() {
 		insightsTitle(c, face.Title, inks)
 		insightsTile(c.Key("tile"), inks).Margin(18, 0, 0, 0).Height(212).Padding(0, 26).Children(func() {
 			ui.Row(c.Key("row")).Grow(1).AlignItems(ui.Center).Children(func() {
