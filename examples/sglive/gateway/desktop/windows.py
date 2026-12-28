@@ -113,10 +113,6 @@ kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalSize.restype = ctypes.c_size_t
 kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
-kernel32.GetLastError.restype = wintypes.DWORD
-kernel32.GetLastError.argtypes = []
-kernel32.SetLastError.restype = None
-kernel32.SetLastError.argtypes = [wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.CloseHandle.restype = wintypes.BOOL
@@ -138,8 +134,6 @@ user32.EmptyClipboard.restype = wintypes.BOOL
 user32.EmptyClipboard.argtypes = []
 user32.EnumClipboardFormats.restype = wintypes.UINT
 user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
-user32.CountClipboardFormats.restype = ctypes.c_int
-user32.CountClipboardFormats.argtypes = []
 user32.GetClipboardData.restype, user32.GetClipboardData.argtypes = wintypes.HANDLE, [
     wintypes.UINT
 ]
@@ -244,7 +238,6 @@ APP_ALIASES = {
     "画图": "mspaint",
 }
 CF_TEXT = 1
-CF_BITMAP = 2
 CF_SYLK = 4
 CF_DIF = 5
 CF_TIFF = 6
@@ -276,7 +269,6 @@ SAFE_HGLOBAL_CLIPBOARD_FORMATS = frozenset(
         CF_DSPTEXT,
     }
 )
-SYNTHESIZED_BITMAP_EQUIVALENTS = frozenset({CF_DIB, CF_DIBV5})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -697,79 +689,47 @@ def matching_windows(name: str) -> list[int]:
 
 
 def read_clipboard_snapshot() -> ClipboardSnapshot | None:
-    format_ids: list[int] = []
     seen_formats: set[int] = set()
+    saved_formats: list[tuple[int, bytes]] = []
     current_format = 0
     while True:
-        kernel32.SetLastError(0)
-        next_format = user32.EnumClipboardFormats(current_format)
-        if not next_format:
-            last_error = kernel32.GetLastError()
-            if last_error:
-                raise PlaywrightError(
-                    f"Could not enumerate Windows clipboard formats (error {last_error}); refusing to overwrite it"
-                )
-            else:
-                break
-        elif next_format in seen_formats:
-            raise PlaywrightError(
-                "Windows clipboard format enumeration repeated a format; refusing to overwrite it"
-            )
+        format_id = user32.EnumClipboardFormats(current_format)
+        if not format_id or format_id in seen_formats:
+            break
         else:
-            seen_formats.add(next_format)
-            format_ids.append(next_format)
-            current_format = next_format
-    if not format_ids:
-        if user32.CountClipboardFormats() > 0:
-            raise PlaywrightError(
-                "Could not read Windows clipboard formats; refusing to overwrite it"
-            )
-        else:
-            return None
-    else:
-        pass
-    has_dib_equivalent = bool(seen_formats & SYNTHESIZED_BITMAP_EQUIVALENTS)
-    saved_formats: list[tuple[int, bytes]] = []
-    for format_id in format_ids:
-        if format_id == CF_BITMAP and has_dib_equivalent:
-            # Windows re-synthesizes CF_BITMAP from CF_DIB or CF_DIBV5 on restore.
-            continue
-        elif format_id not in SAFE_HGLOBAL_CLIPBOARD_FORMATS and not (
+            seen_formats.add(format_id)
+            current_format = format_id
+        if format_id not in SAFE_HGLOBAL_CLIPBOARD_FORMATS and not (
             REGISTERED_CLIPBOARD_FORMAT_FIRST
             <= format_id
             <= REGISTERED_CLIPBOARD_FORMAT_LAST
         ):
-            raise PlaywrightError(
-                f"Windows clipboard contains unsupported format {format_id}; refusing to overwrite it"
-            )
+            # Non-HGLOBAL formats such as CF_ENHMETAFILE, CF_METAFILEPICT, and CF_BITMAP cannot be copied with GlobalLock; skip them so typing still works after copying from Office apps.
+            continue
         else:
             pass
-        kernel32.SetLastError(0)
         handle = user32.GetClipboardData(format_id)
         if not handle:
-            raise PlaywrightError(
-                f"Could not read Windows clipboard format {format_id}; refusing to overwrite it"
-            )
+            continue
         else:
             pass
         byte_count = kernel32.GlobalSize(handle)
         if byte_count == 0:
-            raise PlaywrightError(
-                f"Could not measure Windows clipboard format {format_id}; refusing to overwrite it"
-            )
+            continue
         else:
             pass
         locked = kernel32.GlobalLock(handle)
         if not locked:
-            raise PlaywrightError(
-                f"Could not lock Windows clipboard format {format_id}; refusing to overwrite it"
-            )
+            continue
         else:
             try:
                 saved_formats.append((format_id, ctypes.string_at(locked, byte_count)))
             finally:
                 kernel32.GlobalUnlock(handle)
-    return ClipboardSnapshot(formats=tuple(saved_formats))
+    if saved_formats:
+        return ClipboardSnapshot(formats=tuple(saved_formats))
+    else:
+        return None
 
 
 def write_clipboard_bytes(format_id: int, payload: bytes) -> None:

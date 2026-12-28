@@ -2023,59 +2023,71 @@ def test_windows_swap_clipboard_raises_and_frees_on_win32_failure(
 @pytest.mark.parametrize(
     "failure",
     [
-        pytest.param("enum-error", id="enum-formats-error"),
-        pytest.param("count-mismatch", id="count-nonzero-enum-empty"),
-        pytest.param("unsupported-gdi", id="unsupported-enhmetafile"),
-        pytest.param("lone-bitmap", id="lone-cf-bitmap-without-dib"),
         pytest.param("null-handle", id="get-clipboard-data-null"),
         pytest.param("zero-size", id="global-size-zero"),
         pytest.param("lock-read-fails", id="global-lock-read-fails"),
     ],
 )
-def test_windows_swap_clipboard_refuses_before_clearing_unrecoverable_formats(
+def test_windows_swap_clipboard_skips_unreadable_formats_and_keeps_rest(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    """Any format that cannot be safely backed up aborts before EmptyClipboard runs."""
-    user32 = Mock()
-    user32.OpenClipboard.return_value = 1
-    user32.CountClipboardFormats.return_value = 1
-    user32.GetClipboardData.return_value = 99
-    user32.EmptyClipboard.return_value = 1
+    """Formats that cannot be read, sized, or locked are skipped so typing keeps the rest."""
+    text_bytes = "copied by the user".encode("utf-16-le") + b"\x00\x00"
+    broken_format = 0xC0A1
+    clipboard = FakeWindowsClipboard(
+        {
+            broken_format: b"unreadable-payload",
+            windows_desktop.UNICODE_TEXT: text_bytes,
+        }
+    )
+    clipboard.install(monkeypatch)
+    broken_handle = clipboard.formats[broken_format]
 
-    kernel32 = Mock()
-    kernel32.GetLastError.return_value = 0
-    kernel32.GlobalSize.return_value = 16
-    kernel32.GlobalLock.return_value = 202
-
-    if failure == "enum-error":
-        user32.EnumClipboardFormats.return_value = 0
-        kernel32.GetLastError.return_value = 5
-    elif failure == "count-mismatch":
-        user32.EnumClipboardFormats.return_value = 0
-    elif failure == "unsupported-gdi":
-        user32.EnumClipboardFormats.side_effect = [14, 0]
-    elif failure == "lone-bitmap":
-        user32.EnumClipboardFormats.side_effect = [windows_desktop.CF_BITMAP, 0]
-    elif failure == "null-handle":
-        user32.EnumClipboardFormats.side_effect = [windows_desktop.UNICODE_TEXT, 0]
-        user32.GetClipboardData.return_value = 0
+    if failure == "null-handle":
+        real_get_data = clipboard.user32.GetClipboardData.side_effect
+        clipboard.user32.GetClipboardData.side_effect = lambda format_id: (
+            0 if format_id == broken_format else real_get_data(format_id)
+        )
     elif failure == "zero-size":
-        user32.EnumClipboardFormats.side_effect = [windows_desktop.UNICODE_TEXT, 0]
-        kernel32.GlobalSize.return_value = 0
+        real_global_size = clipboard.kernel32.GlobalSize.side_effect
+        clipboard.kernel32.GlobalSize.side_effect = lambda handle: (
+            0 if handle == broken_handle else real_global_size(handle)
+        )
     else:
-        user32.EnumClipboardFormats.side_effect = [windows_desktop.UNICODE_TEXT, 0]
-        kernel32.GlobalLock.return_value = 0
+        real_global_lock = clipboard.kernel32.GlobalLock.side_effect
+        clipboard.kernel32.GlobalLock.side_effect = lambda handle: (
+            0 if handle == broken_handle else real_global_lock(handle)
+        )
 
-    monkeypatch.setattr(windows_desktop, "user32", user32)
-    monkeypatch.setattr(windows_desktop, "kernel32", kernel32)
-    monkeypatch.setattr(windows_desktop.ctypes, "string_at", Mock())
+    previous = windows_desktop.swap_clipboard("hello")
 
-    with pytest.raises(PlaywrightError, match="refusing to overwrite it"):
-        windows_desktop.swap_clipboard("hello")
+    assert previous == windows_desktop.ClipboardSnapshot(
+        formats=((windows_desktop.UNICODE_TEXT, text_bytes),)
+    )
+    assert clipboard.contents() == {
+        windows_desktop.UNICODE_TEXT: "hello".encode("utf-16-le") + b"\x00\x00"
+    }
 
-    user32.EmptyClipboard.assert_not_called()
-    user32.SetClipboardData.assert_not_called()
-    user32.CloseClipboard.assert_called_once_with()
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
+def test_windows_swap_clipboard_skips_only_unreadable_format(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the only existing format cannot be locked, swap_clipboard returns None and writes."""
+    clipboard = FakeWindowsClipboard(
+        {windows_desktop.UNICODE_TEXT: "old".encode("utf-16-le") + b"\x00\x00"}
+    )
+    clipboard.install(monkeypatch)
+    old_handle = clipboard.formats[windows_desktop.UNICODE_TEXT]
+    real_global_lock = clipboard.kernel32.GlobalLock.side_effect
+    clipboard.kernel32.GlobalLock.side_effect = lambda handle: (
+        0 if handle == old_handle else real_global_lock(handle)
+    )
+
+    assert windows_desktop.swap_clipboard("hello") is None
+    assert clipboard.contents() == {
+        windows_desktop.UNICODE_TEXT: "hello".encode("utf-16-le") + b"\x00\x00"
+    }
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
@@ -2125,7 +2137,7 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
     [
         pytest.param(
             {
-                windows_desktop.CF_BITMAP: b"opaque-hbitmap",
+                2: b"opaque-hbitmap",
                 windows_desktop.CF_DIB: b"BM-fake-dib",
                 0xC0A3: b"\x89PNG-fake",
             },
@@ -2134,6 +2146,19 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
                 0xC0A3: b"\x89PNG-fake",
             },
             id="screenshot-dib-png-and-synthesized-bitmap",
+        ),
+        pytest.param(
+            {
+                3: b"opaque-metafilepict",
+                14: b"opaque-enhmetafile",
+                0xC0A2: b"{\\rtf1 {\\b bold}}",
+                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+            },
+            {
+                0xC0A2: b"{\\rtf1 {\\b bold}}",
+                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+            },
+            id="office-copy-skips-metafiles-and-keeps-rtf-text",
         ),
         pytest.param(
             {windows_desktop.CF_HDROP: b"DROPFILES-fake C:\\report.docx\x00\x00"},
