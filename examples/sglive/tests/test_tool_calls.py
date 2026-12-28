@@ -1322,6 +1322,36 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(stream=stream):
                 self.assertEqual(await self.stream_actions(stream), [])
 
+    async def assert_first_call_rejected(
+        self, stream: str, failure: type[ValueError]
+    ) -> None:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream)
+        )
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([unfocused_page()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            with self.assertRaises(failure):
+                await anext(agent.ask_tools_model(client, "test", "", "image"))
+
+    async def test_rejected_xml_call_does_not_press_enter(self) -> None:
+        """The final chunk could submit a form even when the server marked the reply as filtered or incomplete."""
+        prefix = event({"content": "<function=key><parameter=key>Enter</parameter>"})
+        for finish_reason, failure in (
+            ("content_filter", executor_model.FilteredReply),
+            ("abort", executor_model.BrokenReply),
+            ("error", executor_model.BrokenReply),
+            ("length", executor_model.BrokenReply),
+        ):
+            with self.subTest(finish_reason=finish_reason):
+                stream = prefix + event({"content": "</function>"}, finish_reason)
+                await self.assert_first_call_rejected(stream, failure)
+
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""
         complete = {
@@ -1346,19 +1376,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             event({"tool_calls": [partial]}) + "data: [DONE]\n\n",
         ):
             with self.subTest(tail=tail):
-                transport = httpx.MockTransport(
-                    lambda request: httpx.Response(200, text=first + tail)
-                )
-                agent = Executor(
-                    "https://example.org/v1",
-                    "test",
-                    Tabs([unfocused_page()]),
-                    AsyncMock(),
-                    AsyncMock(),
-                )
-                async with httpx.AsyncClient(transport=transport) as client:
-                    with self.assertRaises(ValueError):
-                        await anext(agent.ask_tools_model(client, "test", "", "image"))
+                await self.assert_first_call_rejected(first + tail, ValueError)
 
     async def test_ambiguous_stream_identifiers(self) -> None:
         """Each result must refer to exactly one call in a contiguous batch."""

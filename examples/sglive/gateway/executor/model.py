@@ -510,23 +510,22 @@ class ModelCalls:
                 else:
                     choice = choices[0]
                     delta = choice.get("delta") or {}
-                if delta.get("refusal") or choice.get("finish_reason") == "refusal":
+                    finish_reason = choice.get("finish_reason")
+                if delta.get("refusal") or finish_reason == "refusal":
                     self.has_refused = True
                     return
+                elif finish_reason == "content_filter":
+                    raise FilteredReply("Incomplete tool call stream")
+                elif finish_reason and finish_reason not in ("stop", "tool_calls"):
+                    raise BrokenReply("Incomplete tool call stream")
                 else:
                     self.thinking += delta.get("reasoning_content") or ""
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
                         part.merge_into(pending)
-                    finish = choice.get("finish_reason")
-                    if finish and finish not in ("stop", "tool_calls"):
-                        raise (
-                            FilteredReply if finish == "content_filter" else BrokenReply
-                        )("Incomplete tool call stream")
-                    else:
-                        calls_finished = bool(finish)
-                        continue
+                    calls_finished = bool(finish_reason)
+                    continue
                 else:
                     content += action_text.feed(delta.get("content") or "")
                 calls = TOOL_CALL.findall(after_thinking(content, stop_at="<function="))
