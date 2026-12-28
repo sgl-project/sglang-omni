@@ -47,6 +47,38 @@
       ],
       "empty_hint": "Pick a key to start one."
     },
+    "shortcuts": {
+      "prefix": "tr",
+      "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "note",
+          "index": 0,
+          "while_recording": false,
+          "title": "Save a note",
+          "icon": "note",
+          "key_text": "⌥⌘Space",
+          "trigger_text": "Tap",
+          "trigger": 0,
+          "key": {
+            "id": "note/0",
+            "label": "Save a note",
+            "text": "⌥⌘Space"
+          },
+          "second": {
+            "id": "note/0/second",
+            "label": "Shortcut 1: Save a note",
+            "text": "⌥⌘Space"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": false,
+          "problems": [
+            "macOS uses these keys for Finder search."
+          ]
+        }
+      ]
+    },
     "empty_key": {
       "id": "note/0",
       "label": "Notes",

@@ -45,6 +45,38 @@
       "system_codes": null,
       "empty_hint": "选一个键，开始记笔记"
     },
+    "shortcuts": {
+      "prefix": "tr",
+      "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "note",
+          "index": 0,
+          "while_recording": false,
+          "title": "保存笔记",
+          "icon": "note",
+          "key_text": "K",
+          "trigger_text": "点按",
+          "trigger": 0,
+          "key": {
+            "id": "note/0",
+            "label": "保存笔记",
+            "text": "K"
+          },
+          "second": {
+            "id": "note/0/second",
+            "label": "快捷键 1: 保存笔记",
+            "text": "K"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": true,
+          "problems": [
+            "单独一个键会让所有 App 都用不了这个键，请加上 ⌃、⌥、⇧、⌘ 或 fn"
+          ]
+        }
+      ]
+    },
     "empty_key": {
       "id": "note/0",
       "label": "笔记",

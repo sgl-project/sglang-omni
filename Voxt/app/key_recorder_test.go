@@ -197,14 +197,14 @@ func TestTranscribeMouseButton(t *testing.T) {
 	}
 }
 
-// Speak a task has no keys at first; its row takes some, and its press style.
+// Vocode has no keys at first; its row takes some, and its press style.
 func TestTaskCustomShortcut(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.Task = settings.Hotkey{} })
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Speak a task Not set")
+	clickControl(t, tt, "Vocode Not set")
 	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
 	frames(tt)
 	a.setShortcutTrigger("task/0", 2)

@@ -120,14 +120,19 @@ func TestMeetingSettingsAutomaticNamesGatedModel(t *testing.T) {
 	}
 }
 
-// The meeting's shortcut is changed in Settings › Shortcuts alone; Meetings
-// shows it and goes there.
-func TestMeetingShortcutIsALink(t *testing.T) {
+func TestMeetingShortcutRecordsInPlace(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/meetings")
 	frames(tt)
-	clickControl(t, tt, "Shortcut")
-	if a.shownPath() != "/settings/shortcuts" {
-		t.Fatalf("went to %s", a.shownPath())
+	clickControl(t, tt, "Start or end a meeting Not set")
+	tt.Key(ui.Ctrl|ui.Alt, ui.KeyM)
+	frames(tt)
+	if got := a.settings.Get().Features.Meeting.Hotkeys; len(got) != 1 || got[0].Keys != "Control+Option+M" {
+		t.Fatalf("saved %+v", got)
+	}
+	for _, row := range a.shortcutsSettingsModel().Rows {
+		if row.Feature == hotkey.Meeting && row.KeyText != "⌃⌥M" {
+			t.Fatalf("central meeting row = %q", row.KeyText)
+		}
 	}
 }

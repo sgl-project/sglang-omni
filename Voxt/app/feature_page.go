@@ -14,14 +14,15 @@ type featureUI struct {
 	endWord endWordEdit
 }
 
-// featureSettings is a feature's section of Settings: what is chosen, its
-// models, and its instructions (labFeature). Its keys are in Shortcuts.
+// featureSettings is a feature's section of Settings: its shortcut, what is
+// chosen, its models, and its instructions (labFeature).
 func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceViewState, lab *labViewState, test *labTestViewState, actions interface {
 	featureActions
 	settingsMeetingActions
 	labActions
 }, local *featureUI, dialogs *labLocalUI, form *llmDebugUI) {
 	keyNotice(c, state.KeyNotice, actions)
+	featureShortcutRows(c, state.Shortcuts, actions)
 	for _, items := range [][]featureModelNoticeViewState{state.Models.Before, state.Models.After} {
 		for _, item := range items {
 			featureModelNotice(c, state.Prefix, item, actions)

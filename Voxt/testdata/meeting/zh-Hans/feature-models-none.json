@@ -9,7 +9,33 @@
     "shortcuts": {
       "prefix": "tr",
       "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
-      "hotkeys_installed": true
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "transcribe",
+          "index": 0,
+          "while_recording": false,
+          "title": "转录",
+          "icon": "transcribe",
+          "key_text": "右 ⌥",
+          "trigger_text": "点按",
+          "trigger": 0,
+          "triggers": true,
+          "key": {
+            "id": "transcribe/0",
+            "label": "转录",
+            "text": "右 ⌥"
+          },
+          "second": {
+            "id": "transcribe/0/second",
+            "label": "快捷键 1: 转录",
+            "text": "右 ⌥"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": true,
+          "problems": null
+        }
+      ]
     },
     "models": {
       "prefix": "tr",
