@@ -503,6 +503,35 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.pending_confirm.set_result(True)
         self.assertTrue(await asyncio.wait_for(second, 2))
 
+    async def test_queued_approval_cannot_confirm_the_next_action(self) -> None:
+        """A yes received as the page declined Send used to approve Delete instead."""
+
+        async def ask_in_order() -> bool:
+            self.assertFalse(
+                await self.gateway.ask_confirm({"action": "click", "label": "Send"})
+            )
+            return await self.gateway.ask_confirm(
+                {"action": "click", "label": "Delete"}
+            )
+
+        prompts = asyncio.create_task(ask_in_order())
+        self.addCleanup(prompts.cancel)
+        await asyncio.sleep(0)
+        self.gateway.pending_confirm.set_result(False)
+        await self.hooks.on_front_event(
+            {
+                "type": "response.function_call_arguments.done",
+                "call_id": "old",
+                "name": "answer_confirmation",
+                "arguments": {"approve": True},
+            }
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(self.gateway.pending_confirm.done())
+        self.assertEqual(self.results()["old"]["output"], sophon.NO_CONFIRMATION)
+        self.gateway.pending_confirm.set_result(False)
+        self.assertFalse(await prompts)
+
     async def test_only_a_real_true_confirms(self) -> None:
         task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
         for value in ("false", "no", "true", 1, None):
