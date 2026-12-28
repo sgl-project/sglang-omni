@@ -757,7 +757,7 @@ defaults to <code class="docutils literal notranslate"><span class="pre">--execu
 <h2>Operate the desktop<a class="headerlink" href="#operate-the-desktop" title="Link to this heading">#</a></h2>
 <p>With the gateway dependencies installed, pass <code class="docutils literal notranslate"><span class="pre">--desktop</span></code> to operate real applications. The gateway selects macOS or Windows automatically. Use one local client on a dedicated account. Only use model endpoints you trust with screenshots, control labels and speech. The optional realtime endpoint also receives screen frames.</p>
 <p>On macOS 14 or later, grant Accessibility, Screen &amp; System Audio Recording and Input Monitoring to the terminal or app launching the gateway. Restart it and run the following from <code class="docutils literal notranslate"><span class="pre">examples/sglive</span></code>.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>pyobjc-framework-Cocoa<span class="w"> </span>pyobjc-framework-Quartz<span class="w"> </span>pyobjc-framework-ApplicationServices<span class="w"> </span>pyobjc-framework-ScreenCaptureKit
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>pyobjc-framework-Cocoa<span class="w"> </span>pyobjc-framework-Quartz<span class="w"> </span>pyobjc-framework-ApplicationServices<span class="w"> </span>pyobjc-framework-libdispatch<span class="w"> </span>pyobjc-framework-ScreenCaptureKit
 python<span class="w"> </span>-m<span class="w"> </span>gateway<span class="w"> </span>--desktop
 </pre></div>
 </div>
