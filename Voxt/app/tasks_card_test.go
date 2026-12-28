@@ -305,6 +305,12 @@ func TestTaskApprovalWhileCheckingPath(t *testing.T) {
 	if a.tasksAsking() != 0 || len(run.did) != 0 || !has(tt, "Checking the file location") {
 		t.Fatalf("pending approval: %v, %q", run.did, tt.Texts())
 	}
+	front := a.front
+	a.front = panelNotes
+	if !listensOnCard(t, a, item) {
+		t.Fatal("a file check kept the recording off the task card")
+	}
+	a.front = front
 	a.postQueue = nil
 	for _, f := range posted {
 		f()
@@ -501,7 +507,7 @@ func TestTaskComputerSetting(t *testing.T) {
 			}
 			frames(tt)
 		}
-		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember mailbox sign-in") == enabled {
+		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember sign-ins") == enabled {
 			t.Fatalf("extension %v: %v", enabled, tt.Texts())
 		}
 	}

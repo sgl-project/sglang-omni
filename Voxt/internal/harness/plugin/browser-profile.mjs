@@ -4,11 +4,6 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const mailboxes = new Set(['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com']);
-
-export function mailboxOrigin(url) {
-    return url.protocol === 'https:' && !url.port && mailboxes.has(url.hostname);
-}
 
 async function privateDirectory(path) {
     await mkdir(path, { mode: 0o700, recursive: true });
@@ -17,11 +12,10 @@ async function privateDirectory(path) {
         throw Error('Unsafe Voxt browser directory. Stop here.');
 }
 
-// Only an explicitly approved mailbox window can use a persistent profile.
+// Only an explicitly approved sign-in window can use a persistent profile.
 // Ordinary browsing, including the initial redirect check, always starts fresh.
 export async function acquireProfile(origin) {
-    if (origin && (!mailboxOrigin(new URL(origin)) || new URL(origin).origin !== origin))
-        throw Error('Expected an approved mailbox origin.');
+    if (origin && !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(origin)) throw Error('Expected an approved site.');
     const home = await realpath(homedir());
     const root = join(home, 'Library', 'Application Support', 'Voxt', 'TaskBrowser');
     await privateDirectory(root);
@@ -37,7 +31,7 @@ export async function acquireProfile(origin) {
     try {
         await mkdir(lease, { mode: 0o700 });
     } catch (error) {
-        if (error.code === 'EEXIST') throw Error('Voxt mailbox profile is busy. Stop and ask the user to close the other task.');
+        if (error.code === 'EEXIST') throw Error('Voxt sign-in profile is busy. Stop and ask the user to close the other task.');
         throw error;
     }
     return { dir, origin, release: () => rmdir(lease) };

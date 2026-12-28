@@ -355,16 +355,19 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 }
 
 func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask harness.Ask) {
-	if ask.MailProvider != "" {
-		v.MailLogin = true
-		v.Sentence = translator.T("Sign in to %s", ask.MailProvider)
-		v.Where = translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
-		v.Impact = translator.T("If “Remember mailbox sign-in” is on, Voxt saves the sign-in on this Mac.")
+	if ask.SignIn != "" {
+		v.SignIn = true
+		v.Sentence = translator.T("Sign in to %s", plainText(ask.SignIn))
+		v.Where = v.Where + "\n" + translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
+		v.Impact = translator.T("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.")
 		v.Confirm = translator.T("Sign in")
-		if ask.MailResume {
+		if ask.SignedIn {
 			v.Impact = ""
 			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
 			v.Confirm = translator.T("I’ve signed in")
+			if ask.SignInAgain {
+				v.Warning = translator.T("The page still asks to sign in. Finish it in the Chrome window, then try again.")
+			}
 		}
 	} else if m := ask.Mail; m != nil {
 		v.Mail = &taskMailDraft{From: m.From, To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
