@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
+from typing import Protocol
 
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
@@ -40,11 +41,13 @@ from gateway.executor.screen import (
     WAITED_NOTE,
     NormalizedRegion,
     ScreenSample,
+    comparable_previous,
     looks_same,
     no_effect,
     ordinary_settle_ready,
     sequence_feedback,
 )
+from gateway.executor.tabs import Tabs
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -393,12 +396,14 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
 
 
 @asynccontextmanager
-async def released_on_cancel(page: Page) -> AsyncIterator[None]:
+async def released_on_cancel(page: Page | Tabs) -> AsyncIterator[None]:
     """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
     try:
         yield
     except asyncio.CancelledError:
         if not DESKTOP:
+            if isinstance(page, Tabs):
+                page = page.page
             keys = ("Control", "Shift", "Alt", "Meta")
             releases = asyncio.gather(
                 *(page.keyboard.up(key) for key in keys), return_exceptions=True
@@ -411,6 +416,33 @@ async def released_on_cancel(page: Page) -> AsyncIterator[None]:
 def check_hold_time(milliseconds: int) -> None:
     if not 0 < milliseconds <= MAX_HOLD_MS:
         raise PlaywrightError(f"hold takes 1 to {MAX_HOLD_MS} milliseconds")
+
+
+class ObservationCapture(Protocol):
+    async def capture(self, deadline: float) -> ScreenSample | None: ...
+
+
+class NativeObservationInvalidated(PlaywrightError):
+    """The observed native target changed before capture completed."""
+
+
+class OwnedNativeObservation:
+    """Record the stream generation before attempting an observation."""
+
+    def __init__(self, capture, owner, generation: int):
+        self.capture_source = capture
+        self.owner = owner
+        self.generation = generation
+
+    def __getattr__(self, name):
+        return getattr(self.capture_source, name)
+
+    async def capture(
+        self, deadline: float, *, required: bool = False
+    ) -> ScreenSample | None:
+        if self.owner.page.screen_stream.generation == self.generation:
+            self.owner.capture_generation = self.generation
+        return await self.capture_source.capture(deadline, required=required)
 
 
 class WaitCapture:
@@ -481,9 +513,15 @@ class SecondClickSkipped(PlaywrightError):
 class BrowserActions:
     """The part of the executor that sees and acts."""
 
+    def native_observation(self, target, permission, is_current):
+        generation = self.page.screen_stream.generation
+        return OwnedNativeObservation(
+            self.page.observation(target, permission, is_current), self, generation
+        )
+
     async def observe_settle(
         self,
-        capture: WaitCapture,
+        capture: ObservationCapture,
         origin: ScreenSample,
         region: NormalizedRegion | None,
         probe_at: float,
@@ -512,6 +550,114 @@ class BrowserActions:
         else:
             pass
         await asyncio.sleep(max(0, deadline - time.monotonic()))
+        return None
+
+    async def native_settle(
+        self,
+        capture,
+        origin,
+        region,
+        started,
+        deadline,
+        task,
+        history,
+        previous_shot,
+        clicked_at,
+        last_batch,
+        repetitions,
+        trailing_history,
+        previous_controls=None,
+        last_fence=None,
+        observed_wait=False,
+        held_proposal=False,
+    ) -> ScreenSample | None:
+        """Share each native observation between release detection and draft admission."""
+        probe = started + ANSWERED_AT_S
+        if deadline <= probe + 0.05:
+            await self.emit({"type": "observation_timing", "outcome": "no_release"})
+            await asyncio.sleep(max(0, deadline - time.monotonic()))
+            return None
+        times = {probe} if origin is not None else set()
+        if self.prefill:
+            offsets = self.prefill.frames_at_s
+            if not self.prefill.waits_for_still_page:
+                offsets = () if origin is not None else offsets[:1]
+            times.update(
+                started + offset
+                for offset in offsets
+                if started + offset < deadline - 0.05
+            )
+        previous_preview = None
+        hosted_sent = False
+        stop_preview_captures = False
+        for at in sorted(times):
+            if (hosted_sent or stop_preview_captures) and (
+                origin is None or at != probe
+            ):
+                continue
+            await asyncio.sleep(max(0, at - time.monotonic()))
+            if time.monotonic() >= deadline - 0.05:
+                break
+            sample = await capture.capture(deadline)
+            if sample is None:
+                await self.emit(
+                    {"type": "observation_timing", "outcome": capture.last_outcome}
+                )
+                break
+            sample.inherit_features_from(previous_preview)
+            if getattr(sample, "timestamp_kind", None) == "capture_started":
+                stop_preview_captures = True
+            if (
+                origin is not None
+                and at >= probe
+                and ordinary_settle_ready(origin, sample, region)
+            ):
+                await self.emit(
+                    {
+                        "type": "observation_timing",
+                        "outcome": "released",
+                        "acquired_ns": int(capture.started_at * 1e9),
+                        "published_ns": int(capture.published_at * 1e9),
+                    }
+                )
+                return sample
+            if self.prefill and not hosted_sent and deadline - time.monotonic() >= 0.05:
+                stable = (
+                    previous_shot is not None
+                    and previous_shot.data != sample.data
+                    and previous_preview is not None
+                    and previous_preview.data == sample.data
+                )
+                if not self.prefill.waits_for_still_page or stable:
+                    comparison, _ = comparable_previous(
+                        previous_shot,
+                        ScreenSample(sample.data),
+                        previous_controls,
+                        capture.controls,
+                        capture.target == last_fence,
+                    )
+                    note = await self.screen_note(
+                        sample,
+                        comparison,
+                        history,
+                        clicked_at,
+                        last_batch,
+                        0 if held_proposal else repetitions,
+                        observed_wait=observed_wait,
+                    )
+                    seen = history.copy()
+                    if seen and note:
+                        seen[-1] += f"   {note}"
+                    seen.extend(trailing_history)
+                    body = await self.step_request(
+                        task, seen, sample.data, controls=capture.controls
+                    )
+                    if capture.reusable(capture.target, capture.permission):
+                        self.prefill.warm(body)
+                        hosted_sent = self.prefill.waits_for_still_page
+            previous_preview = sample
+        await asyncio.sleep(max(0, deadline - time.monotonic()))
+        await self.emit({"type": "observation_timing", "outcome": "no_release"})
         return None
 
     async def stop_loading(self) -> bool:
@@ -549,10 +695,26 @@ class BrowserActions:
         return sent
 
     async def capture(self) -> bytes:
+        if MACOS:
+            target = self.page.foreground()
+            generation = self.page.screen_stream.generation
+            self.page.check(target)
+            if self.page.screen_stream.generation == generation:
+                self.capture_generation = generation
+            shot = await self.page.screenshot(target=target)
+            self.page.check(target)
+            return shot
+        else:
+            pass
         await self.page.wait_for_load_state("domcontentloaded", timeout=5000)
         return await self.page.screenshot(type="jpeg", quality=70, timeout=2000)
 
     async def screenshot(self) -> bytes:
+        if MACOS:
+            generation = self.page.screen_stream.generation
+            if self.page.screen_stream.generation == generation:
+                self.capture_generation = generation
+            return await self.page.screenshot()
         if DESKTOP or MACOS:
             return await self.page.screenshot()
         # A capture that lands in the middle of a navigation fails; the page is capturable again shortly after.
@@ -806,7 +968,9 @@ class BrowserActions:
         # note (Songyi Li): Review order can put Pay under the pointer before the second press.
         second = {"action": "click", "x": action["x"], "y": action["y"]}
         try:
-            risky = await self.answered(self.risky_press(second, first_click=action))
+            risky = await self.dropdown_blocks(second) or await self.answered(
+                self.risky_press(second, first_click=action)
+            )
         except PlaywrightError:
             risky = True
         if (
@@ -1030,17 +1194,20 @@ class BrowserActions:
                     f"no dropdown at ({shown_x}, {shown_y}); use the position of the dropdown itself"
                 )
             # Note (Yuanfan Chen): Chromium can leave the native picker over the next controls even after select_option.
-            labels, greyed, picker_open = await select.evaluate(
+            labels, greyed, picker_open, option_focused = await select.evaluate(
                 "e=>[[...e.options].map(o=>o.label),"
                 # As Playwright judges it, which waits for a greyed dropdown or option until its timeout.
                 "[e,...e.options].map(n=>n.matches(':disabled')"
                 "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
-                "CSS.supports('selector(:open)')&&e.matches(':focus:open')]"
+                "e.matches(':is(:open)'),!!e.querySelector('option:focus')]"
             )
-            # On macOS the picker stays open after Escape, and closes when the dropdown loses focus. A popup may close on that too, so the option is chosen first.
+            # On macOS a picker may stay open until blur, which can also close the editor.
             close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
             if picker_open:
-                await select.press("Escape")
+                # Escape on keyup can cancel the editor. Close first so a highlighted option cannot override the choice.
+                await self.page.keyboard.press(
+                    "Tab" if option_focused else "Alt+ArrowUp"
+                )
             else:
                 pass
             if greyed[0]:
@@ -1266,7 +1433,15 @@ class BrowserActions:
 
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
-        if DRAFT_STEPS and STYLE == "line" and not DESKTOP and not self.claude:
+        self.capture_generation = None
+        if self.prefill is not None:
+            pass
+        elif (
+            DRAFT_STEPS
+            and STYLE == "line"
+            and (not DESKTOP or MACOS)
+            and not self.claude
+        ):
             kind = FramePrefill if is_own_server(self.base_url) else HostedDraft
             self.prefill = kind(self.base_url, client, self.emit, self.key_variable)
         else:
@@ -1274,10 +1449,16 @@ class BrowserActions:
         try:
             yield
         finally:
+            if self.first_prefill:
+                self.first_prefill.close()
+                self.first_prefill = None
             if self.prefill:
                 self.prefill.close()
             else:
                 pass
+            if MACOS and self.capture_generation is not None:
+                await self.page.stop_capture(self.capture_generation)
+                self.capture_generation = None
 
     async def read_page_lines(self) -> list[str] | None:
         """The text the page shows, or None on the desktop and while the page cannot be read."""
@@ -1340,6 +1521,9 @@ class BrowserActions:
         repetitions: int,
         started: float,
         trailing_history: Sequence[str] = (),
+        *,
+        capture: ObservationCapture | None = None,
+        deadline: float | None = None,
     ) -> ScreenSample | None:
         """Send native previews on the settle schedule and return the last image."""
         shot = None
@@ -1351,7 +1535,16 @@ class BrowserActions:
             else:
                 pass
             await asyncio.sleep(max(0, started + at_s - time.monotonic()))
-            earlier, shot = shot, await self.screenshot()
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if capture is not None:
+                observed = await capture.capture(deadline or started + SETTLE_S)
+                if observed is None:
+                    break
+                image = observed.data
+            else:
+                image = await self.screenshot()
+            earlier, shot = shot, image
             has_answered = (
                 previous_shot is not None
                 and previous_shot.data != earlier == shot
@@ -1383,7 +1576,17 @@ class BrowserActions:
                 pass
             # Feedback belongs to the screen action, but the next step also sees later progress and skips.
             seen.extend(trailing_history)
-            body = await self.step_request(task, seen, shot)
+            controls = self.table
+            try:
+                if capture is not None:
+                    self.table = capture.controls
+                body = await self.step_request(task, seen, shot)
+            finally:
+                self.table = controls
+            if capture is not None and not capture.reusable(
+                capture.target, capture.permission
+            ):
+                break
             if self.prefill.drafts:
                 key = request_key(body)
                 if previous_key is None or key == previous_key:

@@ -1201,6 +1201,7 @@ class Routing:
             if (
                 SPECULATE
                 and not CLIENT
+                and not (MACOS and self.listen_ahead)
                 and progress is None
                 and instant(text) is None
                 and not is_busy
@@ -1291,6 +1292,8 @@ class Routing:
                     route = {"action": "look"}
                 else:
                     pass
+                if MACOS and route["action"] != "look":
+                    self.close_screen()
                 if (
                     route["action"] not in ("look", "stop")
                     and self.judging is asyncio.current_task()
@@ -1314,8 +1317,17 @@ class Routing:
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
+                route_ready_ns = time.monotonic_ns()
                 route_ms = (time.perf_counter() - started) * 1000
                 self.record("route_ms", route_ms)
+                await self.broadcast(
+                    {
+                        "type": "routing_timing",
+                        "elapsed_ms": route_ms,
+                        "started_ns": route_ready_ns - int(route_ms * 1e6),
+                        "completed_ns": route_ready_ns,
+                    }
+                )
                 if progress is not None:
                     await self.broadcast(transcript)
                     if self.pending is not asyncio.current_task():
@@ -2226,6 +2238,7 @@ class Routing:
                 "model_ms": route_ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
+                **({"native_dispatch": page.dispatch_timing} if MACOS else {}),
                 **result,
             }
         )

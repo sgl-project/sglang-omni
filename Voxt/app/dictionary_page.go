@@ -81,7 +81,7 @@ func dictionaryPage(c *ui.Context, state *dictionaryViewState, actions dictionar
 					}
 				}
 			})
-			groupNote(c, i18n.T("Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the AI only. You can use both at once."))
+			groupNote(c, i18n.T("Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the LLM only. You can use both at once."))
 		})
 		if local.tab == dictNotesTab {
 			dictionaryNotesView(c, &state.Notes, actions, local, matches)

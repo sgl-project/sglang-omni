@@ -51,7 +51,7 @@ def tts(
     }
 
 
-def front(pcm: bytes) -> dict[str, str]:
+def front(pcm: bytes) -> dict[str, str | int | bool | None]:
     return {"type": "front_audio", "pcm": base64.b64encode(pcm).decode()}
 
 
@@ -64,11 +64,17 @@ class FakeSpeaker:
         self.heard: list[bytes] = []
         self.is_closed = False
         self.changed = threading.Condition()
+        self.blocked = threading.Event()
 
-    def room(self, seconds: float) -> bool:
+    def room(self, seconds: float, *, wait_for_all: bool = False) -> bool:
+        limit = 1 if wait_for_all else BUFFER_COUNT
         with self.changed:
+            if len(self.held) >= limit:
+                self.blocked.set()
+            else:
+                pass
             return self.changed.wait_for(
-                lambda: len(self.held) < BUFFER_COUNT, min(seconds, 0.02)
+                lambda: len(self.held) < limit, min(seconds, 0.02)
             )
 
     def write(self, pcm: bytes) -> None:
@@ -169,6 +175,26 @@ def test_speech_of_the_user_ends_the_reply_but_not_the_front(room: Room) -> None
     )
     room.speakers[0].hear(6)
     assert room.speakers[0].letters() == "ffffff" and not room.playback.waiting
+
+
+@pytest.mark.parametrize("order", ["ttabc", "abctt"])
+def test_barge_in_keeps_only_the_front_across_a_source_change(
+    room: Room, order: str
+) -> None:
+    """The last block used to decide whether both voices were silenced or both kept playing."""
+    for letter in order:
+        room.playback.handle(
+            tts(1, sound("t")) if letter == "t" else front(sound(letter))
+        )
+    wait_until(lambda: bool(room.speakers))
+    speaker = room.speakers[0]
+    assert speaker.blocked.wait(5)
+    room.playback.handle(
+        {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"}
+    )
+    room.playback.handle(tts(2, sound("n", BUFFER_COUNT)))
+    speaker.hear(4)
+    assert speaker.letters() == "abcn"
 
 
 def test_small_pieces_fill_a_block(room: Room) -> None:
@@ -284,9 +310,11 @@ def test_the_mac_speaker_reuses_its_buffers_and_starts_again_after_a_stop() -> N
         speaker.write(sound(letter, 0.5))
     assert not speaker.room(0)
     assert toolbox.play() == sound("a", 0.5)
+    assert not speaker.room(0, wait_for_all=True)
     assert speaker.room(0)
     speaker.write(sound("e"))
     assert [toolbox.play()[:1] for _ in range(4)] == [b"b", b"c", b"d", b"e"]
+    assert speaker.room(0, wait_for_all=True)
     speaker.write(sound("f"))
     speaker.clear()
     for _ in range(BUFFER_COUNT):
@@ -333,8 +361,11 @@ def test_the_windows_speaker_reuses_its_buffers_and_gives_the_device_back() -> N
         speaker.write(sound(letter, 0.5))
     assert not speaker.room(0.001)
     assert winmm.play() == sound("a", 0.5)
+    assert not speaker.room(0, wait_for_all=True)
+    assert speaker.room(0)
     speaker.write(sound("e"))
     assert [winmm.play()[:1] for _ in range(4)] == [b"b", b"c", b"d", b"e"]
+    assert speaker.room(0, wait_for_all=True)
     speaker.write(sound("f"))
     speaker.clear()
     for _ in range(BUFFER_COUNT):
