@@ -24,6 +24,7 @@ from sglang_omni.models.personaplex.request_builders import (
     apply_lm_result,
     build_lm_request,
 )
+from sglang_omni.models.personaplex.session_hooks import CALLER_FRAMES
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 
@@ -298,6 +299,20 @@ def test_only_the_first_unit_sends_ids():
     later = driver.build(caller_codes(2)).data
     assert list(later.req.origin_input_ids) == []
     assert later.req.sampling_params.max_new_tokens == 2
+
+
+def test_frames_from_another_session_node_build_the_same_unit() -> None:
+    unit = unit_payload(0, caller_codes(2), moshi=False)
+    direct = open_adapter().build(CALL, unit_chunk(0), unit)
+    caller_frames = replace(unit_chunk(0), payload=unit.data, format=CALLER_FRAMES)
+    unit.data = {}
+    received = open_adapter().build(CALL, caller_frames, unit)
+
+    assert list(received.req.origin_input_ids) == list(direct.req.origin_input_ids)
+    assert torch.equal(
+        received.talker_model_inputs["timeline"].user_frames,
+        direct.talker_model_inputs["timeline"].user_frames,
+    )
 
 
 def test_a_silencing_flag_holds_for_its_unit_only() -> None:

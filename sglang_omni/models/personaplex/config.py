@@ -26,7 +26,10 @@ from sglang_omni.models.personaplex.architecture import (
 )
 from sglang_omni.models.personaplex.hf_config import PERSONAPLEX_ARCH
 from sglang_omni.models.personaplex.payload_types import INPUT_END_FORMAT, UNIT_FORMAT
-from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
+from sglang_omni.models.personaplex.session_hooks import (
+    CALLER_FRAMES,
+    PERSONAPLEX_REPLY,
+)
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.session import GRAPH_INPUT
 from sglang_omni.proto.streams import PluginPort
@@ -38,6 +41,8 @@ MIMI_ENCODE_STAGE = "mimi_encode"
 LM_STAGE = "lm"
 CODE2WAV_STAGE = "code2wav"
 MODEL_STAGES = (MIMI_ENCODE_STAGE, LM_STAGE, CODE2WAV_STAGE)
+LISTEN_NODE = "listen"
+SPEAK_NODE = "speak"
 # The LM's concurrency when lm.engine.max_running_requests is unset.
 DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
 # On CPU the engine's token cap sizes the KV pool; a share of host memory counts what other processes hold.
@@ -134,12 +139,13 @@ def personaplex_stages_factory() -> list[StageConfig]:
 
 
 def personaplex_session_stages_factory(
-    *, overlaps_units: bool = False
+    *, overlaps_units: bool = False, ends_at_encode: bool = False
 ) -> list[StageConfig]:
-    """One linear route, or with overlaps_units one route per Session node."""
+    """One linear route, or with overlaps_units one route per Session node, or with
+    ends_at_encode two that meet in the Session graph between Mimi encode and the LM."""
 
-    def hand_off(next_stage: str) -> dict[str, str | bool]:
-        return {"terminal": True} if overlaps_units else {"next": next_stage}
+    def hand_off(next_stage: str, *, ends_route: bool) -> dict[str, str | bool]:
+        return {"terminal": True} if ends_route else {"next": next_stage}
 
     return [
         StageConfig(
@@ -150,10 +156,11 @@ def personaplex_session_stages_factory(
         ),
         StageConfig(
             name=MIMI_ENCODE_STAGE,
-            process="pipeline",
+            # The card runs one process at a time, so an encode beside the LM shares its process.
+            process="lm" if ends_at_encode else "pipeline",
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_mimi_encode_executor",
             gpu=0,
-            **hand_off(LM_STAGE),
+            **hand_off(LM_STAGE, ends_route=overlaps_units or ends_at_encode),
         ),
         PersonaPlexSessionLMStageConfig(
             name=LM_STAGE,
@@ -165,7 +172,7 @@ def personaplex_session_stages_factory(
                 mem_fraction_static=LM_MEMORY_FRACTION,
                 quantization=SESSION_LM_QUANTIZATION,
             ),
-            **hand_off(CODE2WAV_STAGE),
+            **hand_off(CODE2WAV_STAGE, ends_route=overlaps_units),
         ),
         StageConfig(
             name=CODE2WAV_STAGE,
@@ -194,6 +201,33 @@ def overlapping_session_nodes() -> dict[str, SessionNodeConfig]:
             ],
         ),
     }
+
+
+def personaplex_session_nodes() -> dict[str, SessionNodeConfig]:
+    """On Intel XPU a late session encodes its next unit while the LM answers the last one."""
+    if current_platform.is_cpu():
+        return overlapping_session_nodes()
+    elif current_platform.is_xpu():
+        return {
+            LISTEN_NODE: SessionNodeConfig(
+                stages=[PREPROCESSING_STAGE, MIMI_ENCODE_STAGE], inputs=[GRAPH_INPUT]
+            ),
+            SPEAK_NODE: SessionNodeConfig(
+                stages=[LM_STAGE, CODE2WAV_STAGE],
+                inputs=[f"{LISTEN_NODE}:{CALLER_FRAMES}"],
+            ),
+        }
+    else:
+        return {}
+
+
+def personaplex_session_publish() -> dict[str, list[str]]:
+    if current_platform.is_cpu():
+        return {CODE2WAV_STAGE: [PERSONAPLEX_REPLY]}
+    elif current_platform.is_xpu():
+        return {SPEAK_NODE: [PERSONAPLEX_REPLY]}
+    else:
+        return {}
 
 
 class PersonaPlexPipelineConfig(PipelineConfig):
@@ -310,18 +344,15 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
     # The stages together take longer than one 80 ms unit on CPU; each alone does not.
     stages: list[StageConfig] = Field(
         default_factory=lambda: personaplex_session_stages_factory(
-            overlaps_units=current_platform.is_cpu()
+            overlaps_units=current_platform.is_cpu(),
+            ends_at_encode=current_platform.is_xpu(),
         )
     )
     session_nodes: dict[str, SessionNodeConfig] = Field(
-        default_factory=lambda: (
-            overlapping_session_nodes() if current_platform.is_cpu() else {}
-        )
+        default_factory=personaplex_session_nodes
     )
     session_publish: dict[str, list[str]] = Field(
-        default_factory=lambda: (
-            {CODE2WAV_STAGE: [PERSONAPLEX_REPLY]} if current_platform.is_cpu() else {}
-        )
+        default_factory=personaplex_session_publish
     )
 
     def model_post_init(self, __context: object = None) -> None:
@@ -372,6 +403,11 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
             }
         elif stage_name == MIMI_ENCODE_STAGE and self.overlaps_units():
             return {"max_open_sessions": self.max_sessions, "overlaps_units": True}
+        elif stage_name == MIMI_ENCODE_STAGE and LISTEN_NODE in self.session_nodes:
+            return {
+                "max_open_sessions": self.max_sessions,
+                "emits_caller_frames": True,
+            }
         else:
             return {"max_open_sessions": self.max_sessions}
 

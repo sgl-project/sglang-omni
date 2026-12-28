@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -11,15 +14,24 @@ import numpy as np
 from sglang_omni.client.client import Client
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
+    LISTEN_NODE,
     PersonaPlexSessionPipelineConfig,
     PersonaPlexSessionSampling,
 )
 from sglang_omni.models.personaplex.prompts import is_moshi_checkpoint, packaged_voices
-from sglang_omni.models.personaplex.session_hooks import SILENCES_AGENT
+from sglang_omni.models.personaplex.session_hooks import (
+    PERSONAPLEX_REPLY,
+    SILENCES_AGENT,
+)
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
+from sglang_omni.proto.session import (
+    OutputChunk,
+    SessionIdentity,
+    SessionLimits,
+    TimedChunk,
+)
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
@@ -48,6 +60,8 @@ from sglang_omni.utils.cpu import shorten_scheduler_slice
 
 logger = logging.getLogger(__name__)
 
+# One in the LM and one encoded ahead of it: enough for the LM never to wait for input.
+MAX_UNANSWERED_UNITS = 2
 # RMS of a PCM16 frame that counts as the caller speaking, about -40 dBFS.
 CALLER_SPEECH_RMS = 330
 # Frames of speech that tell the caller from a click.
@@ -91,14 +105,11 @@ class PersonaPlexOutputConverter:
         self.text = ""
         self.audio = False
         self.cancelled_responses = 0
-        self.is_muted = False
 
     def __call__(self, output: OutputChunk) -> list[OutputEvent]:
         value = output.payload
         events: list[OutputEvent] = []
-        if self.is_muted:
-            return events
-        elif value["text"] or value["pcm"]:
+        if value["text"] or value["pcm"]:
             if self.response_id is None:
                 session_identity = output.session_identity
                 self.response_id = (
@@ -154,6 +165,12 @@ class PersonaPlexOutputConverter:
 
 
 @dataclass(kw_only=True)
+class UnansweredUnit:
+    unit: Unit | None
+    is_withheld: bool
+
+
+@dataclass(kw_only=True)
 class Interruption:
     """What the caller did since a cancel that came after accepted_samples of input."""
 
@@ -170,8 +187,30 @@ class Interruption:
             pass
 
 
+class ReplyRelay:
+    """The client of one adapter, which takes the replies itself: a reply can follow the confirmation of its input, where the shared adapter no longer takes it."""
+
+    def __init__(
+        self, client: Client, take_reply: Callable[[OutputChunk], Awaitable[None]]
+    ) -> None:
+        self.client = client
+        self.take_reply = take_reply
+        self.open_session = client.open_session
+        self.append_session = client.append_session
+        self.close_session = client.close_session
+
+    async def session_outputs(
+        self, session_identity: SessionIdentity
+    ) -> AsyncIterator[OutputChunk]:
+        async for output in self.client.session_outputs(session_identity):
+            if output.kind == "data" and output.format in (None, PERSONAPLEX_REPLY):
+                await self.take_reply(output)
+            else:
+                yield output
+
+
 class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
-    """Cancels a reply without stopping the session: the model hears every caller frame, and its own next frames are silent."""
+    """Keeps at most MAX_UNANSWERED_UNITS units in the pipeline, and cancels a reply without stopping the session: the model hears every caller frame, and its own next frames are silent."""
 
     def __init__(
         self,
@@ -185,8 +224,14 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
         self.cancel_silence_frames = pipeline_config.cancel_silence_frames
         self.max_cancel_silence_frames = pipeline_config.max_cancel_silence_frames
         self.interruption: Interruption | None = None
+        # Without the split, a unit's reply comes before the confirmation process waits for.
+        self.max_unanswered_units = (
+            MAX_UNANSWERED_UNITS if LISTEN_NODE in pipeline_config.session_nodes else 1
+        )
+        self.unanswered: deque[UnansweredUnit] = deque()
+        self.has_answered = asyncio.Event()
         super().__init__(
-            client,
+            ReplyRelay(client, self.take_reply),
             request_builder=lambda session: build_session_request(
                 pipeline_config, session, moshi=moshi
             ),
@@ -197,21 +242,29 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
             plugin_output_ports=pipeline_config.plugin_output_ports(),
         )
 
+    async def take_reply(self, output: OutputChunk) -> None:
+        assert self.output_sink is not None
+        answered = self.unanswered.popleft()
+        if not answered.is_withheld:
+            for event in self.reply(output):
+                await self.output_sink(event, answered.unit)
+        else:
+            pass
+        if self.unit_answered is not None:
+            self.unit_answered()
+        else:
+            pass
+        self.has_answered.set()
+
     async def cancel_at_input(self, accepted_samples: int) -> None:
         """End the open response now; the units already accepted and the silent ones after them are not sent."""
         assert self.output_sink is not None
-        if self.reply.is_muted:
-            return
-        else:
-            pass
-        for event in self.unit_output_events:
-            await self.output_sink(event, self.active_unit)
-        self.unit_output_events.clear()
         cancelled = self.reply.finish("cancelled", "client_cancelled")
         if cancelled:
             self.reply.cancelled_responses += 1
-            self.reply.is_muted = True
             self.interruption = Interruption(accepted_samples=accepted_samples)
+            for waiting in self.unanswered:
+                waiting.is_withheld = True
         else:
             pass
         for event in cancelled:
@@ -220,14 +273,17 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
     async def process_chunk(
         self, timed_chunk: TimedChunk, unit: Unit | None = None
     ) -> None:
-        if unit is not None and self.is_silenced(unit):
+        is_silenced = unit is not None and self.is_silenced(unit)
+        if is_silenced:
             timed_chunk = replace(
                 timed_chunk,
                 payload={"pcm": timed_chunk.payload, SILENCES_AGENT: True},
             )
         else:
-            self.reply.is_muted = False
+            pass
+        self.unanswered.append(UnansweredUnit(unit=unit, is_withheld=is_silenced))
         await super().process_chunk(timed_chunk, unit)
+        await self.wait_for_answers(max_unanswered=self.max_unanswered_units - 1)
 
     def is_silenced(self, unit: Unit) -> bool:
         """Whether the agent stays silent in this unit: until the caller has spoken after the interruption, so that the model answers that instead of ending its old sentence."""
@@ -245,6 +301,21 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
         else:
             interruption.hear(unit.pcm)
             return True
+
+    async def wait_for_answers(self, *, max_unanswered: int) -> None:
+        while len(self.unanswered) > max_unanswered:
+            if self.output_reader_task is None or self.output_reader_task.done():
+                raise self.reader_error or RuntimeError("session output stream closed")
+            else:
+                self.has_answered.clear()
+            answer = asyncio.create_task(self.has_answered.wait())
+            try:
+                await asyncio.wait(
+                    (answer, self.output_reader_task),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                answer.cancel()
 
 
 async def warm_up_session(
@@ -277,6 +348,7 @@ async def warm_up_session(
                     real_samples=SAMPLES_PER_FRAME,
                 )
             )
+        await adapter.wait_for_answers(max_unanswered=0)
     finally:
         await adapter.close()
 

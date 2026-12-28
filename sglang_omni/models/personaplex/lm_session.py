@@ -26,6 +26,7 @@ from sglang_omni.models.personaplex.request_builders import (
     request_sampling,
     timeline_from_state,
 )
+from sglang_omni.models.personaplex.session_hooks import CALLER_FRAMES
 from sglang_omni.models.personaplex.timeline import Timeline, no_codes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -150,7 +151,9 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         payload: StagePayload,
     ) -> SGLangARRequestData:
         session = self.states[session_identity]
-        state = PersonaPlexState.from_dict(payload.data)
+        state = PersonaPlexState.from_dict(
+            chunk.payload if chunk.format == CALLER_FRAMES else payload.data
+        )
         if session.history is None:
             session.history = self.start_history(session, state)
         else:

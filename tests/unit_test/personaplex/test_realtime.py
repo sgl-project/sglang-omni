@@ -53,6 +53,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
 )
+from sglang_omni.serve.realtime.overlapped import OverlappedFramesAdapter
 from sglang_omni.serve.realtime.types import Unit
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.personaplex_checkpoint import (
@@ -142,7 +143,7 @@ def test_the_deployment_takes_24khz_audio_in_80ms_units_up_to_max_sessions_calls
 
     first, second = deployment.adapter_factory(), deployment.adapter_factory()
     assert isinstance(first, CoordinatorAdapter)
-    assert first.client is client
+    assert first.client.client is client
     assert first.output_converter is not second.output_converter
 
 
@@ -271,11 +272,14 @@ class ScriptedPipeline:
             unit = {"text": "", "pcm": b""}
         if self.confirms_input_first:
             self.put(chunk, "audio", None, kind="input_done")
-            self.put(chunk, "audio", unit, eos=chunk.eos)
+            self.reply(chunk, unit)
         else:
-            self.put(chunk, "audio", unit, eos=chunk.eos)
+            self.reply(chunk, unit)
             self.put(chunk, "audio", None, kind="input_done")
         return chunk.seq
+
+    def reply(self, chunk: TimedChunk, unit: ChunkPayload) -> None:
+        self.put(chunk, "audio", unit, eos=chunk.eos)
 
     async def session_outputs(
         self, session_identity: SessionIdentity
@@ -289,6 +293,14 @@ class ScriptedPipeline:
 
 def is_silencing(chunk: TimedChunk) -> bool:
     return isinstance(chunk.payload, dict) and chunk.payload[SILENCES_AGENT]
+
+
+@pytest.fixture(params=[False, True], ids=["one_node", "two_nodes"])
+def is_split(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    monkeypatch.setattr(realtime.current_platform, "is_cpu", lambda: False)
+    monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: request.param)
+    monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
+    return request.param
 
 
 async def open_scripted_call(
@@ -328,14 +340,15 @@ def caller_unit(index: int, *, speaks: bool = True) -> Unit:
 
 
 def test_cancelling_ends_the_response_and_the_model_still_hears_every_frame(
-    model_dir: str,
+    model_dir: str, is_split: bool
 ) -> None:
     async def run() -> tuple[list[TimedChunk], list[list[OutputEvent]]]:
-        pipeline = ScriptedPipeline()
+        pipeline = ScriptedPipeline(confirms_input_first=is_split)
         adapter, events = await open_scripted_call(model_dir, pipeline)
         per_step: list[list[OutputEvent]] = []
         for index in range(10):
             await adapter.process(caller_unit(index))
+            await adapter.wait_for_answers(max_unanswered=0)
             if index in (1, 6):
                 per_step.append(events.copy())
                 events.clear()
@@ -391,6 +404,7 @@ def test_cancelling_ends_the_response_and_the_model_still_hears_every_frame(
 )
 def test_the_agent_stays_silent_until_the_caller_has_spoken_after_the_cancel(
     model_dir: str,
+    is_split: bool,
     spoken_units: tuple[int, ...],
     silence_frames: int,
     first_heard: int,
@@ -398,7 +412,7 @@ def test_the_agent_stays_silent_until_the_caller_has_spoken_after_the_cancel(
     """The cancel comes with units 1 to 3 accepted but still waiting: they are silent and count for nothing. Six silent units after them are the maximum."""
 
     async def run() -> list[TimedChunk]:
-        pipeline = ScriptedPipeline()
+        pipeline = ScriptedPipeline(confirms_input_first=is_split)
         adapter, _ = await open_scripted_call(
             model_dir,
             pipeline,
@@ -406,6 +420,7 @@ def test_the_agent_stays_silent_until_the_caller_has_spoken_after_the_cancel(
             max_silence_frames=6,
         )
         await adapter.process(caller_unit(0))
+        await adapter.wait_for_answers(max_unanswered=0)
         await adapter.cancel_at_input(4 * SAMPLES_PER_FRAME)
         for index in range(1, 12):
             await adapter.process(caller_unit(index, speaks=index in spoken_units))
@@ -417,7 +432,10 @@ def test_the_agent_stays_silent_until_the_caller_has_spoken_after_the_cancel(
     ]
 
 
-def test_cancelling_during_a_unit_withholds_that_units_output(model_dir: str) -> None:
+@pytest.mark.parametrize("is_split", [False], indirect=True)
+def test_cancelling_during_a_unit_withholds_that_units_output(
+    model_dir: str, is_split: bool
+) -> None:
     class HeldPipeline(ScriptedPipeline):
         def __init__(self) -> None:
             super().__init__()
@@ -467,13 +485,123 @@ def test_cancelling_during_a_unit_withholds_that_units_output(model_dir: str) ->
     assert resumed[1].text == "w5 "
 
 
-def test_cancelling_before_any_reply_leaves_the_call_alone(model_dir: str) -> None:
+class HeldReplies(ScriptedPipeline):
+    """Confirms each unit at once and keeps its reply until released."""
+
+    def __init__(self) -> None:
+        super().__init__(confirms_input_first=True)
+        self.held: list[tuple[TimedChunk, ChunkPayload]] = []
+
+    def reply(self, chunk: TimedChunk, unit: ChunkPayload) -> None:
+        self.held.append((chunk, unit))
+
+    def release(self) -> None:
+        super().reply(*self.held.pop(0))
+
+
+async def settle() -> None:
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("is_split", [True], indirect=True)
+def test_a_third_unit_waits_for_the_first_reply(model_dir: str, is_split: bool) -> None:
+    async def run() -> None:
+        pipeline = HeldReplies()
+        adapter, events = await open_scripted_call(model_dir, pipeline)
+        answers = Mock()
+        adapter.unit_answered = answers
+        assert adapter.max_unanswered_units == 2
+        await asyncio.wait_for(adapter.process(caller_unit(0)), 5)
+        second = asyncio.create_task(adapter.process(caller_unit(1)))
+        await settle()
+        assert len(pipeline.appended) == 2
+        assert not second.done()
+        assert events == [] and not answers.called
+        pipeline.release()
+        await asyncio.wait_for(second, 5)
+        assert answers.call_count == 1
+        assert [event.text for event in events if isinstance(event, TextDelta)] == [
+            "w0 "
+        ]
+        await adapter.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_split", [True], indirect=True)
+def test_a_cancel_withholds_the_replies_still_in_the_pipeline(
+    model_dir: str, is_split: bool
+) -> None:
+    async def run() -> list[OutputEvent]:
+        pipeline = HeldReplies()
+        adapter, events = await open_scripted_call(model_dir, pipeline)
+        await adapter.process(caller_unit(0))
+        in_flight = asyncio.create_task(adapter.process(caller_unit(1)))
+        await settle()
+        pipeline.release()
+        await in_flight
+        await adapter.cancel_at_input(2 * SAMPLES_PER_FRAME)
+        assert isinstance(events[-1], ResponseFinished)
+        events.clear()
+        for index in range(2, 6):
+            in_flight = asyncio.create_task(adapter.process(caller_unit(index)))
+            await settle()
+            pipeline.release()
+            await in_flight
+        assert events == []
+        pipeline.release()
+        await adapter.wait_for_answers(max_unanswered=0)
+        await adapter.close()
+        return events
+
+    resumed = asyncio.run(run())
+
+    assert [type(event) for event in resumed] == [
+        ResponseStarted,
+        TextDelta,
+        AudioDelta,
+    ]
+    assert resumed[1].text == "w5 "
+
+
+@pytest.mark.parametrize("is_split", [True], indirect=True)
+def test_a_unit_waiting_for_a_reply_fails_with_the_output_stream(
+    model_dir: str, is_split: bool
+) -> None:
+    class BrokenOutputs(HeldReplies):
+        async def session_outputs(
+            self, session_identity: SessionIdentity
+        ) -> AsyncIterator[OutputChunk]:
+            async for chunk in super().session_outputs(session_identity):
+                yield chunk
+                if chunk.input_seq == 1:
+                    raise RuntimeError("the card is gone")
+                else:
+                    pass
+
+    async def run() -> None:
+        adapter, _ = await open_scripted_call(model_dir, BrokenOutputs())
+        await adapter.process(caller_unit(0))
+        try:
+            with pytest.raises(RuntimeError, match="the card is gone"):
+                await asyncio.wait_for(adapter.process(caller_unit(1)), 5)
+        finally:
+            await adapter.close()
+
+    asyncio.run(run())
+
+
+def test_cancelling_before_any_reply_leaves_the_call_alone(
+    model_dir: str, is_split: bool
+) -> None:
     async def run() -> tuple[list[TimedChunk], list[OutputEvent]]:
-        pipeline = ScriptedPipeline()
+        pipeline = ScriptedPipeline(confirms_input_first=is_split)
         adapter, events = await open_scripted_call(model_dir, pipeline)
         await adapter.cancel_at_input(0)
         assert events == []
         await adapter.process(caller_unit(0))
+        await adapter.wait_for_answers(max_unanswered=0)
         await adapter.close()
         return pipeline.appended, events
 
@@ -495,9 +623,10 @@ def test_only_an_xpu_deployment_warms_up_and_with_a_closed_silent_call(
             await super().close_session(session_identity)
 
     shorten = Mock()
+    monkeypatch.setattr(realtime.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: is_xpu)
     monkeypatch.setattr(realtime, "shorten_scheduler_slice", shorten)
-    pipeline = ClosingPipeline()
+    pipeline = ClosingPipeline(confirms_input_first=is_xpu)
     deployment = create_realtime_deployment(
         Client(pipeline),
         PersonaPlexSessionPipelineConfig(
@@ -536,6 +665,7 @@ def test_a_warmup_that_fails_closes_its_call_and_reports(
             self.closed += 1
             await super().close_session(session_identity)
 
+    monkeypatch.setattr(realtime.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: True)
     monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
     pipeline = BrokenPipeline()
@@ -555,6 +685,7 @@ def test_an_xpu_deployment_warns_above_the_measured_capacity(
     model_dir: str,
     max_sessions: int,
 ) -> None:
+    monkeypatch.setattr(realtime.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: True)
     monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
 
@@ -569,20 +700,21 @@ def test_an_xpu_deployment_warns_above_the_measured_capacity(
     assert ("fall behind real time" in caplog.text) is (max_sessions > 1)
 
 
-@pytest.mark.parametrize("is_cpu", [False, True])
+@pytest.mark.parametrize(
+    ("is_cpu", "is_xpu"), [(False, False), (False, True), (True, False)]
+)
 def test_a_call_over_the_websocket_streams_speech_and_its_transcript(
-    model_dir, monkeypatch, is_cpu: bool
+    model_dir, monkeypatch, is_cpu: bool, is_xpu: bool
 ):
     monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: is_cpu)
-    pipeline = ScriptedPipeline(confirms_input_first=is_cpu)
+    monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
+    pipeline = ScriptedPipeline(confirms_input_first=is_cpu or is_xpu)
     client = Client(pipeline)
-    app = create_app(
-        client,
-        model_name="personaplex",
-        realtime_deployment=create_realtime_deployment(
-            client, PersonaPlexSessionPipelineConfig(model_path=model_dir)
-        ),
+    deployment = create_realtime_deployment(
+        client, PersonaPlexSessionPipelineConfig(model_path=model_dir)
     )
+    app = create_app(client, model_name="personaplex", realtime_deployment=deployment)
     with TestClient(app).websocket_connect("/v1/realtime") as websocket:
         assert websocket.receive_json()["type"] == "session.created"
         websocket.send_json(
@@ -614,6 +746,9 @@ def test_a_call_over_the_websocket_streams_speech_and_its_transcript(
             events.append(websocket.receive_json())
 
     assert granted["native_unit_ms"] == 80
+    assert granted["supports_cancel"] is not is_cpu
+    assert deployment.capabilities.reports_unit_lateness is not is_cpu
+    assert isinstance(deployment.adapter_factory(), OverlappedFramesAdapter) is is_cpu
     assert granted["output_modalities"] == ["audio"]
     assert pipeline.opened[0].params == {
         "seed": 7,

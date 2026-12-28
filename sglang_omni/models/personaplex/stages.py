@@ -274,6 +274,7 @@ def create_session_mimi_encode_executor(
     max_open_sessions: int,
     max_concurrency: int = 1,
     overlaps_units: bool = False,
+    emits_caller_frames: bool = False,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
@@ -287,6 +288,7 @@ def create_session_mimi_encode_executor(
             device,
             capture_mimi_encoders(codec, num_sessions=max_open_sessions),
             overlaps_units=overlaps_units,
+            emits_caller_frames=emits_caller_frames,
         ),
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,

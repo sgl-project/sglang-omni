@@ -21,6 +21,7 @@ from sglang_omni.models.personaplex.payload_types import (
 )
 from sglang_omni.models.personaplex.session_hooks import (
     AGENT_FRAMES,
+    CALLER_FRAMES,
     PERSONAPLEX_REPLY,
     SILENCES_AGENT,
     Code2WavHooks,
@@ -132,6 +133,26 @@ def test_streaming_encode_matches_the_whole_recording(random_codec):
     hooks.close(CALL)
 
     assert torch.equal(torch.cat(streamed), whole)
+
+
+def test_an_encoder_with_its_own_session_node_emits_what_it_would_hand_on(
+    random_codec: MimiCodec,
+) -> None:
+    waveform = torch.randn(SAMPLES_PER_FRAME) * 0.3
+    handed_on, emitted = payload(PersonaPlexState(waveform=waveform)), []
+    last = payload(PersonaPlexState(waveform=waveform))
+    open_hooks(MimiEncodeHooks(random_codec, torch.device("cpu"))).append(
+        unit(0), handed_on, context([])
+    )
+    open_hooks(
+        MimiEncodeHooks(random_codec, torch.device("cpu"), emits_caller_frames=True)
+    ).append(unit(0), last, context(emitted))
+
+    assert last.data == {}
+    assert [(chunk.format, chunk.seq) for chunk in emitted] == [(CALLER_FRAMES, 0)]
+    codes = PersonaPlexState.from_dict(emitted[0].payload).user_codes
+    assert codes.shape == (1, 8)
+    assert torch.equal(codes, PersonaPlexState.from_dict(handed_on.data).user_codes)
 
 
 def test_a_moshi_call_encodes_from_its_second_frame(random_codec) -> None:

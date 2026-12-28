@@ -44,6 +44,8 @@ FRAMES_PER_UNIT = (2, 1)
 PERSONAPLEX_REPLY = "personaplex_reply"
 # A unit whose payload is a dict holds its PCM16 under pcm; with silences_agent set the agent's frame is silent.
 SILENCES_AGENT = "silences_agent"
+# A caller unit's Mimi codes on their way to the LM's Session node, as a PersonaPlexState dict.
+CALLER_FRAMES = "personaplex_caller_frames"
 SPEECH_TOKENS = "speech_tokens"
 # Note (Junnan Li): Per agent frame of a unit, its text token, its Mimi codes and the sum of squares of its decoded samples.
 AGENT_FRAMES = "personaplex_agent_frames"
@@ -122,7 +124,9 @@ class MimiEncodeHooks(SessionHooks):
     session's encode graph for a one-frame unit when captured_encoders holds one.
 
     With overlaps_units the LM is another Session node, so a unit leaves as a chunk
-    and the number of units goes straight to code2wav when the input ends."""
+    and the number of units goes straight to code2wav when the input ends. With
+    emits_caller_frames the LM and code2wav share the other node: every unit leaves as
+    a chunk, the end of the input with the last."""
 
     def __init__(
         self,
@@ -131,7 +135,9 @@ class MimiEncodeHooks(SessionHooks):
         captured_encoders: list[CapturedMimiEncoder] | None = None,
         *,
         overlaps_units: bool = False,
+        emits_caller_frames: bool = False,
     ) -> None:
+        self.emits_caller_frames = emits_caller_frames
         self.codec = codec
         self.device = device
         self.free_encoders = list(captured_encoders or [])
@@ -198,6 +204,9 @@ class MimiEncodeHooks(SessionHooks):
         state.waveform = None
         if self.overlaps_units:
             self.emit_unit(chunk, state, context)
+            payload.data = {}
+        elif self.emits_caller_frames:
+            context.emit(replace(chunk, payload=state.to_dict(), format=CALLER_FRAMES))
             payload.data = {}
         else:
             payload.data = state.to_dict()
@@ -364,6 +373,7 @@ class Code2WavHooks(BatchedSessionHooks):
 
 __all__ = [
     "AGENT_FRAMES",
+    "CALLER_FRAMES",
     "PERSONAPLEX_REPLY",
     "SILENCES_AGENT",
     "SPEECH_TOKENS",
