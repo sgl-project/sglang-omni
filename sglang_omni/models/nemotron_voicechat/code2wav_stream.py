@@ -160,14 +160,20 @@ class NemotronCode2WavScheduler(StreamingSimpleScheduler):
         )
         self.decode_windows([DecodeWindow(codes_TQ, 0, 0)] * self.max_batch_size)
 
-    def new_state(self) -> StreamState:
-        return StreamState(self.decoder, self.device, self.chunk_frames)
+    def get_or_create_state(self, request_id: str) -> StreamState:
+        state = self.states.get(request_id)
+        if state is not None:
+            return state
+        else:
+            state = StreamState(self.decoder, self.device, self.chunk_frames)
+            self.states[request_id] = state
+            return state
 
     def is_streaming_payload(self, payload: StagePayload) -> bool:
         return payload.request_id in self.states
 
     def on_streaming_new_request(self, request_id: str, payload: StagePayload) -> None:
-        self.states.setdefault(request_id, self.new_state())
+        self.get_or_create_state(request_id)
 
     def clear_stream_state(self, request_id: str) -> None:
         self.states.pop(request_id, None)
@@ -207,7 +213,7 @@ class NemotronCode2WavScheduler(StreamingSimpleScheduler):
         with self.state_lock:
             for request_id, item in items:
                 try:
-                    codec = self.states.setdefault(request_id, self.new_state()).codec
+                    codec = self.get_or_create_state(request_id).codec
                     jobs += [(request_id, window) for window in codec.plan(item.data)]
                 except Exception as exc:
                     errors[request_id] = exc

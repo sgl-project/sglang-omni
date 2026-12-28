@@ -2,12 +2,14 @@
 """Incremental code2wav decoding must reproduce whole-utterance decoding."""
 
 import threading
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
 from torch import nn
 
+from sglang_omni.models.nemotron_voicechat import code2wav_stream
 from sglang_omni.models.nemotron_voicechat.code2wav_stream import (
     DECODE_WINDOW_FRAMES,
     TAIL_HOLDBACK_SAMPLES,
@@ -615,7 +617,12 @@ def test_ramp_preserves_causal_decoder_waveform(chunk_frames: tuple[int, ...]) -
         )
 
 
-def test_scheduler_preserves_chunks_and_request_isolation() -> None:
+def test_scheduler_preserves_chunks_and_request_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Later chunks and the delayed payload used to construct throwaway codecs."""
+    codec_constructor = Mock(wraps=StreamingCodec)
+    monkeypatch.setattr(code2wav_stream, "StreamingCodec", codec_constructor)
     scheduler = NemotronCode2WavScheduler(
         FrameLocalDecoder(),
         "cpu",
@@ -650,6 +657,7 @@ def test_scheduler_preserves_chunks_and_request_isolation() -> None:
     assert result.data.data["audio_waveform_shape"] == [2 * SAMPLES_PER_FRAME]
     assert "third" not in scheduler.states
     assert "second" in scheduler.states
+    assert codec_constructor.call_count == 3
 
 
 @pytest.mark.parametrize(
