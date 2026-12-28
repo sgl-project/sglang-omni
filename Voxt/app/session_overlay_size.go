@@ -20,8 +20,8 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	}
 	a.trimBubblePreviews(previewCount)
 	overlay := a.prefs.Overlay
-	if state.Mode == ovRecording && state.State == string(session.Reading) {
-		// Reading a selection has no live text to reserve a preview for.
+	if state.Mode == ovRecording && state.State == string(session.Reading) && a.sess.Selection != "" {
+		// Reading a selection has no live speech to reserve a preview for.
 		overlay.HideLiveText = true
 	}
 	if a.measure == nil {
