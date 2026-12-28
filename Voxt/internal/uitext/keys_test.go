@@ -65,10 +65,10 @@ func TestHotkeyTextExplicitLocale(t *testing.T) {
 
 func TestParseErrorText(t *testing.T) {
 	for keys, want := range map[string]string{
-		"":         "Type the keys, as in Control+Option+Space.",
+		"":         i18n.Platform("Type the keys, as in Control+Option+Space.", "Type the keys, as in Ctrl+Alt+Space."),
 		"A+B":      "Only one key besides the modifiers.",
 		"LeftFn":   "fn has no left or right side.",
-		"Hyper+K":  "Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.",
+		"Hyper+K":  i18n.Platform("Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.", "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5."),
 		"Option+K": "",
 	} {
 		_, err := hotkey.Parse(keys)
@@ -164,5 +164,15 @@ func TestSystemShortcutNamesOnWindows(t *testing.T) {
 	}
 	if got := systemShortcutNameOn("darwin", tr, hotkey.SystemSpotlight); got != "Spotlight" {
 		t.Errorf("macOS spotlight: %q", got)
+	}
+}
+
+// TestWindowsKeyHintsParse: the keys the hints suggest on Windows are keys
+// Voxt reads there (#6048: the hints named RightCommand and Option).
+func TestWindowsKeyHintsParse(t *testing.T) {
+	for _, keys := range []string{"Ctrl+Alt+Space", "RightAlt", "Ctrl+F5"} {
+		if _, err := hotkey.Parse(keys); err != nil {
+			t.Errorf("%s: %v", keys, err)
+		}
 	}
 }

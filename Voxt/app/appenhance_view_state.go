@@ -504,7 +504,7 @@ func appEnhancementURLError(translator *i18n.Translator, group appctx.Group, pat
 
 func appEnhancementCustomAutoKeyError(translator *i18n.Translator, keys string) string {
 	if _, err := appctx.ParseAutoKey(keys); err != nil || strings.TrimSpace(keys) == "" {
-		return translator.T("Enter one key, with or without modifiers: Return, Command+Return, Tab.")
+		return i18n.PlatformFor(translator, "Enter one key, with or without modifiers: Return, Command+Return, Tab.", "Enter one key, with or without modifiers: Enter, Ctrl+Enter, Tab.")
 	}
 	return ""
 }

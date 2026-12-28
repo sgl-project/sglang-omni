@@ -213,7 +213,7 @@ func TestAppEnhancementAutoKey(t *testing.T) {
 	frames(tt)
 	click(t, tt, "Custom key after inserting")
 	tt.Key(0, ui.KeyEnter)
-	if !has(tt, "Enter one key, with or without modifiers: Return, Command+Return, Tab.") {
+	if !has(tt, i18n.Platform("Enter one key, with or without modifiers: Return, Command+Return, Tab.", "Enter one key, with or without modifiers: Enter, Ctrl+Enter, Tab.")) {
 		t.Errorf("no error: %q", firstTexts(tt))
 	}
 	a.aeUI.keyText = "command+return"

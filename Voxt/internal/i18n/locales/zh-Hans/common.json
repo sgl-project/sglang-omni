@@ -578,5 +578,8 @@
   "File Explorer": "文件资源管理器",
   "switching the input language": "切换输入语言",
   "Task view": "任务视图",
-  "one of its Win key shortcuts": "Win 键快捷键"
+  "one of its Win key shortcuts": "Win 键快捷键",
+  "Already on this PC": "已在这台电脑上",
+  "Type the keys, as in Ctrl+Alt+Space.": "请输入按键，例如 Ctrl+Alt+Space",
+  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。"
 }

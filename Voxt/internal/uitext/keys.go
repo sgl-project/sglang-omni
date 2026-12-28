@@ -138,13 +138,13 @@ func ParseErrorTextFor(translator *i18n.Translator, err error) string {
 	case err == nil:
 		return ""
 	case errors.Is(err, hotkey.ErrEmpty), errors.Is(err, hotkey.ErrNoModifier):
-		return translator.T("Type the keys, as in Control+Option+Space.")
+		return i18n.PlatformFor(translator, "Type the keys, as in Control+Option+Space.", "Type the keys, as in Ctrl+Alt+Space.")
 	case errors.Is(err, hotkey.ErrTwoKeys):
 		return translator.T("Only one key besides the modifiers.")
 	case errors.Is(err, hotkey.ErrFnSide):
 		return translator.T("fn has no left or right side.")
 	}
-	return translator.T("Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.")
+	return i18n.PlatformFor(translator, "Unknown key. Type the modifiers first, then one key, as in Fn, RightCommand, Control+Option+Space or Fn+F5.", "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.")
 }
 
 // systemShortcutNameFor names what the system uses keys for.

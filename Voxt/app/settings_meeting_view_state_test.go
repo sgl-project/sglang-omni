@@ -82,7 +82,7 @@ func TestMeetingSpeakersChoice(t *testing.T) {
 	}{
 		{"off", settings.Meeting{}, nil, "Off", ""},
 		{"after", after, moss(models.Status{Installed: true}), "After", ""},
-		{"after, no model", after, nil, "After", "2.1 GB, on this Mac. Chinese or English only"},
+		{"after, no model", after, nil, "After", i18n.Platform("2.1 GB, on this Mac. Chinese or English only", "2.1 GB, on this PC. Chinese or English only")},
 		{"live", live, small(models.Status{Installed: true}), "As they speak", ""},
 		{"live, no model", live, nil, "As they speak", "199 MB, on this Mac. Up to eight voices"},
 		{"downloading", live, small(models.Status{Downloading: true, Done: 42, Total: 100}), "As they speak", "Downloading speaker model… 42%"},

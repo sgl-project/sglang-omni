@@ -119,7 +119,7 @@ func (state *settingsMeetingViewState) buildMeetingSpeakers(translator *i18n.Tra
 	note := ""
 	switch {
 	case meeting.Speakers:
-		state.Speakers.Value, note = labels[2], translator.T("2.1 GB, on this Mac. Chinese or English only")
+		state.Speakers.Value, note = labels[2], i18n.PlatformFor(translator, "2.1 GB, on this Mac. Chinese or English only", "2.1 GB, on this PC. Chinese or English only")
 	case meeting.LiveSpeakers:
 		state.Speakers.Value, note = labels[1], translator.T("199 MB, on this Mac. Up to eight voices")
 	default:

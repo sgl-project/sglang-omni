@@ -54,7 +54,7 @@ func polishTiming(c *ui.Context, state *featureCleanupViewState, actions feature
 		}
 	}
 	settingRowNoteTip(c, "tr-clean-when", i18n.T("When it polishes"),
-		i18n.T("A language model on this Mac, or a clean-up that sends a picture, always waits until you stop."), note, func() {
+		i18n.Platform("A language model on this Mac, or a clean-up that sends a picture, always waits until you stop.", "A language model on this PC, or a clean-up that sends a picture, always waits until you stop."), note, func() {
 			options, selected := make([]string, len(state.When.Options)), 0
 			for index, option := range state.When.Options {
 				options[index] = option.Label

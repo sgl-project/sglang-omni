@@ -347,7 +347,7 @@ func TestExperimentalSessionsSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/experiments")
 	frames(tt)
-	if !has(tt, "Keep each card’s conversation in the menu bar and Dock") {
+	if !has(tt, i18n.Platform("Keep each card’s conversation in the menu bar and Dock", "Keep each card’s conversation in the tray and taskbar")) {
 		t.Errorf("no feature description: %q", firstTexts(tt))
 	}
 	if a.settings.Get().Features.SessionsOn {
