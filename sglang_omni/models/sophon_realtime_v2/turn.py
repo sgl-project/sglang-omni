@@ -95,6 +95,8 @@ class TurnPolicy:
         self.side_utt = False
         self.side_asked = False
         self.side_wait = False
+        # The side check stays valid when speech resumes within the same utterance.
+        self.side_generation = -1
         self.cut: Record | None = None
         self.side_why: str | None = None
 
@@ -126,9 +128,8 @@ class TurnPolicy:
                 self.sil_ms += FRAME_MS
             if self.speech_ms < 120:
                 if self.sil_ms > 600:
-                    self.in_utt = False
-                    self.voiced = 0
                     self.pend = None
+                    self.end_utterance()
                 else:
                     pass
                 continue
@@ -193,6 +194,7 @@ class TurnPolicy:
         self.side_utt = False
         self.side_asked = False
         self.side_wait = False
+        self.side_generation = -1
         self.cut = None
         self.side_why = None
         is_playing = self.reply is not None and bool(self.reply.get("released"))
@@ -230,8 +232,9 @@ class TurnPolicy:
             # Side gate: ask first; the barge-in waits for the answer (answer_side).
             self.side_asked = True
             self.side_wait = True
+            self.side_generation = self.gen
             said = str(self.pend.get("said") or "")
-            out.append(("ask_side", self.gen, list(self.utt), said))
+            out.append(("ask_side", self.side_generation, list(self.utt), said))
         else:
             pass
         if is_barge_due and not self.side_wait:
@@ -296,14 +299,17 @@ class TurnPolicy:
         return out
 
     def answer_side(self, p: float | None, ps: float, gen: int) -> list[Action]:
-        """The early side-gate question (ask_side) came back; p is None if it failed, and then the barge-in goes ahead."""
+        """Apply the pending side check. A failed check allows barge-in unless the turn was already classified as side talk."""
         out: list[Action] = []
-        if gen != self.gen or not self.side_wait:
+        if gen != self.side_generation or not self.side_wait:
             return out
         else:
             pass
         self.side_wait = False
-        if p is not None and ps >= self.c.side_thr and ps > p:
+        self.side_generation = -1
+        if self.side_utt:
+            self.pend = None
+        elif p is not None and ps >= self.c.side_thr and ps > p:
             self.side_utt = True
             self.side_why = "side_early"
             self.pend = None
@@ -362,7 +368,6 @@ class TurnPolicy:
         self.max_pf = 0.0
         self.side_utt = False
         self.side_asked = False
-        self.side_wait = False
         self.side_why = None
         self.pre = []
         self.rem = np.zeros(0, np.float32)
@@ -479,6 +484,8 @@ class TurnPolicy:
         self.speech_ms = 0.0
         self.sil_ms = 0.0
         self.next_check = 0
+        self.side_wait = False
+        self.side_generation = -1
 
     def side_resume(self, out: list[Action]) -> None:
         cut, self.cut = self.cut, None

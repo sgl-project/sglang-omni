@@ -165,19 +165,53 @@ func pillUseTranscript(c *ui.Context, pill *sessionPillViewState, actions sessio
 func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
 	centered := pill.Kind == "transcribe" || pill.Kind == "translate"
+	centerWord := centered && !look.lines
 	rightPad := float32(layout.WorkEndPad)
 	if centered && !pill.Slow {
 		rightPad = layout.WorkPadX
 	}
 	row := ui.Row(c.Key("ov-working")).Fill().AlignItems(ui.Center).Gap(layout.WorkGap).
 		Padding(0, rightPad-layout.Border, 0, layout.WorkPadX-layout.Border)
-	if centered {
+	switch {
+	case centerWord:
+		row.Justify(ui.End)
+	case centered:
 		row.Justify(ui.Center)
 	}
 	row.Children(func() {
 		cancel := pill.Slow && actions != nil
-		glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+		word := func() {
+			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+		}
+		if centerWord {
+			// Centre the word in the room left of the action buttons, not over
+			// them. The capsule's width already includes this room; the word's
+			// own full-width layer must not take the button's pointer hits.
+			right := rightPad
+			controls := float32(0)
+			if pill.CanSkip {
+				controls += pillSkipWidthAtMeasure(c)
+			}
+			if cancel {
+				if pill.CanSkip {
+					controls += layout.WorkGap
+				}
+				controls += layout.CtrlBtn
+			}
+			if controls > 0 {
+				right += layout.WorkGap + controls
+			}
+			ui.Box(c).Absolute().Left(layout.WorkPadX).Right(right).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(word)
+		} else {
+			word()
+		}
 		pillUseTranscript(c, pill, actions)
+		if centerWord {
+			if cancel {
+				pillControls(c, false, pill.CancelTip, actions)
+			}
+			return
+		}
 		if !cancel {
 			return
 		}
