@@ -227,7 +227,7 @@ func meetingSummaryCard(c *ui.Context, state *meetingDetailViewState, actions me
 		ui.Text(c, i18n.T("No summary yet. Continue processing to finish the transcript and write it")).TextColor(k.Text2)
 	case !state.CanUseLLM:
 		ui.Row(c).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, i18n.T("Connect an AI service to get a summary and ask questions")).TextColor(k.Text2).Grow(1).MinWidth(0)
+			ui.Text(c, i18n.T("Connect an LLM service to get a summary and ask questions")).TextColor(k.Text2).Grow(1).MinWidth(0)
 			if ui.Button(c.Key("mt-open-llm"), i18n.T("Set up…")).Shrink(0).Clicked() {
 				actions.openMeetingLanguageModels()
 			}

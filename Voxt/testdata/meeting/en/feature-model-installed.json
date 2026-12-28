@@ -16,7 +16,7 @@
       "before": null,
       "after": null,
       "asr_label": "Speech model for Rewrite",
-      "llm_label": "AI service for Rewrite",
+      "llm_label": "LLM service for Rewrite",
       "asr": {
         "value": "Automatic (now: Fixture speech model)",
         "options": [

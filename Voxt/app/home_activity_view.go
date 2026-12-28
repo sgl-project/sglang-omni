@@ -31,33 +31,20 @@ const (
 
 func homeActivitySection(c *ui.Context, state *homeViewState, actions homeActions) {
 	t := c.Theme()
-	act := state.Activity
-	if act == nil {
+	if state.Insights == nil {
 		return // the log is on its way
 	}
 	// Keep the header and card together above the bottom padding even in a short window.
 	_, height := c.Size()
 	maxWidth := max(float32(360), (height-titleBarHeight-px(t, 40+sp4+44))*insightsCardW/insightsCardH)
 	section := ui.Column(c.Key("home-activity-section")).FillWidth().Shrink(0).AlignSelf(ui.Center).Gap(px(t, sp4))
-	details := ui.Local(section, "details", func() bool { return false })
-	if state.Overview != nil && !*details {
-		section.MaxWidth(maxWidth)
-	}
+	section.MaxWidth(maxWidth)
 	section.Children(func() {
 		header := ui.Row(c.Key("activity-title")).AlignItems(ui.Center).Gap(px(t, sp2)).Shrink(0)
 
 		header.Children(func() {
 			sectionTitleText(c, i18n.T("Activity"))
 			ui.Spacer(c)
-			if state.Overview != nil {
-				label, icon := i18n.T("View activity details"), icons.History
-				if *details {
-					label, icon = i18n.T("Show overview"), icons.AltArrowLeft
-				}
-				if quietButton(c.Key("activity-toggle"), icon, label).Clicked() {
-					*details = !*details
-				}
-			}
 			if shareSparkleButton(c.Key("home-share"), i18n.T("Share")) {
 				actions.openInsightsShare()
 			}
@@ -66,20 +53,7 @@ func homeActivitySection(c *ui.Context, state *homeViewState, actions homeAction
 			caption(c, i18n.T("History is off, so nothing is counted."))
 			return
 		}
-		if state.Overview != nil && !*details {
-			homeOverview(c, state.Overview)
-			return
-		}
-		fillCard(c.Key("home-activity")).Children(func() {
-			// The numbers sit on the calendar's middle line: the legend over the
-			// squares is as tall as the months under them.
-			ui.Row(c.Key("activity-body")).Gap(px(t, sp6)).AlignItems(ui.Center).Children(func() {
-				ui.Column(c.Key("activity-calendar")).Gap(px(t, activityGap)).Grow(1).Basis(0).MinWidth(0).Children(func() {
-					homeActivityCalendar(c, act, actions)
-				})
-				homeActivityNumbers(c, act.Stats, actions)
-			})
-		})
+		homeOverview(c, state.Insights)
 	})
 }
 
@@ -133,7 +107,7 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 	ui.Box(c.Key("numbers-line")).Width(1).AlignSelf(ui.Stretch).Background(k.Line).Shrink(0)
 	ui.Column(c.Key("activity-numbers")).Gap(px(t, sp4)).Justify(ui.Center).Padding(0, px(t, sp2)).Shrink(0).Children(func() {
 		for index, stat := range stats {
-			ui.Row(c.Key(index)).Gap(px(t, 8)).AlignItems(ui.End).Label(stat.Value + " " + stat.Label).Children(func() {
+			ui.Column(c.Key(index)).Gap(px(t, 2)).AlignItems(ui.Start).Label(stat.Value + " " + stat.Label).Children(func() {
 				// Keep the same line height when CJK glyphs use a fallback font.
 				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4)
 				if index == 1 {
@@ -141,7 +115,7 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine()
 						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
 					}).Menu(func(menu *ui.Menu) {
-						for _, p := range []struct{ id, label string }{{"7d", i18n.T("7 days")}, {"", i18n.T("30 days")}, {"90d", i18n.T("90 days")}, {"all", i18n.T("All time")}} {
+						for _, p := range []struct{ id, label string }{{"1d", i18n.T("1 day")}, {"1w", i18n.T("Last week")}, {"", i18n.T("30 days")}, {"1y", i18n.T("Last year")}, {"all", i18n.T("All time")}} {
 							if menu.Item(p.label).Checked(p.id == stat.Period).Chosen() {
 								actions.setHomeStatsRange(p.id)
 							}

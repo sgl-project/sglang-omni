@@ -782,6 +782,31 @@ class BrowserActions:
             pass
 
     @asynccontextmanager
+    async def first_click(self, action: dict) -> AsyncIterator[None]:
+        """Run the first press of a double click or tap and check again just before the second."""
+        page = self.page
+        tab_generation = self.tabs.generation
+        permission = self.may_act.generation
+        yield
+        # note (Songyi Li): Review order can put Pay under the pointer before the second press.
+        second = {"action": "click", "x": action["x"], "y": action["y"]}
+        try:
+            risky = await self.answered(self.risky_press(second, first_click=action))
+        except PlaywrightError:
+            risky = True
+        if (
+            risky
+            or page is not self.page
+            or tab_generation != self.tabs.generation
+            or self.stopped.is_set()
+            or not self.may_act.is_set()
+            or permission != self.may_act.generation
+        ):
+            raise SecondClickSkipped(
+                "Clicked once. Skipped the second click. Check the screen before acting again."
+            )
+
+    @asynccontextmanager
     async def button_down(self, *, click_count: int = 1) -> AsyncIterator[None]:
         """Keeps the mouse button down where the mouse is, and releases it however the block ends."""
         mouse = self.page.mouse
@@ -854,33 +879,11 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.dblclick(*point)
             else:
-                page = self.page
-                tab_generation = self.tabs.generation
-                permission = self.may_act.generation
-                await page.mouse.click(*point)
-                # note (Songyi Li): Review order can put Pay under the pointer before the second press.
-                second = {"action": "click", "x": action["x"], "y": action["y"]}
-                try:
-                    risky = await self.answered(
-                        self.risky_press(second, first_click=action)
-                    )
-                except PlaywrightError:
-                    risky = True
-                if (
-                    risky
-                    or page is not self.page
-                    or tab_generation != self.tabs.generation
-                    or self.stopped.is_set()
-                    or not self.may_act.is_set()
-                    or permission != self.may_act.generation
-                ):
-                    raise SecondClickSkipped(
-                        "Clicked once. Skipped the second click. Check the screen before acting again."
-                    )
-                else:
-                    # note (Songyi Li): A click with count two would send both presses again.
-                    async with self.button_down(click_count=2):
-                        pass
+                async with self.first_click(action):
+                    await self.page.mouse.click(*point)
+                # note (Songyi Li): A click with count two would send both presses again.
+                async with self.button_down(click_count=2):
+                    pass
             if CLICK_MARK:
                 await self.mark(point)
         elif kind == "drag":
@@ -1111,11 +1114,15 @@ class BrowserActions:
                 self.page.mouse.move(*self.pixel(action))
             async with self.number_field_held():
                 await self.page.mouse.wheel(0, action["dy"])
+            if not DESKTOP:
+                await self.wait_for_frame()
+            else:
+                pass
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
             shortcut = normalize_shortcut(action["key"], desktop=DESKTOP)
-            await self.hold(shortcut.split("+"), action["ms"])
+            await self.hold(shortcut_key_names(shortcut), action["ms"])
         elif kind == "wait":
             await self.wait_still()
         elif kind == "open_app" and not DESKTOP:
@@ -1136,8 +1143,23 @@ class BrowserActions:
             raise ValueError(f"unknown action {kind}")
         self.acted_at_s = time.perf_counter()
 
+    async def wait_for_frame(self) -> None:
+        # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
+        # is shifted or blank. The second callback comes after a drawn frame.
+        try:
+            await self.answered(
+                self.page.evaluate(
+                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())))"
+                )
+            )
+        except PlaywrightError:
+            pass
+
     async def hold(self, keys: list[str], ms: int) -> None:
         check_hold_time(ms)
+        if DESKTOP and hasattr(self.page.keyboard, "hold"):
+            await self.page.keyboard.hold(keys, ms)
+            return
         async with self.keys_down(keys):
             await asyncio.sleep(ms / 1000)
 
@@ -1179,20 +1201,32 @@ class BrowserActions:
         if not keys:
             yield
             return
-        elif DESKTOP:
-            raise PlaywrightError("Holding a key is not supported here")
         keyboard, down = self.page.keyboard, []
+        if DESKTOP and not hasattr(keyboard, "down"):
+            raise PlaywrightError("Holding a key is not supported here")
         try:
             for key in keys:
-                down.append(key)
-                await keyboard.down(key)
+                if DESKTOP:
+                    await keyboard.down(key)
+                    down.append(key)
+                else:
+                    down.append(key)
+                    await keyboard.down(key)
             yield
         finally:
-            # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
-            releases = asyncio.gather(
-                *(keyboard.up(key) for key in down), return_exceptions=True
-            )
-        await asyncio.shield(releases)
+            if DESKTOP:
+                for key in reversed(down):
+                    try:
+                        await keyboard.up(key)
+                    except Exception:
+                        pass
+            else:
+                # Sent but not waited for on a stop, as a page busy in a script must not hold it up.
+                releases = asyncio.gather(
+                    *(keyboard.up(key) for key in down), return_exceptions=True
+                )
+        if not DESKTOP:
+            await asyncio.shield(releases)
 
     async def wait_still(self) -> None:
         """Waits until the screen stops moving (the opponent's turn is over), between 0.5 s and 3 s."""

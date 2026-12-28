@@ -53,7 +53,7 @@ func allowAll(a *app) {
 func TestHomeReadiness(t *testing.T) {
 	a, tt := homeTester(t)
 	for _, s := range []string{
-		"No speech model yet", "No AI service yet", "2 steps to go",
+		"No speech model yet", "No LLM service yet", "2 steps to go",
 		platformText("Without Accessibility access, results are copied for you to paste, and shortcuts such as Right ⌥ do not work."),
 	} {
 		if !has(tt, s) {
@@ -71,7 +71,7 @@ func TestHomeReadiness(t *testing.T) {
 	}
 	a.perms.access = false
 	// The Models card has the way to each: speech models are local,
-	// AI services are set up on their page.
+	// LLM services are set up on their page.
 	if _, ok := tt.Find("Hears your voice: Download (" + a.obDownloadLeft() + ")"); !ok {
 		t.Fatalf("no download on the speech line: %q", tt.Texts())
 	}
@@ -83,7 +83,7 @@ func TestHomeReadiness(t *testing.T) {
 
 	// A speech model only: the language model is missing.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
-	if !has(tt, "No AI service yet") || !has(tt, fakeASRModel.Name) {
+	if !has(tt, "No LLM service yet") || !has(tt, fakeASRModel.Name) {
 		t.Errorf("no language model: %q", tt.Texts())
 	}
 
@@ -136,7 +136,7 @@ func TestHomeReadinessLive(t *testing.T) {
 	}
 	// The language model removed.
 	a.local.(*fakeLocal).Chat = nil
-	if !has(tt, "No AI service yet") {
+	if !has(tt, "No LLM service yet") {
 		t.Errorf("model deleted: %q", tt.Texts())
 	}
 	readyModels(a)

@@ -20,7 +20,7 @@ func settingsSections(features settings.Features) []settingsSectionCatalogEntry 
 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
 	return []settingsSectionCatalogEntry{
-		{"models", translator.T("Models"), "Speech models AI services download delete install recognition"},
+		{"models", translator.T("Models"), "Speech models LLM services download delete install recognition"},
 		{"general", translator.T("General"), "General language menu bar login"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"languages", translator.T("Languages"), "Languages language Chinese English"},
@@ -30,7 +30,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"storage", translator.T("History and storage"), "Storage disk data folder reset"},
 		{"permissions", translator.T("Permissions"), "Permissions microphone accessibility privacy"},
 		{"about", translator.X("settings section", "About"), "Diagnostics about version bug report"},
-		{"language-models", translator.T("LLM"), "Language models AI services providers API"},
+		{"language-models", translator.T("LLM"), "Language models LLM services providers API"},
 		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
 		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
 		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
@@ -85,14 +85,14 @@ type settingsDialogViewState struct {
 	Updates             *updatesViewState                           `json:"updates,omitempty"`
 }
 
-// settingsModelsViewState is Settings → Models and Settings → AI services:
+// settingsModelsViewState is Settings → Models and Settings → LLM services:
 // the shared LLM cards, this Mac's models and the remote speech services.
 type settingsModelsViewState struct {
 	TaskModelHint string                  `json:"task_model_hint,omitempty"`
 	Models        modelsViewState         `json:"models"`
 	BackBar       onboardingBackViewState `json:"back_bar"`
 	RemoteCards   remoteCardsViewState    `json:"remote_cards"`
-	Services      remoteCardsViewState    `json:"services"` // the AI services
+	Services      remoteCardsViewState    `json:"services"` // the LLM services
 	Fallback      fallbackViewState       `json:"fallback"` // If one fails
 }
 

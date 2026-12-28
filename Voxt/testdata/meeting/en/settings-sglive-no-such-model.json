@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -59,7 +59,7 @@
       {
         "id": "language-models",
         "title": "LLM",
-        "english": "Language models AI services providers API"
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",

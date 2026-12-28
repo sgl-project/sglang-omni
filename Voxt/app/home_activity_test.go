@@ -146,12 +146,20 @@ func TestHomeStatsPeriods(t *testing.T) {
 	for _, ago := range []int{-1, 0, 6, 7, 29, 30, 89, 90} {
 		log.Add(now.AddDate(0, 0, -ago), activity.Result{Chars: 120, Spoken: 120, Audio: time.Minute})
 	}
-	for _, tc := range []struct{ period, count, label string }{
-		{"7d", "240", "7 days"}, {"", "480", "30 days"}, {"90d", "720", "90 days"}, {"all", "840", "All time"}, {"unknown", "480", "30 days"},
+	for _, tc := range []struct{ period, count, label, menuPeriod string }{
+		{"1d", "120", "1 day", "1d"},
+		{"1w", "240", "Last week", "1w"},
+		{"7d", "240", "Last week", "1w"}, // a value saved by the previous picker
+		{"", "480", "30 days", ""},
+		{"30d", "480", "30 days", "30d"},
+		{"1y", "840", "Last year", "1y"},
+		{"all", "840", "All time", "all"},
+		{"90d", "720", "90 days", "90d"}, // a value saved by the previous picker
+		{"unknown", "480", "30 days", ""},
 	} {
 		state := buildHomeViewState(i18n.NewTranslator("en"), homeViewStateInput{Activity: log, ActivityRead: true, Now: now, StatsRange: tc.period})
 		stats := state.Activity.Stats
-		if stats[1].Value != tc.count || stats[1].Label != tc.label || stats[0].Value != "120" || stats[2].Value != "120" {
+		if stats[1].Value != tc.count || stats[1].Label != tc.label || stats[1].Period != tc.menuPeriod || stats[0].Value != "120" || stats[2].Value != "120" {
 			t.Errorf("%q: %+v", tc.period, stats)
 		}
 	}
@@ -164,7 +172,8 @@ func TestHomeActivityShowsCharacters(t *testing.T) {
 	a.act.gen++
 	frames(tester)
 	translator := i18n.CurrentTranslator()
-	clickControl(t, tester, "View activity details")
+	tester = calendarTester(a)
+	frames(tester)
 	tip := homeActivityDate(translator, time.Now()) + " 1 result 12 characters"
 	square, ok := tester.Find(tip)
 	if !ok {
@@ -219,8 +228,17 @@ func TestHomeActivityViewState(t *testing.T) {
 	}
 }
 
-// TestHomeActivityShows: Home shows the numbers, a day's square names it
-// and its results, and the arrows page.
+// Exercise the calendar controls separately from the embedded share card.
+func calendarTester(a *app) *ui.Tester {
+	return ui.NewTester(func(c *ui.Context) {
+		act := buildHomeActivityViewState(i18n.CurrentTranslator(), a.act.log, a.act.page, a.now(), a.hm.usage, a.prefs.Appearance.HomeStatsRange)
+		ui.Column(c).Width(620).Children(func() {
+			homeActivityCalendar(c, &act, a)
+			ui.Row(c).Children(func() { homeActivityNumbers(c, act.Stats, a) })
+		})
+	}, 760, 600)
+}
+
 func TestHomeActivityShows(t *testing.T) {
 	a, tt := homeTester(t)
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
@@ -236,16 +254,28 @@ func TestHomeActivityShows(t *testing.T) {
 	if !hasExact(tt, title) || hasExact(tt, "Less often") {
 		t.Fatal("expected only the first share card on Home")
 	}
-	clickControl(t, tt, "View activity details")
-	for _, s := range []string{"Activity", "Less often", "More often"} {
+	if !hasExact(tt, "Share") || hasExact(tt, "View activity details") || hasExact(tt, "Show overview") {
+		t.Fatal("Home should offer only Share beside Activity")
+	}
+}
+
+func TestHomeCalendarControls(t *testing.T) {
+	a, home := homeTester(t)
+	untilActivity(t, home, "log read", func() bool { return a.act.loaded })
+	a.act.log.Add(time.Now(), activity.Result{})
+	tt := calendarTester(a)
+	frames(tt)
+	for _, s := range []string{"Less often", "More often"} {
 		if !hasExact(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
 		}
 	}
 	for _, period := range []struct{ before, after, setting string }{
-		{"30 days", "7 days", "7d"},
-		{"7 days", "90 days", "90d"},
-		{"90 days", "All time", "all"},
+		{"30 days", "1 day", "1d"},
+		{"1 day", "Last week", "1w"},
+		{"Last week", "30 days", ""},
+		{"30 days", "Last year", "1y"},
+		{"Last year", "All time", "all"},
 		{"All time", "30 days", ""},
 	} {
 		clickControl(t, tt, period.before)
@@ -272,9 +302,18 @@ func TestHomeActivityShows(t *testing.T) {
 	if a.act.page != 0 {
 		t.Fatalf("back to today: page %d", a.act.page)
 	}
-	clickControl(t, tt, "Show overview")
-	if !hasExact(tt, title) || hasExact(tt, "Earlier weeks") {
-		t.Fatal("could not return to the overview")
+
+}
+
+func TestHomeShowsSharedInsightsWithoutShareClick(t *testing.T) {
+	a, tt := homeTester(t)
+	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
+	frames(tt)
+	if a.share.insights.open {
+		t.Fatal("the share deck was opened to render Home")
+	}
+	if !hasExact(tt, "Me and Voxt, lately") {
+		t.Fatalf("Home does not show the shared insights card: %q", tt.Texts())
 	}
 }
 

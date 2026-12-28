@@ -227,7 +227,7 @@ func (a *app) homePageModel(now time.Time) homeViewState {
 	return a.hm.view
 }
 
-// homeLanguageStatus is how the AI service Transcribe uses is, empty without one.
+// homeLanguageStatus is how the LLM service Transcribe uses is, empty without one.
 func (a *app) homeLanguageStatus() (state homeModelViewState) {
 	if status := a.featureModelStatus(local.LLM, hotkey.Transcribe, featureOf(a.prefs, hotkey.Transcribe).LLM); status.Service != nil {
 		card := buildRemoteProviderCardState(i18n.CurrentTranslator(), *status.Service)

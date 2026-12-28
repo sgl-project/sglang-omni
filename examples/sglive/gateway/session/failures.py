@@ -167,12 +167,12 @@ def stopped_at(steps: list[dict[str, object]], may_repeat: bool, chinese: bool) 
         action = one_line(describe(steps[-1], chinese), LONGEST_ACTION)
     if chinese:
         place = f"做了 {len(steps)} 步后停下，最后一步：{action}。"
-        warning = "你确认过的操作可能已经生效，先看清楚，别重复做。"
+        warning = "有的操作可能已经生效，先看清楚再重做。"
     else:
         count = "1 step" if len(steps) == 1 else f"{len(steps)} steps"
         place = f"Stopped after {count}, the last one: {action}."
         warning = (
-            " What you confirmed may be done already, so check before you repeat it."
+            " Some actions may have taken effect, so check before you repeat them."
         )
     return place + (warning if may_repeat else "")
 

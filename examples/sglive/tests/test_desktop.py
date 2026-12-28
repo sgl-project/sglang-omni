@@ -1251,7 +1251,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
             "route_request",
             AsyncMock(
                 return_value=(
-                    {"action": "press_key", "key": "Alt+F4"}
+                    {"action": "press_key", "key": "Shift+Delete"}
                     if asks == "confirm_request"
                     else {"action": "look"}
                 )
@@ -1265,7 +1265,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
             server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
         )
         send(type="hello", pid=pid)
-        send(type="text", text="close the window")
+        send(type="text", text="delete the file for good")
         await asyncio.wait_for(asked.wait(), 1)
         if kind in ("KeyDown", "Escape"):
             key_filter(

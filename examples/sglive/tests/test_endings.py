@@ -145,12 +145,15 @@ def test_the_end_says_where_why_and_what_to_do_in_the_language_of_the_request(
     assert view.notice.endswith(advice_chinese if chinese else advice)
 
 
-def test_the_end_warns_about_what_the_user_confirmed() -> None:
+def test_the_end_warns_about_a_send_that_asked_for_no_confirmation() -> None:
     async def run(task: str, actions: list[dict]) -> str:
         return (await end(make_gateway(task, actions), actions, "no_command"))["answer"]
 
-    assert "别重复做" in asyncio.run(run("发给 Anna", [SEND]))
-    assert "check before you repeat" in asyncio.run(run("Send it", [SEND]))
+    chinese = asyncio.run(run("发给 Anna", [SEND]))
+    assert "有的操作可能已经生效，先看清楚再重做。" in chinese and "确认" not in chinese
+    english = asyncio.run(run("Send it", [SEND]))
+    assert "Some actions may have taken effect, so check before" in english
+    assert "confirm" not in english
     assert asyncio.run(run("Send it", [])).startswith("Stopped before any step")
 
 

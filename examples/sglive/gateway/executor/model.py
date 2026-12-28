@@ -47,7 +47,6 @@ from gateway.executor.requests import (
     LOG_PREFIX,
     REASONING_TOKENS,
     LineImages,
-    action_choices,
     data_url,
     executor_headers,
     line_body,
@@ -61,7 +60,7 @@ from gateway.executor.requests import (
 )
 from gateway.executor.speculation import Speculation, Usage
 from gateway.model_profiles import model_profile
-from gateway.tool_calls import ToolCall, ToolCallDelta
+from gateway.tool_calls import ToolCall, ToolCallDelta, action_choices
 from playwright.async_api import Error as PlaywrightError
 
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
