@@ -22,6 +22,7 @@ from sglang_omni.scheduling.pre_lm_encoder import (
     QueueEntry,
     QueueSignal,
 )
+from sglang_omni.scheduling.stage_cache import is_view_of_larger_storage
 from sglang_omni.utils.device import supports_device_streams
 
 
@@ -140,7 +141,11 @@ class CohereAsrV2PreLMEncoderService(
     def split_embeddings(
         self, items: list[MultimodalDataItem], encoded: list[torch.Tensor]
     ) -> list[torch.Tensor]:
-        return encoded
+        # note (shichangs): Each clip can outlive the rest of its padded encoder batch.
+        return [
+            embedding.clone() if is_view_of_larger_storage(embedding) else embedding
+            for embedding in encoded
+        ]
 
     def retry_batch(
         self,

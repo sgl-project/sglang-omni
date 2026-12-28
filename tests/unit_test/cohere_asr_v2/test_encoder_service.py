@@ -43,6 +43,30 @@ def tiny_model(device: torch.device) -> CohereAsrV2ForConditionalGeneration:
     return model.eval().to(device)
 
 
+def test_encoded_clips_retain_only_their_own_frames() -> None:
+    """A short clip kept every other clip's padded encoder states alive."""
+    model = tiny_model(torch.device("cpu"))
+    mel_features = [torch.randn(frame_count, MEL_BINS) for frame_count in (40, 96)]
+    clips = [
+        MultimodalDataItem(modality=Modality.AUDIO, feature=mel[None])
+        for mel in mel_features
+    ]
+    with torch.inference_mode():
+        expected = model.encode_audio(mel_features)
+    service = CohereAsrV2PreLMEncoderService(
+        model, max_batch_size=len(clips), max_batch_wait_ms=0
+    )
+    try:
+        embeddings = service.execute_batch(clips)
+    finally:
+        service.close()
+
+    for clip, embedding, reference in zip(clips, embeddings, expected, strict=True):
+        assert clip.precomputed_embeddings is embedding
+        torch.testing.assert_close(embedding, reference)
+        assert embedding.untyped_storage().nbytes() == embedding.nbytes
+
+
 @pytest.mark.accelerator
 def test_device_stream_attaches_the_encoded_clip() -> None:
     device = require_device_streams()
