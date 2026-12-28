@@ -7,6 +7,11 @@ package main
 // Voxt and its lockup.
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"math"
 	"time"
 
@@ -47,13 +52,14 @@ var insightsThemes = [...]insightsTheme{
 
 // insightsInks are a theme's colors: the title and the quieter text on
 // the background, the text and the muted text on a tile, the calendar's
-// color, the marks' three and the color of what is drawn on a mark.
+// color, the marks' three and the color of what is drawn on a mark. Bright
+// is the large numbers and the lockup, straight on the background.
 type insightsInks struct {
-	Title, Soft, Ink, Muted, Accent, Track, On ui.Color
-	Marks                                      [3]ui.Color
-	Dark                                       bool
-	App                                        bool
-	Panel, PanelLine                           ui.Color
+	Title, Soft, Ink, Muted, Accent, Track, On, Bright ui.Color
+	Marks                                              [3]ui.Color
+	Dark                                               bool
+	App                                                bool
+	Panel, PanelLine                                   ui.Color
 }
 
 // insightsCardPalette is the colors one surface passes to the shared card
@@ -101,7 +107,7 @@ func insightsAppPalette(c *ui.Context) insightsCardPalette {
 	return insightsCardPalette{
 		solid: k.Bg, markStrength: strength,
 		inks: insightsInks{
-			Title: k.Text, Soft: k.Text2, Ink: k.Text, Muted: k.Text2,
+			Title: k.Text, Soft: k.Text2, Ink: k.Text, Muted: k.Text2, Bright: k.Text,
 			Accent: k.Accent, Track: k.Accent.Alpha(activityEmpty), On: k.OnAccent,
 			Marks: [3]ui.Color{k.Accent, k.Accent.Mix(k.Live, .5), k.Live},
 			Dark:  t.Dark, App: true, Panel: panel, PanelLine: panelLine,
@@ -112,7 +118,7 @@ func insightsAppPalette(c *ui.Context) insightsCardPalette {
 func insightsThemeInks(theme int) insightsInks {
 	th := insightsThemes[theme%len(insightsThemes)]
 	ink, _, muted := shareInk(th.Dark)
-	inks := insightsInks{Title: ui.Hex(th.Title), Soft: shareWhite.Alpha(.78), Ink: ink, Muted: muted, Accent: ui.Hex(th.Accent), Dark: th.Dark}
+	inks := insightsInks{Title: ui.Hex(th.Title), Soft: shareWhite.Alpha(.78), Ink: ink, Muted: muted, Accent: ui.Hex(th.Accent), Bright: shareWhite, Dark: th.Dark}
 	inks.Track, inks.On = ui.RGBA(30, 27, 46, .09), shareWhite
 	if th.Dark {
 		inks.Track, inks.On = shareWhite.Alpha(.12), ui.Hex("#1E1B2E")
@@ -200,16 +206,50 @@ func insightsCount(n int, progress float32) string {
 // insightsLockup is Voxt's lockup on one line, h DIPs tall: the mascot,
 // the wordmark, "by SGL-omni". The mascot makes move as the card comes
 // up (elapsed), as Home's does when clicked.
-func insightsLockup(c *ui.Context, h float32, move int, elapsed time.Duration) ui.Element {
+func insightsLockup(c *ui.Context, h float32, move int, elapsed time.Duration, inks insightsInks) ui.Element {
 	return ui.Row(c.Key("insights-lockup")).Height(h).Gap(h * .27).AlignItems(ui.Center).Shrink(0).Children(func() {
 		pose := mascotPose{orange: 1, peach: 1}
 		if p := float32(elapsed-insightsMascotAt) / float32(mascotLength); p > 0 && p < 1 {
 			pose = mascotPoseAt(move, p)
 		}
-		insightsMascotMark(c, h, pose)
+		insightsMascotMark(c, h, pose, inks)
+		if inks.App {
+			// Home: one color for both names, their capitals equally tall.
+			ui.Image(c, insightsInkedPicture(shareWordmarkPNG, inks.Bright)).Size(h*.8*443/173.0, h*.8)
+			ui.Image(c, insightsInkedPicture(shareAttributionPNG, inks.Bright)).Size(h*.8*777/118.0, h*.8)
+			return
+		}
 		ui.Image(c, shareWordmark()).Size(h*.8*443/173.0, h*.8)
 		ui.Image(c, shareAttribution()).Size(h*.5*777/118.0, h*.5).Margin(0, 0, 0, h*.07)
 	})
+}
+
+// insightsInked keys a picture drawn in one color.
+type insightsInked struct {
+	picture *byte
+	ink     ui.Color
+}
+
+var insightsInkedPictures = map[insightsInked]*ui.Bitmap{}
+
+// insightsInkedPicture is the PNG's shape in ink alone: its own white and
+// orange would not show on every window background.
+func insightsInkedPicture(data []byte, ink ui.Color) *ui.Bitmap {
+	sharePaintMu.Lock()
+	defer sharePaintMu.Unlock()
+	key := insightsInked{&data[0], ink}
+	if bm, ok := insightsInkedPictures[key]; ok {
+		return bm
+	}
+	source, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	inked := image.NewNRGBA(source.Bounds())
+	draw.DrawMask(inked, inked.Bounds(), image.NewUniform(color.NRGBA{ink.R, ink.G, ink.B, 255}), image.Point{}, source, source.Bounds().Min, draw.Src)
+	bm := ui.NewBitmap(inked)
+	insightsInkedPictures[key] = bm
+	return bm
 }
 
 // insightsMascotAt is when, after its card came up, the mascot moves.
@@ -218,10 +258,19 @@ const insightsMascotAt = 420 * time.Millisecond
 // insightsMascotMark is the mascot as a mark h DIPs tall, in pose: the
 // white microphone with its dark eyes and the logo's two stars, without
 // a hat.
-func insightsMascotMark(c *ui.Context, h float32, pose mascotPose) {
+func insightsMascotMark(c *ui.Context, h float32, pose mascotPose, inks insightsInks) {
 	u := h / 600
 	ui.Box(c.Key("insights-mascot")).Size(650*u, h).Shrink(0).Children(func() {
 		ui.Box(c.Key("mic")).Absolute().Left(0).Top(0).Size(600*u, 600*u).TransformOrigin(.5, .97).Rotate(pose.tilt).Children(func() {
+			if inks.App {
+				// As Home's own mascot: the background shows through the eyes.
+				microphone := icons.MascotMicrophone
+				if pose.blink {
+					microphone = icons.MascotMicrophoneBlink
+				}
+				ui.Icon(c, microphone).Absolute().Left(0).Top(0).Size(600*u, 600*u).TextColor(inks.Bright)
+				return
+			}
 			shareMicrophone(c, pose.blink, u)
 		})
 		ui.Icon(c, icons.ShareStar).Absolute().Left(480*u).Top(6*u).Size(130*u, 130*u).TextColor(shareOrange).Scale(pose.orange, pose.orange)

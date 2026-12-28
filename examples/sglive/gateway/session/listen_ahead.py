@@ -18,15 +18,16 @@ import httpx
 from gateway.executor.actions import RISKY
 from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor
-from gateway.executor.options import DESKTOP, STYLE
+from gateway.executor.options import DESKTOP, MACOS, STYLE
 from gateway.executor.page_scripts import ONE_WORD
-from gateway.executor.requests import executor_headers, with_reasoning
+from gateway.executor.prefill import FramePrefill, HostedDraft
+from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
 from playwright.async_api import Error as PlaywrightError
 
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
-if LISTEN_AHEAD and DESKTOP:
+if LISTEN_AHEAD and DESKTOP and not MACOS:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
 elif LISTEN_AHEAD and STYLE == "tick":
     raise RuntimeError("LISTEN_AHEAD=1 cannot plan a step for --executor-style tick")
@@ -98,6 +99,8 @@ class Draft:
     generation: int = 0
     queued: bool = False
     field: str = ""
+    native_prefill: FramePrefill | None = None
+    native_target: str | None = None
 
     def key(self) -> tuple:
         return (self.action["action"], self.elem) if self.elem else (self.line,)
@@ -123,6 +126,10 @@ class ListenAhead:
         self.sources: list[AsrPartials] = []
         # A draft is performed only within the utterance it was drafted for.
         self.generation = 0
+        self.native_prefill = None
+        self.hosted_sent = False
+        self.native_capture_lease = None
+        self.partial_text = None
         gateway.samples.update(draft_ms=[], partial_asr_ms=[])
 
     def reset(self, keep: Draft | None = None) -> None:
@@ -131,11 +138,33 @@ class ListenAhead:
             self.job.cancel()
         for source in self.sources:
             source.reset()
+        if isinstance(self.native_prefill, HostedDraft):
+            self.hosted_sent |= bool(self.native_prefill.sent)
+            # An unsent owner must not dispatch after being detached.
+            if not self.native_prefill.sent and keep is not None:
+                self.native_prefill.close()
+                keep.native_prefill = None
+        if self.native_prefill is not None and (
+            keep is None or keep.native_prefill is not self.native_prefill
+        ):
+            self.native_prefill.close()
+        self.native_prefill = None
+        if self.native_capture_lease is not None:
+            page, generation = self.native_capture_lease
+            task = self.gateway.task
+            if keep is None and (task is None or task.done()):
+                asyncio.create_task(page.stop_capture(generation))
+            self.native_capture_lease = None
+        self.partial_text = None
         self.pending_partial = None
         self.job, self.drafts = None, []
         self.generation += 1
         if keep is not None and keep.generation == self.generation - 1:
             keep.generation = self.generation
+
+    def start_utterance(self) -> None:
+        self.reset()
+        self.hosted_sent = False
 
     async def hear(self, text: str, is_final: bool) -> Draft | None:
         if is_final:
@@ -156,12 +185,28 @@ class ListenAhead:
             if gateway.executor:
                 gateway.executor.may_act.clear()
             return
+        if self.partial_text is not None and norm(self.partial_text) == norm(text):
+            return
         if not self.can_draft(text):
+            if MACOS and self.native_prefill is not None:
+                self.native_prefill.close()
             return
         if self.job and not self.job.done():
-            self.pending_partial = text
+            if MACOS:
+                self.job.cancel()
+            else:
+                self.pending_partial = text
+                return
+        # Hosted requests can incur charges even when cancelled. The owner
+        # survives partial changes, and sent is incremented at HTTP dispatch.
+        if MACOS and self.native_prefill:
+            if isinstance(self.native_prefill, HostedDraft):
+                self.hosted_sent |= bool(self.native_prefill.sent)
+            self.native_prefill.close()
+        if MACOS and self.hosted_sent:
             return
         gateway.close_screen()
+        self.partial_text = text
         self.job = asyncio.create_task(self.plan_partials(text))
 
     def can_draft(self, text: str) -> bool:
@@ -215,6 +260,40 @@ class ListenAhead:
         planner = gateway.make_executor(True, gateway.broadcast, never)
         started = time.perf_counter()
         try:
+            if MACOS:
+                if planner.claude:
+                    draft.done = True
+                    return
+                target = planner.page.foreground()
+                self.native_capture_lease = (
+                    planner.page,
+                    planner.page.screen_stream.generation,
+                )
+                observation = planner.page.observation(
+                    target, 0, lambda: draft.generation == self.generation
+                )
+                sample = await observation.capture(time.monotonic() + 2)
+                if sample is None or observation.controls is None:
+                    draft.done = True
+                    return
+                planner.table = observation.controls
+                draft.shot = sample.data
+                draft.native_target = repr(target)
+                kind = FramePrefill if is_own_server(planner.base_url) else HostedDraft
+                if self.native_prefill is None:
+                    self.native_prefill = kind(
+                        planner.base_url,
+                        gateway.http,
+                        gateway.broadcast,
+                        planner.key_variable,
+                    )
+                draft.native_prefill = self.native_prefill
+                body = await planner.step_request(
+                    gateway.look_task(draft.text), [], draft.shot
+                )
+                draft.native_prefill.warm(body, origin="listen_ahead")
+                draft.done = True
+                return
             draft.shot = await planner.screenshot()
             prompt = gateway.look_task(draft.text)
             async with aclosing(
@@ -387,6 +466,15 @@ class ListenAhead:
         """Performs a settled draft as the task's first action; returns the note for the executor's prompt, or "".
         settle waits for the page after a click, for an executor that has not looked at the screen yet.
         """
+        if MACOS:
+            if not self.current(executor, draft):
+                if draft.native_prefill:
+                    draft.native_prefill.close()
+                return ""
+            executor.first_prefill = draft.native_prefill
+            executor.native_draft_target = draft.native_target
+            executor.native_draft_permission = executor.may_act.generation
+            return ""
         action = dict(draft.action)
         await executor.may_act.wait()
         why = "superseded"
@@ -436,10 +524,29 @@ class ListenAhead:
         routed = asyncio.ensure_future(routing)
         routed.add_done_callback(lambda task: task.cancelled() or task.exception())
         try:
+            if MACOS:
+                route = await routed
+                draft = next(
+                    (
+                        d
+                        for d in reversed(self.drafts)
+                        if d.done and d.native_prefill and d.text == text
+                    ),
+                    None,
+                )
+                if route.get("action") != "look":
+                    draft = None
+                if draft is None:
+                    self.reset()
+                return draft, route
             draft = await self.hear(text, True)
             if draft is not None:
                 return draft, {"action": "look"}
             return None, await routed
+        except BaseException:
+            if MACOS:
+                self.reset()
+            raise
         finally:
             routed.cancel()
 

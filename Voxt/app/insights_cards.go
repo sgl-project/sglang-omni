@@ -82,10 +82,10 @@ func insightsFoot(c *ui.Context, face *insightsFaceViewState, inks insightsInks,
 		if lockupRight {
 			date()
 			ui.Spacer(c)
-			insightsLockup(c, insightsLockupH, face.Move, elapsed)
+			insightsLockup(c, insightsLockupH, face.Move, elapsed, inks)
 			return
 		}
-		insightsLockup(c, insightsLockupH, face.Move, elapsed)
+		insightsLockup(c, insightsLockupH, face.Move, elapsed, inks)
 		ui.Spacer(c)
 		date()
 	})
@@ -194,7 +194,7 @@ func insightsCharactersCard(c *ui.Context, face *insightsFaceViewState, inks ins
 	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(30, insightsPad+4).Children(func() {
 		insightsLabel(c, face.Title, inks)
 		ui.Row(c.Key("number")).Gap(12).AlignItems(ui.End).Margin(2, 0, 0, 0).Children(func() {
-			ui.Text(c, insightsCount(face.Number, count)).FontSize(size).FontWeight(800).TextColor(shareWhite).
+			ui.Text(c, insightsCount(face.Number, count)).FontSize(size).FontWeight(800).TextColor(inks.Bright).
 				FontFeatures("tnum").LineHeight(1.1).SingleLine()
 			ui.Text(c, face.Unit).FontSize(22).FontWeight(600).TextColor(inks.Title.Alpha(.86)).SingleLine().Margin(0, 0, size*.2, 0)
 		})
@@ -218,7 +218,7 @@ func insightsCharactersCard(c *ui.Context, face *insightsFaceViewState, inks ins
 // days, which pop in one by one. Its lockup is at the top.
 func insightsStreakCard(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration) {
 	ui.Row(c.Key("head")).Absolute().Left(insightsPad).Right(insightsPad).Top(24).Height(insightsLockupH).AlignItems(ui.Center).Children(func() {
-		insightsLockup(c, insightsLockupH, face.Move, elapsed)
+		insightsLockup(c, insightsLockupH, face.Move, elapsed, inks)
 		ui.Spacer(c)
 		ui.Text(c, face.Date).FontSize(13).FontWeight(500).TextColor(inks.Soft).FontFeatures("tnum").SingleLine()
 	})
@@ -226,7 +226,7 @@ func insightsStreakCard(c *ui.Context, face *insightsFaceViewState, inks insight
 	ui.Column(c.Key("body")).Absolute().Left(insightsPad + 4).Top(82).Children(func() {
 		insightsLabel(c, face.Title, inks)
 		ui.Row(c.Key("number")).Gap(12).AlignItems(ui.End).Children(func() {
-			ui.Text(c, insightsCount(face.Number, count)).FontSize(120).FontWeight(800).TextColor(shareWhite).
+			ui.Text(c, insightsCount(face.Number, count)).FontSize(120).FontWeight(800).TextColor(inks.Bright).
 				FontFeatures("tnum").LineHeight(1.1).SingleLine()
 			ui.Text(c, face.Unit).FontSize(28).FontWeight(700).TextColor(inks.Title.Alpha(.9)).SingleLine().Margin(0, 0, 25, 0)
 		})
@@ -353,7 +353,7 @@ func insightsSavedCard(c *ui.Context, face *insightsFaceViewState, inks insights
 	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(28, insightsPad).Children(func() {
 		insightsLabel(c, face.Title, inks).Margin(0, 0, 0, 4)
 		ui.Row(c.Key("saved")).Margin(2, 0, 0, 4).Children(func() {
-			insightsParts(c, face.Parts, 64, 22, shareWhite, inks.Title.Alpha(.86))
+			insightsParts(c, face.Parts, 64, 22, inks.Bright, inks.Title.Alpha(.86))
 		})
 		insightsTile(c.Key("tile"), inks).Margin(14, 0, 0, 0).Padding(20, 24).Gap(16).Children(func() {
 			for i, bar := range face.Bars {

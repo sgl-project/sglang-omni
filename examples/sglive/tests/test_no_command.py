@@ -416,3 +416,110 @@ def test_a_reply_in_another_form_is_never_performed(
     ended, bodies, performed, _ = run_task(monkeypatch, replies)
     assert ended == "Finished" and len(bodies) == 5
     assert [action["action"] for action in performed] == ["key"]
+
+
+@pytest.mark.parametrize(
+    "kimi_reply, expected_actions",
+    [
+        pytest.param(
+            'I\'ll check today\'s new emails.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|><|open|>argument key="action" type="string"<|sep|>click 200 500 First email<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>',
+            [{"action": "click", "x": 200, "y": 500, "element": "First email"}],
+            id="single-coordinate-click",
+        ),
+        pytest.param(
+            '<|open|>think<|sep|>Switch to the Sum tab.<|close|>think<|sep|>Let me open it.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|><|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|><|close|>call<|sep|><|open|>call tool="computer" index="2"<|sep|><|open|>argument key="action" type="string"<|sep|>key b<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|>',
+            [{"action": "key", "key": "a"}, {"action": "key", "key": "b"}],
+            id="think-then-two-calls",
+        ),
+    ],
+)
+def test_kimi_tool_call_action_argument_is_performed(
+    monkeypatch: pytest.MonkeyPatch,
+    kimi_reply: str,
+    expected_actions: list[dict[str, str | int]],
+) -> None:
+    """Complete line commands inside Kimi tool-call action arguments execute without retrying."""
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, [reply(kimi_reply), reply("done Finished\n")]
+    )
+    assert ended == "Finished" and len(bodies) == 2
+    assert performed == expected_actions
+
+
+def test_kimi_tool_call_numbered_click_resolves_desktop_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A numbered click inside Kimi's action argument resolves against the listed controls."""
+    kimi_reply = (
+        'I need to read the sum.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+        '<|open|>argument key="action" type="string"<|sep|>click #1<|close|>argument<|sep|>'
+        "<|close|>call<|sep|><|close|>tools<|sep|>"
+    )
+
+    def populate_controls(agent: executor.Executor, count: int) -> None:
+        if count == 1:
+            agent.page.mouse.size = (1280, 800)
+            agent.table = [{"role": "tab", "name": "Sum", "rect": (100, 20, 200, 50)}]
+        else:
+            pass
+
+    ended, bodies, performed, _ = run_task(
+        monkeypatch,
+        [reply(kimi_reply), reply("done Finished\n")],
+        on_request=populate_controls,
+    )
+    assert ended == "Finished" and len(bodies) == 2
+    assert len(performed) == 1
+    assert performed[0]["action"] == "click"
+    assert performed[0]["element"] == "Sum"
+
+
+@pytest.mark.parametrize(
+    "bad_kimi",
+    [
+        pytest.param(
+            reply(
+                'Let me switch tabs.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>click<|close|>argument<|sep|>'
+                '<|open|>argument key="coordinate" type="array"<|sep|>[123, 50]<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="separate-coordinate-argument",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>",
+                "length",
+            ),
+            id="cut-off-at-token-limit",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>think<|sep|><|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|><|close|>think<|sep|>Still deciding."
+            ),
+            id="tool-markup-inside-thinking",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                '<|open|>argument key="coordinate" type="array"<|sep|>[123'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="unclosed-second-argument",
+        ),
+    ],
+)
+def test_kimi_tool_call_with_unchecked_arguments_or_cutoff_is_not_performed(
+    monkeypatch: pytest.MonkeyPatch, bad_kimi: str
+) -> None:
+    """Separate coordinate arguments, cut-off replies, and thinking blocks must never execute."""
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, [bad_kimi, reply("key a\n"), reply("done Finished\n")]
+    )
+    assert ended == "Finished" and len(bodies) == 3
+    assert performed == [{"action": "key", "key": "a"}]

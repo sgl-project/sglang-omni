@@ -20,7 +20,7 @@ from gateway.executor import prompts as executor_prompts
 from gateway.executor import screen, targets
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
-from patching import patch_all
+from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
@@ -99,15 +99,164 @@ def run_script(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("line", ["scroll DY", "click the Send button", "select 10 20"])
+@pytest.mark.parametrize(
+    "line,feedback",
+    [
+        ("scroll DY", "not a valid command"),
+        (
+            "click the Send button",
+            "find the target on this screen and write click X Y NAME",
+        ),
+        ("select 10 20", "not a valid command"),
+    ],
+)
 def test_malformed_line_is_a_failed_step(
-    monkeypatch: pytest.MonkeyPatch, line: str
+    monkeypatch: pytest.MonkeyPatch, line: str, feedback: str
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "fixed"
-        assert "not a valid command" in texts[1]
+        assert feedback in texts[1]
 
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "click [324, 522] Open review",
+        "click 1160 224 Chart",
+        "drag 173 299 1107 299 Card",
+        "scroll DY",
+        "tab two",
+        "select 10 20",
+        "progress",
+        "question",
+    ],
+)
+def test_invalid_click_retries_keep_the_previous_click(
+    monkeypatch: pytest.MonkeyPatch,
+    invalid: str,
+) -> None:
+    """A run of rejected lines pushed the last executed click out of the model history."""
+    valid = "click 500 500 Target"
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Finished"
+        assert await page.title() == "1"
+        assert valid in texts[-1]
+        assert texts[-1].count(invalid) == 1
+        if invalid in ("click 1160 224 Chart", "drag 173 299 1107 299 Card"):
+            assert "Outside the 0-1000 grid" in texts[-1]
+            assert "rejected 12 times" in texts[-1]
+            assert "click X Y NAME" not in texts[-1]
+        elif invalid.startswith("click "):
+            assert "rejected 12 times without clicking" in texts[-1]
+            assert "click X Y NAME" in texts[-1]
+        else:
+            assert "not a valid command" in texts[-1]
+            assert "rejected 12 times" in texts[-1]
+        assert len(set(texts)) == len(texts)
+
+    run_script(
+        monkeypatch,
+        [valid + "\n"] + [invalid + "\n"] * 12 + ["done Finished"],
+        check,
+        "<button style='position:absolute;inset:0' onclick='document.title=String(++n)'>Target</button><script>let n=0</script>",
+        events=events,
+    )
+    assert (
+        sum(e["type"] == "action_feedback" and e["status"] == "failed" for e in events)
+        == 12
+    )
+
+
+def test_repeated_actions_and_partial_output_keep_their_feedback() -> None:
+    runner = Executor("", "local", Tabs([AsyncMock()]), None, None)
+    failure = (
+        "   FAILED: not a valid command, write it exactly in one of the forms above"
+    )
+    partial, command = model.last_part(
+        "part", {"action": "unreadable"}, 'append_json "part'
+    )
+    for line in (
+        "scroll 200" + failure,
+        "progress" + failure,
+        "select 10 20" + failure,
+        "click 1 2 Label" + failure,
+        f"{command}   FAILED: {partial['message']}",
+    ):
+        text = asyncio.run(runner.step_text("request", [line, line]))
+        assert text.endswith(f"{line}\n{line}")
+
+
+def test_a_progress_message_can_match_a_rejected_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid = f"progress   FAILED: {model.COMMAND_FORMAT}"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert texts[-1].splitlines().count(valid) == 2
+        assert texts[-1].count("rejected 2 times") == 2
+
+    run_script(
+        monkeypatch,
+        [
+            "progress\n",
+            "progress\n",
+            f"{valid}\n{valid}\nprogress\n",
+            "progress\n",
+            "done Finished",
+        ],
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid,separator",
+    [
+        ("click [324, 522] Open review", "wait"),
+        ("click 1160 224 Chart", "wait"),
+        ("click 1160 224 Chart", "click 1161 224 Chart"),
+    ],
+)
+def test_separate_runs_of_identical_click_errors(
+    monkeypatch: pytest.MonkeyPatch, invalid: str, separator: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert texts[-1].count(invalid) == 2
+        assert texts[-1].count("rejected 2 times") == 2
+        assert separator in texts[-1]
+        assert answer == "Finished"
+
+    misses = [invalid + "\n"] * 2
+    run_script(
+        monkeypatch, [*misses, separator + "\n", *misses, "done Finished"], check
+    )
+
+
+def test_only_adjacent_rejected_clicks_are_grouped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = "click [324, 522] Open review"
+
+    async def check(page, runner, answer, texts) -> None:
+        failure = texts[1].splitlines()[-1]
+        other = failure.replace("324", "420")
+        skipped = "SKIPPED: click"
+        # A real button name can contain the same feedback as a rejected command.
+        valid = failure.replace("[324, 522]", "324 522")
+        lines = [failure, skipped, failure, other, valid, valid, skipped]
+        text = await runner.step_text("request", lines)
+        assert text.endswith(
+            "\n".join([failure, failure, other, valid, valid, skipped])
+        )
+        monkeypatch.setattr(model, "DESKTOP", True)
+        runner.offers = AsyncMock(return_value=("", "", ""))
+        text = await runner.step_text("request", [failure, failure])
+        assert text.endswith(f"{failure}\n{failure}")
+
+    run_script(monkeypatch, [invalid + "\n", "done Finished"], check)
 
 
 def test_an_open_line_in_the_browser_fails_the_step(
@@ -611,6 +760,90 @@ def test_typing_replaces_and_appending_extends_the_field() -> None:
 def test_grid_sentence_is_replaceable() -> None:
     # The Claude prompt and bench/sts_steps.py swap this sentence for pixels; a reworded prompt would silently keep the grid.
     assert executor_prompts.GRID_COORDS in executor_prompts.SYSTEM_PROMPT
+
+
+def test_browser_rejects_off_grid_actions_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "fixed"
+        assert texts[1].count("FAILED: Outside the 0-1000 grid") == 1
+        assert texts[2].count("FAILED: Outside the 0-1000 grid") == 2
+        assert await page.title() == "1"
+
+    run_script(
+        monkeypatch,
+        [
+            "click 1160 224 Chart",
+            "drag 173 299 1107 299 Card",
+            "click 500 500 Chart",
+            "done fixed",
+        ],
+        check,
+        "<button style='position:absolute;inset:0' onclick='document.title=1'>Chart</button>",
+        events=events,
+    )
+    assert [e["action"]["x"] for e in events if e["type"] == "action"] == [500]
+
+
+def test_rejected_tool_line_leaves_the_reason_to_the_failure_message() -> None:
+    runner = Executor("", "local", Tabs([]), None, None)
+    action = runner.from_pixels({"action": "click", "x": 1160, "y": 224})
+    call = "<function=click><parameter=x>1160</parameter><parameter=y>224</parameter></function>"
+    assert action["message"] not in runner.tool_line(action, call)
+
+
+def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> None:
+    runner = Executor("", "local", Tabs([None]), None, None)
+    assert runner.read_action("drag 100 500 900 -1")["action"] == "unreadable"
+    for line in ("drag 0 1000 1000 0", "scroll -1200", "hold 500 500 1500 Chart"):
+        assert runner.read_action(line) == executor_actions.parse_action(line)
+
+
+@pytest.mark.parametrize(
+    "line,edge",
+    [
+        ("click 1000 500", "right"),
+        ("click 500 1000", "bottom"),
+        ("drag 500 500 1000 1000", "corner"),
+    ],
+)
+def test_browser_grid_endpoint_hits_the_last_pixel(
+    monkeypatch: pytest.MonkeyPatch, line: str, edge: str
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == edge
+        (action,) = (e for e in events if e["type"] == "action")
+        assert action["px_end" if line.startswith("drag") else "px"] == tuple(
+            await page.evaluate("released")
+        )
+
+    run_script(
+        monkeypatch,
+        [line + "\n", "done Finished"],
+        check,
+        """<div id=right style="position:fixed;right:0;inset-block:0;width:1px"></div>
+        <div id=bottom style="position:fixed;bottom:0;inset-inline:0;height:1px"></div>
+        <div id=corner style="position:fixed;right:0;bottom:0;width:1px;height:1px"></div>
+        <script>onpointerup = e => {
+          document.title = e.target.id;
+          window.released = [e.clientX, e.clientY];
+        }</script>""",
+        events=events,
+    )
+
+
+def test_browser_grid_endpoint_keeps_other_coordinates() -> None:
+    runner = Executor("", "local", Tabs([]), None, None, image_size=(1280, 800))
+    assert runner.pixel({"x": 999, "y": 1000}) == (1278.72, 799)
+    assert runner.pixel({"x": 0, "y": 999}) == (0, 799.2)
+    assert runner.pixel({"x": 1001, "y": -1}) == (1001 / 1000 * 1280, -0.8)
+    runner.model = "deepseek-flash"
+    assert runner.pixel({"x": 1000, "y": 1000}) == (1280, 800)
 
 
 def test_snap_needs_every_word_of_the_name() -> None:
@@ -3044,6 +3277,51 @@ def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
     assert waited == (screen.WAITED_NOTE if note == "NO EFFECT" else "")
 
 
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG"])
+def test_screen_change_detects_equal_luminance_colors(image_format: str) -> None:
+    """A status indicator that changes color was reported as having no effect."""
+
+    def sample(box_color: tuple[int, int, int], size: int) -> screen.ScreenSample:
+        image = Image.new("RGB", (1280, 720), "white")
+        image.paste(box_color, (266, 150, 266 + size, 150 + size))
+        buffer = io.BytesIO()
+        image.save(buffer, image_format, quality=70)
+        return screen.ScreenSample(buffer.getvalue())
+
+    red, green = (255, 0, 0), (0, 130, 0)
+    before, after = sample(red, 10), sample(green, 10)
+    assert screen.looks_same(before, after)
+    assert screen.classify_wait_change(before, after) is screen.VisualChange.UNCHANGED
+    changed_area = screen.small_change(before, after, pixels=True)
+    if image_format == "PNG":
+        assert changed_area == "266 150 to 276 160"
+    else:
+        assert changed_area
+    assert screen.no_effect(after, before, ["click 210 215 Status"]).startswith(
+        "SMALL CHANGE"
+    )
+    assert screen.no_effect(after, before, ["wait"]) == ""
+    assert (
+        screen.no_effect(sample(green, 300), sample(red, 300), ["click 210 215 Status"])
+        == ""
+    )
+    assert screen.no_effect(after, after, ["click 210 215 Status"]).startswith(
+        "NO EFFECT"
+    )
+
+
+def test_color_noise_does_not_hide_an_unchanged_screen() -> None:
+    def sample(color: tuple[int, int, int]) -> screen.ScreenSample:
+        buffer = io.BytesIO()
+        Image.new("RGB", (128, 80), color).save(buffer, "PNG")
+        return screen.ScreenSample(buffer.getvalue())
+
+    before, after = sample((128, 128, 128)), sample((130, 127, 128))
+    assert screen.no_effect(after, before, ["click 210 215 Status"]).startswith(
+        "NO EFFECT"
+    )
+
+
 @pytest.mark.parametrize("wanted", [8, 99])
 def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
     monkeypatch: pytest.MonkeyPatch, wanted: int
@@ -3245,6 +3523,28 @@ def test_a_text_of_several_lines_is_typed_whole(
 
     reply = f"{fence}click 500 {y} Body\ntype Dear Ada,\n\nSee you.\nBob\n{fence}"
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+@pytest.mark.parametrize("first", ["type Wednesday", 'type_json "Wednesday"'])
+def test_look_again_before_a_second_type_in_the_same_reply(
+    monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The replacement overwrote the search term before the model could select the other field."""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert "Wednesday" in texts[1] and "Friday" not in texts[1]
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "Wednesday"
+        assert values[2] == "Friday"
+
+    replies = [
+        f"click 500 125 Find\n{first}\ntype Friday",
+        "click 500 625 Replace\ntype Friday",
+        "done",
+    ]
+    run_script(monkeypatch, replies, check, FIELDS)
 
 
 def test_the_command_after_a_text_of_several_lines_still_runs(
@@ -3621,6 +3921,20 @@ def test_blink_keeps_the_small_change_note(monkeypatch, enabled):
     run_script(monkeypatch, [batch] * 4 + ["done"], check, html)
 
 
+def native_observation_for(page):
+    page.screen_stream = Mock(generation=0)
+    page.stop_capture = AsyncMock()
+    page.observation = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
+
+
+def blank_jpeg():
+    output = io.BytesIO()
+    Image.new("RGB", (1280, 800)).save(output, "JPEG")
+    return output.getvalue()
+
+
 @pytest.mark.parametrize("switch_window", [False, True])
 def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
@@ -3629,13 +3943,14 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     patch_all(monkeypatch, "executor", "MACOS", True)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page = Mock()
+    native_observation_for(page)
     original = Mock(size=(1280, 800), image_size=(1280, 800))
     other = Mock(size=(1280, 800), image_size=(1280, 800))
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
-    page.screenshot = AsyncMock(return_value=b"same")
+    page.screenshot = AsyncMock(return_value=blank_jpeg())
     control = {"role": "button", "name": "Other", "rect": (0, 0, 50, 50)}
     page.page_ready = AsyncMock(return_value=False)
     page.elements = AsyncMock(
@@ -3672,6 +3987,7 @@ def two_acts_on_a_mac(
     patch_all(monkeypatch, "executor", "MACOS", True)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page, prompts = Mock(), []
+    native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Mail")
@@ -3815,11 +4131,12 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     patch_all(monkeypatch, "executor", "MACOS", True)
     built, prompts = [], []
     page = Mock()
+    native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
-    page.screenshot = AsyncMock(return_value=b"same")
+    page.screenshot = AsyncMock(return_value=blank_jpeg())
     page.page_ready = AsyncMock(side_effect=lambda target: built.append(1))
     page.focus.side_effect = lambda target: "field" if built else None
     page.elements = AsyncMock(
@@ -4965,14 +5282,13 @@ def test_no_command_logs_claude_stop_reason(
 
         @property
         async def text_stream(self) -> AsyncIterator[str]:
-            if False:
-                yield ""
-            else:
-                pass
+            yield ""
 
         async def get_final_message(self) -> Mock:
             return Mock(stop_reason=self.reason)
 
+    timing = Mock()
+    monkeypatch.setattr(model, "MODEL_TIMING", Mock(get=Mock(return_value=timing)))
     reasons = iter(["max_tokens", "refusal"])
 
     async def read() -> list[tuple[dict[str, str | int], str]]:
@@ -4990,6 +5306,7 @@ def test_no_command_logs_claude_stop_reason(
         actions = asyncio.run(read())
 
     assert actions == []
+    timing.text_received.assert_not_called()
     warnings = [
         record.getMessage()
         for record in caplog.records

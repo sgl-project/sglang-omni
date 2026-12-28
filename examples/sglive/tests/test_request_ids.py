@@ -203,10 +203,16 @@ def test_events_name_their_request(
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path, speculate) as (session, socket):
+            diagnostics = []
+            session.gateway.observer = diagnostics.append
             for request in ("a", "b"):
                 socket.send(text("open the form", request))
                 await until(lambda: request in socket.ended())
             types = ["user_text", "phase", "task", "phase", "done", "ended"]
+            timings = [
+                event for event in diagnostics if event["type"] == "routing_timing"
+            ]
+            assert [event.get("request") for event in timings] == ["a", "b"]
             assert [(event["type"], event.get("request")) for event in socket.events] == [
                 ("ready", None),
                 *((kind, request) for request in ("a", "b") for kind in types),
@@ -890,6 +896,7 @@ def test_unconfirmed_change_pauses_until_explicit_resume(
                 if event["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             assert "Would you like to resume" in question["text"]
             assert gateway.task is old_task and gateway.executor is old_executor
             assert gateway.memory.lines() == memory
@@ -1185,6 +1192,7 @@ def test_recovery_question_reply_is_bound_to_the_original_request(
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             judge = AsyncMock(return_value="resume" if resume else "stop")
             patch_all(monkeypatch, "session", "judge_for_task", judge)
             session.steps.release()
@@ -1343,6 +1351,7 @@ def test_original_completion_dismisses_recovery_question(
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             session.finish_original.set()
             await until(lambda: "original" in socket.ended())
             assert gateway.pending_question is None
@@ -1522,6 +1531,7 @@ def test_typed_remark_cannot_release_a_task_after_an_unjudged_instruction_is_los
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
+            assert question["resume"] is True
             session.steps.release()
             session.candidate_gate.set()
             socket.send(

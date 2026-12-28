@@ -211,7 +211,7 @@ func settingsGroups() []struct {
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
 		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", labTasks, "sglive"}},
-		{i18n.T("Voice and AI"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
+		{i18n.T("ASR and LLM"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
 	}

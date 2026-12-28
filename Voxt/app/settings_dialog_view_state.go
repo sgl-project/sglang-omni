@@ -31,7 +31,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"permissions", translator.T("Permissions"), "Permissions microphone accessibility privacy"},
 		{"about", translator.X("settings section", "About"), "Diagnostics about version bug report"},
 		{"language-models", translator.T("LLM"), "Language models LLM services providers API"},
-		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
+		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"},
 		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
 		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
 		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},

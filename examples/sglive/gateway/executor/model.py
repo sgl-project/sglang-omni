@@ -6,8 +6,10 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
+from itertools import groupby
 
 import anthropic
 import httpx
@@ -18,6 +20,7 @@ from gateway.executor.actions import (
     TOOL_CALL,
     ActionText,
     after_thinking,
+    extract_kimi_tool_lines,
     first_tag,
     is_command,
     parse_action,
@@ -45,7 +48,9 @@ from gateway.executor.prompts import (
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
     LOG_PREFIX,
+    MODEL_TIMING,
     REASONING_TOKENS,
+    TURN,
     LineImages,
     data_url,
     executor_headers,
@@ -68,6 +73,11 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+CLICK_FORMAT = (
+    "a click needs coordinates: find the target on this screen and write click X Y NAME, "
+    "or scroll if it is out of view"
+)
+COMMAND_FORMAT = "not a valid command, write it exactly in one of the forms above"
 TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
@@ -167,6 +177,12 @@ def pixel_to_grid(value: int, span: int) -> int:
 
 
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
+
+
+class RejectedLine(str):
+    """A history entry for a command the parser rejected before dispatch."""
+
+    malformed_click: str = ""
 
 
 class BrokenReply(ValueError):
@@ -274,6 +290,7 @@ class ModelCalls:
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
+    first_prefill = None
 
     @asynccontextmanager
     async def visual_request(self):
@@ -301,6 +318,9 @@ class ModelCalls:
                 run.finish(usage, result)
 
     def observe_usage(self, data: dict) -> None:
+        timing = MODEL_TIMING.get()
+        if timing is not None and data.get("usage"):
+            timing.usage = data["usage"]
         self.usage = data.get("usage") or self.usage
         if self.speculative_usage is not None:
             self.speculative_usage.observe(data)
@@ -354,7 +374,9 @@ class ModelCalls:
 
     def tool_line(self, action: dict, call: dict | str) -> str:
         """Format a tool action for history in the same coordinate space the model emitted."""
-        if not self.pixel_coordinates:
+        if action["action"] == "unreadable":
+            return "unreadable"
+        elif not self.pixel_coordinates:
             return " ".join(str(value) for value in action.values())
         shown = action.copy()
         if isinstance(call, dict):
@@ -535,6 +557,40 @@ class ModelCalls:
             pass
 
     async def ask_model(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+        note: str = "",
+        in_parts: bool = False,
+    ):
+        started = time.monotonic()
+        first_action = True
+        async with aclosing(
+            self.model_actions(
+                client, task, history, outcome, shot, review, note, in_parts
+            )
+        ) as actions:
+            async for action, call in actions:
+                if first_action and action["action"] != "unreadable":
+                    first_action = False
+                    turn = TURN.get()
+                    if turn is not None:
+                        await turn.emit(
+                            {
+                                "type": "decision_timing",
+                                "turn": turn.id,
+                                "source": ("draft" if self.used_draft else "request"),
+                                "first_action_ms": (time.monotonic() - started) * 1000,
+                                "actionable_ns": time.monotonic_ns(),
+                            }
+                        )
+                yield action, call
+
+    async def model_actions(
         self,
         client: httpx.AsyncClient,
         task: str,
@@ -774,6 +830,15 @@ class ModelCalls:
             return
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
+        elif not yielded and not self.cut_off:
+            for kimi_line in extract_kimi_tool_lines(self.last_reply):
+                if yielded >= MAX_LINES:
+                    break
+                else:
+                    yielded += 1
+                    yield self.read_line(kimi_line)
+        else:
+            pass
 
     def log_no_command(self, attempt: str) -> None:
         """Record what the model wrote instead of a command."""
@@ -918,10 +983,11 @@ class ModelCalls:
             offered,
         )
 
-    async def step_text(self, task: str, history: list[str]) -> str:
+    async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
+        table = self.table if controls is None else controls
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
+            for number, entry in enumerate(table, 1)
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
@@ -956,6 +1022,27 @@ class ModelCalls:
             )
         else:
             pass
+        # Group before hiding SKIPPED. A skipped action also breaks a run of format errors.
+        if not DESKTOP and STYLE == "line":
+            compact = []
+            # The same text can be a rejected command with feedback or a valid option or progress message.
+            for (kind, line), group in groupby(
+                history, key=lambda item: (type(item), item)
+            ):
+                if kind is not RejectedLine:
+                    compact.extend(group)
+                    continue
+                count = len(list(group))
+                if count == 1:
+                    compact.append(line)
+                elif line.malformed_click:
+                    compact.append(
+                        f"{line.malformed_click}   FAILED: rejected {count} times without clicking. "
+                        "Write click X Y NAME with spaces, without brackets or commas."
+                    )
+                else:
+                    compact.append(f"{line} (rejected {count} times)")
+            history = compact
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
@@ -965,9 +1052,15 @@ class ModelCalls:
             + ("\n".join(shown[-12:]) or "none")
         )
 
-    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+    async def step_request(
+        self, task: str, history: list[str], shot: bytes, *, controls=None
+    ) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        text = await self.step_text(task, history)
+        text = (
+            await self.step_text(task, history)
+            if controls is None
+            else await self.step_text(task, history, controls=controls)
+        )
         return self.request(
             line_body(self.model, data_url(shot), text, self.line_system_prompt())
         )
@@ -1020,6 +1113,9 @@ class ModelCalls:
                         self.claude.messages.stream(**params) as stream,
                     ):
                         async for delta in stream.text_stream:
+                            timing = MODEL_TIMING.get()
+                            if delta and timing is not None:
+                                timing.text_received()
                             started = True
                             yield delta
                         final = await stream.get_final_message()
@@ -1047,14 +1143,22 @@ class ModelCalls:
                         raise
                     await asyncio.sleep(0.5)
         body = self.request(line_body(self.model, image, text, system, max_tokens))
-        if self.prefill:
-            draft = self.prefill.take(body)
+        owner = self.first_prefill or self.prefill
+        if owner:
+            first = self.first_prefill is owner
+            draft = owner.take(body)
+            if first:
+                self.first_prefill = None
             self.used_draft = draft is not None
             if draft is not None:
-                async with aclosing(draft.read()) as lines:
-                    async for raw in lines:
-                        for content in self.read_chunk(raw):
-                            yield content
+                try:
+                    async with aclosing(draft.read()) as lines:
+                        async for raw in lines:
+                            for content in self.read_chunk(raw):
+                                yield content
+                finally:
+                    if first:
+                        owner.close()
                 return
             else:
                 pass
@@ -1071,6 +1175,9 @@ class ModelCalls:
             reply.raise_for_status()
             async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
+                    timing = MODEL_TIMING.get()
+                    if content and timing is not None:
+                        timing.text_received()
                     yield content
 
     async def drawing_path(
@@ -1230,6 +1337,16 @@ class ModelCalls:
                 )
             else:
                 pass
+        elif not DESKTOP and any(
+            not 0 <= action[axis] <= 1000
+            for axis in ("x", "y", "to_x", "to_y")
+            if axis in action
+        ):
+            return {
+                "action": "unreadable",
+                **({"off_grid": True} if STYLE == "line" else {}),
+                "message": "Outside the 0-1000 grid. This action did not run. Use coordinates relative to the screenshot.",
+            }
         else:
             pass
         return action
