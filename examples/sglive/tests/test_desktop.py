@@ -6983,7 +6983,7 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
     monkeypatch.setattr(ax, "hit", lambda x, y: point)
     monkeypatch.setattr(ax, "focus", lambda pid: None)
     monkeypatch.setattr(page, "foreground", lambda: target)
-    confirm = AsyncMock()
+    confirm = AsyncMock(return_value=True)
 
     async def run() -> None:
         runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
@@ -6993,9 +6993,10 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
         allowed = asyncio.create_task(runner.allowed(action, target, None))
         await asyncio.wait([allowed], timeout=0.2)
         assert allowed.done() is not waits
+        confirm.assert_not_awaited()
         runner.may_act.set()
         assert await allowed
-        confirm.assert_not_awaited()
+        assert confirm.await_count == (point == "Pay")
 
     asyncio.run(run())
 
