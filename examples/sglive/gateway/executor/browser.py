@@ -19,6 +19,7 @@ from gateway.executor.page_scripts import (
     INNERMOST_JS,
     MARK_JS,
     ON_AREA_JS,
+    OPEN_SELECT_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
     STROKES_JS,
@@ -383,7 +384,16 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
     else:
         pass
     try:
-        await page.keyboard.press(shortcut)
+        if (
+            not DESKTOP
+            and key == "Escape"
+            and await page.evaluate(f"()=>!!( {OPEN_SELECT_JS})(document)")
+        ):
+            # On macOS Escape leaves a native picker open; Tab dismisses it without
+            # firing the editor's Escape keyup handler.
+            await page.keyboard.press("Tab")
+        else:
+            await page.keyboard.press(shortcut)
     except PlaywrightError:
         # Note (BreezyB1n): a leading + is a literal key. Key-up rejects the same unknown name, so stop there.
         while not DESKTOP and (separator_index := shortcut.find("+", 1)) != -1:
@@ -1286,7 +1296,7 @@ class BrowserActions:
             if picker_open:
                 # The option can open another page, and then there is no picker left to close.
                 with suppress(PlaywrightError):
-                    await select.evaluate(close_picker)
+                    await select.press("Tab")
             else:
                 pass
         elif kind == "scroll":
