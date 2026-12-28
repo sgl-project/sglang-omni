@@ -219,22 +219,23 @@ class PreprocessingScheduler(SimpleScheduler[StagePayload, StagePayload]):
         self.encoded_texts: dict[str, EncodedTexts] = {}
         self.handoff_events = HandoffEvents()
 
-    def can_share_encoding(self, message: IncomingMessage) -> bool:
-        return (
-            message.type == "new_request"
-            and isinstance(message.data, StagePayload)
-            and not message.data.request.params.get("stream")
-        )
+    def new_request_streams(self, message: IncomingMessage) -> bool | None:
+        """Whether a new request streams; None for a resumed document."""
+        if message.type == "new_request" and isinstance(message.data, StagePayload):
+            return bool(message.data.request.params.get("stream"))
+        else:
+            return None
 
     def collect_batch(self, first_msg: IncomingMessage) -> list[IncomingMessage]:
         batch = [first_msg]
-        # note (XXXXRT666): the texts of later requests would delay the first audio of a stream and the rest of a streamed document, so those run alone.
-        while len(batch) < ENCODED_REQUESTS and self.can_share_encoding(batch[-1]):
+        streams = self.new_request_streams(first_msg)
+        # note (XXXXRT666): the texts of later complete recordings would delay the first audio of a stream, so only waiting requests of the same kind share an encoding. A resumed document has its own iterator and runs alone.
+        while streams is not None and len(batch) < ENCODED_REQUESTS:
             try:
                 message = self.inbox.get_nowait()
             except queue.Empty:
                 break
-            if self.can_share_encoding(message):
+            if self.new_request_streams(message) == streams:
                 batch.append(message)
             else:
                 self.pending_messages.append(message)

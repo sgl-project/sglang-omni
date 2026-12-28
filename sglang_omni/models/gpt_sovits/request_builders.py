@@ -290,12 +290,21 @@ class PromptFeatures:
 
 
 @dataclass(frozen=True, kw_only=True)
+class PromptText:
+    """One request's reference transcript; encoded holds its features when a batch of transcripts has produced them."""
+
+    text: str
+    encoded: PromptFeatures | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class EncodedTexts:
-    """A request's sentences and their features [bert_feature_size, phones], one sentence after the other."""
+    """A request's sentences and their features [bert_feature_size, phones], one sentence after the other, with those of its transcript when it was encoded along with other requests'."""
 
     request: GPTSoVITSRequest
     targets: list[FrontendResult]
     features: torch.Tensor
+    prompt: PromptFeatures | None = None
 
 
 class StoredPromptFeatures(TypedDict):
@@ -304,7 +313,9 @@ class StoredPromptFeatures(TypedDict):
 
 
 class PromptFeaturesCacheHook(
-    KeyedReferenceEncodeHook[str, PromptFeatures, StoredPromptFeatures, str]
+    KeyedReferenceEncodeHook[
+        PromptText, PromptFeatures, StoredPromptFeatures, PromptText
+    ]
 ):
     """Frontend and BERT output for a reference transcript, keyed by its exact text."""
 
@@ -325,17 +336,28 @@ class PromptFeaturesCacheHook(
         self.bert_encoder = bert_encoder
         self.model_revision = model_revision
 
-    def input_key(self, prompt_text: str) -> str:
-        return prompt_text
+    def input_key(self, prompt: PromptText) -> str:
+        return prompt.text
 
-    def encode_one(self, prompt_text: str) -> PromptFeatures:
-        prompt = self.frontend.process(
-            self.frontend.prepare_prompt_text(prompt_text), PROMPT_LANGUAGE
+    def encode_one(self, prompt: PromptText) -> PromptFeatures:
+        if prompt.encoded is not None:
+            return prompt.encoded
+        else:
+            return self.encode_batch([prompt])[0]
+
+    def encode_batch(self, prompts: list[PromptText]) -> list[PromptFeatures]:
+        texts = [self.frontend.prepare_prompt_text(prompt.text) for prompt in prompts]
+        results = self.frontend.process_batch(texts, PROMPT_LANGUAGE)
+        segments = [segment for result in results for segment in result.segments]
+        features = self.bert_encoder.phone_features(segments).split(
+            [len(result.phone_ids) for result in results], dim=1
         )
-        return PromptFeatures(
-            phone_ids=tuple(prompt.phone_ids),
-            bert_features=self.bert_encoder.phone_features(prompt.segments),
-        )
+        return [
+            PromptFeatures(
+                phone_ids=tuple(result.phone_ids), bert_features=prompt_features
+            )
+            for result, prompt_features in zip(results, features, strict=True)
+        ]
 
     def store_artifact(self, features: PromptFeatures) -> StoredPromptFeatures:
         return StoredPromptFeatures(
@@ -382,7 +404,9 @@ class GPTSoVITSPreprocessor:
             reference_encoder=reference_encoder, model_revision=sovits_version
         )
         self.prompt_cache: (
-            ReferenceEncodeService[str, PromptFeatures, StoredPromptFeatures, str]
+            ReferenceEncodeService[
+                PromptText, PromptFeatures, StoredPromptFeatures, PromptText
+            ]
             | None
         )
         self.reference_cache: (
@@ -440,33 +464,57 @@ class GPTSoVITSPreprocessor:
             features=self.bert_encoder.phone_features(segments),
         )
 
-    def encode_waiting(self, payloads: list[StagePayload]) -> list[EncodedTexts | None]:
-        """Pass the texts of waiting requests through the BERT models together.
+    def encode_waiting_prompts(self, texts: list[str]) -> dict[str, PromptFeatures]:
+        """Features of the transcripts that are not cached, from one pass through the BERT models; empty when fewer than two are missing."""
+        prompts = [PromptText(text=text) for text in dict.fromkeys(texts)]
+        if self.prompt_cache is not None:
+            prompts = [
+                prompt for prompt in prompts if not self.prompt_cache.is_cached(prompt)
+            ]
+        else:
+            pass
+        if len(prompts) < 2:
+            return {}
+        else:
+            features = self.prompt_hook.encode_batch(prompts)
+        return {
+            prompt.text: encoded
+            for prompt, encoded in zip(prompts, features, strict=True)
+        }
 
-        None leaves a request to prepare_batches: it streams, no other request waits in its language, or its text has an error to report.
+    def encode_waiting(self, payloads: list[StagePayload]) -> list[EncodedTexts | None]:
+        """Pass the texts and transcripts of waiting requests through the BERT models together.
+
+        None leaves a request to prepare_batches: no other request waits in its language, its text or transcript has an error to report, or a long streamed document comes before it.
         """
         encoded: list[EncodedTexts | None] = [None] * len(payloads)
         groups: dict[
             FrontendLanguage, list[tuple[int, GPTSoVITSRequest, list[str]]]
         ] = {}
         for index, payload in enumerate(payloads):
-            if payload.request.params.get("stream"):
-                continue
-            else:
-                pass
             try:
                 request = parse_request(payload.request, self.sovits_version)
                 texts = self.target_texts(request)
             except ValueError:
                 # note (XXXXRT666): prepare_batches meets the same error and fails only this request.
                 continue
-            groups.setdefault(request.language, []).append((index, request, texts))
+            if (
+                payload.request.params.get("stream")
+                and len(texts) > SMALL_DOCUMENT_SENTENCES
+            ):
+                # note (XXXXRT666): prepare_batches encodes only the first sentence of a long stream before its audio, and the requests behind it would delay that.
+                break
+            else:
+                groups.setdefault(request.language, []).append((index, request, texts))
         for group in groups.values():
             if len(group) == 1:
                 continue
             else:
                 pass
             try:
+                prompts = self.encode_waiting_prompts(
+                    [request.prompt_text for _, request, _ in group]
+                )
                 together = self.encode_texts(
                     group[0][1], [text for _, _, texts in group for text in texts]
                 )
@@ -481,6 +529,7 @@ class GPTSoVITSPreprocessor:
                     request=request,
                     targets=targets,
                     features=together.features[:, first_phone : first_phone + phones],
+                    prompt=prompts.get(request.prompt_text),
                 )
                 first_target += len(texts)
                 first_phone += phones
@@ -576,10 +625,14 @@ class GPTSoVITSPreprocessor:
             request = encoded.request
         # note (XXXXRT666): the frontend, BERT, the audio decoder and the reference encoder reject text and clips they cannot use with ValueError
         try:
+            prompt_text = PromptText(
+                text=request.prompt_text,
+                encoded=None if encoded is None else encoded.prompt,
+            )
             if self.prompt_cache is None:
-                prompt = self.prompt_hook.encode_one(request.prompt_text)
+                prompt = self.prompt_hook.encode_one(prompt_text)
             else:
-                prompt = self.prompt_cache.get_or_encode(request.prompt_text)
+                prompt = self.prompt_cache.get_or_encode(prompt_text)
             texts = self.target_texts(request) if encoded is None else []
             reference_audio = ReferenceAudio(
                 source=request.reference_audio_source,

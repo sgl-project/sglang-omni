@@ -792,9 +792,10 @@ def test_streams_and_resumed_documents_do_not_wait_for_the_texts_of_later_reques
     None
 ):
     scheduler = PreprocessingScheduler(Mock(spec=GPTSoVITSPreprocessor))
-    for name in ("wav 0", "wav 1", "stream", "wav 2", "wav 3", "document", "wav 4"):
+    names = "wav 0", "wav 1", "stream 0", "document", "stream 1", "stream 2", "wav 2"
+    for name in names:
         request = voice_request("你好", 0.5)
-        request.params["stream"] = name == "stream"
+        request.params["stream"] = name.startswith("stream")
         payload = StagePayload(request_id=name, request=request, data=None)
         work = iter([payload]) if name == "document" else payload
         scheduler.enqueue(IncomingMessage(name, "new_request", work))
@@ -804,10 +805,10 @@ def test_streams_and_resumed_documents_do_not_wait_for_the_texts_of_later_reques
         batches.append([message.request_id for message in batch])
     assert batches == [
         ["wav 0", "wav 1"],
-        ["stream"],
-        ["wav 2", "wav 3"],
+        ["stream 0"],
         ["document"],
-        ["wav 4"],
+        ["stream 1", "stream 2"],
+        ["wav 2"],
     ]
 
 
@@ -965,12 +966,12 @@ def test_waiting_requests_share_one_encoder_pass_and_keep_their_own_features() -
         )
     ]
     payloads[2].request.params["stream"] = True
-    alone = [preprocessor(payloads[index]).data for index in (0, 3)]
+    alone = [preprocessor(payloads[index]).data for index in (0, 2, 3)]
     bert.batch_sizes.clear()
     encoded = preprocessor.encode_waiting(payloads)
-    assert bert.batch_sizes == [3]
-    assert [texts is None for texts in encoded] == [False, True, True, False]
-    for index, expected in zip((0, 3), alone, strict=True):
+    assert bert.batch_sizes == [4]
+    assert [texts is None for texts in encoded] == [False, True, False, False]
+    for index, expected in zip((0, 2, 3), alone, strict=True):
         work = preprocessor.prepare_batches(
             payloads[index], stream_first=False, encoded=encoded[index]
         )
@@ -979,7 +980,68 @@ def test_waiting_requests_share_one_encoder_pass_and_keep_their_own_features() -
         ):
             assert torch.equal(row.phone_ids, other.phone_ids)
             assert torch.equal(row.bert_features, other.bert_features)
-    assert bert.batch_sizes == [3]
+    assert bert.batch_sizes == [4]
+
+
+def test_a_long_stream_and_the_requests_behind_it_keep_its_first_sentence_first() -> (
+    None
+):
+    bert = PhoneIdBertEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=bert,
+        reference_encoder=RecordingReferenceEncoder(),
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=False,
+    )
+    payloads = []
+    for text in ("第一句话。", "第二句话。", "这一句话要读完。" * 5, "最后一句话。"):
+        request = voice_request(text, 0.0)
+        request.params["stream"] = True
+        payloads.append(StagePayload(request_id=text, request=request, data=None))
+    encoded = preprocessor.encode_waiting(payloads)
+    assert bert.batch_sizes == [2]
+    assert [texts is None for texts in encoded] == [False, False, True, True]
+
+
+@pytest.mark.parametrize("reference_cache", [True, False])
+def test_waiting_transcripts_share_a_pass_and_keep_their_own_features(
+    reference_cache: bool,
+) -> None:
+    bert = PhoneIdBertEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=bert,
+        reference_encoder=RecordingReferenceEncoder(),
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=reference_cache,
+    )
+    transcripts = ["甲", "乙丙", "甲", "旧的"]
+    payloads = [
+        StagePayload(
+            request_id=str(index),
+            request=voice_request("你好世界", 0.0, transcript),
+            data=None,
+        )
+        for index, transcript in enumerate(transcripts)
+    ]
+    alone = [preprocessor(payload).data for payload in payloads]
+    if preprocessor.prompt_cache is not None:
+        preprocessor.prompt_cache.cache.clear()
+        preprocessor(payloads[3])
+    else:
+        pass
+    bert.batch_sizes.clear()
+    encoded = preprocessor.encode_waiting(payloads)
+    assert bert.batch_sizes == [2 if reference_cache else 3, 4]
+    for payload, texts, expected in zip(payloads, encoded, alone, strict=True):
+        work = preprocessor.prepare_batches(payload, stream_first=False, encoded=texts)
+        row, other = next(work).data.sentences[0], expected.sentences[0]
+        assert torch.equal(row.phone_ids, other.phone_ids)
+        assert torch.equal(row.bert_features, other.bert_features)
+    assert len(bert.batch_sizes) == 2
 
 
 def test_streamed_first_sentence_keeps_its_seed_and_only_encodes_the_voice_once() -> (
