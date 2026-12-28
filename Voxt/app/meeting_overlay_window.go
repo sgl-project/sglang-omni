@@ -73,7 +73,8 @@ func (a *app) rebuildMeetingOverlay() {
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, meetingCardInput{
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
-		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto, Size: a.meetingCardSize(area),
+		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto,
+		Size: a.meetingCardSize(area), Scale: a.prefs.Appearance.Scale,
 		SpeakerModel: a.modelStatus[models.SpeakerDiarization],
 		ActionError:  a.meetAction,
 	})
@@ -131,7 +132,12 @@ func (a *app) syncMeetingOverlay() {
 	a.meetingOverlayDragged()
 	area, screen := a.meetingOverlayArea()
 	corner := meetingCardHome(area, screen)
-	switch at := a.prefs.Features.Meeting.CardAt; {
+	at := a.prefs.Features.Meeting.CardAt
+	strip := a.meetOvView.Shape == meetingShapeStrip
+	switch {
+	case strip && a.prefs.Features.Meeting.StripAt != nil: // a manual drag wins over the edge home
+		at = a.prefs.Features.Meeting.StripAt
+		corner = mygo.Point{X: at.X, Y: at.Y}
 	case a.meetOvView.AtEdge:
 		if a.presenting != "" {
 			area = screen // no Dock, no menu bar
@@ -155,7 +161,6 @@ func (a *app) syncMeetingOverlay() {
 	} else {
 		top += float64(model.MenuH)
 	}
-	strip := a.meetOvView.Shape == meetingShapeStrip
 	if strip != a.meetOvStrip {
 		a.meetOvStrip = strip
 		material := mygo.VibrancyHUD
@@ -163,7 +168,6 @@ func (a *app) syncMeetingOverlay() {
 			material = mygo.VibrancyNone
 		}
 		a.meetOvWin.SetVibrancy(material)
-		a.meetOvWin.SetMovable(!strip)
 	}
 	radius := min(float64(model.Radius), float64(model.FaceH)/2)
 	blur := mygo.VibrancyStyle{Top: top, Right: layout.Pad, Bottom: bottom, Left: float64(model.Width - layout.Pad - model.FaceW), Radius: radius, Dark: a.prefs.Overlay.Dark, Light: !a.prefs.Overlay.Dark}
@@ -195,7 +199,7 @@ func (a *app) syncMeetingOverlay() {
 // meetingOverlayDragged takes where the user moved the card to, which the
 // next meeting's card shows at too.
 func (a *app) meetingOverlayDragged() {
-	if a.meetOvWin == nil || !a.meetOvShown || a.meetOvView.AtEdge || a.meetOvResize.edges != 0 {
+	if a.meetOvWin == nil || !a.meetOvShown || a.meetOvResize.edges != 0 {
 		return // a resize moves the window itself
 	}
 	area, _ := a.meetingOverlayArea()
@@ -207,7 +211,12 @@ func (a *app) meetingOverlayDragged() {
 	a.meetOvFrame = bounds
 	corner := meetingCardCorner(bounds, a.meetOvPlaced, a.meetOvUI.menuBelow)
 	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Meeting.CardAt = &settings.CardPoint{X: corner.X, Y: corner.Y}
+		at := &settings.CardPoint{X: corner.X, Y: corner.Y}
+		if a.meetOvView.Shape == meetingShapeStrip {
+			s.Features.Meeting.StripAt = at
+		} else {
+			s.Features.Meeting.CardAt = at
+		}
 	})
 }
 
@@ -229,13 +238,20 @@ func (a *app) applyMeetingOverlayProtection() {
 func (a *app) meetingOverlayArea() (area, screen mygo.Rectangle) {
 	display := mygo.Display{}
 	at := a.prefs.Features.Meeting.CardAt
+	stripDragged := a.meetOvView.Shape == meetingShapeStrip && a.prefs.Features.Meeting.StripAt != nil
+	if stripDragged {
+		at = a.prefs.Features.Meeting.StripAt
+	}
 	switch {
-	case a.meetOvWin != nil && a.meetOvShown:
-		display = mygo.Screen.DisplayMatching(a.meetOvWin.ContentBounds())
-	case at != nil && !a.meetOvView.AtEdge:
+	case a.meetOvWin != nil && a.meetOvShown && a.overlayNative():
+		display = mygo.Screen.DisplayMatching(overlayWindowBounds(a.meetOvWin, false))
+	case at != nil && (stripDragged || !a.meetOvView.AtEdge):
 		display = mygo.Screen.DisplayMatching(mygo.Rectangle{X: at.X - meetingCardRowH, Y: at.Y - meetingCardRowH, Width: meetingCardRowH, Height: meetingCardRowH})
 	default:
 		area = a.overlayArea()
+		if !a.overlayNative() {
+			return area, area
+		}
 		return area, mygo.Screen.DisplayMatching(area).Bounds
 	}
 	return display.WorkArea, display.Bounds
@@ -296,6 +312,14 @@ func captionPointerAt(x, y float32, model meetingOverlayModel, local *meetingOve
 			return over, false
 		}
 	}
+	for _, r := range local.captionText {
+		if x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H {
+			return over, true
+		}
+	}
+	if y >= top && y < top+meetingCardRowH {
+		return over, false // the card's drag row takes the mouse, the words do not
+	}
 	return over, true
 }
 
@@ -350,7 +374,10 @@ func (a *app) watchMeetingPointer() {
 
 func (a *app) setMeetingCaptionsTop(top bool) {
 	a.meetOvUI.menu = meetingMenuNone
-	a.updateSettings(func(state *settings.Settings) { state.Features.Meeting.CaptionsTop = top })
+	a.updateSettings(func(state *settings.Settings) {
+		state.Features.Meeting.CaptionsTop = top
+		state.Features.Meeting.StripAt = nil // this menu item chooses the edge home again
+	})
 	a.syncMeetingOverlay()
 }
 

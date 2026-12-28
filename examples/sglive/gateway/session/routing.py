@@ -43,7 +43,7 @@ from gateway.session.failures import (
 )
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead
-from gateway.session.memory import EventKind
+from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ASR_URL,
     EXECUTOR_MODEL,
@@ -488,6 +488,7 @@ class Routing:
         self, vision: bool, emit: Emit, confirm: Confirm | None = None
     ) -> Executor:
         separate = vision and VISION_URL != EXECUTOR_URL
+        unsaid: list[dict] = []
 
         async def owned_emit(event: dict) -> None:
             # A reply can end the task, be declined or only say something, without an action.
@@ -507,6 +508,20 @@ class Routing:
                     or self.task.done()
                 ):
                     return
+            elif event["type"] == "done":
+                # Note (Jiaxin Deng): a correction said over the last step came after the end and was taken for a new task.
+                await executor.may_act.understood.wait()
+            else:
+                pass
+            if executor.may_act.understood.is_set():
+                while unsaid:
+                    await emit(unsaid.pop(0))
+            elif event.get("kind") == "progress":
+                # Note (Jiaxin Deng): it is not read aloud while the user speaks, and the steps after it do not wait for that.
+                unsaid.append(event)
+                return
+            else:
+                pass
             await emit(event)
 
         async def ask(question: str) -> str:
@@ -577,9 +592,12 @@ class Routing:
         self.cancel_held_change()
         self.cancel_question()
         if self.task and not self.task.done():
+            old = self.executor
             await self.stop("superseded", since)
             if self.pending is not asyncio.current_task():
                 raise asyncio.CancelledError
+            else:
+                self.record_cut_off(self.memory, old)
         if self.listen_ahead:
             self.listen_ahead.reset(keep=draft)
         if self.is_same_conversation():
@@ -610,7 +628,7 @@ class Routing:
             pass
         self.executor.click_count = click_count
         if self.composing:
-            self.executor.may_act.clear()
+            self.executor.may_act.user_types()
         else:
             self.executor.may_act.set()
         await self.front_inject(f"Current task: {text}")
@@ -639,6 +657,7 @@ class Routing:
         else:
             pass
         is_recognizing = isinstance(utterance, bytes)
+        heard_text = self.first_words.heard_text
         try:
             from_text = isinstance(utterance, str)
             if not from_text and self.checking_stop:
@@ -678,6 +697,11 @@ class Routing:
                         return
                     else:
                         self.pending_asr = None
+                    if not text and is_stop(heard_text):
+                        # Note (Jiaxin Deng): a stop said over typing was heard at once, but the whole sound came back empty.
+                        text = heard_text
+                    else:
+                        pass
                     await self.model_answered("asr")
                 if self.pending is not asyncio.current_task():
                     return
@@ -739,6 +763,11 @@ class Routing:
                     message = failure_sentence(exc, is_recognizing, self.chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
+            if self.task is asyncio.current_task() and self.executor:
+                # Note (Jiaxin Deng): a stop or a change cancels this wait, and then the failure is no news.
+                await self.executor.may_act.understood.wait()
+            else:
+                pass
             is_over = (
                 self.task is asyncio.current_task()
                 or self.task is None
@@ -766,6 +795,10 @@ class Routing:
             # Note (Jiaxin Deng): the task used to go on after a failed request, also when the lost words were a stop.
             if not is_over and self.pending is asyncio.current_task():
                 self.is_unheard = True
+                if self.executor:
+                    self.executor.may_act.clear()
+                else:
+                    pass
                 if self.locked_task() is not None:
                     # The missing words might have changed or stopped the screen task.
                     self.paused_change = True
@@ -888,6 +921,15 @@ class Routing:
             EXECUTOR_REASONING,
             **({"resume_question": True} if resume_question else {}),
         )
+        if (
+            verdict in ("change", "stop")
+            and self.executor
+            and self.pending is asyncio.current_task()
+        ):
+            # The old task takes no further step while the user finishes the sentence.
+            self.executor.may_act.clear()
+        else:
+            pass
         if verdict in ("change", "other") and not resume_question:
             await final.wait()
             if (
@@ -1820,6 +1862,16 @@ class Routing:
             and self.listen_ahead is None
         )
 
+    @staticmethod
+    def record_cut_off(memory: SessionMemory, old: Executor | None) -> None:
+        if old is not None and old.cut_off_action is not None:
+            step = action_words(old.cut_off_action)
+            memory.record(
+                EventKind.ACTION, f"CUT OFF, may have been done: {step}"[:200]
+            )
+        else:
+            pass
+
     def look_task(
         self,
         text: str,
@@ -1841,6 +1893,7 @@ class Routing:
         # Note (rickymao-apple): the planner must see the old task as interrupted, but ignore or failure can still leave it running.
         if superseding:
             memory = deepcopy(self.memory)
+            self.record_cut_off(memory, self.executor)
             memory.record(EventKind.INTERRUPTION, "superseded")
         else:
             memory = self.memory

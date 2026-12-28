@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from gateway.bar.state import Bar
+from gateway.executor.executor import ActionPermission
 from gateway.executor.requests import LOG_PREFIX
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
@@ -102,7 +103,7 @@ def test_words_for_the_user_that_are_missing_do_not_end_the_task(
 def make_gateway(task: str, irreversible: list[dict]) -> Gateway:
     gateway = Gateway()
     gateway.broadcast = AsyncMock()
-    gateway.executor = Mock(irreversible=irreversible)
+    gateway.executor = Mock(irreversible=irreversible, may_act=ActionPermission())
     gateway.task_text = task
     return gateway
 

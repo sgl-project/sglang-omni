@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -525,6 +526,17 @@ LOSSES = re.compile(
     re.I,
 )
 CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
+# Names that say a button only opens, moves around, searches or starts a reply. One that names a second act is none, and
+# a place counts only as the whole name: "Home" opens a page, "Home delivery order" may not.
+OPENS = re.compile(
+    r"^\W*(?:(?:menu|details|settings|help|home|菜单|選單|详情|詳情|设置|設定|帮助|說明|首页|首頁)\W*$"
+    r"|(?:(?:reply|search|find|open|view|show|preview|edit|compose|next|previous|prev|(?:go )?back(?!\W*up\b)|"
+    r"expand|collapse|more|filter|sort)\b"
+    r"|回复|回覆|搜索|搜尋|查找|查看|打开|打開|显示|顯示|预览|預覽|编辑|編輯|写信|寫信|写邮件|寫郵件|下一|上一|返回"
+    r"|展开|展開|收起|更多|筛选|篩選|排序)"
+    r"(?!.*(?:\b(?:and|then|or|without)\b|[&+/,:;，、：；→不并並且后後再为為])))",
+    re.I,
+)
 
 
 def one_word(name: str) -> str:
@@ -558,6 +570,21 @@ FORMATS_STORAGE = re.compile(
     r"(?:re)?format(?:\W*$|\b.*\b(?:(?:disk|drive|volume|partition|card|device)s?|usb|storage|[a-z]:(?!\w)))",
     re.I,
 )
+
+
+def is_harmless_button(labels: Iterable[str], said: str) -> bool:
+    """Whether every label of a button says that it only opens, moves around, searches or starts a reply, and neither
+    they nor the model's words for it say that it sends, pays or loses something."""
+    names = [one_word(" ".join(name.split())) for name in labels]
+    names = [name for name in names if re.search(r"\w", name)]
+    risks = (ANSWERS, RISKY, LOSSES, PLAN, COSTS, TRANSACTION, PRICE, CHARGES)
+    return (
+        bool(names)
+        and all(map(OPENS.search, names))
+        and not any(
+            rule.search(name) for name in (*names, one_word(said)) for rule in risks
+        )
+    )
 
 
 def risky_control(name: str, *, content: bool = False) -> bool:

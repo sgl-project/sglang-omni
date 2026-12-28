@@ -59,6 +59,7 @@ from gateway.executor.actions import (
     PLAN,
     contextual_risk,
     is_checkout,
+    is_harmless_button,
     one_word,
     presses_enter,
     presses_focused,
@@ -1160,6 +1161,24 @@ class DesktopPage:
             )
         risky = (text for text in labels if risky_control(text))
         return next(risky, labels[0] if labels else "")
+
+    @staticmethod
+    def may_lose(element: AX.AXUIElementRef, activates: bool, named: str) -> bool:
+        """Whether a press may lose something: on a button that does not say otherwise, or in a dialog outside a text field."""
+        role, control = ax.control_around(element)
+        if role in ("button", "menu"):
+            labels = ax.pressed_labels(element) + [
+                str(ax.attribute(control, key) or "")
+                for key in ("AXTitle", "AXDescription", "AXHelp")
+            ]
+            if not is_harmless_button(labels, named):
+                return True
+            else:
+                pass
+        else:
+            pass
+        is_caret = not activates and ax.attribute(element, "AXRole") in ax.TEXT_ROLES
+        return not is_caret and ax.is_in_dialog(element)
 
     @staticmethod
     def presses_checkout(
