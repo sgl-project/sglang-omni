@@ -272,7 +272,9 @@ The draft reserves 13% of the KV pool. The draft checkpoint sets the default blo
 
 Without the draft, ARK-ASR holds newly built requests briefly so the scheduler can admit a larger prefill batch: two request-build workers, a 32 ms deadline and a threshold of 16 requests. Opt-in speculative overlap keeps these defaults. Synchronous DFlash instead uses four workers, starts each request's build when the request arrives, and does not hold prefills. These defaults are resolved after selecting the decoding mode; explicit `request_build_max_workers`, `prefill_coalesce_wait_ms` and `early_request_builds` settings take precedence, and an explicit `prefill_coalesce_wait_ms` brings the hold back under DFlash.
 
-With these defaults, the draft against no draft on two H100s run at the same time (SeedTTS, streamed, prefix cache off, EN c1–c16 and ZH c4–c16) gave 1.4–2.2x throughput, lower E2E p95 at every load, and first-text p95 at most 0.8 ms later. With the earlier 0.5 ms hold and builds started by the scheduler loop, the same runs put c8 first text 17–22 ms later.
+When coalescing is enabled, a partial prefill batch may wait while request builds, deferred admissions, or backlogged builds remain. Once that work drains, the batch is admitted immediately unless decode is active and the batch contains a request that hit the embedding cache before mel extraction. In that case, the batch can still wait for the request threshold or deadline. Requests without the pre-LM encoder service do not count as cache hits.
+
+For the scheduling defaults introduced in [#4465](https://github.com/sgl-project/sglang-omni/pull/4465), the draft against no draft on two H100s run at the same time (SeedTTS, streamed, prefix cache off, EN c1–c16 and ZH c4–c16) gave 1.4–2.2x throughput, lower E2E p95 at every load, and first-text p95 at most 0.8 ms later. With the earlier 0.5 ms hold and builds started by the scheduler loop, the same runs put c8 first text 17–22 ms later.
 
 For example, to use the 32 ms no-draft deadline with DFlash:
 
@@ -284,10 +286,7 @@ sgl-omni serve \
   --port 8000
 ```
 
-Admission is released after either the request threshold or wait deadline is
-reached; it can release earlier when pending request-build work drains. Set
-`--asr.factory.prefill_coalesce_requests 0` to disable coalescing. Tune these values for the
-target request distribution and latency requirements.
+Set `--asr.factory.prefill_coalesce_requests 0` to disable coalescing. Set `--asr.factory.prefill_coalesce_after_builds_during_decode false` to also release cache-hit waves as soon as build work drains. Tune these values for the target request distribution and latency requirements.
 
 ### Pre-LM Audio Encoder
 
@@ -303,7 +302,9 @@ fingerprint plus a namespace digest of the encoder pipeline (checkpoint path,
 model config including `merge_factor`, mel front-end fields, dtype, attention
 backend). Changing any of those re-keys the cache rather than serving a stale
 embedding. Concurrent requests for identical audio are deduplicated
-single-flight, so the clip is encoded once.
+single-flight, so the clip is encoded once. Validated cache hits skip mel
+feature extraction and audio encoding; audio loading, resampling, and content
+fingerprinting still run before the lookup.
 
 Request building submits encoder work without waiting for the GPU. The
 scheduler holds the built LM request outside its waiting queue until that
