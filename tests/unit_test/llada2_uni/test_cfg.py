@@ -642,7 +642,8 @@ class AttentionBackendFactory(Protocol):
         pytest.param(
             make_attention_backend,
             marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="FlashInfer requires CUDA"
+                not FLASHINFER_INSTALLED or not torch.cuda.is_available(),
+                reason="FlashInfer requires CUDA and the FlashInfer package",
             ),
             id="flashinfer",
         ),
