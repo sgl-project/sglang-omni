@@ -239,9 +239,9 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					if bytes.Contains(b, []byte("Use these optional layouts")) || bytes.Contains(b, []byte("Weather: ☀")) {
 						t.Error("unrelated card templates in a document task")
 					}
-					count := bytes.Count(b, []byte("Voxt task guidance."))
+					count := bytes.Count(b, []byte("You run a task for a user of Voxt"))
 					t.Logf("request %d: %d bytes, %d sets of standing instructions", n, len(b), count)
-					if count != n || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
+					if count != 1 || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
 						t.Error("incorrect prompt history")
 					}
 					streamDispatchFixture(w, n, "", nil, tc.tokens)
