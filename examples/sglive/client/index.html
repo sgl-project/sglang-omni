@@ -388,6 +388,7 @@ let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
+let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
@@ -925,12 +926,14 @@ ws.onmessage = (message) => {
   }
   if (e.type === "speech_started") {
     pendingSpeech = true;
+    hasSpeechText = false;
     showText($("heard"), () => "…");
     const isActing = taskActive;
     showText($("voiceState"), () => isActing ? texts.listeningActionsOnHold : texts.listening);
   }
-  if (e.type === "speech_stopped" && pendingSpeech) showText($("voiceState"), () => texts.phases.recognizing);
+  if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
   if (e.type === "user_text") {
+    if (pendingSpeech) hasSpeechText = Boolean(e.text);
     showText($("heard"), () => e.text || "—");
     // A dictation action can finish after the next sentence starts. End recognition on the final transcript.
     if (!e.partial && taskActive && taskRoute === "dictation" && pendingQuestionId === null) {

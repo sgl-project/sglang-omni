@@ -476,6 +476,9 @@ async function run() {
   emit({ type: "user_text", text: "打开文档", partial: true });
   assert.equal(getElement("heard").textContent, "打开文档");
   assert.equal(getElement("captions").children.length, 0);
+  emit({ type: "phase", phase: "routing" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在理解指令…");
   emit({ type: "user_text", text: "打开文档", partial: false });
   assert.equal(getElement("captions").children.length, 1);
   emit({ type: "task", text: "打开文档", route: "look" });
@@ -497,6 +500,8 @@ async function run() {
   assert.equal(taskState(), "working");
   emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
   emit({ type: "speech_started" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在识别语音…");
   emit({ type: "ignored", text: "", reason: "no_speech" });
   assert.match(getElement("captions").children.at(-1).textContent, /麦克风.*打开日历/);
   assert.equal(taskState(), "working");
