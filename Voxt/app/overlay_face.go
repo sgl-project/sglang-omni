@@ -165,19 +165,37 @@ func pillUseTranscript(c *ui.Context, pill *sessionPillViewState, actions sessio
 func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
 	centered := pill.Kind == "transcribe" || pill.Kind == "translate"
+	centerWord := centered && !look.lines
 	rightPad := float32(layout.WorkEndPad)
 	if centered && !pill.Slow {
 		rightPad = layout.WorkPadX
 	}
 	row := ui.Row(c.Key("ov-working")).Fill().AlignItems(ui.Center).Gap(layout.WorkGap).
 		Padding(0, rightPad-layout.Border, 0, layout.WorkPadX-layout.Border)
-	if centered {
+	switch {
+	case centerWord:
+		row.Justify(ui.End)
+	case centered:
 		row.Justify(ui.Center)
 	}
 	row.Children(func() {
 		cancel := pill.Slow && actions != nil
-		glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+		word := func() {
+			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
+		}
+		if centerWord {
+			// Centre the word itself, not the word and its action buttons.
+			ui.Box(c).Absolute().Left(0).Right(0).Justify(ui.Center).AlignItems(ui.Center).Children(word)
+		} else {
+			word()
+		}
 		pillUseTranscript(c, pill, actions)
+		if centerWord {
+			if cancel {
+				pillControls(c, false, pill.CancelTip, actions)
+			}
+			return
+		}
 		if !cancel {
 			return
 		}

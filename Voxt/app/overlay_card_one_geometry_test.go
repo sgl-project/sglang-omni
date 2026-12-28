@@ -85,6 +85,8 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 									snapshot.Partial = text
 									record("preview")
 								}
+								snapshot.State = session.Recognizing
+								record("working")
 								snapshot.State = session.Composing
 								snapshot.Card = true
 								snapshot.Draft = text

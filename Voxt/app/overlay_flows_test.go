@@ -307,9 +307,10 @@ func TestOverlayFlows(t *testing.T) {
 					if card {
 						t.Errorf("step %v: back to the pill after the card", s)
 					}
-					// Spec 4.2: the capsule with only the glowing word.
-					if s.h != layout.WorkH || s.w > layout.PillW+3*layout.Gap+120 {
-						t.Errorf("step %v: the working capsule is %d×%d, want %d high and small", s, s.w, s.h, layout.WorkH)
+					// Spec 4.2: the capsule with only the glowing word. With captions
+					// off it also keeps the recording preview's width.
+					if s.h != layout.WorkH || (s.w > layout.PillW+3*layout.Gap+120 && s.w != previewW) {
+						t.Errorf("step %v: the working capsule is %d×%d, want %d high and its preview's width", s, s.w, s.h, layout.WorkH)
 					}
 				case ovRecording:
 					previewW = s.w

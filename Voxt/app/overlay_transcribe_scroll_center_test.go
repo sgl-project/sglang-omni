@@ -77,18 +77,13 @@ func TestTranscribeLongResultScrollsInEveryPreviewMode(t *testing.T) {
 }
 
 // TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode covers both the live
-// lines face and the compact working capsule, including after a card drag.
+// lines face and the compact working capsule at every card size, including the
+// compact face's Use transcript action.
 func TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode(t *testing.T) {
-	for _, dragged := range []bool{false, true} {
+	for _, size := range previewSizes(store.KindTranscribe) {
 		for _, liveLines := range []bool{false, true} {
-			t.Run(fmt.Sprintf("dragged-%t/live-lines-%t", dragged, liveLines), func(t *testing.T) {
-				a, _, _ := newTestApp(t)
-				a.updateSettings(func(s *settings.Settings) {
-					s.Overlay.LiveLines = liveLines
-					if dragged {
-						s.Features.CardFrames = map[string]settings.CardFrame{string(store.KindTranscribe): {W: 700}}
-					}
-				})
+			t.Run(fmt.Sprintf("%s/live-lines-%t", size.name, liveLines), func(t *testing.T) {
+				a := previewSizeApp(t, store.KindTranscribe, size, liveLines)
 				s := session.Snapshot{ID: "working", Kind: store.KindTranscribe, State: session.Recording, Partial: strings.Repeat("Meet at three tomorrow morning and bring the revised agenda. ", 12)}
 				snap(a, s)
 				s.State = session.Recognizing
@@ -96,8 +91,10 @@ func TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode(t *testing.T) {
 				if liveLines && a.ov.projection.view.Pill.LockedText == "" {
 					t.Fatal("the long preview did not retain its words for the working state")
 				}
-				tt := hudTester(a.overlayView, a.ov.frame.Width, a.ov.frame.Height)
-				frames(tt)
+				s.State = session.Composing
+				s.CanSkip = !liveLines
+				snap(a, s)
+				tt := drawPreview(a)
 				label := a.ov.projection.view.Pill.WorkingLabel
 				r, ok := tt.Find(label)
 				if !ok {

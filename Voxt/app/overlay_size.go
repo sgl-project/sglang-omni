@@ -310,6 +310,15 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		if state.Mode == ovWorking {
 			model.Width, model.Exact = workingCapsuleW(pill, measureWidth)
 			model.Height = layout.WorkH
+			if !input.Overlay.LiveLines {
+				// The compact work capsule keeps the preview's geometry, just as
+				// Translate and Rewrite do in their recording preview.
+				if configuredWidth > 0 {
+					model.Width = configuredWidth
+				} else if input.Memory.LiveID == state.SessionID {
+					model.Width = max(model.Width, input.Memory.LiveWidth)
+				}
+			}
 			if input.Overlay.LiveLines && pill.LockedText != "" { // the recording's face, as it was
 				rowW, exact := model.Width, false
 				if model.LiveID == state.SessionID {
