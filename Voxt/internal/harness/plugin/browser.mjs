@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { approval, callKey } from './approval.mjs';
-import { actingAddress, acts, loginURL, showingAddress, signInData } from './browser-page.mjs';
+import { actingAddress, actingLabel, acts, loginURL, showingAddress, signInData } from './browser-page.mjs';
 import { pause, pipeDriver, wait } from './browser-pipe.mjs';
 import { createKnown } from './known.mjs';
 import { extensionDriver } from './browser-extension.mjs';
@@ -293,10 +293,10 @@ export function taskBrowser(driver, visible, hosts, own = false) {
         named, show: driver.show,
         whole: () => JSON.stringify(seen),
         // The addresses that the page last read names as something that acts, such as "Cancel order".
-        acting: () => (seen?.controls ?? []).filter(({ href, label, shown }) => href && acts.test(label + '\n' + shown)).map((c) => c.href),
+        acting: () => (seen?.controls ?? []).filter(({ href, label, shown }) => href && actingLabel(label, shown)).map((c) => c.href),
         // The links of the page last read. With the user's account a link can act, so one that says so is left out.
         links: () => (seen?.controls ?? []).filter(({ href, label, shown }) =>
-            href && !(hosts && (acts.test(label + '\n' + shown) || actingAddress(new URL(href))))).map((c) => c.href),
+            href && !(hosts && (actingLabel(label, shown) || actingAddress(new URL(href))))).map((c) => c.href),
     };
 }
 

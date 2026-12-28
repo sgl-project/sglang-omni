@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBrowser, taskBrowser, wait } from './browser.mjs';
-import { actingAddress, showingAddress } from './browser-page.mjs';
+import { actingAddress, actingLabel, showingAddress } from './browser-page.mjs';
 import { pipeDriver } from './browser-pipe.mjs';
 
 wait.ms = 5;
@@ -1039,6 +1039,13 @@ test('an address acts by its verbs, not by the name of what it shows', () => {
         ['/post/123', false], ['/forms/post', false], ['/book/9/comment/2', false], ['/?action=post', true], ['/post/123/delete', true],
         ['/post-message', true], ['/#/post/1/publish', true], ['/unsubscribe', true], ['/cancelOrder', true],
     ]) assert.equal(actingAddress(new URL('https://a.example' + path)), acts, path);
+});
+
+test('a link acts by a short label or its first word, not by a word in a title', () => {
+    for (const [label, acts] of [
+        ['Cancel order', true], ['Yes, delete', true], ['取消订阅', true], ['Cancel my subscription to the weekly newsletter now', true],
+        ['[Fix][Voxt] Resample system audio at the aggregate device live rate', false],
+    ]) assert.equal(actingLabel(label, undefined), acts, label);
 });
 
 test('an address is only another view of its page if all of it says so', () => {
