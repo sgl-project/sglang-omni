@@ -1140,6 +1140,7 @@ class SGLModelRunner(ModelRunner):
             "NemotronVoiceChatTalker": "sglang_omni.models.nemotron_voicechat.talker:NemotronVoiceChatTalker",
             "PersonaPlexForCausalLM": "sglang_omni.models.personaplex.sglang_model:PersonaPlexForCausalLM",
             "MiniCPMO": "sglang_omni.models.minicpm_o.components.sglang_thinker:MiniCPMOThinkerForCausalLM",
+            "LlavaOnevision2_5ForConditionalGeneration": "sglang_omni.models.llava_onevision2_5.language_model:LlavaOnevision25LanguageModel",
             "LlamaForCausalLMEagle3": "sglang_omni.speculative.eagle3_draft:OmniLlamaForCausalLMEagle3",
             "ReducedVocabularyDFlashDraftModel": "sglang_omni.speculative.dflash_draft:ReducedVocabularyDFlashDraftModel",
             "ReducedVocabularyDSparkDraftModel": "sglang_omni.speculative.dspark_draft:ReducedVocabularyDSparkDraftModel",

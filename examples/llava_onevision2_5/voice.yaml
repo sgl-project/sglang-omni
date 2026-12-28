@@ -1,0 +1,82 @@
+# LLaVA-OneVision-2.5 as a voice assistant that watches a camera, on /v1/realtime and on one 80 GB GPU.
+#
+# The model runs in this server; Qwen3-ASR and Qwen3-TTS are services that this file starts first, on the same GPU.
+#   turn_detection - finds the user's speech, and by the Smart Turn model whether a pause ends it; the start of speech stops a reply that is playing
+#   asr   - turns each utterance into a question
+#   voice - gives the model one frame a second and the questions, and decides which of its answers is spoken
+#   model - LLaVA-OneVision-2.5, the stages of its session variant
+#   tts   - speaks sentence by sentence; a speech that fails ends its reply, not the session
+#
+# Run it from the repository root, because the reference recording is a path of the repository:
+#   sgl-omni serve --config examples/llava_onevision2_5/voice.yaml --enable-realtime --port 8000
+# For the 9B model add --model-path lmms-lab-encoder/LLaVA-OneVision-2.5-9B-Instruct.
+config_cls: LlavaOnevision25VoicePipelineConfig
+model_path: lmms-lab-encoder/LLaVA-OneVision-2.5-4B-Instruct
+
+stages:
+  turn_detection:
+    factory:
+      # A pause this long is looked at by the Smart Turn model. A client that asks for server_vad has to send its own silence_duration_ms, or this one ends its utterances.
+      silence_duration_ms: 160
+  thinker:
+    # Of the whole card, for the weights and the KV cache of the model; both services need room beside it.
+    gpu_memory_fraction: 0.5
+
+services:
+  - name: asr
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-ASR-1.7B, --port, "8002", --mem-fraction-static, "0.08"]
+    port: 8002
+  - name: tts
+    command: [sgl-omni, serve, --model-path, Qwen/Qwen3-TTS-12Hz-1.7B-Base, --config, examples/configs/qwen3_tts_1_7b.yaml, --port, "8005", --mem-fraction-static, "0.12"]
+    port: 8005
+
+session_nodes:
+  turn_detection:
+    stages: [turn_detection]
+    inputs: ["input:pcm16", "input:session"]
+  asr:
+    kind: openai_transcription
+    inputs:
+      - "turn_detection:pcm16"
+      - "turn_detection:session"
+      - "turn_detection:session_internal"
+    base_url: "http://127.0.0.1:8002/v1"
+    model: Qwen/Qwen3-ASR-1.7B
+  voice:
+    kind: llava_onevision_voice
+    inputs:
+      - "input:image_frame"
+      # The same controls in the same order as the recognizer gets them, and of the audio only its end; read from the client as well, a commit would count twice.
+      - "turn_detection:pcm16"
+      - "turn_detection:session"
+      - "turn_detection:session_internal"
+      - "asr:transcript"
+      # A control of the model that got lost would keep it from ever looking again.
+      - {source: "model:llava_onevision.event", feedback: true, overflow: drop_oldest, capacity: 1024}
+      - {source: "tts:session", feedback: true, overflow: drop_oldest, capacity: 1024}
+      - {kind: control, source: input, event: interrupt}
+    frame_interval_ms: 1000
+    is_proactive: true
+  model:
+    stages: [preprocessing, vision_encoder, thinker]
+    inputs:
+      - "voice:frames"
+      - {kind: control, source: voice, event: llava_onevision.cancel_answer, preempt: true}
+  tts:
+    kind: llava_onevision_speech
+    inputs:
+      - "voice:text_delta"
+      - "voice:session_internal"
+      - "input:session"
+      - {kind: control, source: voice, event: interrupt}
+    base_url: "http://127.0.0.1:8005/v1"
+    model: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+    reference_audio_path: examples/streaming_cascade/voices/vivian.wav
+    reference_text: Hi there, it is nice to meet you, and I am happy to help with whatever you need today.
+    language: auto
+
+session_publish:
+  turn_detection: [session]
+  asr: [transcript]
+  voice: [session, text_delta]
+  tts: [pcm_f32le, session]

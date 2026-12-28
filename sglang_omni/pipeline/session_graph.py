@@ -68,6 +68,7 @@ from sglang_omni.proto.streams import (
     TURN_INTERRUPTED,
     TURN_QUEUED,
     TURN_STARTED,
+    TURN_WITHDRAWN,
     YIELD_OUTPUT,
     control_type,
     edge_event,
@@ -933,12 +934,12 @@ class SessionGraphRunner(CoordinatorSessions):
             return capacity
 
     def is_interrupted(
-        self, graph: SessionGraphRuntime, target: str, chunk: TimedChunk
+        self, graph: SessionGraphRuntime, name: str, chunk: TimedChunk | OutputChunk
     ) -> bool:
-        return any(
-            is_interrupted_reply(chunk, turn)
-            for turn in graph.interrupted_turns.get(target, ())
-        )
+        """Whether the chunk, on its way to or from node name, belongs to a reply that was interrupted there. The turns stay until the graph closes, so they are looked up and never gone through."""
+        return chunk.turn in graph.interrupted_turns.get(
+            name, ()
+        ) and is_interrupted_reply(chunk, chunk.turn)
 
     async def put_graph_inbox(
         self, graph: SessionGraphRuntime, target: str, source: str, chunk: TimedChunk
@@ -1123,10 +1124,7 @@ class SessionGraphRunner(CoordinatorSessions):
             else:
                 pass
             chunk = output_chunk(output)
-            if any(
-                is_interrupted_reply(chunk, turn)
-                for turn in graph.interrupted_turns.get(name, ())
-            ):
+            if self.is_interrupted(graph, name, chunk):
                 continue
             else:
                 pass
@@ -1176,19 +1174,13 @@ class SessionGraphRunner(CoordinatorSessions):
                     )
                     await self.put_graph_inbox(graph, reader, name, reader_chunk)
                     # Note (ruoyu): The chunk passed the fence before a full edge held it, and the interrupt may have landed during the wait.
-                    if any(
-                        is_interrupted_reply(chunk, turn)
-                        for turn in graph.interrupted_turns.get(name, ())
-                    ):
+                    if self.is_interrupted(graph, name, chunk):
                         break
                     else:
                         pass
             else:
                 pass
-            if any(
-                is_interrupted_reply(chunk, turn)
-                for turn in graph.interrupted_turns.get(name, ())
-            ):
+            if self.is_interrupted(graph, name, chunk):
                 continue
             else:
                 pass
@@ -1287,10 +1279,7 @@ class SessionGraphRunner(CoordinatorSessions):
                 else:
                     pass
                 output, size = pacer.unsent.popleft()
-                if any(
-                    is_interrupted_reply(output, turn)
-                    for turn in graph.interrupted_turns.get(name, ())
-                ):
+                if self.is_interrupted(graph, name, output):
                     graph.output_bytes -= size
                     continue
                 else:
@@ -1333,7 +1322,7 @@ class SessionGraphRunner(CoordinatorSessions):
         event = control_type(output)
         if event == TURN_QUEUED:
             graph.open_turns.add(output.turn)
-        elif event in (TURN_DONE, TURN_EMPTY, TURN_INTERRUPTED):
+        elif event in (TURN_DONE, TURN_EMPTY, TURN_INTERRUPTED, TURN_WITHDRAWN):
             graph.open_turns.discard(output.turn)
             graph.eos_wake.set()
         else:
