@@ -508,6 +508,7 @@ import Testing
         #expect(s.host.active && s.state.idleTimeoutMinutes == 0, "must survive pre-first-use grace so user can return from Voxt")
 
         try await s.dictate(1, .transcribe)
+        await waitUntil { s.state.result == "done" && s.state.resultID == 1 }
         #expect(s.state.result == "done" && s.state.resultID == 1)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(s.host.active, "must stay alive until unacknowledged result is delivered")

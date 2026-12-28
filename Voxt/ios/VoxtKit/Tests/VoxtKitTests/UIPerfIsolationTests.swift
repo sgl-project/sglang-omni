@@ -83,7 +83,7 @@ import VoxtBridge
         #expect(!inactiveWave.isActive)
     }
 
-    @Test func siriWaveRunsAt60FPSAndRouteALevelPublishCadenceIsSmooth() {
+    @MainActor @Test func siriWaveRunsAt60FPSAndRouteALevelPublishCadenceIsSmooth() {
         #expect(VoxtSiriWave.frameInterval > 0)
         #expect(VoxtSiriWave.frameInterval <= (1.0 / 60.0 + 0.0001))
         // Option 1 Unidirectional Flowing Liquid Ribbon: 3+ wide graceful crests all traveling left -> right (no standing wave).

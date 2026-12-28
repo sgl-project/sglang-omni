@@ -620,7 +620,7 @@
                 "id": "mistral",
                 "account": "asr.mistral",
                 "name": "Mistral",
-                "model": "voxtral-mini-latest",
+                "model": "voxtral-mini-transcribe-3-1",
                 "where": "远程",
                 "configured": false,
                 "missing": "key",

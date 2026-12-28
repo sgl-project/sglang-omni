@@ -113,10 +113,10 @@ extension LocalEnginesTests {
         #expect(ran == 1, "4.1 GB are enough after an update")
 
         try phone.compiled(LocalRecognitionChoice.qwen3_17B)
-        let short = await #expect(throws: LocalEngineError.self) { try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { ran += 1 } }
+        let short = #expect(throws: LocalEngineError.self) { try ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { ran += 1 } }
         #expect(ran == 1 && short.flatMap { PackageProblem.shortage("\($0)")?.bytes } == (4924 - 4500) << 20, "and no less than that")
         try Qwen3ASRANEModelStore(rootDirectory: phone.cache.appendingPathComponent("model")).deleteModel()
-        let deleted = await #expect(throws: LocalEngineError.self) { try await ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { ran += 1 } }
+        let deleted = #expect(throws: LocalEngineError.self) { try ModelLoad.run(LocalRecognitionChoice.qwen3_17B) { ran += 1 } }
         #expect(ran == 1 && deleted.flatMap { PackageProblem.shortage("\($0)")?.bytes } == (5948 - 4500) << 20)
     }
 

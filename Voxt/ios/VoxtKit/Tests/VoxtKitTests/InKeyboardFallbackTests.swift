@@ -863,15 +863,13 @@ struct InKeyboardFallbackTests {
 
         for tc in cases {
             // Pass 1: start -> append -> read -> cancel strictly on @MainActor within < 200 ms.
-            let s1 = try #require(
-                KeyboardRealtimeStreamer(
-                    config: tc.config,
-                    apiKey: "test-key",
-                    overrideURL: loopback,
-                    onPartial: { _, _ in }
-                ),
-                "\(tc.name) failed to initialize"
+            let optionalS1 = KeyboardRealtimeStreamer(
+                config: tc.config,
+                apiKey: "test-key",
+                overrideURL: loopback,
+                onPartial: { _, _ in }
             )
+            let s1 = try #require(optionalS1, "\(tc.name) failed to initialize")
             #expect(s1.protocolMode == tc.expected)
             let elapsed = clock.measure {
                 s1.start()
@@ -883,14 +881,13 @@ struct InKeyboardFallbackTests {
             #expect(elapsed < .milliseconds(200), "\(tc.name) main-thread lifecycle took \(elapsed)")
 
             // Pass 2: concurrent background append + main-thread finish() must resolve cleanly without deadlock.
-            let s2 = try #require(
-                KeyboardRealtimeStreamer(
-                    config: tc.config,
-                    apiKey: "test-key",
-                    overrideURL: loopback,
-                    onPartial: { _, _ in }
-                )
+            let optionalS2 = KeyboardRealtimeStreamer(
+                config: tc.config,
+                apiKey: "test-key",
+                overrideURL: loopback,
+                onPartial: { _, _ in }
             )
+            let s2 = try #require(optionalS2)
             s2.start()
             let stressTask = Task.detached {
                 for _ in 0..<10 {

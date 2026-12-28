@@ -431,7 +431,8 @@ struct SingleSourceOfTruthEvalTests {
             speechModel: "qwen3-asr-flash-realtime-2026-02-10",
             liveStreamingEnabled: true
         )
-        let streamer = try #require(KeyboardRealtimeStreamer(config: cfg, apiKey: "sk-test", onPartial: { _, _ in }))
+        let optionalStreamer = KeyboardRealtimeStreamer(config: cfg, apiKey: "sk-test", onPartial: { _, _ in })
+        let streamer = try #require(optionalStreamer)
         let bareErr = #"{"code":"InvalidParameter","message":"Model not exist.","request_id":"r1"}"#.data(using: .utf8)!
         streamer.ingestServerEventForTesting(bareErr)
         let outcome = await streamer.finish(trailingPCM: Data())

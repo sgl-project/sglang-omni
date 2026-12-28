@@ -167,9 +167,18 @@ import Testing
         #expect(h1.utteranceGapCounts["1-5m"] == 1)
         #expect(h1.utteranceGapCounts["5-10m"] == 1)
         #expect(h1.buckets.count == 12)
-        #expect(h1.providerBreakdown.contains(where: { $0.role == "speech" && $0.provider == "Qwen3-ASR 1.7B" && $0.count == 6 }))
-        #expect(h1.providerBreakdown.contains(where: { $0.role == "language" && $0.provider == "OpenAI" && $0.errorCount == 1 }))
-        #expect(h1.stageBreakdown.contains(where: { $0.stage == "ane_compile" && $0.batteryDrainPct == 2.0 }))
+        let hasSpeechProvider = h1.providerBreakdown.contains {
+            $0.role == "speech" && $0.provider == "Qwen3-ASR 1.7B" && $0.count == 6
+        }
+        let hasLanguageProvider = h1.providerBreakdown.contains {
+            $0.role == "language" && $0.provider == "OpenAI" && $0.errorCount == 1
+        }
+        let hasCompileStage = h1.stageBreakdown.contains {
+            $0.stage == "ane_compile" && $0.batteryDrainPct == 2.0
+        }
+        #expect(hasSpeechProvider)
+        #expect(hasLanguageProvider)
+        #expect(hasCompileStage)
 
         for window in TelemetryTimeWindow.allCases {
             let s = TelemetryAnalytics.summarize(runs: runs, window: window, now: now)
