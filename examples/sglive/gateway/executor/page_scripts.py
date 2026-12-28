@@ -428,15 +428,27 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
     sheet,
     layer,
     observer,
+    mutations,
     events,
     marks;
 
   function locate(text) {
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     const nodes = [];
     let str = "";
+    let previousBlock;
     for (let n; (n = walker.nextNode());) {
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        if (n.tagName === "BR") previousBlock = null;
+        continue;
+      }
       if (!n.data || n.parentElement.closest("script,style,noscript,[hidden],template")) continue;
+      // Preserve words split by inline formatting, but not words across paragraphs.
+      let block = n.parentElement;
+      while (block !== document.body && ["inline", "contents"].includes(getComputedStyle(block).display))
+        block = block.parentElement;
+      if (nodes.length && block !== previousBlock) str += " ";
+      previousBlock = block;
       nodes.push({ n, start: str.length });
       str += n.data;
     }
@@ -502,6 +514,15 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
     }
     observer = new ResizeObserver(schedule);
     observer.observe(document.body);
+    // Reflow can move a range without resizing the body. The overlay lives outside it.
+    mutations = new MutationObserver(schedule);
+    mutations.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden", "open"],
+    });
   }
 
   function schedule() {
@@ -633,6 +654,7 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
     cancelAnimationFrame(frame);
     events.abort();
     observer.disconnect();
+    mutations.disconnect();
     if (marks && CSS.highlights.get(key) === marks) CSS.highlights.delete(key);
     host.remove();
     sheet.remove();
