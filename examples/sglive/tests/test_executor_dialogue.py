@@ -1472,7 +1472,7 @@ def test_a_give_up_is_retried_with_a_new_screenshot_then_succeeds(
 ) -> None:
     agent, prompts, closed = line_executor(
         monkeypatch,
-        ["done I cannot finish this task.", "click 500 500 Advance", "done Finished."],
+        ["ignore", "click 500 500 Advance", "done Finished."],
     )
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == "Finished."
@@ -1484,8 +1484,8 @@ def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> N
     agent, prompts, closed = line_executor(
         monkeypatch,
         [
-            "done I cannot finish this task.",
-            "done I still cannot finish this task.",
+            "ignore",
+            "ignore",
             "done I cannot finish this task.",
         ],
     )
@@ -1500,7 +1500,7 @@ def test_a_give_up_is_not_retried_when_it_must_not_be(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     agent, prompts, closed = line_executor(
-        monkeypatch, ["done I cannot finish this task."]
+        monkeypatch, ["ignore"]
     )
     if case == "stopped":
         agent.stopped.set()
@@ -1523,4 +1523,26 @@ def test_a_model_question_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> Non
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == "Finished."
     ask.assert_awaited_once()
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+
+def test_a_plain_cannot_answer_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["done 页面写着不能退货"]
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == "页面写着不能退货"
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_a_user_decline_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["click 500 500 Delete", "ignore"]
+    )
+    agent.is_risky = AsyncMock(return_value=True)
+    agent.confirm = AsyncMock(return_value=False)
+    agent.may_act.set()
+    asyncio.run(agent.run("Do it"))
+    assert agent.declined
     assert not any("Retrying" in prompt for prompt in prompts)

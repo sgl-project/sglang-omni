@@ -859,6 +859,7 @@ class PageChecks:
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
             if not repeated and not await self.confirm(prompt):
+                self.declined = True
                 await self.emit({"type": "declined", "action": action})
                 return False
             else:

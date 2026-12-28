@@ -284,6 +284,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     irreversible: list[dict] = field(default_factory=list)
     # Whether the user has confirmed an action; every request has its own executor.
     confirmed: bool = False
+    declined: bool = False
     retry_candidate: dict | None = None
     # Whether only money and permanent losses ask; the user can also say so for one task.
     approves_all: bool = APPROVE_ALL
@@ -1696,6 +1697,41 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                             break
+                        give_up = action["action"] == "ignore" or (
+                            action["action"] == "done"
+                            and action.get("reason") == "gave_up"
+                        )
+                        if (
+                            give_up
+                            and give_up_retries < 2
+                            and not self.stopped.is_set()
+                            and self.accept_request is None
+                            and not self.declined
+                            and not self.has_refused
+                            and not self.irreversible
+                            and step < MAX_STEPS
+                        ):
+                            # Re-read the screen and ask for a different approach, without
+                            # repeating an irreversible action that already happened.
+                            give_up_retries += 1
+                            previous_shot = None
+                            needs_settle = False
+                            pending_frame = None
+                            chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
+                            retry_note = (
+                                f"progress 正在重试 {give_up_retries}/2：上一次尝试失败，请看截图换办法。"
+                                if chinese
+                                else f"progress Retrying {give_up_retries}/2: the previous attempt failed, see the screenshot and try another approach."
+                            )
+                            history.append(retry_note)
+                            await self.emit(
+                                {
+                                    "type": "assistant_message",
+                                    "kind": "progress",
+                                    "text": retry_note,
+                                }
+                            )
+                            continue
                         if action["action"] == "ignore" and (
                             self.accept_request is not None
                             or (step == 0 and len(calls) == communication_results + 1)
@@ -1717,39 +1753,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         can_check = (
                             CHECKS and checks < MAX_CHECKS and step + 1 < MAX_STEPS
                         )
-                        give_up_answer = action.get("answer") or guessed
-                        if (
-                            action["action"] == "done"
-                            and give_up_retries < 2
-                            and not self.stopped.is_set()
-                            and not self.has_refused
-                            and not self.irreversible
-                            and step < MAX_STEPS
-                            and re.search(
-                                r"做不成|做不到|无法完成|没有完成|不能完成|放弃|没做成|没能完成|give up|giving up|can't|cannot|unable to|couldn't",
-                                give_up_answer,
-                                re.I,
-                            )
-                        ):
-                            # Re-read the screen and ask for a different approach, without
-                            # repeating an irreversible action that already happened.
-                            give_up_retries += 1
-                            previous_shot = None
-                            needs_settle = False
-                            pending_frame = None
-                            retry_note = (
-                                f"progress Retrying {give_up_retries}/2: "
-                                f"the previous attempt failed: {give_up_answer}"
-                            )
-                            history.append(retry_note)
-                            await self.emit(
-                                {
-                                    "type": "assistant_message",
-                                    "kind": "progress",
-                                    "text": retry_note,
-                                }
-                            )
-                            continue
                         if action["action"] == "done" and (
                             len(results) > communication_results
                             or (can_check and checked_done is None)
@@ -2188,6 +2191,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 action, number, look
                             )
                             if client_outcome == "declined":
+                                self.declined = True
                                 await self.emit({"type": "declined", "action": action})
                                 return None
                             elif client_outcome in ("stopped", "user_input"):
