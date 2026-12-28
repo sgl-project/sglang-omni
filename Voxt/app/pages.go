@@ -66,6 +66,7 @@ func (a *app) pageShown(path string) {
 		a.loadNotes() // notes_page.go
 	case tasksPath:
 		a.tasksShown() // tasks_runtime.go
+		a.checkTaskComputer(false)
 	case sglivePath:
 		a.leaveHiddenPage() // sglive_page_controller.go
 	case "/meetings":

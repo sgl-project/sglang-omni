@@ -10,7 +10,7 @@
       "All",
       "Transcribe",
       "Translate",
-      "Ask"
+      "Rewrite"
     ],
     "keep_history": false,
     "settings_available": true,
@@ -58,7 +58,7 @@
         "id": "history-rewritten",
         "title": "A formal answer",
         "failed_title": false,
-        "meta": "Ask in Notes, 5 min ago",
+        "meta": "Rewrite in Notes, 5 min ago",
         "selected": false,
         "copy_text": "A formal answer",
         "raw_copy_text": "Rewrite formally",

@@ -51,6 +51,10 @@ const (
 	ModeError = "error"
 	// ModeVADError fails the voice activity endpoints.
 	ModeVADError = "vad-error"
+	// ModeDeaf reports ready, then never reads its stdin: neither the
+	// shutdown command nor the end of stdin stops it (a server hung in
+	// its exit); only a kill ends it.
+	ModeDeaf = "deaf"
 )
 
 // Opts are a fake's options.

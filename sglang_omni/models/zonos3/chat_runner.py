@@ -598,7 +598,7 @@ class Zonos3ChatModelRunner(ModelRunner[Zonos3ChatRequestData]):
             pad_id=self.config.audio_pad_id,
             codebook_size=self.config.codebook_size,
             softcap=softcap,
-            use_chat_short_keys=current_platform.is_cuda(),
+            use_short_keys=current_platform.is_cuda(),
         ).tolist()
 
     def sample_text_id(

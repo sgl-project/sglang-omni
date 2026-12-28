@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -194,6 +195,66 @@ def show_success(runs: Runs) -> None:
     )
 
 
+def show_step_tokens(runs: Runs, logs: list[Path]) -> None:
+    """Count scheduler tokens only when every step has one unambiguous record."""
+    step_ids: dict[str, list[str]] = {}
+    measured_runs: dict[str, tuple[int, int]] = {}
+    for variant, tasks in runs.items():
+        rows = [row for group in tasks.values() for row in group]
+        step_ids[variant] = [
+            call.get("rid", "")
+            for row in rows
+            for call in row["calls"]
+            if call["kind"] == "step"
+        ]
+        measured_runs[variant] = sum(row["total_ms"] is not None for row in rows), len(
+            rows
+        )
+
+    counts = Counter(request_id for ids in step_ids.values() for request_id in ids)
+    lengths: dict[str, tuple[int, int] | None] = {}
+    record = re.compile(
+        r"ReqTimeStats\(rid=([^,\s]+), input_len=(\d+), cached_input_len=\d+, "
+        r"output_len=(\d+), attempts=\d+, type=unified\)"
+    )
+    for path in logs:
+        with path.open(encoding="utf-8", errors="replace") as source:
+            for line in source:
+                if (match := record.search(line)) and counts[match[1]] == 1:
+                    request_id, input_tokens, output_tokens = match.groups()
+                    lengths[request_id] = (
+                        None
+                        if request_id in lengths
+                        else (int(input_tokens), int(output_tokens))
+                    )
+                else:
+                    pass
+
+    print("## Step tokens from the SGLang scheduler\n")
+    lines = []
+    for variant, ids in step_ids.items():
+        found = [
+            length
+            for request_id in ids
+            if (length := lengths.get(request_id)) is not None
+        ]
+        done, total = measured_runs[variant]
+        if done == total and len(found) == len(ids):
+            prompt_tokens = sum(prompt for prompt, _ in found)
+            completion_tokens = sum(output for _, output in found)
+            tokens = [
+                str(prompt_tokens),
+                str(completion_tokens),
+                str(prompt_tokens + completion_tokens),
+            ]
+        else:
+            tokens = ["-", "-", "-"]
+        lines.append([variant, f"{done}/{total}", f"{len(found)}/{len(ids)}", *tokens])
+    table(
+        ["variant", "measured runs", "matched steps", "input", "output", "total"], lines
+    )
+
+
 def show_times(runs: Runs, sides: list[str]) -> None:
     """One value per task, the median of its passing runs, over the tasks that every side passes at least once."""
     print(f"## Time, {' and '.join(sides)}\n")
@@ -278,6 +339,14 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
     ):
         found.append("the runs were not equally parallel, so their times differ anyway")
 
+    def sharing(side: str) -> set:
+        return values(side, lambda row: row.get("session") is not None)
+
+    if len(sharing(base)) > 1 or sharing(base) != sharing(other):
+        found.append("tasks that shared a session are set against tasks that did not")
+    else:
+        pass
+
     def limits(side: str) -> set:
         return values(side, lambda row: (row["task"], row["time_limit_s"]))
 
@@ -321,13 +390,32 @@ def warnings(runs: Runs, base: str, other: str) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=Path, help="JSON lines of run.py")
+    parser.add_argument(
+        "--recall", action="store_true", help="the runs of recall, and no others"
+    )
     parser.add_argument("--base", help="variant to compare with; default the first")
+    parser.add_argument(
+        "--sglang-log",
+        type=Path,
+        action="append",
+        help="count step tokens from SGLang request time stats (repeat for more logs)",
+    )
     args = parser.parse_args()
     runs: Runs = defaultdict(lambda: defaultdict(list))
+    other_count = 0
     for path in args.files:
         for line in path.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
-            runs[row["variant"]][row["task"]].append(row)
+            if row["task"].startswith("recall.") == args.recall:
+                runs[row["variant"]][row["task"]].append(row)
+            else:
+                other_count += 1
+    if other_count and args.recall:
+        print(f"Without the {other_count} runs of other families.\n")
+    elif other_count:
+        print(f"Without the {other_count} runs of recall, which --recall shows.\n")
+    else:
+        pass
     base = args.base or next(iter(runs), None)
     if base not in runs:
         parser.error(f"no such variant: {base}; there are {', '.join(runs) or 'none'}")
@@ -335,6 +423,10 @@ def main() -> int:
     runs = {name: runs[name] for name in (base, *others)}
     show_success(runs)
     show_completion(runs)
+    if args.sglang_log:
+        show_step_tokens(runs, args.sglang_log)
+    else:
+        pass
     if not others:
         show_times(runs, [base])
     for other in others:

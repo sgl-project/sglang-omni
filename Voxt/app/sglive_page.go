@@ -37,20 +37,21 @@ func sglivePage(c *ui.Context, state *sglivePageViewState, actions sglivePageAct
 	main := ui.Local(page, "main", func() sglivePageMain { return sglivePageMain{} })
 	page.Children(func() {
 		pageColumn(c).Children(func() {
-			emptyState(c, icons.LineWaveform, state.Status, state.Hint, func() {
+			emptyState(c, icons.Soundwave, state.Status, state.Hint, func() {
 				if state.Problem != "" {
 					ui.Column(c).FillWidth().Children(func() { sglivePageProblem(c, state, actions) })
 				}
 				sglivePageButton(c, state, actions, main)
 			}).Grow(0).Shrink(0)
 			settingGroup(c, "", func() {
-				settingRowWith(c, "sglive-page-keys", i18n.T("Shortcut"), "", i18n.T("Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off."), func() {
+				settingRowWith(c, "sglive-page-keys", i18n.T("Shortcut"), "", state.KeysDo, func() {
 					if state.KeysNote != "" {
 						caption(c, state.KeysNote)
 					}
 					problemLines(c, state.KeyProblems)
 				}, func() { keyButton(c, state.Key, actions) })
-				settingRowNote(c, "sglive-page-stop", i18n.T("Stop"), i18n.T("Esc is the safest way to stop what SGLive is doing."), func() { keycap(c, "Esc") })
+				settingRowWith(c, "sglive-page-stop", i18n.T("Stop"), "", i18n.T("%s is the safest way to stop what SGLive is doing.", state.StopKeys),
+					func() { problemLines(c, state.StopProblems) }, func() { keyButton(c, state.StopKey, actions) })
 				settingRowNote(c, "sglive-page-model", i18n.T("Model"), state.Model, func() {})
 				navRow(c, "sglive-page-settings", i18n.T("SGLive settings"), "", "", func() { actions.navigate(sgliveSetupPath) })
 			})

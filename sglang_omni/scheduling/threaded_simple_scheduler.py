@@ -147,6 +147,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         self.speculative_aborts: dict[str, None] = {}
         self.aborted_futures: set[Future] = set()
         self.running = False
+        self.stopped = False
         self.abort_callback = abort_callback
 
     def initialize_worker(self) -> None:
@@ -160,8 +161,12 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
         pass
 
     def start(self) -> None:
-        self.running = True
         try:
+            with self.capacity_freed:
+                if self.stopped:
+                    return
+                else:
+                    self.running = True
             while self.running:
                 self.wait_for_capacity()
                 if not self.running:
@@ -176,7 +181,9 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                 request_id = msg.request_id
                 with self.lock:
                     try:
-                        if self.consume_reachable_tombstone(request_id):
+                        if not self.running:
+                            break
+                        elif self.consume_reachable_tombstone(request_id):
                             continue
                         else:
                             pass
@@ -191,6 +198,9 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
                     lambda fut, request_id=request_id: self.finish(request_id, fut)
                 )
         finally:
+            with self.capacity_freed:
+                self.running = False
+                self.capacity_freed.notify_all()
             if self.executor is not None:
                 self.executor.shutdown(wait=False, cancel_futures=True)
             else:
@@ -198,6 +208,7 @@ class ThreadedSimpleScheduler(Generic[ComputeInput, ComputeResult]):
 
     def stop(self) -> None:
         with self.capacity_freed:
+            self.stopped = True
             self.running = False
             self.capacity_freed.notify_all()
         self.inbox.put(IncomingMessage(request_id="", type="wakeup"))

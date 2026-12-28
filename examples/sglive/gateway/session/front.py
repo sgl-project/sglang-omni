@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import websockets
+from gateway.executor.options import PREVIEW_SCALE
 from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
 from gateway.session.options import FRONT_WS
 
@@ -35,6 +36,9 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+CONVERSATION_GENERATION: ContextVar[int | None] = ContextVar(
+    "CONVERSATION_GENERATION", default=None
+)
 MAX_REQUEST_ID_CHARACTERS = 64
 
 
@@ -80,12 +84,29 @@ class Front:
             finally:
                 REQUEST_ID.reset(token)
 
+    async def front_inject(self, text: str, *, role: str = "system") -> bool:
+        cleaned = text.strip()[:3000]
+        if not self.front or not self.front_supports_inject or not cleaned:
+            return False
+        await self.front_send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": cleaned}],
+                },
+            }
+        )
+        return self.front is not None
+
     def reset_front(self) -> None:
         self.front = None
         self.hooks.on_front_lost()
         self.front_delegate_ready = False
         self.delegate_call_id = None
         self.front_seq = 0
+        self.front_supports_inject = False
         self.mic_ms = 0.0
 
     def start_front(self) -> None:
@@ -205,6 +226,15 @@ class Front:
                         if kind == "session.updated" and self.front is not front:
                             self.front = front
                             self.front_delegate_ready = FRONT_DELEGATE
+                            granted = (
+                                event.get("session", {})
+                                .get("sglang", {})
+                                .get("granted")
+                                or {}
+                            )
+                            self.front_supports_inject = bool(
+                                granted.get("supports_text_injection")
+                            )
                             await self.broadcast(
                                 {
                                     "type": "front_ready",
@@ -282,7 +312,9 @@ class Front:
             try:
                 page = self.tabs.page
                 url = page.url
-                shot = await page.screenshot(type="jpeg", quality=55, timeout=2000)
+                shot = await page.screenshot(
+                    type="jpeg", quality=55, timeout=2000, **PREVIEW_SCALE
+                )
                 if preview:
                     titles = await self.tabs.titles()
                 if self.tabs.page is not page or page.url != url:

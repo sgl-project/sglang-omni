@@ -2,6 +2,7 @@
   "name": "home-helper-reason-handshake",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": true,
     "slogan": {
       "before": "Press ",
@@ -53,20 +54,32 @@
       }
     ],
     "activity": {
-      "any": true,
       "stats": [
         {
-          "value": "100",
-          "label": "characters spoken"
+          "value": "120",
+          "label": "Today"
         },
         {
-          "value": "2 min",
-          "label": "saved compared with typing"
+          "value": "150",
+          "label": "30 days"
         },
         {
           "value": "200",
-          "label": "characters a minute"
+          "label": "Per minute"
+        },
+        {
+          "value": "—",
+          "label": "Latency"
         }
+      ],
+      "weekdays": [
+        "S",
+        "M",
+        "T",
+        "W",
+        "T",
+        "F",
+        "S"
       ],
       "weeks": [
         [
@@ -886,6 +899,239 @@
             "future": true
           }
         ]
+      ],
+      "months": [
+        {
+          "week": 4,
+          "label": "Sep"
+        },
+        {
+          "week": 8,
+          "label": "Oct"
+        },
+        {
+          "week": 12,
+          "label": "Nov"
+        },
+        {
+          "week": 17,
+          "label": "Dec"
+        },
+        {
+          "week": 21,
+          "label": "Jan"
+        }
+      ],
+      "levels": 4,
+      "can_back": true,
+      "can_forward": false
+    },
+    "insights": {
+      "kind": "highlights",
+      "theme": 0,
+      "title": "Me and Voxt, lately",
+      "move": 0,
+      "date": "Jan 2, 2026",
+      "stats": [
+        {
+          "parts": [
+            {
+              "value": "151",
+              "unit": "characters"
+            }
+          ],
+          "label": "Characters dictated"
+        },
+        {
+          "parts": [
+            {
+              "value": "2",
+              "unit": "minutes"
+            }
+          ],
+          "label": "Time saved"
+        },
+        {
+          "parts": [
+            {
+              "value": "200",
+              "unit": "characters a minute"
+            }
+          ],
+          "label": "Average speed"
+        },
+        {
+          "parts": [
+            {
+              "value": "1",
+              "unit": "minute"
+            }
+          ],
+          "label": "Time spoken"
+        }
+      ],
+      "days": [
+        {
+          "parts": [
+            {
+              "value": "3",
+              "unit": "days"
+            }
+          ],
+          "label": "Active days"
+        },
+        {
+          "parts": [
+            {
+              "value": "1",
+              "unit": "day"
+            }
+          ],
+          "label": "Current streak"
+        },
+        {
+          "parts": [
+            {
+              "value": "1",
+              "unit": "day"
+            }
+          ],
+          "label": "Longest streak"
+        }
+      ],
+      "weeks": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          -1
+        ]
+      ],
+      "months": [
+        "",
+        "",
+        "",
+        "",
+        "Nov",
+        "",
+        "",
+        "",
+        "",
+        "Dec",
+        "",
+        "",
+        ""
       ]
     },
     "models": [

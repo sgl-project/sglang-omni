@@ -67,9 +67,9 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 		ReturnFinishes:         input.Features.ReturnFinishes,
 		Preset:                 buildShortcutPresetPickerViewState(translator, input.Features, input.AccessibilityInstalled, false),
 	}
-	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.PasteLast, hotkey.CancelID) {
+	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.SGLiveStop, hotkey.PasteLast, hotkey.CancelID) {
 		if feature == hotkey.Note && input.Features.IsHidden(settings.HideNotes) || feature == hotkey.Meeting && input.Features.IsHidden(settings.HideMeetings) ||
-			feature == hotkey.Task && !input.Features.TasksOn || feature == hotkey.SGLive && !input.Features.SGLive.On {
+			feature == hotkey.Task && !input.Features.TasksOn || (feature == hotkey.SGLive || feature == hotkey.SGLiveStop) && !input.Features.SGLive.On {
 			continue
 		}
 		bindings := hotkey.HotkeysOf(input.Features, feature)
@@ -98,7 +98,7 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 		icon = "rewrite"
 	case hotkey.PasteLast:
 		icon = "paste"
-	case hotkey.CancelID:
+	case hotkey.CancelID, hotkey.SGLiveStop:
 		icon = "cancel"
 	case hotkey.Note:
 		icon = "note"
@@ -120,6 +120,8 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 	}
 	if binding != nil {
 		row.KeyText = uitext.HotkeyTextFor(translator, binding.Keys)
+	} else if feature == hotkey.SGLiveStop {
+		row.KeyText = uitext.HotkeyTextFor(translator, settings.DefaultCancel)
 	}
 	id := hotkey.ID(feature, index)
 	row.Key = buildKeyButtonViewState(translator, recording, id, row.Title, row.KeyText)
@@ -165,7 +167,7 @@ func presetAboutFor(translator *i18n.Translator, preset string) string {
 	case settings.PresetCommand:
 		return translator.T("%s combination: %s only, away from the letter keys. Good if you keep Option for typing.", uitext.HotkeyTextFor(translator, "RightCommand"), uitext.HotkeyTextFor(translator, "RightCommand"))
 	case settings.PresetMouseMiddle:
-		return translator.T("Middle mouse + %s: click the wheel to transcribe, %s to ask. Mouse shortcuts need Accessibility.", uitext.HotkeyTextFor(translator, "Fn+Shift"), uitext.HotkeyTextFor(translator, "Fn+Control"))
+		return translator.T("Middle mouse + %s: click the wheel to transcribe, %s to rewrite. Mouse shortcuts need Accessibility.", uitext.HotkeyTextFor(translator, "Fn+Shift"), uitext.HotkeyTextFor(translator, "Fn+Control"))
 	}
 	return ""
 }

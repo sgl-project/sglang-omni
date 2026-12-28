@@ -16,6 +16,7 @@ from sglang_omni.models.zonos3.batched_decode import (
 from sglang_omni.models.zonos3.components.codec import (
     BOUNDARY_HOLDBACK_FRAMES,
     EXTERNAL_SAMPLES_PER_FRAME,
+    SAMPLE_RATE_HZ,
 )
 from sglang_omni.models.zonos3.components.codec_stream import Zonos3DecoderStream
 from sglang_omni.proto.session import SessionOperation
@@ -29,6 +30,8 @@ from sglang_omni.scheduling.audio_vocoder import group_codec_rows
 MAX_STEP_LENGTH_GROUPS = 2
 # note (zhaochenyang20): A playing stream is decoded only once its buffered audio runs out within this long, so each decode of its whole prefix carries more frames; 0.4 s is the old urgency margin of a 6-frame chunk, and 0.8 s was no better on SeedTTS EN.
 PLAYBACK_DECODE_HORIZON_SECONDS = 0.4
+# note (XXXXRT666): On H200 a second chunk could buffer six seconds of audio, leaving the final behind new streams for five seconds. Give the final a turn after 2.4 s of playback while still serving streams running dry first.
+FINAL_PLAYBACK_AGE_SECONDS = 2.4
 
 
 @dataclass(kw_only=True)
@@ -47,25 +50,36 @@ class Zonos3StreamState:
 
 
 class DecodeUrgency(IntEnum):
-    """Decode order of a stream: running dry within PLAYBACK_DECODE_HORIZON_SECONDS, not played yet, or audio buffered."""
+    """Serve streams running dry, aged finals, first audio, then buffered streams."""
 
     DUE = 0
-    UNPLAYED = 1
-    BUFFERED = 2
+    AGED_FINAL = 1
+    UNPLAYED = 2
+    BUFFERED = 3
 
 
 def step_urgency(
     state: Zonos3StreamState, now_seconds: float
 ) -> tuple[DecodeUrgency, float]:
-    """The stream's urgency and its playback deadline in seconds, which orders streams of one urgency."""
+    """Order aged finals by playback start and other playing streams by deadline."""
     if state.playback_deadline_seconds is None:
         return (DecodeUrgency.UNPLAYED, 0.0)
     elif (
         state.playback_deadline_seconds <= now_seconds + PLAYBACK_DECODE_HORIZON_SECONDS
     ):
         return (DecodeUrgency.DUE, state.playback_deadline_seconds)
+    elif state.is_finished:
+        playback_start = (
+            state.playback_deadline_seconds
+            - state.emitted_sample_count / SAMPLE_RATE_HZ
+        )
+        if now_seconds - playback_start >= FINAL_PLAYBACK_AGE_SECONDS:
+            return (DecodeUrgency.AGED_FINAL, playback_start)
+        else:
+            pass
     else:
-        return (DecodeUrgency.BUFFERED, state.playback_deadline_seconds)
+        pass
+    return (DecodeUrgency.BUFFERED, state.playback_deadline_seconds)
 
 
 def is_chunk_ready(state: Zonos3StreamState, *, steady_chunk_frames: int) -> bool:
@@ -191,6 +205,5 @@ def decode_prefixes(
     return batched_decode.decode_waveforms(
         prefixes,
         sample_ranges,
-        exact_prefix_count=len(final_codes),
         decoder_streams=decoder_streams,
     )

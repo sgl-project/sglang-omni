@@ -38,6 +38,14 @@ class ScreenSample:
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
 
+    def inherit_features_from(self, source: ScreenSample | None) -> ScreenSample:
+        """Reuse computed features from a byte-identical screenshot."""
+        if source is not None and source is not self and source.data == self.data:
+            for name in ("thumbnail", "pacing_thumbnail"):
+                if name in vars(source) and name not in vars(self):
+                    vars(self)[name] = vars(source)[name]
+        return self
+
     @cached_property
     def thumbnail(self) -> Image.Image:
         return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))
@@ -56,6 +64,8 @@ CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
+# Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
+SCROLL_WAIT_S = 10
 
 
 def screen_change(a: ScreenSample, b: ScreenSample) -> float:

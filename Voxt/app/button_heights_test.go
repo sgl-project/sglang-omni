@@ -13,7 +13,7 @@ import (
 func TestButtonHeights(t *testing.T) {
 	var els []ui.Element
 	var hs []float32
-	names := []string{"ui.Button", "primary", "primaryIcon", "secondaryIcon", "ghost", "ghostIcon", "dropButton", "record"}
+	names := []string{"ui.Button", "primary", "secondaryIcon", "ghost", "ghostIcon", "dropButton", "record"}
 	view := func(c *ui.Context) {
 		th := *c.Theme()
 		styleTheme(&th, "")

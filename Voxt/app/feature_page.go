@@ -44,12 +44,13 @@ func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceV
 				}
 			})
 			if test.Off && settingsSearchQuery == "" {
-				groupNote(c, i18n.T("Nothing is sent to the AI while this is off: no rules, no dictionary. Your words are typed as heard."))
+				groupNote(c, i18n.T("Nothing is sent to the LLM while this is off: no rules, no dictionary. Your words are typed as heard."))
 			}
 		})
 	case "translate":
 		settingGroup(c, "", func() { translateSettings(c, &state.Prompt, actions, local) })
 	}
+	settingGroup(c, "", func() { featureCardSetting(c, state, actions) })
 	if settingsSearchQuery == "" {
 		featurePreview(c, state)
 	}
