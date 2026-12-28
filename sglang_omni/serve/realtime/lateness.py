@@ -16,12 +16,13 @@ SUSTAINED_LATE_UNITS = 12
 class UnitLatenessMonitor:
     """Ages every unit from the arrival of its last sample to its answer.
 
-    A unit is late when its answer takes longer than the unit lasts, so the next one is already waiting. The monitor only reports; every accepted sample still reaches the model.
+    A unit is late when its answer takes longer than max_unanswered_units units last, so input waits outside the pipeline. The monitor only reports; every accepted sample still reaches the model.
     """
 
     def __init__(self, session_id: str, *, unit_ms: float, sample_rate_hz: int) -> None:
         self.session_id = session_id
         self.unit_ms = unit_ms
+        self.max_unanswered_units = 1
         self.sample_rate_hz = sample_rate_hz
         self.arrivals: deque[tuple[int, float]] = deque()
         self.ages_ms: list[float] = []
@@ -30,8 +31,8 @@ class UnitLatenessMonitor:
         self.max_wait_ms = 0.0
         self.max_run_ms = 0.0
         self.max_queued_output_bytes = 0
-        self.unit_started_s: float | None = None
-        self.unit_arrived_s: float | None = None
+        # Arrival, when its input was seen, and start of each unit without an answer yet.
+        self.unanswered: deque[tuple[float | None, float]] = deque()
         self.late_units = 0
         self.late_streak = 0
         self.longest_late_streak = 0
@@ -54,29 +55,29 @@ class UnitLatenessMonitor:
         )
 
     def unit_started(self, end_sample: int, now_s: float) -> None:
-        self.unit_arrived_s = None
+        arrived_s = None
         while self.arrivals and self.arrivals[0][0] < end_sample:
             self.arrivals.popleft()
         if self.arrivals:
-            self.unit_arrived_s = self.arrivals[0][1]
-            self.max_wait_ms = max(
-                self.max_wait_ms, (now_s - self.unit_arrived_s) * 1000
-            )
+            arrived_s = self.arrivals[0][1]
+            self.max_wait_ms = max(self.max_wait_ms, (now_s - arrived_s) * 1000)
         else:
             pass
-        self.unit_started_s = now_s
+        self.unanswered.append((arrived_s, now_s))
 
     def unit_answered(self, now_s: float, *, queued_output_bytes: int) -> None:
         self.max_queued_output_bytes = max(
             self.max_queued_output_bytes, queued_output_bytes
         )
-        if self.unit_arrived_s is None or self.unit_started_s is None:
+        arrived_s, started_s = self.unanswered.popleft()
+        if arrived_s is None:
             return
         else:
-            age_ms = (now_s - self.unit_arrived_s) * 1000
-        self.max_run_ms = max(self.max_run_ms, (now_s - self.unit_started_s) * 1000)
+            age_ms = (now_s - arrived_s) * 1000
+        self.max_run_ms = max(self.max_run_ms, (now_s - started_s) * 1000)
         self.ages_ms.append(age_ms)
-        if age_ms > self.unit_ms:
+        late_after_ms = self.unit_ms * self.max_unanswered_units
+        if age_ms > late_after_ms:
             self.late_units += 1
             self.late_streak += 1
             self.longest_late_streak = max(self.longest_late_streak, self.late_streak)
@@ -87,7 +88,7 @@ class UnitLatenessMonitor:
             logger.warning(
                 f"Realtime session {self.session_id} is behind real time: "
                 f"{self.late_streak} units in a row late, the last by "
-                f"{age_ms - self.unit_ms:.0f} ms"
+                f"{age_ms - late_after_ms:.0f} ms"
             )
         elif self.is_behind and self.late_streak == 0:
             self.is_behind = False

@@ -374,6 +374,14 @@ class SessionRuntime:
                 else:
                     pass
                 self.adapter = adapter
+                if self.lateness is not None:
+                    self.lateness.max_unanswered_units = adapter.max_unanswered_units
+                    if adapter.max_unanswered_units > 1:
+                        adapter.unit_answered = self.note_unit_answered
+                    else:
+                        pass
+                else:
+                    pass
                 if self.close_task is not None:
                     # Note (Junnan Li): Admission cleanup belongs to the closing owner; do not publish OPEN here.
                     return
@@ -1046,11 +1054,8 @@ class SessionRuntime:
                 finally:
                     self.is_unit_in_flight = False
                 self.mark_activity()
-                if self.lateness is not None:
-                    self.lateness.unit_answered(
-                        time.monotonic(),
-                        queued_output_bytes=self.output_buffer.queued_bytes,
-                    )
+                if self.adapter.max_unanswered_units == 1:
+                    self.note_unit_answered()
                 else:
                     pass
                 if isinstance(consumption, tuple):
@@ -1193,6 +1198,14 @@ class SessionRuntime:
         else:
             pass
         await asyncio.shield(self.close_task)
+
+    def note_unit_answered(self) -> None:
+        if self.lateness is None:
+            return
+        else:
+            self.lateness.unit_answered(
+                time.monotonic(), queued_output_bytes=self.output_buffer.queued_bytes
+            )
 
     async def run_close(self, reason: str, event_id: str | None = None) -> None:
         self.close_reason = reason

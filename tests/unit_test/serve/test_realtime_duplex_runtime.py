@@ -731,6 +731,26 @@ async def test_a_cancel_tells_the_adapter_how_much_input_came_before_it() -> Non
     assert adapter.cancelled_at == UNIT_BYTES * 3 // 2
 
 
+@pytest.mark.asyncio
+async def test_an_adapter_with_several_units_reports_its_own_answers() -> None:
+    class TwoUnitAdapter(GatedAdapter):
+        max_unanswered_units = 2
+
+    adapter = TwoUnitAdapter([])
+    adapter.release.set()
+    async with open_runtime(
+        adapter, capabilities=Capabilities(reports_unit_lateness=True)
+    ) as runtime:
+        assert runtime.lateness is not None
+        assert runtime.lateness.max_unanswered_units == 2
+        await runtime.append(b"\1" * UNIT_BYTES * 2, 0, None, "client_append_0")
+        await receive_until(runtime, UnitCompleted)
+        assert runtime.lateness.ages_ms == []
+        assert adapter.unit_answered is not None
+        adapter.unit_answered()
+        assert len(runtime.lateness.ages_ms) == 1
+
+
 def ready_observation(
     timestamp_ns: int, run_id: str = "run-a"
 ) -> SessionUnitReadyObservation:

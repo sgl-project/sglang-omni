@@ -70,6 +70,21 @@ def test_slow_units_age_by_the_backlog_and_warn_once_until_caught_up(
     assert "caught up" in caplog.records[1].getMessage()
 
 
+def test_with_two_units_in_the_pipeline_each_answer_ages_the_oldest() -> None:
+    monitor = make_monitor()
+    monitor.max_unanswered_units = 2
+    for index in range(2):
+        arrived_s = (index + 1) * UNIT_S
+        monitor.input_accepted((index + 1) * UNIT_SAMPLES, arrived_s)
+        monitor.unit_started((index + 1) * UNIT_SAMPLES, arrived_s)
+
+    monitor.unit_answered(0.23, queued_output_bytes=0)
+    monitor.unit_answered(0.33, queued_output_bytes=0)
+
+    assert monitor.ages_ms == pytest.approx([150.0, 170.0])
+    assert monitor.late_units == 1
+
+
 def test_input_that_arrives_late_is_not_charged_to_the_model() -> None:
     monitor = make_monitor()
     for index, delay_s in enumerate((0.0, 0.3, 0.0)):
