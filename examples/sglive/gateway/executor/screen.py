@@ -64,7 +64,8 @@ CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
-BUTTON_REACH = (120, 80)
+# Note (Jiaxin Deng): a page often writes "Sent" right under the button, so only the button's own height is left out.
+BUTTON_REACH = (120, 24)
 SEND_REACTION_PIXELS = 150
 # Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
 SCROLL_WAIT_S = 10

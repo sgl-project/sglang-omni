@@ -316,6 +316,7 @@ def chat_screen(
     hover: bool = False,
     draft: bool = False,
     note: str = "",
+    note_at: tuple[int, int] = (300, 600),
 ) -> bytes:
     image = Image.new("RGB", (1280, 800), "white")
     draw = ImageDraw.Draw(image)
@@ -324,7 +325,7 @@ def chat_screen(
     )
     font = ImageFont.load_default(13)
     draw.text((320, 746), "See you tomorrow at ten" if draft else "", "black", font)
-    draw.text((300, 600), note, "black", font)
+    draw.text(note_at, note, "black", font)
     draw.rectangle((1185, 735, 1255, 775), fill="mediumblue" if hover else "blue")
     if sent:
         draw.rectangle((1190, 100, 1250, 134), fill="palegreen")
@@ -340,6 +341,10 @@ def chat_screen(
     [
         (chat_screen(sent=True, draft=True), True),
         (chat_screen(note="Sent: See you tomorrow", draft=True), True),
+        (
+            chat_screen(note="Sent: See you", note_at=(1130, 712), draft=True),
+            True,
+        ),
         (chat_screen(), True),
         (chat_screen(hover=True, draft=True), False),
     ],
