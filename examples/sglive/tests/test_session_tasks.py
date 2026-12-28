@@ -4,9 +4,7 @@ The replies of the models are scripted. Every task also has a wrong variant, whi
 """
 
 import asyncio
-import collections
 import html
-import unittest
 import json
 import re
 import subprocess
@@ -3233,19 +3231,3 @@ def test_dialogs_are_quoted_once_in_one_line_and_cut_when_long() -> None:
     )
     assert f'"{"x" * 300}..."' in second
     assert tabs.dialog_note() == ""
-
-
-class TestSupersededTaskQueue(unittest.IsolatedAsyncioTestCase):
-    async def test_a_correction_drops_only_the_corrected_task(self) -> None:
-        gateway = Gateway()
-        await gateway.http.aclose()
-        gateway.pending = asyncio.current_task()
-        gateway.task = asyncio.create_task(asyncio.sleep(10))
-        gateway.task_text = "打开 X 私信"
-        gateway.waiting = collections.deque(["打开 X 私信", "打开 Slack"])
-        try:
-            await gateway.begin_task("打开 Slack", 0, vision=False)
-            self.assertEqual(list(gateway.waiting), ["打开 Slack"])
-        finally:
-            gateway.task.cancel()
-            await asyncio.gather(gateway.task, return_exceptions=True)

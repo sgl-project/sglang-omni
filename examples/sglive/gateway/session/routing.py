@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import collections
 import logging
 import time
 from copy import deepcopy
@@ -577,19 +576,8 @@ class Routing:
             raise asyncio.CancelledError
         self.cancel_held_change()
         self.cancel_question()
-        corrected_task = self.task_text
         if self.task and not self.task.done():
             await self.stop("superseded", since)
-            if corrected_task is not None:
-                # A correction replaces the task it corrects, not unrelated
-                # instructions that are already waiting in the queue.
-                self.waiting = collections.deque(
-                    item for item in self.waiting if item != corrected_task
-                )
-                if self.offer is not None and self.offer[0] == corrected_task:
-                    self.offer = None
-                if self.speech_offer is not None and self.speech_offer[0] == corrected_task:
-                    self.speech_offer = None
             if self.pending is not asyncio.current_task():
                 raise asyncio.CancelledError
         if self.listen_ahead:

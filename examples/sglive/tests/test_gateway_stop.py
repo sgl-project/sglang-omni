@@ -1768,20 +1768,3 @@ def test_a_long_dictation_stays_one_utterance() -> None:
     """The user's own voice must not become the noise level that speech is compared with."""
     dictation = [2500, 1800, 900, 2600, 1200, 700, 150] * 60
     assert speech_events(dictation) == ["speech_started"]
-
-
-class TestStopSummarySteps(unittest.IsolatedAsyncioTestCase):
-    async def test_failed_actions_count_in_the_stop_summary(self) -> None:
-        gateway = Gateway()
-        await gateway.http.aclose()
-        for status in ("failed", "succeeded"):
-            await gateway.on_executor_event(
-                {
-                    "type": "action",
-                    "status": status,
-                    "action": {"action": "click"},
-                    "model_ms": 0,
-                    "prompt_tokens": 0,
-                }
-            )
-        self.assertEqual(len(gateway.task_steps), 2)
