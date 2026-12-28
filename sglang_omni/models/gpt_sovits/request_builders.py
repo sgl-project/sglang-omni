@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
@@ -11,7 +12,10 @@ from typing import TypedDict
 
 import torch
 
-from sglang_omni.models.gpt_sovits.config import GPTSoVITSPipelineConfig
+from sglang_omni.models.gpt_sovits.config import (
+    ENCODED_REQUESTS,
+    GPTSoVITSPipelineConfig,
+)
 from sglang_omni.models.gpt_sovits.encoders.bert import ChineseBertEncoder
 from sglang_omni.models.gpt_sovits.encoders.bert_graph import host_int64_tensor
 from sglang_omni.models.gpt_sovits.encoders.reference import (
@@ -48,6 +52,8 @@ from sglang_omni.serve.speech_service import (
 )
 from sglang_omni.utils.audio import decode_audio_data_uri
 from sglang_omni.utils.audio_payload import audio_data_uri_from_reference
+
+logger = logging.getLogger(__name__)
 
 # note (XXXXRT666): Chinese mode reads English spans as English and the rest as Chinese; Auto is accepted as the same mode
 FRONTEND_LANGUAGES: dict[str, FrontendLanguage] = {
@@ -299,12 +305,13 @@ class PromptText:
 
 @dataclass(frozen=True, kw_only=True)
 class EncodedTexts:
-    """A request's sentences and their features [bert_feature_size, phones], one sentence after the other, with those of its transcript when it was encoded along with other requests'."""
+    """A request's sentences and their features [bert_feature_size, phones], one sentence after the other, with those of its transcript and clip when they were encoded along with other requests'."""
 
     request: GPTSoVITSRequest
     targets: list[FrontendResult]
     features: torch.Tensor
     prompt: PromptFeatures | None = None
+    reference: ReferenceFeatures | None = None
 
 
 class StoredPromptFeatures(TypedDict):
@@ -482,8 +489,38 @@ class GPTSoVITSPreprocessor:
             for prompt, encoded in zip(prompts, features, strict=True)
         }
 
+    def encode_waiting_references(
+        self, sources: list[str]
+    ) -> dict[str, ReferenceFeatures]:
+        """Features of a full batch of new clips from one HuBERT replay. Smaller batches reach the decoder sooner one clip at a time."""
+        if (
+            len(set(sources)) < ENCODED_REQUESTS
+            or not self.reference_hook.reference_encoder.hubert_graphs
+        ):
+            return {}
+        else:
+            pass
+        try:
+            clips = [
+                ReferenceAudio(source=source, audio_bytes=decode_audio_data_uri(source))
+                for source in sources
+            ]
+            if self.reference_cache is not None and any(
+                map(self.reference_cache.is_cached, clips)
+            ):
+                return {}
+            else:
+                features = self.reference_hook.encode_batch(clips)
+        except Exception:
+            # note (XXXXRT666): a missing file or an unreadable clip must fail only its own request, which prepare_batches encodes again.
+            logger.exception(
+                f"GPT-SoVITS could not encode {len(sources)} clips together"
+            )
+            return {}
+        return dict(zip(sources, features, strict=True))
+
     def encode_waiting(self, payloads: list[StagePayload]) -> list[EncodedTexts | None]:
-        """Pass the texts and transcripts of waiting requests through the BERT models together.
+        """Pass the texts, transcripts and clips of waiting requests through the encoders together.
 
         None leaves a request to prepare_batches: no other request waits in its language, its text or transcript has an error to report, or a long streamed document comes before it.
         """
@@ -521,6 +558,9 @@ class GPTSoVITSPreprocessor:
             except ValueError:
                 # note (XXXXRT666): one by one, only the request with the bad text fails.
                 continue
+            references = self.encode_waiting_references(
+                [request.reference_audio_source for _, request, _ in group]
+            )
             first_target = first_phone = 0
             for index, request, texts in group:
                 targets = together.targets[first_target : first_target + len(texts)]
@@ -530,6 +570,7 @@ class GPTSoVITSPreprocessor:
                     targets=targets,
                     features=together.features[:, first_phone : first_phone + phones],
                     prompt=prompts.get(request.prompt_text),
+                    reference=references.get(request.reference_audio_source),
                 )
                 first_target += len(texts)
                 first_phone += phones
@@ -637,6 +678,7 @@ class GPTSoVITSPreprocessor:
             reference_audio = ReferenceAudio(
                 source=request.reference_audio_source,
                 audio_bytes=decode_audio_data_uri(request.reference_audio_source),
+                encoded=None if encoded is None else encoded.reference,
             )
             if self.reference_cache is None:
                 reference = self.reference_hook.encode_one(reference_audio)

@@ -20,6 +20,8 @@ from sglang_omni.platforms import current_platform
 
 PACKAGE = "sglang_omni.models.gpt_sovits"
 MAX_REQUEST_CHARACTERS = 10_000
+# note (XXXXRT666): this many waiting requests share one pass through the BERT models, and a full batch of new voices one HuBERT graph.
+ENCODED_REQUESTS = 8
 DEFAULT_FLOW_STEPS: dict[SoVITSVersion, int] = {"v5dev": 32, "v5turbo": 4}
 DEFAULT_BLOCK_CACHE_THRESHOLD = 0.02
 DEFAULT_BLOCK_CACHE_WARMUP_STEPS = 8

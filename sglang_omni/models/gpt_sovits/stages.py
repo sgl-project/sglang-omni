@@ -29,6 +29,7 @@ from sglang_omni.models.gpt_sovits.config import (
     DEFAULT_BLOCK_CACHE_THRESHOLD,
     DEFAULT_BLOCK_CACHE_WARMUP_STEPS,
     DEFAULT_FLOW_STEPS,
+    ENCODED_REQUESTS,
     ModelDtype,
 )
 from sglang_omni.models.gpt_sovits.encoders.bert import ChineseBertEncoder
@@ -82,8 +83,6 @@ from sglang_omni.utils.device import resolve_concrete_device
 
 logger = logging.getLogger(__name__)
 
-# note (XXXXRT666): this many waiting requests share one pass through the BERT models.
-ENCODED_REQUESTS = 8
 # note (XXXXRT666): looking further than two batches raised V5turbo another 5% at 128 concurrent requests on H200, but its p95 latency by 30%.
 MATCHED_BATCHES = 2
 
@@ -182,10 +181,7 @@ def create_preprocessing_executor(
     ):
         # note (XXXXRT666): a single frontend worker consumes each replay before reusing the shared graph pool.
         pool = torch.cuda.graph_pool_handle()
-        if reference_encoder.speaker_encoder is not None:
-            reference_encoder.speaker_encoder.capture_graphs(preprocessor.stream, pool)
-        else:
-            pass
+        reference_encoder.capture_graphs(preprocessor.stream, pool)
         if bert_encoder.fast_encoder is not None:
             bert_encoder.fast_encoder.capture_graphs(preprocessor.stream, pool)
         else:

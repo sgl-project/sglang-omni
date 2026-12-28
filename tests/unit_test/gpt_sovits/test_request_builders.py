@@ -8,6 +8,7 @@ import base64
 import contextlib
 import io
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -16,7 +17,10 @@ import pytest
 import soundfile
 import torch
 
-from sglang_omni.models.gpt_sovits.config import GPTSoVITSPipelineConfig
+from sglang_omni.models.gpt_sovits.config import (
+    ENCODED_REQUESTS,
+    GPTSoVITSPipelineConfig,
+)
 from sglang_omni.models.gpt_sovits.encoders.reference import (
     ReferenceAudio,
     ReferenceEncoder,
@@ -405,7 +409,18 @@ class StubBertEncoder:
 class RecordingReferenceEncoder:
     def __init__(self) -> None:
         self.sample_rates: list[int] = []
+        self.batch_sizes: list[int] = []
+        self.hubert_graphs = {(ENCODED_REQUESTS, 512): Mock()}
         self.reference_mel = torch.ones(1, 100, 8)
+
+    def encode_batch(
+        self, clips: list[tuple[torch.Tensor, int]]
+    ) -> list[ReferenceFeatures]:
+        self.batch_sizes.append(len(clips))
+        return [
+            replace(self.encode(*clip), prompt_semantic_ids=(clip[0][:1] * 100).round())
+            for clip in clips
+        ]
 
     def encode(self, waveform: torch.Tensor, sample_rate: int) -> ReferenceFeatures:
         self.sample_rates.append(sample_rate)
@@ -419,7 +434,8 @@ class RecordingReferenceEncoder:
 
 def test_only_hubert_gets_ten_milliseconds_of_reference_padding() -> None:
     hubert = Mock(dtype=torch.float32)
-    hubert.return_value.last_hidden_state = torch.zeros(1, 150, 768)
+    hubert.feature_projection.return_value = torch.zeros(1, 150, 768)
+    hubert.encoder.return_value.last_hidden_state = torch.zeros(1, 150, 768)
     codec = Mock()
     codec.extract_latent.return_value = torch.zeros(1, 1, 75, dtype=torch.int64)
     encoder = ReferenceEncoder(
@@ -434,7 +450,7 @@ def test_only_hubert_gets_ten_milliseconds_of_reference_padding() -> None:
     reference = torch.linspace(-0.5, 0.5, 3 * 16000)
     features = encoder.encode(reference, 16000)
     expected = torch.cat([reference, torch.zeros(160)]).unsqueeze(0)
-    torch.testing.assert_close(hubert.call_args.args[0], expected)
+    torch.testing.assert_close(hubert.feature_extractor.call_args.args[0], expected)
     assert features.reference_spectrogram.shape[-1] == 300
 
 
@@ -1045,6 +1061,79 @@ def test_waiting_transcripts_share_a_pass_and_keep_their_own_features(
         assert torch.equal(row.phone_ids, other.phone_ids)
         assert torch.equal(row.bert_features, other.bert_features)
     assert len(bert.batch_sizes) == 2
+
+
+@pytest.mark.parametrize("reference_cache", [True, False])
+def test_only_a_full_batch_of_new_clips_is_encoded_together(
+    reference_cache: bool,
+) -> None:
+    reference_encoder = RecordingReferenceEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=PhoneIdBertEncoder(),
+        reference_encoder=reference_encoder,
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=reference_cache,
+    )
+    sources = [reference_data_uri(index / 10) for index in range(ENCODED_REQUESTS)]
+    assert not preprocessor.encode_waiting_references(sources[:-1])
+    assert not preprocessor.encode_waiting_references([*sources[:-1], sources[0]])
+    assert not reference_encoder.sample_rates
+    payloads = [
+        StagePayload(
+            request_id=str(index), request=voice_request("你好", index / 10), data=None
+        )
+        for index in range(ENCODED_REQUESTS)
+    ]
+    encoded = preprocessor.encode_waiting(payloads)
+    states = [
+        next(
+            preprocessor.prepare_batches(payload, stream_first=False, encoded=texts)
+        ).data
+        for payload, texts in zip(payloads, encoded, strict=True)
+    ]
+    assert reference_encoder.batch_sizes == [ENCODED_REQUESTS]
+    assert len(reference_encoder.sample_rates) == ENCODED_REQUESTS
+    assert [state.sentences[0].prompt_semantic_ids.item() for state in states] == [
+        10 * index for index in range(ENCODED_REQUESTS)
+    ]
+    keys = {state.vocoder_reference_key for state in states}
+    if reference_cache:
+        assert None not in keys and len(keys) == ENCODED_REQUESTS
+        assert not preprocessor.encode_waiting_references(sources)
+        assert reference_encoder.batch_sizes == [ENCODED_REQUESTS]
+    else:
+        assert keys == {None}
+
+
+def test_an_unreadable_clip_in_a_full_batch_leaves_the_others_to_be_encoded_alone() -> (
+    None
+):
+    reference_encoder = RecordingReferenceEncoder()
+    preprocessor = GPTSoVITSPreprocessor(
+        frontend=StubFrontend(),
+        bert_encoder=PhoneIdBertEncoder(),
+        reference_encoder=reference_encoder,
+        sovits_version="v2ProPlus",
+        device=torch.device("cpu"),
+        reference_cache=True,
+    )
+    payloads = [
+        StagePayload(
+            request_id=str(index), request=voice_request("你好", index / 10), data=None
+        )
+        for index in range(ENCODED_REQUESTS)
+    ]
+    broken = payloads[3].request.inputs["references"][0]
+    broken["data"] = base64.b64encode(b"not audio").decode("ascii")
+    encoded = preprocessor.encode_waiting(payloads)
+    assert not reference_encoder.batch_sizes
+    for index, (payload, texts) in enumerate(zip(payloads, encoded, strict=True)):
+        assert texts is not None and texts.reference is None
+        work = preprocessor.prepare_batches(payload, stream_first=False, encoded=texts)
+        with pytest.raises(ValueError) if index == 3 else contextlib.nullcontext():
+            next(work)
 
 
 @pytest.mark.parametrize("channels", [1, 2])
