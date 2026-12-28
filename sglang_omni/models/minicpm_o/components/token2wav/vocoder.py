@@ -524,16 +524,21 @@ class Token2Wav(torch.nn.Module):
         self, chunks: list[StreamChunk]
     ) -> list[tuple[bytes, StreamCaches]]:
         """Decode one token chunk of each of several streams; each caller owns its caches and receives new ones."""
+        tokens = [
+            torch.tensor([chunk.token_ids], dtype=torch.int32, device=self.device)
+            for chunk in chunks
+        ]
+        decoded = self.predict_batch(chunks, tokens)
+        return self.render_batch(chunks, decoded)
+
+    def predict_batch(
+        self, chunks: list[StreamChunk], token_ids: list[torch.Tensor]
+    ) -> list[tuple[torch.Tensor, dict[str, torch.Tensor]]]:
         with torch.amp.autocast(
             "cuda", dtype=self.dtype, enabled=self.dtype != torch.float32
         ):
-            decoded = self.flow.inference_chunks(
-                token_ids=[
-                    torch.tensor(
-                        [chunk.token_ids], dtype=torch.int32, device=self.device
-                    )
-                    for chunk in chunks
-                ],
+            return self.flow.inference_chunks(
+                token_ids=token_ids,
                 speaker_embeddings=torch.cat(
                     [chunk.prompt.speaker_embedding for chunk in chunks]
                 ),
@@ -541,11 +546,94 @@ class Token2Wav(torch.nn.Module):
                 is_last_chunk=[chunk.is_last_chunk for chunk in chunks],
                 n_timesteps=self.n_timesteps,
             )
+
+    @torch.inference_mode()
+    def render_npu_tails(
+        self,
+        plans: list[list[tuple[list[int], bool]]],
+        prompts: list[SpeakerPrompt],
+        caches: list[StreamCaches],
+        hift_stream: torch.Stream,
+        pcm_chunks: list[list[bytes]],
+    ) -> None:
+        """Render complete, equal-round tails. The caller resets each turn afterwards."""
+        primary = torch.npu.current_stream(self.device)
+        rounds = list(zip(*plans, strict=True))
+        # note (GitWJW): One upload before Flow avoids blocking later HiFT submissions on per-row host copies.
+        token_lists = [tokens for step in rounds for tokens, _ in step]
+        staged_tokens = torch.tensor(
+            [token for tokens in token_lists for token in tokens],
+            dtype=torch.int32,
+            device=self.device,
+        )
+        token_ids = [
+            tokens.unsqueeze(0)
+            for tokens in staged_tokens.split([len(tokens) for tokens in token_lists])
+        ]
+        stream_count = len(plans)
+        round_token_ids = [
+            token_ids[start : start + stream_count]
+            for start in range(0, len(token_ids), stream_count)
+        ]
+
+        def chunks_for(index: int, state: list[StreamCaches]) -> list[StreamChunk]:
+            return [
+                StreamChunk(
+                    token_ids=tokens, is_last_chunk=last, prompt=prompt, caches=cache
+                )
+                for (tokens, last), prompt, cache in zip(
+                    rounds[index], prompts, state, strict=True
+                )
+            ]
+
+        chunks = chunks_for(0, caches)
+        decoded = self.predict_batch(chunks, round_token_ids[0])
+        for index in range(len(rounds)):
+            # note (GitWJW): The private mel is ready before trimming history for the next replay, whose shared attention window stays serialized on the primary stream.
+            hift_stream.wait_stream(primary)
+            if index + 1 < len(rounds):
+                for chunk, (mel, cache) in zip(chunks, decoded, strict=True):
+                    self.trim_attention_history(chunk, mel.shape[2], cache)
+                next_state = [
+                    (cache, chunk.caches[1])
+                    for chunk, (_, cache) in zip(chunks, decoded, strict=True)
+                ]
+                following = self.predict_batch(
+                    chunks_for(index + 1, next_state), round_token_ids[index + 1]
+                )
+            else:
+                # note (GitWJW): The caller resets the turn, so the final Flow history has no consumer.
+                following = None
+            try:
+                with torch.npu.stream(hift_stream):
+                    rendered = self.render_batch(
+                        chunks, decoded, trim_flow_history=False
+                    )
+            finally:
+                primary.wait_stream(hift_stream)
+            for pieces, (pcm, _) in zip(pcm_chunks, rendered, strict=True):
+                pieces.append(pcm)
+            if following is not None:
+                chunks = chunks_for(index + 1, [state for _, state in rendered])
+                decoded = following
+            else:
+                pass
+
+    def render_batch(
+        self,
+        chunks: list[StreamChunk],
+        decoded: list[tuple[torch.Tensor, dict[str, torch.Tensor]]],
+        *,
+        trim_flow_history: bool = True,
+    ) -> list[tuple[bytes, StreamCaches]]:
         groups: dict[HiftBatchKey, list[int]] = defaultdict(list)
         for index, (chunk, (predicted_mel, flow_cache)) in enumerate(
             zip(chunks, decoded, strict=True)
         ):
-            self.trim_attention_history(chunk, predicted_mel.shape[2], flow_cache)
+            if trim_flow_history:
+                self.trim_attention_history(chunk, predicted_mel.shape[2], flow_cache)
+            else:
+                pass
             hift_cache = chunk.caches[1]
             groups[
                 (

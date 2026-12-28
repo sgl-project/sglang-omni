@@ -143,6 +143,8 @@ class MiniCPMODuplexSpeech(BaseModel):
     # note (Junnan Li): Units that wait for another session's unit wait at most half the forward that unit would otherwise run alone.
     gather_window_ms: float = Field(default=FORWARD_FLOOR_MS / 2, ge=0)
     "How long an idle speech stage waits for other sessions' units to decode them together; 0 decodes what is ready."
+    enable_npu_hift_overlap: bool = False
+    """Overlap the final unit's Flow and HiFT rounds on Ascend when all rows finish together."""
     stream_decode_chunks: bool = False
     """Deliver playable PCM before the final decode round of a speech unit."""
     deliver_partial_audio: bool = False
@@ -230,6 +232,7 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                     self.speech.chunk_npu_graph_max_streams
                 )
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
+                kwargs["enable_npu_hift_overlap"] = self.speech.enable_npu_hift_overlap
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
             else:
                 pass
