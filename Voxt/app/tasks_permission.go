@@ -362,7 +362,7 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		v.Impact = translator.T("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.")
 		v.Confirm = translator.T("Sign in")
 		if ask.SignedIn {
-			v.Impact = ""
+			v.Impact = translator.T("If the Chrome window stays open after you confirm, minimize it to continue.")
 			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
 			v.Confirm = translator.T("I’ve signed in")
 			if ask.SignInAgain {

@@ -555,15 +555,18 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             else target = clean(at ?? current);
         }
         if (!done) return;
-        const { windowId } = await request('Browser.getWindowForTarget');
-        await request('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
-        // macOS can acknowledge minimization before the window has finished moving.
-        for (let i = 0; i < 30; i++) {
+        const version = navigation;
+        const { windowId, bounds } = await request('Browser.getWindowForTarget');
+        if (bounds.windowState !== 'minimized') {
+            // Chrome can decline or acknowledge the request without minimizing. The user can still do it.
+            await request('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } }).catch(() => {});
+        }
+        for (const end = Date.now() + 20000; Date.now() < end; await pause(250)) {
             const now = await request('Browser.getWindowForTarget');
             if (now.windowId !== windowId) return;
             if (now.bounds.windowState === 'minimized') {
                 const { frameTree: { frame } } = await request('Page.getFrameTree');
-                if (frameURL(frame).origin !== approvedOrigin) {
+                if (navigation !== version || frameURL(frame).origin !== approvedOrigin) {
                     await request('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
                     return;
                 }
@@ -572,9 +575,8 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 reusable = true;
                 return 'The user signed in. ' + (await movedFrom(target) ?? 'Read ' + target.href + ' to see whether it worked.');
             }
-            await pause(50);
         }
-        throw Error('Task browser paused. Stop and ask the user to check the task window.');
+        throw Error('Task browser paused. Stop and tell the user that Chrome did not confirm the window was minimized.');
     }
     return { run, close, ready, moved, plain, label: (id) => seen?.controls.find((c) => c.id === id)?.label, signedIn: () => visible, listed: (url) => reusable && links.has(url.href), part, preview, resume, verify, whole: () => JSON.stringify(seen) };
 }

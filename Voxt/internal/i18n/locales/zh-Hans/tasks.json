@@ -311,6 +311,7 @@
   "If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.": "若已开启“记住网站登录状态”，Voxt 会在这台 Mac 上保留登录状态",
   "Sign in to %s": "请登录 %s",
   "Open a separate Chrome window to sign in. Your usual browser stays separate.": "将在独立的 Chrome 窗口中打开，不会使用你平时的浏览器账号",
+  "If the Chrome window stays open after you confirm, minimize it to continue.": "确认后，如果 Chrome 窗口没有自动最小化，请手动将它最小化以继续任务。",
   "Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.": "请在 Chrome 里登录，完成后回来点“我已登录”。不要把密码或验证码发给 Voxt。",
   "I’ve signed in": "我已登录",
   "Email draft": "邮件草稿",

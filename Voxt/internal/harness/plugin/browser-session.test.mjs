@@ -85,8 +85,10 @@ function fixture(visible = false) {
                 break;
             }
             case 'Page.createIsolatedWorld': result.executionContextId = 1; break;
-            case 'Browser.getWindowForTarget': result = { windowId: 1, bounds: { windowState: state.windowState } }; break;
-            case 'Browser.setWindowBounds': state.windowState = params.bounds.windowState; break;
+            case 'Browser.getWindowForTarget': result = { windowId: state.windowId ?? 1, bounds: { windowState: state.windowState } }; break;
+            case 'Browser.setWindowBounds':
+                if (!state.manual) state.windowState = params.bounds.windowState;
+                break;
             case 'Runtime.callFunctionOn':
                 try {
                     const fn = runInContext('(' + params.functionDeclaration + ')', world);
@@ -672,6 +674,39 @@ test('a sign-in ends on account hosts and past login pages, and keeps its codes 
     const [said] = await sign('https://code.example/', s => { s.redirect = 'https://code.example/?%63ode=private'; });
     assert.match(said, /holds sign-in data\. Open https:\/\/code\.example\/ instead/);
     assert.doesNotMatch(said, /private/);
+});
+
+test('sign-in waits for the same window to be minimized before returning control', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+    for (const outcome of ['delayed', 'rejected', 'other window', 'navigation', 'timeout', 'close']) {
+        const s = fixture(true);
+        s.manual = true;
+        if (outcome === 'rejected') s.fail = 'Browser.setWindowBounds';
+        await s.run({ action: 'open', url });
+        const pending = s.browser.resume(new URL(url)).catch(error => error);
+        // Hold the window open past the old 1.5 second cutoff.
+        for (let elapsed = 0; elapsed < 2100; elapsed += 50) {
+            await new Promise(setImmediate);
+            t.mock.timers.tick(50);
+        }
+        assert.ok(s.calls.includes('Browser.setWindowBounds'));
+        await assert.rejects(s.run({ action: 'read', url }), /approved session/);
+        if (outcome === 'other window') s.windowId = 2;
+        if (outcome === 'navigation') s.navigate(origin + '/another');
+        if (outcome === 'close') s.browser.close();
+        if (outcome !== 'timeout') s.windowState = 'minimized';
+        t.mock.timers.tick(outcome === 'timeout' ? 60000 : 500);
+        const result = await pending;
+        if (outcome === 'delayed' || outcome === 'rejected') {
+            assert.match(result, /signed in/);
+            await s.browser.ready(fresh());
+        } else {
+            if (outcome === 'close') assert.match(result.message, /closed/);
+            else if (outcome === 'timeout') assert.match(result.message, /did not confirm/);
+            else assert.equal(result, undefined, outcome);
+            if (outcome !== 'close') await assert.rejects(s.run({ action: 'read', url }), /approved session/);
+        }
+    }
 });
 
 test('in a signed-in window a harmless label and the word of the model are not enough', async () => {
