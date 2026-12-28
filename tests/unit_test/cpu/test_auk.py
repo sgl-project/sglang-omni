@@ -15,7 +15,9 @@ from sglang_omni.models.auk import config as config_module
 from sglang_omni.models.auk import constants as C
 from sglang_omni.models.auk import stages
 from sglang_omni.models.auk.config import (
+    CONDITIONING_STAGE,
     CPU_MAX_INTRAOP_THREADS,
+    DECODE_STAGE,
     ENGINE_STAGE,
     AuKPipelineConfig,
 )
@@ -195,7 +197,9 @@ def test_only_cpu_bounds_the_pipeline_omp_threads(
 
 
 def test_stage_offload_is_refused_on_cpu() -> None:
+    config = AuKPipelineConfig(model_path="AuK")
+    for name in (CONDITIONING_STAGE, ENGINE_STAGE, DECODE_STAGE):
+        config.stage_named(name).factory.device = "cpu"
+
     with pytest.raises(ValueError, match="AuK offload requires CUDA or XPU devices"):
-        AuKPipelineConfig(model_path="AuK").with_serial_offload(
-            frozenset({"conditioning", "dit", "vae"})
-        )
+        config.with_serial_offload(frozenset({"conditioning", "dit", "vae"}))
