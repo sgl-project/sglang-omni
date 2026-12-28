@@ -12,11 +12,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { originals } from './originals.mjs';
 
 export const name = 'voxt-host';
 export const inject = ['agents', 'permissionPresets', 'fs', 'subprocess'];
@@ -241,16 +242,6 @@ export function guard(ctx, backup, enabled) {
       return intent ?? (name === 'write' ? { kind: 'replaceIfVersion', version: info.version } : { version: info.version });
     }, { prepend: true });
   }
-}
-
-// Copy a file to .trash before a tool changes it, so the model need not.
-export function keepOriginal(cwd, file) {
-  const trash = resolve(cwd, '.trash');
-  mkdirSync(trash, { recursive: true });
-  // This process is outside the sandbox. Do not follow a link out of the folder.
-  if (realpathSync(trash) !== resolve(realpathSync(cwd), '.trash')) throw Error('Original could not be saved: .trash is a link.');
-  const name = relative(cwd, file).replaceAll('/', '__');
-  copyFileSync(file, resolve(trash, new Date().toISOString().replaceAll(':', '-') + ' ' + name), constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
 }
 
 // Strip only previously attested host instructions. A browser choice or
@@ -517,11 +508,26 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       pending.delete(id);
     }
   };
+  // Without the app's own backups, keep the originals in the task folder.
+  const kept = originals(cwd);
+  let told = false;
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (versions || exec.name !== 'bash' || kept.folder() || told) return next();
+    told = true;
+    return { kind: 'deny', reason: 'This folder is too large for the app to save its files. Before a command that changes an existing file, copy that file to .trash/. Now run the command again.' };
+  }, { prepend: true });
+  ctx.on('tools/execute', async (_, next) => {
+    try {
+      return await next();
+    } finally {
+      kept.save();
+    }
+  }, { prepend: true });
   const inside = (file) => {
     const path = relative(cwd, file);
     return path !== '..' && !path.startsWith('../');
   };
-  guard(ctx, (file) => versions ? backup(file) : keepOriginal(cwd, file), (file) => {
+  guard(ctx, (file) => versions ? backup(file) : kept.file(file), (file) => {
     if (!versions) return inside(file) && !relative(cwd, file).startsWith('.trash/');
     if (failed) throw Error('The backup failed. Stop editing.');
     return inside(file);
@@ -570,6 +576,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       history.begin(sessionId, request);
       if (typeof request.rules !== 'string') return { ok: false };
       rules = request.rules;
+      kept.turn();
       resetUsage();
       turn.sendAttempted = false;
       mode = request.mode;
@@ -606,7 +613,10 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     const jobs = running(agents).map((job) => job.id);
     // The SDK stays warm across turns. Do not leave the private browser playing
     // media or registered as a user-started service when the task is idle.
-    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) await endBrowser?.();
+    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) {
+      kept.save();
+      await endBrowser?.();
+    }
     return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs };
   };
 
@@ -635,4 +645,5 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   server.listen(path);
   server.unref();
   ctx.effect(() => () => server.close(), 'voxt-host.socket');
+  ctx.effect(() => () => kept.turn(), 'voxt-host.originals');
 }

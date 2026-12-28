@@ -204,6 +204,10 @@ func (a *agent) next() {
 			a.say("好的。")
 			break
 		}
+		if strings.Contains(strings.Join(a.heard, " "), "add a title") {
+			a.say("已完成。")
+			break
+		}
 		a.tool()
 		a.say("the rest is done")
 	case first == "work" || first == "planned":
@@ -375,7 +379,7 @@ func (a *agent) serve(l net.Listener) {
 					return // read once the question is out of the way
 				}
 				switch words := a.read(); words {
-				case "how far?", "wait a moment":
+				case "how far?", "wait a moment", "add a title":
 					a.say("half way")
 				default:
 					a.say("all right")

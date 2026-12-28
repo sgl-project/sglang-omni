@@ -13,8 +13,8 @@ func standing(cfg Config) string {
 	switch {
 	case cfg.BackupDir != "":
 		backup = "Change files in the task folder with write, edit or apply_patch. The app backs them up first, so make no copies. If a backup fails, stop. "
-	case desktop: // the plugin copies them
-		backup = "Change files in the task folder with write, edit or apply_patch. The app first copies them to .trash/, so make no copies. Before a shell command changes an existing file, copy it there. "
+	case desktop: // plugin/originals.mjs
+		backup = "The app keeps the original of each file you change in the task folder, so make no copies. "
 	}
 	if (cfg.BackupDir != "" || desktop) && !cfg.Approve {
 		backup += "Before you change an existing file elsewhere, copy it to .trash/. "
@@ -64,5 +64,6 @@ const saidMark = "[用户在你工作的时候又说了一句话"
 // goOn goes in once when dsh answered the user's words and ended its
 // turn with that: 11 of 184 times the work was left undone, with
 // these words 0 of 80. They carry their own condition, because a turn
-// that ended at the user's "wait" looks the same.
-const goOn = "[如果你刚才停下，是因为用户让你停下、等一下、先放一放或者不用做了，那就什么都不要做，只回答“好的”。否则：你的计划里还有没做完的，接着把剩下的做完，做完再告诉我。]"
+// that ended at the user's "wait" looks the same. A finished task only
+// confirms, as a summary would hide the text it gave (3 of 5 times).
+const goOn = "[如果你刚才停下，是因为用户让你停下、等一下、先放一放或者不用做了，那就什么都不要做，只回答“好的”。如果用户要的已经全部做完，也什么都不要做，只回答“已完成”三个字。否则：你的计划里还有没做完的，接着把剩下的做完，做完再告诉我。]"

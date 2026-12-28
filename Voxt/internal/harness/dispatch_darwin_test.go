@@ -54,6 +54,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		{name: "read-deny", tokens: 110, calls: 2, outsideRead: true, deny: true},
 		{name: "read-allow-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true},
 		{name: "read-deny-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true, deny: true},
+		{name: "shell-rewrite", tokens: 110, calls: 2},
 		{name: "shell-outside", tokens: 110, calls: 2, shell: true},
 		{name: "shell-outside-open", tokens: 110, calls: 2, shell: true, unrestricted: true},
 		{name: "chrome-cookies", tokens: 110, calls: 2, private: true},
@@ -258,6 +259,8 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					tool, args = "read", map[string]string{"file_path": path}
 				case tc.tokens > 0 && n == 2:
 					tool = ""
+				case tc.name == "shell-rewrite":
+					tool, args = "bash", map[string]string{"command": "printf updated > note.txt", "description": "Rewrite a note"}
 				case tc.homeTool:
 					tool, args = "bash", map[string]string{"command": toolPath + " 42", "description": "Run one user tool"}
 				case tc.shell:
@@ -371,7 +374,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				t.Errorf("got %d requests, want %d", got, tc.calls)
 			}
 			want := marker
-			if tc.name == "allow" || tc.name == "warm-died" || strings.HasPrefix(tc.name, "large-") {
+			if tc.name == "allow" || tc.name == "shell-rewrite" || tc.name == "warm-died" || strings.HasPrefix(tc.name, "large-") {
 				want = "updated"
 				if now.TurnTokens != tc.calls*tc.tokens {
 					t.Errorf("reported usage: %d", now.TurnTokens)
@@ -379,6 +382,16 @@ func TestSignedHarnessDispatch(t *testing.T) {
 			}
 			if b, err := os.ReadFile(path); err != nil || string(b) != want {
 				t.Errorf("expected %q after dispatch, got %q (%v)", want, b, err)
+			}
+			// The original stays, also when a command changed the file.
+			if want == "updated" && !tc.deny {
+				kept, _ := filepath.Glob(filepath.Join(work, ".trash", "*", "note.txt"))
+				if len(kept) != 1 {
+					t.Fatalf("originals: %q", kept)
+				}
+				if b, err := os.ReadFile(kept[0]); err != nil || string(b) != marker {
+					t.Errorf("original: %q (%v)", b, err)
+				}
 			}
 		})
 	}

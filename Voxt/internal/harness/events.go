@@ -268,12 +268,17 @@ func (s *Session) heard(text, sessionID string, tokens int) {
 			s.limitLocked(now)
 		}
 		now.Retrying = false
+		short := s.nudged && s.idle && sessionID == now.ID && len([]rune(text)) < 8
+		if short && strings.HasPrefix(text, "已完成") {
+			s.answer = s.given // what goOn asks for
+			return
+		}
 		if sessionID == now.ID {
 			s.answer = ""
 		}
 		switch {
 		case sessionID != now.ID || text == "":
-		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
+		case short && strings.HasPrefix(text, "好的"):
 			// The "ok" that goOn asks for: the user did not.
 		default:
 			s.answer = text

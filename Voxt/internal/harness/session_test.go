@@ -386,7 +386,7 @@ func TestStopBackgroundCommand(t *testing.T) {
 }
 
 func TestGoesOnAfterAnAnswer(t *testing.T) {
-	for words, want := range map[string]string{"how far?": "the rest is done", "wait a moment": ""} {
+	for words, want := range map[string]string{"how far?": "the rest is done", "wait a moment": "", "add a title": "half way"} {
 		s := fake(t)
 		say(t, s, "work")
 		until(t, s, "working", working)
@@ -394,6 +394,9 @@ func TestGoesOnAfterAnAnswer(t *testing.T) {
 		now := until(t, s, "at rest", rested)
 		// An acknowledgement after a pause must leave progress visible
 		// without turning it into a completed answer.
+		if words == "add a title" && len(now.Said) != 2 {
+			t.Errorf("%s: %+v", words, now.Said)
+		}
 		if now.Result != want || (want == "" && (len(now.Said) == 0 || now.Said[len(now.Said)-1].Text != "half way")) {
 			t.Errorf("%s: %+v", words, now)
 		}

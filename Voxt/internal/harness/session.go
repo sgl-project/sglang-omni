@@ -64,7 +64,8 @@ type Session struct {
 	// After dsh read what the user said while it worked: owed until it
 	// said something, idle until it used a tool.
 	owed, idle bool
-	nudged     bool // it was asked to go on (goOn), which is done once
+	nudged     bool   // it was asked to go on (goOn), which is done once
+	given      string // the answer before that
 }
 
 // asked is an open ask of dsh's.
@@ -518,7 +519,7 @@ func (s *Session) atRest() {
 		return
 	}
 	if s.idle && !s.nudged && !s.exhausted() {
-		s.nudged = true
+		s.nudged, s.given = true, s.answer
 		s.prompt(goOn)
 		return
 	}

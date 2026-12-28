@@ -27,6 +27,9 @@ import (
 //go:embed plugin/index.mjs
 var plugin []byte
 
+//go:embed plugin/originals.mjs
+var originalsPlugin []byte
+
 //go:embed plugin/computer.mjs
 var computerPlugin []byte
 
@@ -259,7 +262,7 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 		}
 		yml += "- id: llm-pi-ai\n  config: " + string(data) + "\n"
 	}
-	return dir, patch, errors.Join(os.WriteFile(code, plugin, 0o600), os.WriteFile(patch, []byte(yml), 0o600))
+	return dir, patch, errors.Join(os.WriteFile(code, plugin, 0o600), os.WriteFile(filepath.Join(dir, "originals.mjs"), originalsPlugin, 0o600), os.WriteFile(patch, []byte(yml), 0o600))
 }
 
 // needed is what stays of the environment when it is Bare.
