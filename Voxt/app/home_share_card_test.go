@@ -191,8 +191,8 @@ func imageHasColor(img *image.RGBA, want color.RGBA) bool {
 }
 
 // TestInsightsExportMatchesGolden: Home's theme parameter must never reach the
-// picture Copy and Save produce. The golden was rendered on macOS; the comparison
-// stays pixel-for-pixel there.
+// picture Copy and Save produce. The golden was rendered on macOS; CI Macs round
+// the gradient by one level differently, so a channel may differ by one.
 func TestInsightsExportMatchesGolden(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS only: the golden uses macOS CoreText and gradient rasterization")
@@ -233,7 +233,7 @@ func TestInsightsExportMatchesGolden(t *testing.T) {
 		for x := got.Bounds().Min.X; x < got.Bounds().Max.X; x++ {
 			gotColor := color.RGBAModel.Convert(got.At(x, y)).(color.RGBA)
 			wantColor := color.RGBAModel.Convert(want.At(x, y)).(color.RGBA)
-			if gotColor != wantColor {
+			if gotColor.A != wantColor.A || !colorNear(gotColor, wantColor) {
 				if differences == 0 {
 					t.Errorf("first export difference at (%d,%d): %v, want %v", x, y, gotColor, wantColor)
 				}
