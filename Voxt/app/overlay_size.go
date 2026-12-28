@@ -251,17 +251,14 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			break
 		}
 		width := sessionCardConfiguredWidth(card, input.WorkArea, input.Overlay.Margin)
-		controlsExact := true
 		if previewWidth, ok := sessionCardPreviewWidth(state.SessionID, card, input.Memory); ok {
-			// Measure and draw the answer at the preview's width. With captions
-			// off its compact preview may be narrower than the result controls;
-			// grow only that inherited width, once, to the measured content minimum.
+			// The answer uses the width the recording preview already reserved.
 			width = previewWidth
-			if !input.Overlay.LiveLines {
-				minimum, exact := sessionCardResultMinWidth(card, measureWidth)
-				width, controlsExact = max(width, minimum), exact
-			}
 		}
+		// Every result state shares the finished footer's measured minimum. A
+		// preview therefore does not grow again when Busy turns off.
+		minimum, controlsExact := sessionCardResultMinWidth(card, measureWidth)
+		width = max(width, minimum)
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
 		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark, input.Overlay.ReadingFont)
 		if drawn, ok := input.Measured[cardContentKey(card, width-resultCloseSpace, input.Overlay.Dark, input.Overlay.ReadingFont)]; ok && !sessionCardGrowing(card) {
@@ -398,6 +395,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		model.Width = configuredWidth
 		model.LiveID, model.LiveWidth = state.SessionID, configuredWidth
 	}
+	sessionCardReservePreviewResultWidth(state, &model, measureWidth)
 	if state.Mode != ovAnswer {
 		model.Radius = min(model.Radius, float32(model.Height)/2)
 	}
@@ -515,6 +513,10 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		}
 	case ovRecording, ovWorking:
 		pill := &state.Pill
+		if pill.Kind != "" {
+			previewCard := sessionCardPreviewResultCard(pill)
+			texts = append(texts, sessionCardResultFooterTexts(&previewCard)...)
+		}
 		if pill.SceneText != "" {
 			texts = append(texts, sceneText(pill.SceneText))
 		}
@@ -541,14 +543,7 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 			texts = append(texts, liveTextKey(pill.LiveText, layoutState.ReadingFont))
 		}
 	case ovAnswer:
-		if card := state.Card; card != nil {
-			if key, label, _, _ := cardMain(card); key != "" {
-				texts = append(texts, cardResultMainText(label))
-			}
-			if sessionCardLanguageCapsule(card) {
-				texts = append(texts, cardResultLanguageText(card.LanguageLabel))
-			}
-		}
+		texts = append(texts, sessionCardResultFooterTexts(state.Card)...)
 		for index := 0; index < sessionCardBlockCount(state.Card); index++ {
 			text, title, quote := sessionCardBlockText(sessionCardBlockAt(state.Card, index), layoutState.Width, layoutState.DarkFace, layoutState.ReadingFont)
 			texts = append(texts, text)

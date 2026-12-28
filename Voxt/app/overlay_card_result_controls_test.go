@@ -13,9 +13,8 @@ import (
 )
 
 // TestResultControlsFitTheInheritedPreviewWidth checks the rendered result
-// controls after a preview hands its width to the answer. A result may widen
-// a too-narrow compact preview, once; it must not widen a preview whose
-// controls already fit, or change the preview's left edge.
+// controls after a preview hands its width to the answer. The preview already
+// reserves the finished controls, so the result keeps its width and left edge.
 func TestResultControlsFitTheInheritedPreviewWidth(t *testing.T) {
 	for _, liveLines := range []bool{false, true} {
 		for _, width := range []int{layout.LinesMinW, 400, layout.AnswerW, 605} {
@@ -32,6 +31,9 @@ func TestResultControlsFitTheInheritedPreviewWidth(t *testing.T) {
 						snapshot := session.Snapshot{ID: "result-controls", Kind: kind, State: session.Recording, Partial: "A short transcript."}
 						if kind == store.KindRewrite {
 							snapshot.Raw = "make it shorter"
+						}
+						if kind == store.KindTranslate {
+							snapshot.TargetLanguage = "zh-Hant" // the widest language name, known from the recording pill
 						}
 						snap(a, snapshot)
 						preview := a.ov.frame
@@ -108,8 +110,8 @@ func TestResultControlsFitTheInheritedPreviewWidth(t *testing.T) {
 }
 
 // TestResultWidthDoesNotFollowStreamingText extends the one-width matrix to
-// the composing frame and a longer streaming draft. The first result frame is
-// the only one allowed to widen a narrow compact preview.
+// the composing frame, a longer streaming draft and the finished result. None
+// of them changes the width reserved by the recording preview.
 func TestResultWidthDoesNotFollowStreamingText(t *testing.T) {
 	for _, kind := range store.Kinds {
 		for _, liveLines := range []bool{false, true} {
@@ -124,6 +126,9 @@ func TestResultWidthDoesNotFollowStreamingText(t *testing.T) {
 					snapshot := session.Snapshot{ID: "stream-width", Kind: kind, State: session.Recording, Partial: "A short transcript."}
 					if kind == store.KindRewrite {
 						snapshot.Raw = "make it shorter"
+					}
+					if kind == store.KindTranslate {
+						snapshot.TargetLanguage = "zh-Hant"
 					}
 					snap(a, snapshot)
 					previewX, previewWidth := a.ov.frame.X, a.ov.w
@@ -166,6 +171,85 @@ func TestResultWidthDoesNotFollowStreamingText(t *testing.T) {
 					}
 					if liveLines && a.ov.w != previewWidth {
 						t.Errorf("live-lines result width changed from %d to %d", previewWidth, a.ov.w)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestPreviewReservesFinishedResultControls drives the layout directly with
+// measured text widths. The recording preview owns the width the finished
+// footer needs, so opening the result does not resize it.
+func TestPreviewReservesFinishedResultControls(t *testing.T) {
+	measure := func(ovSized) (float32, bool) { return 0, true }
+	measureWidth := func(key ovSized) (float32, bool) { return measure(key) }
+	for _, kind := range store.Kinds {
+		for _, language := range []string{"en", "zh-Hans"} {
+			t.Run(fmt.Sprintf("%s/%s", kind, language), func(t *testing.T) {
+				card := sessionCardViewState{Kind: string(kind), LanguageLabel: language}
+				minimum, exact := sessionCardResultMinWidth(&card, measureWidth)
+				if !exact {
+					t.Fatal("the test's control measurements are exact")
+				}
+				pill := sessionPillViewState{Kind: string(kind)}
+				if kind == store.KindTranslate {
+					pill.LangText = "→ " + language
+				}
+				previewState := &sessionOverlayViewState{SessionID: "preview-width", Mode: ovRecording, Pill: pill}
+				input := sessionOverlayLayoutInput{
+					Measure:  func(key ovSized) (ovMeasured, bool) { w, ok := measure(key); return ovMeasured{w: w}, ok },
+					WorkArea: ovTestArea,
+				}
+				preview := sessionOverlayLayoutFor(previewState, input)
+				if preview.Width < minimum {
+					t.Errorf("preview width %d does not reserve the finished footer's %d", preview.Width, minimum)
+				}
+				input.Memory = sessionOverlayLayoutMemory{LiveID: preview.LiveID, LiveWidth: preview.LiveWidth}
+				answer := sessionOverlayLayoutFor(&sessionOverlayViewState{SessionID: "preview-width", Mode: ovAnswer, Card: &card}, input)
+				if answer.Width != preview.Width {
+					t.Errorf("result width %d differs from preview width %d (footer minimum %d)", answer.Width, preview.Width, minimum)
+				}
+			})
+		}
+	}
+}
+
+// TestResultAtTheRightEdgeStaysOnScreen drags a compact result to the work
+// area's right edge. A later widening must move the card left, never past the
+// visible area's right edge.
+func TestResultAtTheRightEdgeStaysOnScreen(t *testing.T) {
+	for _, kind := range store.Kinds {
+		for _, liveLines := range []bool{false, true} {
+			for _, language := range []string{"en", "zh-Hans"} {
+				t.Run(fmt.Sprintf("%s/live-lines-%t/%s", kind, liveLines, language), func(t *testing.T) {
+					a, _, _ := newTestApp(t)
+					a.updateSettings(func(s *settings.Settings) {
+						s.Overlay.LiveLines = liveLines
+						s.Features.CardFrames = map[string]settings.CardFrame{recordingSizeKey: {W: layout.LinesMinW}}
+					})
+					setGeometryLanguage(language)(t, a)
+					snapshot := session.Snapshot{ID: "right-edge", Kind: kind, State: session.Recording, Partial: "A short transcript."}
+					if kind == store.KindRewrite {
+						snapshot.Raw = "make it shorter"
+					}
+					snap(a, snapshot)
+					area := ovTestArea
+					dx := area.X + area.Width - (a.ov.frame.X + a.ov.frame.Width - layout.Pad)
+					moveVoice(a, dx, 0)
+					preview := a.ov.frame
+
+					snapshot.State = session.Done
+					snapshot.Card = true
+					snapshot.Result = "A result."
+					snapshot.Delivery = deliver.ReasonCard
+					if kind == store.KindTranslate {
+						snapshot.TargetLanguage = "zh-Hant"
+					}
+					snap(a, snapshot)
+					right := a.ov.frame.X + a.ov.frame.Width - layout.Pad
+					if want := area.X + area.Width; right > want {
+						t.Errorf("result face right edge %d is past the work area's %d (preview %+v, result %+v)", right, want, preview, a.ov.frame)
 					}
 				})
 			}

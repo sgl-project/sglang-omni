@@ -4,6 +4,7 @@ package main
 
 import (
 	"math"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -24,15 +25,79 @@ func cardResultLanguageText(label string) ovSized {
 	return ovSized{label, layout.CardHintSize, 600, 0, "", 0}
 }
 
-// sessionCardResultMinWidth measures the room the result's footer controls
-// need. It follows cardFooter's children: the main action, then its optional
-// language, copy, follow-up and more controls. The width includes the card's
-// two horizontal paddings and the row gaps, so a compact preview can grow to
-// the measured content width without using a feature-wide fixed minimum.
+// sessionCardFinishedResult is the card the preview reserves room for. Work
+// in progress may show Stop or Use transcript, but it will finish with the
+// result's own main action and with Copy, Ask and More. More's room is needed
+// from the first preview, not from the frame that sets Busy off.
+func sessionCardFinishedResult(card *sessionCardViewState) sessionCardViewState {
+	finished := *card
+	if finished.Failed || finished.Empty {
+		return finished
+	}
+	finished.Busy, finished.Writing = false, false
+	finished.CanStop, finished.CanStopAnswer, finished.CanUseTranscript, finished.CanRetry = false, false, false, false
+	finished.Copied = false
+	finished.CanFollowUp = finished.Kind == "translate" || finished.Kind == "rewrite"
+	return finished
+}
+
+// sessionCardPreviewResultCard is the finished result a recording or working
+// pill leads to. Its labels come from the pill, so the preview measures the
+// controls that will actually be drawn.
+func sessionCardPreviewResultCard(pill *sessionPillViewState) sessionCardViewState {
+	return sessionCardViewState{
+		Kind:          pill.Kind,
+		LanguageLabel: strings.TrimPrefix(pill.LangText, "→ "),
+		ReadOnly:      pill.ReadOnly,
+		Replace:       pill.Replace,
+	}
+}
+
+// sessionCardReservePreviewResultWidth applies the finished result's minimum
+// to the recording and working faces, and hands that same width to the answer.
+func sessionCardReservePreviewResultWidth(state *sessionOverlayViewState, model *sessionOverlayLayout, measure func(ovSized) (float32, bool)) {
+	if (state.Mode != ovRecording && state.Mode != ovWorking) || state.Pill.Kind == "" {
+		return
+	}
+	previewCard := sessionCardPreviewResultCard(&state.Pill)
+	minimum, exact := sessionCardResultMinWidth(&previewCard, measure)
+	model.Width = max(model.Width, minimum)
+	model.Exact = model.Exact && exact
+	if state.Mode == ovRecording {
+		if model.LiveID == state.SessionID {
+			model.LiveWidth = max(model.LiveWidth, model.Width)
+		} else {
+			model.LiveID, model.LiveWidth = state.SessionID, model.Width
+		}
+	}
+}
+
+func sessionCardResultFooterTexts(card *sessionCardViewState) []ovSized {
+	if card == nil {
+		return nil
+	}
+	finished := sessionCardFinishedResult(card)
+	var texts []ovSized
+	if key, label, _, _ := cardMain(&finished); key != "" {
+		texts = append(texts, cardResultMainText(label))
+	}
+	if sessionCardLanguageCapsule(&finished) {
+		texts = append(texts, cardResultLanguageText(finished.LanguageLabel))
+	}
+	return texts
+}
+
+// sessionCardResultMinWidth measures the room the finished result's footer
+// controls need. It follows cardFooter's children: the main action, then its
+// optional language, copy, follow-up and more controls. The width includes the
+// card's two horizontal paddings and the row gaps, so every preview and result
+// state uses the same content measurement instead of a feature-wide constant.
 func sessionCardResultMinWidth(card *sessionCardViewState, measure func(ovSized) (float32, bool)) (int, bool) {
 	if card == nil {
 		return 0, true
 	}
+	finished := sessionCardFinishedResult(card)
+	card = &finished
 	exact := true
 	textWidth := func(key ovSized) float32 {
 		w, ok := measure(key)
@@ -64,8 +129,8 @@ func sessionCardResultMinWidth(card *sessionCardViewState, measure func(ovSized)
 	if !card.Failed && !card.Empty && (card.CanStop || card.CanFollowUp) {
 		add(layout.CardBtn)
 	}
-	if !card.Failed && !card.Empty && !card.Busy {
-		add(layout.CardBtn)
+	if !card.Failed && !card.Empty {
+		add(layout.CardBtn) // More, including while the result is busy
 	}
 
 	width := main

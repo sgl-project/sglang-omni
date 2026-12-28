@@ -330,8 +330,8 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	case a.ov.resultLeft.ok:
 		frame.X = a.ov.resultLeft.x
 	case a.ov.shown && a.ov.w > 0 && width > a.ov.w && (a.ov.mode == ovRecording || a.ov.mode == ovAnswer):
-		// The measured controls can widen a compact result once. Grow to the
-		// right from its preview instead of recentering the whole card.
+		// The measured controls can widen a compact result once. Grow from its
+		// preview's left edge instead of recentering the whole card.
 		frame.X = a.ov.frame.X
 		a.ov.resultLeft = struct {
 			session string
@@ -339,7 +339,10 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 			ok      bool
 		}{sessionID, frame.X, true}
 	}
-	return frame
+	// resultLeft replaces the centred frame after voiceFrame kept it on the
+	// screen. Apply that rule again: a card at the right edge moves left when
+	// its content needs more room.
+	return a.onScreen(frame, a.ov.area)
 }
 
 // overlayDraggedTo takes the window the user holds at bounds.
