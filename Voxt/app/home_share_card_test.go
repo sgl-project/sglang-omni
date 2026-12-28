@@ -71,37 +71,43 @@ func homeShareCardTestFace() insightsFaceViewState {
 }
 
 // TestHomeInsightsUsesAppPalette: the default home face uses the window's
-// tokens, including the activity card's green heatmap. The export has its own
-// test below: it must not follow this palette.
+// tokens in every appearance, including the activity card's green heatmap.
+// The export has its own test below: it must not follow this palette.
 func TestHomeInsightsUsesAppPalette(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		face := homeShareCardTestFace()
-		img := ui.Render(func(c *ui.Context) {
-			th := ui.LightTheme()
-			if dark {
-				th = ui.DarkTheme()
+	for _, theme := range []struct {
+		name        string
+		dark, black bool
+	}{{"light", false, false}, {"dark", true, false}, {"pure black", true, true}} {
+		t.Run(theme.name, func(t *testing.T) {
+			dark := theme.dark
+			face := homeShareCardTestFace()
+			img := ui.Render(func(c *ui.Context) {
+				th := ui.LightTheme()
+				if dark {
+					th = ui.DarkTheme()
+				}
+				styleThemeMode(th, "", theme.black)
+				c.SetTheme(th)
+				homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
+			}, 2*insightsCardW, insightsCardH, 1)
+			k := paletteTokensMode("", dark, theme.black)
+			if got := img.RGBAAt(4, 4); got != rgbaOf(k.Bg) {
+				t.Errorf("dark=%v: background %v, want app background %v", dark, got, rgbaOf(k.Bg))
 			}
-			styleTheme(th, "")
-			c.SetTheme(th)
-			homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
-		}, 2*insightsCardW, insightsCardH, 1)
-		k := paletteTokens("", dark)
-		if got := img.RGBAAt(4, 4); got != rgbaOf(k.Bg) {
-			t.Errorf("dark=%v: background %v, want app background %v", dark, got, rgbaOf(k.Bg))
-		}
-		panel := k.Raised
-		if dark {
-			panel = k.Ink(.035).Over(k.Bg)
-		}
-		if got := img.RGBAAt(50, 90); !colorNear(got, rgbaOf(panel)) {
-			t.Errorf("dark=%v: tile %v, want app panel %v", dark, got, rgbaOf(panel))
-		}
-		if !imageHasColor(img, rgbaOf(k.Accent)) {
-			t.Errorf("dark=%v: the active heatmap square is not the app accent %v", dark, rgbaOf(k.Accent))
-		}
-		if dark && int(k.Bg.R)+int(k.Bg.G)+int(k.Bg.B) >= 180 {
-			t.Errorf("the dark app background %v is not dark", k.Bg)
-		}
+			panel := k.Raised
+			if dark {
+				panel = k.Ink(.035).Over(k.Bg)
+			}
+			if got := img.RGBAAt(50, 90); !colorNear(got, rgbaOf(panel)) {
+				t.Errorf("dark=%v: tile %v, want app panel %v", dark, got, rgbaOf(panel))
+			}
+			if !imageHasColor(img, rgbaOf(k.Accent)) {
+				t.Errorf("dark=%v: the active heatmap square is not the app accent %v", dark, rgbaOf(k.Accent))
+			}
+			if dark && int(k.Bg.R)+int(k.Bg.G)+int(k.Bg.B) >= 180 {
+				t.Errorf("the dark app background %v is not dark", k.Bg)
+			}
+		})
 	}
 }
 
