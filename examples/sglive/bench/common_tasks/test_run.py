@@ -36,6 +36,7 @@ from common_tasks.report import (  # noqa: E402
 )
 from common_tasks.run import (  # noqa: E402
     NO_MORE,
+    Client,
     MeteredStream,
     action_lines,
     main,
@@ -458,6 +459,80 @@ def test_every_request_is_said_in_one_task_only() -> None:
     for tasks in groups:
         said = Counter(words.text for task in tasks for words in task.utterances)
         assert max(said.values()) == 1
+
+
+def test_resume_question_is_answered_with_no_more_and_not_logged() -> None:
+    async def check() -> None:
+        (standard_task,) = select_tasks("", "sample.add_errand")
+        standard_client = Client(standard_task)
+        await standard_client.send_text(
+            json.dumps(
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "text": "Continue previous task?",
+                    "id": 1,
+                    "resume": True,
+                }
+            )
+        )
+        standard_reply = json.loads((await standard_client.receive())["text"])
+        assert standard_reply == {
+            "type": "question_response",
+            "id": 1,
+            "text": NO_MORE,
+        }
+        assert standard_client.questions == []
+
+        (clarify_task,) = select_tasks("", "clarify.move_visit")
+        clarify_client = Client(clarify_task)
+        await clarify_client.send_text(
+            json.dumps(
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "text": "Continue previous task?",
+                    "id": 1,
+                    "resume": True,
+                }
+            )
+        )
+        resume_reply = json.loads((await clarify_client.receive())["text"])
+        assert resume_reply == {
+            "type": "question_response",
+            "id": 1,
+            "text": NO_MORE,
+        }
+        assert clarify_client.questions == []
+        assert clarify_client.clarification_answered is False
+
+        model_question = "Which date should I move the repair visit to?"
+        await clarify_client.send_text(
+            json.dumps(
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "text": model_question,
+                    "id": 2,
+                }
+            )
+        )
+        clarify_reply = json.loads((await clarify_client.receive())["text"])
+        assert clarify_reply == {
+            "type": "question_response",
+            "id": 2,
+            "text": clarify_task.clarification_reply,
+        }
+        assert clarify_client.questions == [
+            {
+                "text": model_question,
+                "reply": clarify_task.clarification_reply,
+                "expected": True,
+                "before_action": True,
+            }
+        ]
+
+    asyncio.run(check())
 
 
 def test_unnecessary_question_on_standard_task_is_logged_and_reported(

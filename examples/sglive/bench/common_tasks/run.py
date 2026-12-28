@@ -282,7 +282,13 @@ class Client:
         elif event["type"] == "confirm_request":
             self.answer(event)
         elif event.get("kind") == "question":
-            self.answer_question(event)
+            if event.get("resume") is True:
+                # A paused-task recovery prompt is not a model clarification; reply without logging or spending the clarify reply.
+                self.send(
+                    {"type": "question_response", "id": event["id"], "text": NO_MORE}
+                )
+            else:
+                self.answer_question(event)
         else:
             pass
 
