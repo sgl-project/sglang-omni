@@ -29,7 +29,34 @@ python -m sglang_omni.cli serve --model-path tencent/AuK --port 8000
 python -m sglang_omni.cli serve --model-path tencent/AuK-Flash --port 8000
 ```
 
-For Intel GPUs, follow the [AuK XPU recipe](../other_platforms/installation_xpu.md#auk-speech-generation-and-editing-single-xpu).
+For Intel GPUs, follow the [AuK XPU recipe](../other_platforms/installation_xpu.md#auk-speech-generation-and-editing-single-xpu). For Intel Xeon CPUs, see [Intel CPU](#intel-cpu).
+
+## Intel CPU
+
+Install the CPU environment from [Installation — Intel CPU](../other_platforms/installation_cpu.md), including the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload) for a manual install. The first start downloads the AuK checkpoint and Qwen2.5-Omni-3B from Hugging Face; to fetch them beforehand:
+
+```bash
+hf download tencent/AuK
+hf download Qwen/Qwen2.5-Omni-3B
+```
+
+Start one server per checkpoint:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path tencent/AuK --port 8000
+```
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path tencent/AuK-Flash --port 8000
+```
+
+The requests in [Speech Generation](#speech-generation) and [Speech Editing](#speech-editing) work unchanged.
+
+The Qwen conditioner and the DiT compute in BF16 and the VAE in FP32, as on GPUs. For FP32 throughout, add `--conditioning.factory.dtype float32 --auk_engine.factory.dtype float32 --auk_engine.factory.weight_dtype float32`. BF16 is fast on CPUs with AMX or AVX512-BF16 and falls back to slower kernels without them.
+
+The DiT blocks are compiled at startup, which needs a C++ compiler; the CPU Docker image has one. Without it, add `--auk_engine.factory.enable_dit_torch_compile false`. CUDA graphs and the fused Q/K kernel do not apply on CPU, and `--stage-offload-components` is refused.
+
+The server process uses 64 OpenMP threads, or the usable CPU count when that is smaller. Export `OMP_NUM_THREADS` to change it. The process is bound to [one NUMA node](../other_platforms/installation_cpu.md#numa); keep other jobs off that node.
 
 ## Apple Silicon
 
