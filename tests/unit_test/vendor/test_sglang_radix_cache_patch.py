@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from array import array
+from operator import attrgetter
 
 import pytest
 from sglang.srt.mem_cache.radix_cache import RadixKey
@@ -10,11 +11,7 @@ from sglang.srt.multimodal.cache.prefix_identity import (
     MediaPrefixIdentity,
 )
 
-from sglang_omni.vendor.sglang.radix_cache import (
-    KNOWN_KEY_FIELDS,
-    slice_key,
-    slice_with_media_identity,
-)
+from sglang_omni.vendor.sglang.radix_cache import slice_key, slice_with_media_identity
 
 SLICES = [slice(0, 3), slice(2, None), slice(None), slice(4, 2), slice(9, 12), 1, -1]
 
@@ -27,7 +24,7 @@ SLICES = [slice(0, 3), slice(2, None), slice(None), slice(4, 2), slice(9, 12), 1
     ids=["no-media", "media"],
 )
 @pytest.mark.parametrize("index", SLICES, ids=str)
-def test_a_directly_built_slice_equals_the_upstream_slice(
+def test_a_slice_without_media_equals_the_upstream_slice(
     is_bigram: bool,
     limit: int | None,
     media_identity: MediaPrefixIdentity,
@@ -47,6 +44,5 @@ def test_a_directly_built_slice_equals_the_upstream_slice(
     built = slice_key(key, index)
     expected = slice_with_media_identity(key, index)
 
-    assert [getattr(built, field) for field in KNOWN_KEY_FIELDS] == [
-        getattr(expected, field) for field in KNOWN_KEY_FIELDS
-    ]
+    key_fields = attrgetter(*RadixKey.__slots__)
+    assert key_fields(built) == key_fields(expected)
