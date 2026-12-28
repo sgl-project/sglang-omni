@@ -391,7 +391,7 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		}
 	} else if saved && (ask.Op == "open" || ask.Op == "read") {
 		v.Where += "\n" + translator.T("Uses the sign-in saved on this Mac.")
-	} else if strings.HasPrefix(ask.Account, "chrome:") && (ask.Op == "open" || ask.Op == "read") {
+	} else if strings.HasPrefix(ask.Account, "chrome:") && (ask.Op == "open" || ask.Op == "read" || ask.Verdict.Offer) {
 		if u, err := url.Parse(ask.Origin); err == nil && ask.Op == "open" {
 			v.Sentence = translator.T("Open %s in your own Chrome?", plainText(u.Hostname()))
 		}

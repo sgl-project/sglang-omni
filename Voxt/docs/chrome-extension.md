@@ -4,7 +4,8 @@ With the optional Voxt extension, a task can use sites in the Chrome where you a
 
 ## What it does
 
-- Voxt asks, on its own card, before a task uses a site in your Chrome. The card says that it is your own Chrome. The extension asks nothing more.
+- Except for a site that you name (see the next point), Voxt asks, on its own card, before a task uses a site in your Chrome. The card says that it is your own Chrome. The extension asks nothing more.
+- A site whose HTTPS address is in your request opens and reads without that question, unless the address contains “?” or looks like it does something, such as `/unsubscribe`. So do links on its pages and searches on a page that the task read. The first click or text there asks.
 - A task opens its sites in background tabs of the Chrome window you used last, one for each site. It never switches you to them: a page comes to the front only when you choose **Sign in** on a card. When the task ends, its tabs close, except one you have open in front of you. Voxt never moves, changes or closes a tab that it did not open. Only if Chrome has no window open does Voxt open one.
 - Chrome does not draw a page in a background tab, so a page that loads more as you scroll can show less there. The task is told so and gives no exact count of what it reads. Bring the tab to the front to let it see all.
 - The same rules hold as in the task browser: sending, submitting, buying, deleting and signing in ask each time. If you allow a site for the task, follow-ups to that task do not ask for it again. A new task does.
@@ -16,6 +17,7 @@ With the optional Voxt extension, a task can use sites in the Chrome where you a
 ## What it does not protect against
 
 - A task acts as whoever is signed in there. Voxt cannot tell which account that is.
+- Voxt cannot tell an address that you typed from one in a text that you pasted into the request. Either opens with your sign-ins. The task can then only read there until you allow more.
 - Allowing a site covers what the task opens, reads and presses there. It does not cover requests or redirects that the page makes itself. A redirect to another site is not read, but it happens.
 - The extension has access to all HTTPS sites. The host and the extension hold it to what you allowed, not Chrome. You can limit it further in Chrome under **Manage extensions → Voxt → Site access**.
 - The host takes grants only from a program that can read its control file. Tasks cannot. Another program that runs as you could, once you have chosen Connect.

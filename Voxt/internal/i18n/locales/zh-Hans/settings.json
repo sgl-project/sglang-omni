@@ -4,7 +4,7 @@
   "Use my Chrome (for developers)": "使用我的 Chrome（面向开发者）",
   "Isolated Chrome opens HTTPS links in your request without asking, unless they contain “?”. You can allow opening, reading, typing and ordinary clicks on a site for this task. Sending, buying, deleting and signing in always ask.": "当前使用独立的 Chrome。你写明的 HTTPS 链接可直接打开，带“?”的除外。你可以允许任务在某个网站上打开网页、读取内容、填写和普通点击，授权在该任务内有效。发送、购买、删除和登录始终会询问。",
   "Not connected. Install the Voxt extension and its native host, then choose Connect in the extension after each start of Chrome.": "未连接。请安装 Voxt 扩展和本地桥接程序，并在每次启动 Chrome 后在扩展中点击“连接”",
-  "Connected. Tasks open the sites you allow in background tabs of your Chrome.": "已连接。任务会在你的 Chrome 的后台标签页中打开你允许的网站",
+  "Connected. Tasks open the sites you allow or name in background tabs of your Chrome.": "已连接。任务会在你的 Chrome 的后台标签页中打开你允许或在请求中写明的网站",
   "A task in your Chrome acts as whoever is signed in there. Voxt cannot tell which account that is. Allowing a site covers what the task opens, reads and presses there, not what the page itself requests. Sending, buying, deleting and signing in still ask.": "任务在你的 Chrome 中使用当前登录的账号，Voxt 无法判断是哪个账号。允许某个网站，涵盖任务在该网站打开、读取和点击的内容，不包括网页自身发出的请求。发送、购买、删除和登录仍会询问。",
   "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并开启麦克风；SGLive 已打开时，用于开关麦克风",
   "Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.": "打开 SGLive 并开启麦克风；SGLive 已打开时，有任务则停止任务，否则开关麦克风",

@@ -132,6 +132,40 @@ func TestOwnChromeUsesVoxtCard(t *testing.T) {
 	}
 }
 
+// A site that the user names opens and reads in their Chrome without a card.
+// The first click there asks for the site, and so does an address that the
+// task made up or a sign-in that Voxt saved.
+func TestOwnChromeOpensANamedSite(t *testing.T) {
+	host := startChromeHost(t)
+	f := atWork(t)
+	f.s.chrome.session = "session"
+	f.s.trust.Begin("Read https://a.example.org/x in my Chrome")
+	const input = `{"action":"open","url":"https://a.example.org/x"}`
+	open := inChrome(openFacts(siteA, true), "one")
+	f.ask("main", "1", "voxt_browser", input, open)
+	f.again("main", "1", "voxt_browser", strings.Replace(open, `"open"`, `"read"`, 1))
+	f.done("1", "", false)
+	if got := host.took(); len(got) == 0 || got[0] != "grant session "+siteA+" one" || got[len(got)-1] != "end session" || len(f.s.Snapshot().Asks) != 0 {
+		t.Fatalf("%q %+v", got, f.s.Snapshot().Asks)
+	}
+	for call, step := range map[string][2]string{
+		"2": {`{"action":"click","url":"https://a.example.org/x","element":"3","label":"Next","changes":"no"}`, inChrome(clickFacts(siteA, "", ""), "one")},
+		"3": {input, inChrome(openFacts(siteA, false), "one")},
+		"4": {input, strings.Replace(openFacts(siteA, true), `"account":""`, `"account":"some-saved-id"`, 1)},
+		"5": {`{"action":"open","url":"` + siteB + `/x"}`, inChrome(openFacts(siteB, true), "one")},
+	} {
+		f.ask("main", call, "voxt_browser", step[0], step[1])
+		if asks := f.s.Snapshot().Asks; len(asks) != 1 || !asks[0].Verdict.Offer {
+			t.Fatalf("%s: %+v", call, asks)
+		}
+		f.answer(false, false)
+		f.s.trust.Begin("") // three refusals in one turn would end it
+	}
+	if got := host.took(); len(got) != 0 {
+		t.Fatalf("Chrome was granted %q", got)
+	}
+}
+
 func TestChromeThatTakesNoGrant(t *testing.T) {
 	startChromeHost(t)
 	f := atWork(t)

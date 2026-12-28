@@ -84,7 +84,7 @@ func taskAccountRow(c *ui.Context, state settingsTasksViewState, actions setting
 	if state.Chrome {
 		chosen, note = options[1], i18n.T("Not connected. Install the Voxt extension and its native host, then choose Connect in the extension after each start of Chrome.")
 		if state.Setup != nil && state.Setup.Chrome {
-			note = i18n.T("Connected. Tasks open the sites you allow in background tabs of your Chrome.")
+			note = i18n.T("Connected. Tasks open the sites you allow or name in background tabs of your Chrome.")
 		}
 	}
 	settingRowNoteTip(c, "tasks-account", title, i18n.T("A task in your Chrome acts as whoever is signed in there. Voxt cannot tell which account that is. Allowing a site covers what the task opens, reads and presses there, not what the page itself requests. Sending, buying, deleting and signing in still ask."), note, func() {

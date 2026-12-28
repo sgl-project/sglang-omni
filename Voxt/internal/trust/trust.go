@@ -31,7 +31,7 @@ type Facts struct {
 	Place    Place
 	Line     bool   // it always needs the user's own click, such as to send, buy, delete or sign in
 	Whole    bool   // the place can be allowed, not only this step
-	Reads    bool   // it only opens or reads
+	Reads    bool   // it only opens or reads, and the user naming the site is enough for that
 	Clear    bool   // it only finds, shows or hides something
 	Known    bool   // it sends out nothing that the model composed
 	Step     string // identity, for refusals
@@ -98,13 +98,14 @@ func (t *Task) More(words string) {
 func (t *Task) Decide(f Facts) Verdict {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	granted := t.granted[f.Place] || f.Reads && f.Place.Account == "" && t.named[f.Place.Key]
+	named := f.Reads && t.named[f.Place.Key]
+	granted := t.granted[f.Place] || named
 	switch {
 	case !f.Verified:
 		return Verdict{Do: Refuse, Why: Unverified}
 	case t.refused[f.Step]:
 		return Verdict{Do: Refuse, Why: Declined}
-	case t.away[f.Place] && !granted:
+	case t.away[f.Place] && !t.granted[f.Place] && !(named && f.Known): // the name goes on only for what needs no card
 		return Verdict{Do: Refuse, Why: Away}
 	case f.Line:
 		return Verdict{}
@@ -113,7 +114,8 @@ func (t *Task) Decide(f Facts) Verdict {
 	case f.Clear && f.Known:
 		return Verdict{Do: Allow}
 	}
-	return Verdict{}
+	// A site that was only named can still be allowed.
+	return Verdict{Offer: f.Whole && !t.granted[f.Place]}
 }
 
 // Granting is for an answer that the user gives now and that is carried out

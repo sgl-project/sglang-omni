@@ -23,8 +23,8 @@ func TestTheLineHoldsInEveryCombination(t *testing.T) {
 		task := New()
 		task.granted[f.Place], task.named[siteA], task.refused["s"], task.away[f.Place] = b(7), b(8), b(9), b(10)
 		v := task.Decide(f)
-		granted := b(7) || b(8) && f.Reads && !b(6)
-		refuse := !f.Verified || b(9) || b(10) && !granted
+		granted := b(7) || b(8) && f.Reads
+		refuse := !f.Verified || b(9) || b(10) && !b(7) && !(b(8) && f.Reads && f.Known)
 		want := Ask
 		if refuse {
 			want = Refuse
@@ -32,7 +32,7 @@ func TestTheLineHoldsInEveryCombination(t *testing.T) {
 			want = Allow
 			allowed++
 		}
-		if v.Do != want || (v.Why != "") != refuse || v.Offer != (want == Ask && !f.Line && !granted && f.Whole) {
+		if v.Do != want || (v.Why != "") != refuse || v.Offer != (want == Ask && !f.Line && !b(7) && f.Whole) {
 			t.Fatalf("%+v with granted %t, named %t, refused %t, away %t: %+v", f, b(7), b(8), b(9), b(10), v)
 		}
 	}
@@ -145,6 +145,17 @@ func TestRefusedPlace(t *testing.T) {
 	task.Refuse(other(siteB, true), false)
 	if task.Decide(at(siteB)).Do != Ask {
 		t.Error("refusing to submit closed the site")
+	}
+	// An address that the task made up at a named site is refused like any other, and the named page still opens.
+	named := New()
+	named.Begin("read https://a.com/x")
+	made := at(siteA)
+	made.Known, made.Step = false, "made up"
+	if v := named.Decide(made); v.Do != Ask || !v.Offer {
+		t.Errorf("made up: %+v", v)
+	}
+	if named.Refuse(made, true); named.Decide(made).Do != Refuse || named.Decide(at(siteA)).Do != Allow {
+		t.Error("asked again, or lost the named page")
 	}
 	// The user's own words open it again.
 	task.Refuse(at(siteB), true)

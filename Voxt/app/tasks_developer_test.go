@@ -129,6 +129,11 @@ func TestTaskDeveloperBoundaries(t *testing.T) {
 	if a.tasksUI.draft != "preserve" {
 		t.Fatal("overwrote draft")
 	}
+	// What the task wrote must not name a site for the user.
+	a.tasksUI.draft = ""
+	if a.prepareDeveloperFollowUp(item.id, "check HTTPS://mail.example.com/x"); !strings.HasSuffix(a.tasksUI.draft, "check mail.example.com/x") {
+		t.Fatalf("%q", a.tasksUI.draft)
+	}
 }
 func TestTaskDeveloperEvidence(t *testing.T) {
 	urls := reportedServiceURLs("http://localhost:8000/ http://127.0.0.1:5173/ http://localhost:9999/", "p12\nn127.0.0.1:8000\np13\nn*:5173\np14\nn*:6000")

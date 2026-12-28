@@ -60,6 +60,18 @@ func TestTaskSignInCards(t *testing.T) {
 	}
 }
 
+// The first card for a site that the user named is about a click or a text.
+func TestFirstCardNamesTheUsersChrome(t *testing.T) {
+	for _, offer := range []bool{true, false} {
+		step := harness.Step{Tool: "voxt_browser", Input: `{"action":"fill","url":"https://example.org/","element":"1","label":"Name","value":"x"}`}
+		ask := harness.Ask{Op: "fill", Origin: "https://example.org", Control: "Name", Account: "chrome:one", Step: step}
+		ask.Verdict.Offer = offer
+		if v := buildTaskAsk(i18n.CurrentTranslator(), ask, taskStateInput{}); strings.Contains(v.Where, "as whoever is signed in there") != offer {
+			t.Errorf("offer %t: %q", offer, v.Where)
+		}
+	}
+}
+
 func TestSettingsSignIns(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	home := t.TempDir()
