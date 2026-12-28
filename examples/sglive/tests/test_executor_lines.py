@@ -3054,6 +3054,51 @@ def test_a_counter_that_changes_is_not_said_to_have_had_no_effect(
     assert waited == (screen.WAITED_NOTE if note == "NO EFFECT" else "")
 
 
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG"])
+def test_screen_change_detects_equal_luminance_colors(image_format: str) -> None:
+    """A status indicator that changes color was reported as having no effect."""
+
+    def sample(box_color: tuple[int, int, int], size: int) -> screen.ScreenSample:
+        image = Image.new("RGB", (1280, 720), "white")
+        image.paste(box_color, (266, 150, 266 + size, 150 + size))
+        buffer = io.BytesIO()
+        image.save(buffer, image_format, quality=70)
+        return screen.ScreenSample(buffer.getvalue())
+
+    red, green = (255, 0, 0), (0, 130, 0)
+    before, after = sample(red, 10), sample(green, 10)
+    assert screen.looks_same(before, after)
+    assert screen.classify_wait_change(before, after) is screen.VisualChange.UNCHANGED
+    changed_area = screen.small_change(before, after, pixels=True)
+    if image_format == "PNG":
+        assert changed_area == "266 150 to 276 160"
+    else:
+        assert changed_area
+    assert screen.no_effect(after, before, ["click 210 215 Status"]).startswith(
+        "SMALL CHANGE"
+    )
+    assert screen.no_effect(after, before, ["wait"]) == ""
+    assert (
+        screen.no_effect(sample(green, 300), sample(red, 300), ["click 210 215 Status"])
+        == ""
+    )
+    assert screen.no_effect(after, after, ["click 210 215 Status"]).startswith(
+        "NO EFFECT"
+    )
+
+
+def test_color_noise_does_not_hide_an_unchanged_screen() -> None:
+    def sample(color: tuple[int, int, int]) -> screen.ScreenSample:
+        buffer = io.BytesIO()
+        Image.new("RGB", (128, 80), color).save(buffer, "PNG")
+        return screen.ScreenSample(buffer.getvalue())
+
+    before, after = sample((128, 128, 128)), sample((130, 127, 128))
+    assert screen.no_effect(after, before, ["click 210 215 Status"]).startswith(
+        "NO EFFECT"
+    )
+
+
 @pytest.mark.parametrize("wanted", [8, 99])
 def test_a_dead_button_beside_a_clock_is_stuck_but_a_counter_is_not(
     monkeypatch: pytest.MonkeyPatch, wanted: int
