@@ -811,6 +811,7 @@ def test_separate_eos_requires_whole_native_units() -> None:
 async def test_native_frames_dispatch_before_receipt_and_pad_only_at_eos(
     tail_samples: int,
 ) -> None:
+    """A unit receipt used to retain the last native frame's audio."""
     sample_rate_hz = 24_000
     frame_samples = 3_200
     native_unit_samples = 9_600
@@ -834,6 +835,7 @@ async def test_native_frames_dispatch_before_receipt_and_pad_only_at_eos(
             receipt.unit is not None
             and receipt.unit.real_samples == native_unit_samples
         )
+        assert receipt.unit.pcm == b""
         assert [unit.unit_id for unit in adapter.units] == ["unit_0"] * 3
         assert [unit.pipeline_sequence for unit in adapter.units] == [0, 1, 2]
         assert all(not unit.eos for unit in adapter.units)
@@ -1262,6 +1264,80 @@ async def test_client_that_stops_reading_fails_with_the_output_budget_code(
     assert len(protocol_records) == dispatch_errors
     assert all(record.levelno == logging.ERROR for record in protocol_records)
     assert not any(record.exc_info for record in protocol_records)
+
+
+@pytest.mark.asyncio
+async def test_queued_outputs_release_input_media() -> None:
+    """Replies and receipts kept input audio and images alive for slow readers."""
+    speech = SpeechStarted("item", 0.0)
+    transcript = InputTranscription("item", "hello", True)
+    adapter = GatedAdapter([speech])
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    image = b"\xff\xd8frame"
+    pcm = b"\1" * UNIT_BYTES
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        await runtime.append_image(image, 0, "client_image")
+        await runtime.append(pcm, 0, None, "client_audio")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        unit = adapter.units[0]
+        assert unit.pcm == pcm and unit.images == (image,)
+        assert adapter.output_sink is not None
+        await adapter.output_sink(transcript, unit)
+        adapter.release.set()
+        envelopes = await receive_until(runtime, UnitCompleted)
+
+    metadata = replace(unit, pcm=b"", images=())
+    unit_outputs = [
+        (envelope.event, envelope.unit)
+        for envelope in envelopes
+        if envelope.unit is not None
+    ]
+    assert unit_outputs == [
+        (speech, metadata),
+        (transcript, metadata),
+        (UnitCompleted(unit.unit_id), metadata),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sglive_slow_front_preserves_reply_audio_without_screen_input() -> None:
+    """A blocked SGLive front retained its screenshot and microphone input on the reply."""
+    reply = AudioDelta("response", "item", b"\1\2")
+    adapter = GatedAdapter([ResponseStarted("response"), reply])
+    capabilities = Capabilities(
+        input_modalities=("audio", "image"), output_modalities=("audio",)
+    )
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        async with sending_session(runtime, {"response.created"}) as (
+            transport,
+            sender,
+        ):
+            await transport.wait_for_event("session.updated")
+            await runtime.append_image(b"\xff\xd8screen", 0, "gw-1")
+            await runtime.append(bytes(UNIT_BYTES), 0, None, "gw-2")
+            await asyncio.wait_for(
+                transport.send_started.get(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            await asyncio.wait_for(
+                adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            queued = [
+                envelope.unit
+                for envelope, _ in runtime.output_buffer.queued_envelopes
+                if envelope.event == reply
+            ]
+            assert queued == [replace(adapter.units[0], pcm=b"", images=())]
+            adapter.release.set()
+            transport.send_releases.put_nowait(None)
+            audio = await transport.wait_for_event("response.output_audio.delta")
+            receipt = await transport.wait_for_event("sglang.unit.done")
+            assert base64.b64decode(audio["delta"]) == reply.pcm
+            assert audio["sglang"]["unit_id"] == receipt["unit_id"] == "unit_0"
+            assert audio["sglang"]["media_time"] == {
+                "t_start_ms": 0,
+                "duration_ms": NATIVE_UNIT_MS,
+            }
+            assert not sender.done()
 
 
 def test_output_budget_counts_outbound_events_only() -> None:
