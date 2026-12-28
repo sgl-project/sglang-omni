@@ -96,7 +96,8 @@ const (
 )
 
 // Snapshot describes the work since the Session was last at rest.
-// ID, HasVersions, Agents and Tokens span the whole conversation.
+// ID, HasVersions, Agents and Tokens span the whole conversation. ID is
+// "" until dsh took its first request: before that it can resume nothing.
 type Snapshot struct {
 	State  State
 	Reason Reason
@@ -106,7 +107,9 @@ type Snapshot struct {
 	HasVersions bool
 	Backup      *foldersnap.Archive `json:"-"`
 
-	Agents []string // the IDs of its subagents' conversations, and of theirs
+	// Agents are the IDs of its subagents' conversations, and of theirs, and
+	// of one that never got to be this task's.
+	Agents []string
 	Words  []string // what the user said, the first words first
 	Said   []Said   // what dsh said, in order
 	// Result holds the final answer of a completed turn.
@@ -190,13 +193,16 @@ type Ask struct {
 	MailRead      bool   `json:"-"` // main task, verified Apple Mail accessibility read
 	Matched       bool   `json:"-"` // verified tool and top-level session
 	BrowserOrigin string `json:"-"` // eligible read, verified against the plugin
+	BrowserRead   bool   `json:"-"` // to share the page, also when an open asks for it
 	ID            string
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
 	Mail            *MailReview `json:"-"`
 	BrowserPage     string      `json:"-"` // eligible isolated open, never a read
-	MailProvider    string      `json:"-"`
-	MailResume      bool        `json:"-"`
+	BrowserAct      string      `json:"-"` // the site of a click or text that the choice for that site covers
+	SignIn          string      `json:"-"` // the host where the user signs in, in a window of its own
+	SignedIn        bool        `json:"-"` // that window is open: the user says when it is done
+	SignInAgain     bool        `json:"-"` // it was not done yet
 	ComputerConsent string      `json:",omitempty"`
 	Step            Step
 	Questions       []Question

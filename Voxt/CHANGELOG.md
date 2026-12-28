@@ -30,6 +30,10 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
+- **Fewer browser prompts in Tasks**: Allow this site for this turn covers opening and reading the pages of one site, also from the first page a task opens. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask. The same rule holds on every site, also in a signed-in mailbox. Where you signed in, a button that does not show what it does asks as well.
+- **Sign in on any site during a task**: when a page needs your account, the task opens a separate Chrome window where you sign in yourself, and then goes on. This used to work for Gmail and Outlook only. **Remember sign-ins** in the Tasks settings now applies to every site.
+- **Tasks that read web pages cost less**: opening a page also asks for its content, page details are listed briefly, and earlier reads stay unchanged so that the model provider bills them at its lower price for repeated input.
+- **Everyday tasks cost less, and Voxt itself keeps the originals of changed files**: Voxt now saves the original in `.trash` when a task changes or deletes a file, also from a command. Before, the model had to copy it first, which took extra steps.
 - **The reading font also applies to the main window**. Fresh installs use Serif (Charter, with Songti SC for Chinese); existing documents with an empty font keep Sans, and Sans, Serif and Mono remain available.
 - **The sidebar has a Features group** with Notes, Meetings, Tasks and SGLive. History moved up, under Home. Settings → Appearance can turn off Notes and Meetings, which was only in the settings file.
 - **Dictionary and Snippets are under Across features** in the sidebar, as every feature uses them. The group was called Yours.
@@ -65,6 +69,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **A new task can be tried again** when DeepSeek Harness ended, or was not ready, before it took the first request. Every retry failed with “session not found”.
+- **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
+- **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
+- **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
+- **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
+- **Tasks can read a page that redirects.** The task is told the final address and asks to read that one. An address that no longer matches the page is refused before you are asked, so it no longer costs an approval each time.
 - **The Models card on Home keeps its text readable**: a long button, such as Download the recommended model, goes under the model’s name when there is no room beside it. It used to cover the names of both models in a narrow window.
 - **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
@@ -119,6 +129,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Switching from a narrow task to a result** no longer widens the window. With sessions on, task and result cards now have the same minimum width.
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
 
+- **An addition while a task writes a text no longer hides the text**: the card could end with “It is done” instead of the finished text.
 ### 中文
 
 #### 新增
@@ -146,6 +157,10 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
+- **任务里的浏览器少弹确认**：“本轮允许此网站”包含打开和读取同一网站的网页，任务打开第一页时就能选。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。所有网站规则相同，登录后的邮箱也一样。
+- **任务里可以登录任何网站**：网页需要你的账号时，任务会打开独立的 Chrome 窗口，由你自己登录，然后继续执行。以前只支持 Gmail 和 Outlook。任务设置里的**记住网站登录状态**现在适用于所有网站。
+- **读网页的任务更省钱**：打开网页时一并请求读取内容，网页信息用更短的写法，之前读过的内容保持不变，模型服务商会按重复输入的低价计费。
+- **日常任务更省钱，改过的文件由 Voxt 自动留原件**：任务修改或删除文件时，Voxt 会把原件存进 `.trash`，用命令改的也一样。以前要靠模型自己先复制，步骤更多。
 - **阅读字体现在也作用于主界面**：新安装默认使用衬线（Charter，中文回退 Songti SC）；旧文档字体值为空时保持无衬线，无衬线、衬线和等宽选项都保留。
 - **侧边栏新增「功能」一组**：笔记、会议、任务和 SGLive 都在这里，历史移到首页下面。设置 → 外观里可以关掉笔记和会议，以前只能改设置文件。
 - **词典和片段归到「跨功能」**：侧边栏里原来的「我的」改名，因为每个功能都会用到它们。
@@ -181,6 +196,12 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **新任务可以重试了**：DeepSeek Harness 在收到第一句话之前就退出或没准备好时，之前每次重试都会报“session not found”。
+- **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
+- **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
+- **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
+- **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
+- **任务可以读会跳转的网页了**。任务会得知跳转后的网址，并就那个网址请求读取。网址和页面对不上时会直接退回，不再每次都让你白点一次允许。
 - **首页“模型”卡片的文字不再被按钮挤掉**：“下载推荐模型”这样的长按钮在旁边放不下时，会移到模型名称下面。以前窗口较窄时，它会盖住两个模型的名称。
 - **SGLive** 连续更改设置后立即打开悬浮条，先前的设置保存完毕时不再关闭悬浮条。屏幕共享授权只对你选定的模型生效。
 - 即使等待授权时再次按下快捷键，SGLive 也会在你授权或关闭悬浮条后撤下权限提示。
@@ -226,6 +247,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从窄任务卡片切到结果卡片时，窗口不再突然变宽**。打开会话后，任务卡片和结果卡片的最小宽度相同。
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。
 
+- **写文字时中途补充要求，不会再丢掉写好的文字**：卡片上以前可能只剩一句“已经写好了”。
 ## [2.2.0] - 2026-12-09
 
 ### Added

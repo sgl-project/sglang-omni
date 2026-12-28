@@ -1,5 +1,5 @@
 {
-  "Isolated Chrome opens exact HTTPS links you request. Other links, clicks and typing need approval. You can allow site reads for this turn.": "当前使用独立的 Chrome。你指定的完整 HTTPS 链接可直接打开，其他链接、点击和填写需确认。可授权本轮读取同一网站。",
+  "Isolated Chrome opens exact HTTPS links you request. You can allow opening, reading, typing and ordinary clicks on a site for this turn. Sending, buying, deleting and signing in always ask.": "当前使用独立的 Chrome。你指定的完整 HTTPS 链接可直接打开。你可以在本轮内允许任务在某个网站上打开网页、读取内容、填写和普通点击。发送、购买、删除和登录始终会询问。",
   "Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.": "当前使用个人 Chrome，只读。Voxt 只打开一个经你批准的新标签页。扩展不可用或你拒绝授权时，任务会停止访问网页。",
   "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并开启麦克风；SGLive 已打开时，用于开关麦克风",
   "Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.": "打开 SGLive 并开启麦克风；SGLive 已打开时，有任务则停止任务，否则开关麦克风",
@@ -579,8 +579,8 @@
   "Uncheck a device to ignore its file here. This does not revoke access to the shared folder.": "取消勾选即可在本机忽略该设备的文件。对方仍可访问共享文件夹。",
   "When you present in Keynote or PowerPoint": "在用 Keynote 或 PowerPoint 演示时询问",
   "Live text on several lines": "实时文字显示多行",
-  "Remember mailbox sign-in": "记住邮箱登录状态",
-  "Keep sign-in data for Gmail or Outlook in a separate Chrome profile on this Mac. Each task still asks for access. Turning this off stops reuse without deleting saved data.": "在这台 Mac 的独立 Chrome 配置中保留 Gmail 或 Outlook 登录状态。每次任务仍需授权。关闭后停止复用，已保存的数据不会删除。",
+  "Remember sign-ins": "记住网站登录状态",
+  "Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data.": "把你在任务浏览器中登录的状态保留在这台 Mac 上，每个网站使用一个独立的 Chrome 配置。每次任务仍需授权。关闭后停止复用，已保存的数据不会删除。",
   "Ask before changes": "每次更改前询问",
   "Task permissions": "任务权限",
   "Ask before overwrites": "覆盖已有文档前询问",

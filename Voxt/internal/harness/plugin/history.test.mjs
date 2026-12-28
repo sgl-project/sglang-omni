@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { promptHistory } from './index.mjs';
 
-const { project: compactReads } = promptHistory();
+// A step of 1 shortens at once, so these can use small fixtures.
+const { project: compactReads } = promptHistory(1);
 
 const doc = 'Read fixture. '.repeat(100);
 function read(id, text = doc, args = { file_path: '/work/doc' }, name = 'read') {
@@ -14,7 +15,7 @@ function read(id, text = doc, args = { file_path: '/work/doc' }, name = 'read') 
 }
 
 function page(id, text) {
-  const controls = Array.from({ length: 40 }, (_, i) => ({ label: 'button ' + i, type: 'BUTTON', id: String(i) }));
+  const controls = Array.from({ length: 40 }, (_, i) => [String(i), 'BUTTON', 'button ' + i]);
   const data = { text, controls, videos: [{ paused: true }], truncated: true };
   return read(id, JSON.stringify(data), { action: 'read', url: 'https://example.org' }, 'voxt_browser');
 }
@@ -48,9 +49,19 @@ test('older snapshots retain labels, text and status, with two live page reads i
   assert.equal(old.text, '12 unread');
   assert.equal(old.truncated, true);
   assert.deepEqual(old.videos, [{ paused: true }]);
-  assert.deepEqual(old.oldControlsByTypeAndLabel.at(-1), ['BUTTON', 'button 39']);
+  assert.deepEqual(old.oldLabels.at(-1), 'button 39');
   assert.equal(result.messages[3], messages[3]);
   assert.equal(result.messages[5], messages[5]);
+});
+
+test('the parts of one page read count as one page', () => {
+  const part = (id, n, url = 'https://example.org/long') => read(id, JSON.stringify({
+    text: doc + n, part: n, parts: 3, links: [['Next', url + '/next']], controls: [['2', 'tab', 'Tab']],
+  }), { action: 'read', url, ...(n > 1 ? { part: String(n) } : {}) }, 'voxt_browser');
+  const messages = [...part('old', 1, 'https://example.org/old'), ...part('one', 1), ...part('two', 2), ...part('three', 3), ...part('new', 1, 'https://example.org/new')];
+  const result = compactReads({ messages, sessionId: 'root' });
+  assert.deepEqual(result.messages.slice(2), messages.slice(2));
+  assert.deepEqual(JSON.parse(result.messages[1].content[0].text).oldLabels, ['Tab', 'Next']);
 });
 
 test('keep other files, writes, errors, mixed media, unmatched calls and tiny results intact', () => {
@@ -80,18 +91,22 @@ test('remove only attested host suffixes, including superseded instructions, fro
   };
   const first = user('one', '我引用了这段文字' + suffix + suffix);
   assert.equal(submit([first], suffix).messages[0], first);
+  // Unchanged instructions stay, so that the provider's cache still matches.
+  const again = [first, user('again', '继续' + suffix)];
+  assert.deepEqual(submit(again, suffix).messages, again);
   const other = user('two', '换个设置\n\n备份关闭。');
   submit([first, other], '\n\n备份关闭。');
   const quoted = user('three', 'quote' + suffix);
-  const last = user('four', 'continue' + suffix);
+  const next = '\n\n新的说明。';
+  const last = user('four', 'continue' + next);
   const messages = [first, other, quoted, last];
-  const result = submit(messages, suffix);
+  const result = submit(messages, next);
   assert.equal(result.messages[0].content[0].text, '我引用了这段文字' + suffix);
   assert.equal(first.content[0].text, '我引用了这段文字' + suffix + suffix);
   assert.equal(result.messages[1].content[0].text, '换个设置');
   assert.deepEqual(result.messages.slice(2), messages.slice(2));
   const changed = user('one', 'changed' + suffix);
-  assert.equal(submit([changed, last], suffix).messages[0], changed);
+  assert.equal(submit([changed, last], next).messages[0], changed);
   assert.equal(history.project({ sessionId: 'child', messages }).messages, messages);
   history.begin('main', null);
   assert.equal(history.project({ sessionId: 'main', messages }).messages, messages);
@@ -162,8 +177,33 @@ test('app reads share the follow-up budget and only identical trees of the same 
   assert.equal(next.messages.at(-1), messages.at(-1));
 });
 
+test('within a turn, shorten older reads only in large steps', () => {
+  const { project } = promptHistory(40000);
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'go' }] };
+  const long = i => page(String(i), i + 'x'.repeat(3000));
+  const messages = [user];
+  let changes = 0, sent = [];
+  for (let i = 0; i < 40; i++) {
+    messages.push(...long(i));
+    const next = project({ sessionId: 'root', messages }).messages.map(m => JSON.stringify(m));
+    if (sent.some((m, j) => m !== next[j])) changes++;
+    sent = next;
+  }
+  const total = messages.reduce((sum, m) => sum + (m.role === 'tool' ? m.content[0].text.length : 0), 0);
+  assert.equal(changes, Math.floor(total / 40000));
+  assert.ok(sent.join('').length < messages.map(m => JSON.stringify(m)).join('').length);
+});
+
+test('a follow-up leaves completed turns alone until they hold a large step', () => {
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'go on' }] };
+  const messages = [user, ...page('a', 'one'), ...page('b', 'two'), ...page('c', 'three'), user];
+  const request = { sessionId: 'root', messages };
+  assert.equal(promptHistory().project(request), request);
+  assert.notEqual(promptHistory(1).project(request), request);
+});
+
 test('steering keeps active reads and does not restore old browser instructions', () => {
-  const history = promptHistory();
+  const history = promptHistory(1);
   const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
   const request = messages => history.project({ sessionId: 'main', messages });
   function begin(id, words, suffix) {
@@ -190,7 +230,7 @@ test('steering keeps active reads and does not restore old browser instructions'
   const done = request([...messages, steer, next]).messages;
   assert.match(done[3].content[0].text.slice(0, 64), /Earlier read omitted/);
   assert.equal(done[4], steer);
-  assert.equal(done[1].content[0].text, 'Read report');
+  assert.equal(done[1], second, 'the same instructions stay');
   assert.equal(done[5], next);
 });
 

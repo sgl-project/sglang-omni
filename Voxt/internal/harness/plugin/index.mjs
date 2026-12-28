@@ -13,10 +13,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { originals, recover } from './originals.mjs';
 
 export const name = 'voxt-host';
 export const inject = ['agents', 'permissionPresets', 'fs', 'subprocess'];
@@ -125,10 +126,13 @@ export function protect(ctx, roots, cwd, pluginDir) {
     grants.delete(exec.token);
     return dispatch.run(grant ?? {}, next);
   }, { prepend: true });
-  const checkRead = path => {
+  const checkRead = (path, name) => {
     const real = checkPath(path);
     const current = dispatch.getStore();
-    if (current && !inside(real) && current.path !== real) {
+    // A subagent starts inside the call that asks for it. The SDK then looks for .git in each parent folder to find
+    // the project, and the subagent never runs if that fails. Allow only that stat, which returns no content.
+    const marker = name === 'stat' && basename(real) === '.git' && (root + '/').startsWith(dataPath(dirname(real)).replace(/\/?$/, '/'));
+    if (current && !inside(real) && current.path !== real && !marker) {
       throw Error('Use read and request approval for this file outside the task folder.');
     }
   };
@@ -146,7 +150,7 @@ export function protect(ctx, roots, cwd, pluginDir) {
   ]) {
     const run = fs[name].bind(fs);
     fs[name] = (target, ...args) => {
-      (reads.has(name) ? checkRead : checkPath)(fs.processPath(target));
+      (reads.has(name) ? checkRead : checkPath)(fs.processPath(target), name);
       if (name === 'moveFile') {
         if (!inside(checkPath(fs.processPath(target)))) throw Error('Cannot move files from outside the task folder.');
         checkPath(fs.processPath(args[0]));
@@ -173,6 +177,10 @@ exec /usr/bin/mktemp "$@"
   params.push('-D', 'VOXT_WORKSPACE=' + workspace, '-D', 'VOXT_HOME=' + home, '-D', 'VOXT_MKTEMP=' + mktemp);
   const rules = exception => ' (deny file-read-data file-write* ' + paths + ')' +
     ' (deny file-read-data file-write-unlink (require-all ' + exception + ' (require-not (literal (param "VOXT_MKTEMP"))) (require-not (subpath (param "VOXT_WORKSPACE")))' +
+    // The system's public time zone data. Without it, commands use UTC.
+    ' (require-not (subpath "/private/var/db/timezone"))' +
+    // Where Xcode's tools are. Without it, each python3 or git call prints errors.
+    ' (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$"))' +
     ' (require-any (subpath (param "VOXT_HOME")) (subpath "/Users") (subpath "/Volumes")' +
     ' (subpath "/private/tmp") (subpath "/private/var"))))';
   for (const method of ['spawn', 'spawnTerminal']) {
@@ -238,7 +246,7 @@ export function guard(ctx, backup, enabled) {
 
 // Strip only previously attested host instructions. A browser choice or
 // backup policy from a prior turn must not compete with the current one.
-export function promptHistory() {
+export function promptHistory(step = 256 * 1024) {
   let current;
   const known = new Map();
   function begin(sessionId, description) {
@@ -258,14 +266,14 @@ export function promptHistory() {
     }
     const start = stripInstructions(request, replace) ??
       messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
-    compactReads(messages, start, replace);
+    compactReads(messages, start, replace, step);
     return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
   }
   function stripInstructions({ sessionId, messages }, replace) {
     if (!current?.digest || sessionId !== current.sessionId) return;
     // Steering adds user messages within a running turn. Only the attested
     // host prompt starts a new turn and ages out previous tool results.
-    let start;
+    let start, suffix;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
@@ -278,22 +286,25 @@ export function promptHistory() {
       if (createHash('sha256').update(text).digest('hex') !== host.digest) continue;
       const bytes = Buffer.from(text);
       const end = bytes.length - host.suffixBytes;
-      if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return;
+      if (end <= 0 || host.suffixBytes && (bytes[end] !== 10 || bytes[end + 1] !== 10)) return;
       if (start === undefined) {
         start = i;
+        suffix = bytes.toString('utf8', end);
         current.id = m.id;
         known.set(m.id, current);
         if (known.size > 64) known.delete(known.keys().next().value);
         continue;
       }
-      replace(i, bytes.toString('utf8', 0, end));
+      // The same instructions do not compete, and removing them would make the
+      // provider charge for the whole last turn again.
+      if (bytes.toString('utf8', end) !== suffix) replace(i, bytes.toString('utf8', 0, end));
     }
     return start;
   }
   return { begin, project };
 }
 
-function compactReads(messages, current, replace) {
+function compactReads(messages, current, replace, step) {
   const calls = new Map(), reads = [];
   for (const [index, message] of messages.entries()) {
     if (!Array.isArray(message?.content)) continue;
@@ -323,7 +334,27 @@ function compactReads(messages, current, replace) {
     if ((app || browser) && args?.action !== 'read') continue;
     const target = app ? args.app : browser ? args.url : args?.file_path;
     if (!target || typeof target !== 'string') continue;
-    reads.push({ index, app, browser, target, text });
+    // Parts after the first belong to the same read of the page.
+    const laterPart = browser && args.part && args.part !== '1';
+    reads.push({ index, app, browser, target, text, laterPart });
+  }
+  // The provider charges far less for input it has seen before, and one changed
+  // block makes it charge for everything after it again. Shorten older reads
+  // only in large steps.
+  let total = 0, before = 0;
+  for (const { index, text } of reads) {
+    if (index >= current) total += text.length;
+    else before += Buffer.byteLength(text);
+  }
+  // Completed turns stay as they are too, until they hold more than a step.
+  let settled = before > step ? current : 0;
+  const enough = Math.floor(total / step) * step - step / 2;
+  let passed = 0;
+  for (const { index, text } of reads) {
+    if (index < current) continue;
+    passed += text.length;
+    if (passed > enough) break;
+    settled = index + 1;
   }
   let apps = 0, pages = 0, files = 0;
   // Keep recent text blocks from completed turns within a shared UTF-8 budget.
@@ -336,9 +367,9 @@ function compactReads(messages, current, replace) {
     remaining -= Math.min(Buffer.byteLength(text), notice(kind).length);
   }
   const seen = new Map();
-  function compact({ index, app, browser, text }, later) {
+  function compact({ index, app, browser, text, laterPart }, later) {
     // File reads must not age out the current page's live controls.
-    if ((app ? ++apps : browser ? ++pages : ++files) <= 2) return;
+    if ((app ? ++apps : browser ? (laterPart ? pages + 1 : ++pages) : ++files) <= 2) return;
     let replacement;
     if (later !== undefined) {
       replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
@@ -348,9 +379,9 @@ function compactReads(messages, current, replace) {
       let page;
       try { page = JSON.parse(text); } catch { return; }
       if (typeof page?.text !== 'string' || !Array.isArray(page.controls) ||
-          !page.controls.every(c => typeof c?.label === 'string')) return;
-      const { controls, ...rest } = page;
-      replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => [c.type, c.label]) });
+          !page.controls.every(c => Array.isArray(c) && typeof c[2] === 'string')) return;
+      const { controls, links, ...rest } = page;
+      replacement = JSON.stringify({ ...rest, oldLabels: [...controls.map(c => c[2]), ...(links ?? []).map(l => l[0])] });
     }
     if (replacement && replacement.length < text.length) return replacement;
   }
@@ -359,8 +390,9 @@ function compactReads(messages, current, replace) {
     const { index, app, browser, target, text, kind } = read;
     const key = !kind && text.length >= 512 ? JSON.stringify([app, browser, target, text]) : null;
     const later = seen.get(key);
-    const output = key ? compact(read, later) ?? text : text;
-    if (index < current) {
+    const shorter = key ? compact(read, later) : undefined;
+    const output = index < settled && shorter || text;
+    if (index < current && before > step) {
       // Charge what the model sees. A short string may still be large in UTF-8.
       const extra = Math.max(0, Buffer.byteLength(output) - notice(kind).length);
       if (extra > 0 && extra > remaining) {
@@ -412,16 +444,19 @@ export function guardUsage(ctx) {
   return reset;
 }
 
-export function apply(ctx, { socket: path, computer, browserLabels }) {
+export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
   const turn = {};
+  // Agents that were told that some originals cannot be kept: 'denied', then 'read' once the model has the reason.
+  const told = new Map();
   ctx.inject(['llm'], scope => {
     const llm = scope.llm;
     if (typeof llm.forAdapter !== 'function') return;
     const project = llm.forAdapter.bind(llm);
     llm.forAdapter = (...args) => {
       const request = history.project(project(...args));
+      if (told.has(request.sessionId)) told.set(request.sessionId, 'read');
       // The tools still enforce refusal at dispatch, even for queued calls.
       // Stop advertising them to the model until the next user turn.
       if (!turn.stopped || !Array.isArray(request.tools)) return request;
@@ -433,6 +468,9 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   // One SDK process per conversation. Restrict the actual registry before
   // step capture so removed tools cannot be selected on a retry either.
   let mode = 'normal', release;
+  // As a part of the system prompt, the rules are the same for every task and
+  // request, so the model service can cache them.
+  let rules = '';
   function select(agent) {
     release?.();
     release = undefined;
@@ -473,11 +511,41 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       pending.delete(id);
     }
   };
-  guard(ctx, backup, (file) => {
-    if (!versions) return false;
-    if (failed) throw Error('The backup failed. Stop editing.');
+  // Without the app's own backups, keep the originals in the task folder.
+  if (home) recover(home);
+  const kept = originals(cwd, home);
+  const changes = ({ name }) => /^(?:bash|write|edit|apply_patch|document_\w+)$/.test(name);
+  let active = 0;
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    if (versions || !changes(exec)) return next();
+    if (kept.failed) return { kind: 'deny', reason: `The app could not put the original of ${kept.failed} in .trash. Change nothing more and tell the user.` };
+    if (exec.name === 'bash' || exec.name.startsWith('document_')) {
+      const missing = kept.folder();
+      const id = exec.agent?.id;
+      if (missing && told.get(id) !== 'read') {
+        told.set(id, 'denied');
+        return { kind: 'deny', reason: `The app could not keep the original of every file here, for example ${missing}. Before a command that changes or deletes such a file, copy it to .trash/ yourself. Now run the command again.` };
+      }
+    }
+    return next();
+  }, { prepend: true });
+  ctx.on('tools/execute', async (exec, next) => {
+    if (versions || !changes(exec)) return next();
+    active++;
+    try {
+      return await next();
+    } finally {
+      if (!--active) kept.after();
+    }
+  }, { prepend: true });
+  const inside = (file) => {
     const path = relative(cwd, file);
     return path !== '..' && !path.startsWith('../');
+  };
+  guard(ctx, (file) => versions ? backup(file) : kept.file(file), (file) => {
+    if (!versions) return inside(file) && !relative(cwd, file).startsWith('.trash/');
+    if (failed) throw Error('The backup failed. Stop editing.');
+    return inside(file);
   });
 
   // An agent, its subagents, and theirs: a session names the one that started it.
@@ -513,6 +581,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     }
     // A timeout or a new subagent can leave work for the host to stop.
     const remaining = family(agent);
+    kept.save();
     return { ok: remaining.every((one) => one.status === 'idle') && running(remaining).length === 0 };
   };
 
@@ -521,6 +590,10 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       const request = JSON.parse(text);
       if (!['browser', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
       history.begin(sessionId, request);
+      if (typeof request.rules !== 'string') return { ok: false };
+      rules = request.rules;
+      kept.end();
+      told.clear();
       resetUsage();
       turn.sendAttempted = false;
       mode = request.mode;
@@ -557,13 +630,20 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     const jobs = running(agents).map((job) => job.id);
     // The SDK stays warm across turns. Do not leave the private browser playing
     // media or registered as a user-started service when the task is idle.
-    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) await endBrowser?.();
+    if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) {
+      if (!active) kept.end();
+      await endBrowser?.();
+    }
     return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs };
   };
 
   ctx.on('agent/created', ({ agent }) => {
     // A subagent has what the one that started it gave it.
-    if (!agent.session.header.parentSession) select(agent);
+    if (!agent.session.header.parentSession) {
+      const { systemPrompt } = agent.ctx;
+      systemPrompt.section({ name: 'voxt:rules', order: systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'), interpolate: false, text: () => rules });
+      select(agent);
+    }
     if (!agent.session.header.parentSession) ctx.permissionPresets.set(agent.session, process.env.DSH_PERMISSION_MODE);
   });
 
@@ -582,4 +662,5 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   server.listen(path);
   server.unref();
   ctx.effect(() => () => server.close(), 'voxt-host.socket');
+  ctx.effect(() => () => kept.end(), 'voxt-host.originals');
 }
