@@ -102,6 +102,7 @@ class MingStreamingTalkerScheduler:
         self.sample_rate = sample_rate
 
         self.running = False
+        self.stop_requested = False
         self.states: dict[str, RequestState] = {}
         self.states_lock = threading.Lock()
 
@@ -110,7 +111,11 @@ class MingStreamingTalkerScheduler:
         pass
 
     def start(self) -> None:
-        self.running = True
+        with self.states_lock:
+            if self.stop_requested:
+                return
+            else:
+                self.running = True
         if self.talker is None:
             self.load_models()
         else:
@@ -133,18 +138,20 @@ class MingStreamingTalkerScheduler:
                     msg.type,
                     msg.request_id,
                 )
-                self.outbox.put(
+                self.publish_unless_stopped(
                     OutgoingMessage(request_id=msg.request_id, type="error", data=exc)
                 )
                 self.discard_state(msg.request_id)
 
     def stop(self) -> None:
-        self.running = False
         # Signal abort on every still-active request so any in-flight talker
         # generation unwinds in time.
         with self.states_lock:
+            self.stop_requested = True
+            self.running = False
             for state in self.states.values():
                 state.abort_event.set()
+            self.states.clear()
 
     def abort(self, request_id: str) -> None:
         with self.states_lock:
@@ -172,7 +179,9 @@ class MingStreamingTalkerScheduler:
         request_id = msg.request_id
         with self.states_lock:
             state = self.states.get(request_id)
-            if state is None:
+            if self.stop_requested:
+                return
+            elif state is None:
                 state = RequestState()
                 self.states[request_id] = state
             else:
@@ -194,7 +203,9 @@ class MingStreamingTalkerScheduler:
             pass
         with self.states_lock:
             state = self.states.get(request_id)
-            if state is None:
+            if self.stop_requested:
+                return
+            elif state is None:
                 state = RequestState()
                 self.states[request_id] = state
             else:
@@ -207,7 +218,7 @@ class MingStreamingTalkerScheduler:
         metadata = dict(item.metadata or {})
         is_final_segment = bool(metadata.get("is_final_segment", False))
         text = uint8_tensor_to_text(item.data)
-        if text:
+        if text and not state.abort_event.is_set():
             self.generate_audio_for_segment(
                 request_id=request_id,
                 state=state,
@@ -327,6 +338,13 @@ class MingStreamingTalkerScheduler:
         raise RuntimeError("Talker has no streaming generation method")
 
     # ------------------------------------------------------------------ outbox
+    def publish_unless_stopped(self, message: OutgoingMessage) -> None:
+        with self.states_lock:
+            if self.stop_requested:
+                return
+            else:
+                self.outbox.put(message)
+
     def emit_audio_chunk(
         self,
         request_id: str,
@@ -350,7 +368,7 @@ class MingStreamingTalkerScheduler:
         else:
             pass
         state.audio_chunk_count += 1
-        self.outbox.put(
+        self.publish_unless_stopped(
             OutgoingMessage(
                 request_id=request_id,
                 type="stream",
@@ -386,7 +404,7 @@ class MingStreamingTalkerScheduler:
             "first_audio_emit_ms": state.first_audio_emit_ms,
             "aborted": state.aborted,
         }
-        self.outbox.put(
+        self.publish_unless_stopped(
             OutgoingMessage(request_id=request_id, type="result", data=payload)
         )
         self.discard_state(request_id)
