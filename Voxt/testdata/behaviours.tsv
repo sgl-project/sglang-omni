@@ -79,6 +79,7 @@ Switching to Ask opens the Rewrite card's input box with the selection	L	TestSwi
 Dictation over text selected in a field waits in the card, whose Replace pastes over it	E	TestDictateOverASelection	none
 Dictation over a selection: the card says Replace and pastes into the start app	L	TestDictateOverASelectionReplaces	Whether a real app's selection is still there when Replace is pressed is seen on a Mac only
 A translated selection waits in the card for Replace	L	TestTranslateSelectionEndToEnd	Pasting over a real app's selection is checked by hand only
+Windows: a selection in WPS Writer is read for Translate and pasted over, its paragraph break kept	M	TestWPSWriterSelectionLive	Runs by hand on Windows with WPS Writer in front (VOXTNEW_WPS_LIVE); no CI host has WPS
 Switched to Translate with a selection: nothing said translates the selection, words said go over it	E	TestSwitchToTranslateWithASelection	Reading a real app's selection is seen on a Mac only
 A read-only selection: the card's main action is Copy	E	TestDictateOverAReadOnlySelection	Which real pages Accessibility calls read-only is seen on a Mac only
 Replace after the selection changed copies instead and says so	L	TestReplaceAfterTheSelectionChanged	A real field's selection range is seen on a Mac only

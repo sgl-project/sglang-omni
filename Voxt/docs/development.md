@@ -198,6 +198,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_W0_RESOURCES` | `1` runs the resource baseline measurement (`scripts/benchmarks.sh`). | Unset: the test skips |
 | `VOXTNEW_W0_STREAM_LENGTHS` | File where the real stream path test writes the answer stream lengths. | Unset: not written |
 | `VOXTNEW_W0_STREAM_PATH` | `1` runs the test of the real answer stream path. | Unset: the test skips |
+| `VOXTNEW_WPS_LIVE` | Any value runs `TestWPSWriterSelectionLive` in `helper-windows` against a real WPS Writer: open a document of at least three paragraphs, leave Writer in front, and run the test from a shell that does not take the front. It selects the third paragraph, reads it as Translate does, pastes over it and undoes the paste. Run it by hand on Windows after changing the WPS selection read (`textio_wps_windows.go`). | Unset: the test skips |
 
 ## Change fixture-backed view state and actions
 
