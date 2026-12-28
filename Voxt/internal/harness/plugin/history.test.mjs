@@ -53,6 +53,17 @@ test('older snapshots retain labels, text and status, with two live page reads i
   assert.equal(result.messages[5], messages[5]);
 });
 
+test('the parts of one page read count as one page, and a link keeps its address', () => {
+  const part = (id, n, url = 'https://example.org/long') => read(id, JSON.stringify({
+    text: doc + n, part: n, parts: 3, controls: [{ id: '1', label: 'Next', type: 'A', href: url + '/next' }, { id: '2', label: 'Tab', type: 'tab' }],
+  }), { action: 'read', url, ...(n > 1 ? { part: String(n) } : {}) }, 'voxt_browser');
+  const messages = [...part('old', 1, 'https://example.org/old'), ...part('one', 1), ...part('two', 2), ...part('three', 3), ...part('new', 1, 'https://example.org/new')];
+  const result = compactReads({ messages, sessionId: 'root' });
+  assert.deepEqual(result.messages.slice(2), messages.slice(2));
+  assert.deepEqual(JSON.parse(result.messages[1].content[0].text).oldControlsByTypeAndLabel,
+    [['A', 'Next', 'https://example.org/old/next'], ['tab', 'Tab']]);
+});
+
 test('keep other files, writes, errors, mixed media, unmatched calls and tiny results intact', () => {
   const failed = read('denied');
   failed[1].isError = true;

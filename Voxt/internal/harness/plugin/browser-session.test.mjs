@@ -7,6 +7,22 @@ import { registerBrowser, taskBrowser } from './browser.mjs';
 const origin = 'https://mail.example', url = origin + '/mail/#inbox';
 const labels = { site: 'Site', active: 'Active', paused: 'Paused', outside: 'Outside' };
 const click = { action: 'click', url, element: '1', label: 'Archive' };
+// Enough of an element to run the real selectors: a tag, attributes, and what Chrome derives from them.
+function node(tag, attrs = {}, text = '', more = {}) {
+    const attr = name => attrs[name] ?? null;
+    return {
+        tagName: tag.toUpperCase(), innerText: text, isConnected: true, clicks: 0,
+        ...(tag === 'a' && attrs.href ? (({ href, protocol, username, password }) => ({ href, protocol, username, password }))(new URL(attrs.href, url)) : {}),
+        getClientRects: () => [1], getAttribute: attr, closest: () => null, dispatchEvent() {},
+        matches: selectors => selectors.split(',').some(selector => {
+            const [, name, tests] = /^([a-z]*)(.*)$/.exec(selector);
+            return (!name || name === tag) && [...tests.matchAll(/\[([a-z]+)(?:=([a-z]+))?\]/g)]
+                .every(([, key, value]) => value ? attr(key) === value : attr(key) !== null);
+        }),
+        click() { this.clicks++; },
+        ...more,
+    };
+}
 const fresh = () => new AbortController().signal;
 
 // Exercise the actual pipe, serialized page functions and marker without Chrome.
@@ -17,11 +33,7 @@ function fixture(visible = false) {
         style: {}, attachShadow: element,
         append(child) { child.isConnected = true; },
     });
-    const button = {
-        tagName: 'BUTTON', innerText: click.label, isConnected: true, clicks: 0,
-        getClientRects: () => [1], getAttribute: () => null, closest: () => null,
-        click() { this.clicks++; },
-    };
+    const button = node('button', {}, click.label);
     const document = {
         readyState: 'complete', hidden: true, hasFocus: () => false, title: 'Inbox',
         documentElement: element(), head: { querySelector: () => null }, body: { innerText: 'Inbox' },
@@ -32,7 +44,7 @@ function fixture(visible = false) {
     const world = createContext({
         origin, location: new URL(url), document, addEventListener: listen, clearTimeout,
         MutationObserver: class { disconnect() {} observe() {} },
-        getComputedStyle: () => ({ visibility: 'visible' }),
+        getComputedStyle: e => ({ visibility: 'visible', cursor: e.cursor }), Event: class {},
     });
     world.self = world.window = world.top = world;
     const input = Object.assign(new EventEmitter(), { writable: true, destroy() { this.writable = false; } });
@@ -316,13 +328,134 @@ test('only consecutive identical reads are shortened and a click requires a full
     assert.equal(JSON.parse(await read()).text, 'New');
 });
 
-test('large snapshots say when text and controls were omitted', async () => {
-    const s = fixture();
-    s.document.body.innerText = 'x'.repeat(6000);
+test('a long page is read in parts from the one approved snapshot', async () => {
+    const s = fixture(), tool = toolFor(s);
+    const read = part => tool.run({ action: 'read', url, ...(part ? { part } : {}) });
+    s.document.body.innerText = 'x'.repeat(6000) + 'end';
     s.document.querySelectorAll = selector => selector === 'video' ? [] : Array(100).fill(s.button);
+    await tool.run({ action: 'open', url });
+    await assert.rejects(read('2'), /without a part first/);
+    const first = JSON.parse(await read());
+    assert.deepEqual([first.text.length, first.controls.length, first.part, first.parts, first.truncated], [4096, 60, 1, 2, undefined]);
+    // What the page shows after the approval is not part of what was approved.
+    s.document.body.innerText = 'x'.repeat(6000) + 'new';
+    const calls = s.calls.length, second = JSON.parse(await read('2'));
+    assert.equal(first.text + second.text, 'x'.repeat(6000) + 'end');
+    assert.deepEqual([second.controls.length, second.controls[0].id], [40, '61']);
+    assert.equal(s.calls.length, calls);
+    assert.equal(tool.reasons.length, 2, 'the open and one read');
+    for (const part of ['0', '3', '1.5', 'all']) await assert.rejects(read(part), /parts 1 to 2/);
+    await assert.rejects(tool.run({ action: 'read', url: origin + '/mail/other', part: '2' }), /without a part first/);
+    await assert.rejects(tool.run({ ...click, part: '2' }), /Only a page read/);
+    // A change below the first part is a changed page.
+    assert.notEqual(await read(), 'Page unchanged. Use the previous snapshot or stop.');
+    await tool.run(click);
+    await assert.rejects(read('2'), /without a part first/);
+    await read();
+    s.navigate(url, true);
+    await read('2');
+    s.navigate(origin + '/mail/#other', true);
+    await assert.rejects(read('2'), /without a part first/);
+    assert.equal(tool.reasons.length, 5);
+});
+
+test('a snapshot has a ceiling and says so', async () => {
+    const s = fixture();
+    s.document.body.innerText = 'x'.repeat(100001);
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : Array(601).fill(s.button);
     await s.run({ action: 'open', url });
-    const snapshot = JSON.parse(await s.run({ action: 'read', url }));
-    assert.equal(snapshot.text.length, 4096);
-    assert.equal(snapshot.controls.length, 60);
-    assert.equal(snapshot.truncated, true);
+    const first = JSON.parse(await s.run({ action: 'read', url }));
+    assert.deepEqual([first.truncated, first.parts], [true, 25]);
+    assert.equal(JSON.parse(s.browser.whole()).controls.length, 600);
+});
+
+test('long addresses spread controls over more parts', async () => {
+    const s = fixture(), links = Array.from({ length: 60 }, (_, i) => node('a', { href: '/' + i + 'x'.repeat(250) }, 'Link ' + i));
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : links;
+    await s.run({ action: 'open', url });
+    const pages = [JSON.parse(await s.run({ action: 'read', url }))];
+    for (let n = 2; n <= pages[0].parts; n++) pages.push(JSON.parse(s.browser.part(new URL(url), n)));
+    assert.ok(pages.length > 1 && pages.every(page => JSON.stringify(page.controls).length < 8400));
+    assert.deepEqual(pages.flatMap(page => page.controls.map(c => c.label)), links.map(link => link.innerText));
+});
+
+test('a button is named by what it shows, so a send button is still checked', async () => {
+    const s = fixture(), tool = toolFor(s);
+    const send = node('input', {}, '', { type: 'submit', value: 'Send', name: 'go' });
+    const all = [send, node('button', {}, '', { type: 'submit', name: 'pay' }), node('input', {}, '', { type: 'text', name: 'city' })];
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : all;
+    await tool.run({ action: 'open', url });
+    const { controls } = JSON.parse(await tool.run({ action: 'read', url }));
+    assert.deepEqual(controls.map(c => c.label), ['Send', 'city']);
+    await assert.rejects(tool.run({ action: 'click', url, element: '1', label: 'Send' }), /Could not verify the sender, recipients/);
+    assert.equal(send.clicks, 0);
+    assert.equal(tool.reasons.length, 2);
+});
+
+const option = (text, index) => ({ text, index });
+function varied(s) {
+    const options = ['Newest first', 'Oldest first', 'Same', 'Same'].map(option);
+    const rows = {
+        plain: node('tr', {}, 'From\tTopic'),
+        row: node('tr', {}, 'Ana\n\tPlan', { cursor: 'pointer' }),
+        roleRow: node('div', { role: 'row', tabindex: '-1' }, 'Ben Notes'),
+        roleLink: node('div', { role: 'link' }, 'Details'),
+        tab: node('div', { role: 'tab' }, 'Updates'),
+        menu: node('div', { role: 'menuitem' }, 'Mark as read'),
+        item: node('div', { role: 'option' }, 'Message one'),
+        next: node('a', { href: '/mail/next' }, 'Next'),
+        folder: node('a', { href: '#sent' }, 'Sent'),
+        post: node('a', { href: 'mailto:a@mail.example' }, 'Write'),
+        secret: node('a', { href: 'https://user:private@mail.example/' }, 'Private'),
+        long: node('a', { href: '/' + 'x'.repeat(3000) }, 'Long'),
+        drawing: node('a', { href: '/svg' }, 'Drawing', { href: {}, protocol: undefined }),
+        password: node('input', { 'aria-label': 'Password' }, '', { type: 'password' }),
+        order: node('select', { 'aria-label': 'Order' }, 'Newest first', {
+            type: 'select-one', options, selectedIndex: 0,
+            get selectedOptions() { return [options[this.selectedIndex]]; },
+        }),
+    };
+    s.document.querySelectorAll = selector => Object.values(rows).filter(e => selector === '*' || e.matches(selector));
+    return rows;
+}
+
+test('rows, roles, links and selects are listed with what is needed to use them', async () => {
+    const s = fixture(), rows = varied(s), tool = toolFor(s);
+    await tool.run({ action: 'open', url });
+    const { controls } = JSON.parse(await tool.run({ action: 'read', url }));
+    assert.deepEqual(controls.map(({ id, ...rest }) => rest), [
+        { label: 'Ana Plan', type: 'TR' }, { label: 'Ben Notes', type: 'row' }, { label: 'Details', type: 'link' },
+        { label: 'Updates', type: 'tab' }, { label: 'Mark as read', type: 'menuitem' }, { label: 'Message one', type: 'option' },
+        { label: 'Next', type: 'A', href: origin + '/mail/next' }, { label: 'Sent', type: 'A' },
+        { label: 'Order', type: 'select-one', value: 'Newest first', options: ['Newest first', 'Oldest first', 'Same', 'Same'] },
+    ]);
+    const use = (label, args = { action: 'click' }) => tool.run({ url, label, element: controls.find(c => c.label === label).id, ...args });
+    // What cannot work is refused before the user is asked.
+    await assert.rejects(use('Next'), /Open its href/);
+    await assert.rejects(use('Order', { action: 'fill', value: 'By size' }), /one of its options/);
+    await assert.rejects(use('Order', { action: 'fill', value: 'Same' }), /Two of its options/);
+    await assert.rejects(tool.run({ ...click, element: '99' }), /latest read/);
+    assert.equal(tool.reasons.length, 2);
+    for (const [name, label] of Object.entries({
+        row: 'Ana Plan', roleRow: 'Ben Notes', roleLink: 'Details', tab: 'Updates', menu: 'Mark as read', item: 'Message one', folder: 'Sent',
+    })) {
+        await use(label);
+        assert.equal(rows[name].clicks, 1, name);
+        assert.equal(tool.reasons.at(-1), 'voxt-browser-action');
+    }
+    await use('Order', { action: 'fill', value: 'Oldest first' });
+    assert.equal(rows.order.selectedIndex, 1);
+    assert.equal(tool.reasons.length, 10, 'each action has its own approval');
+});
+
+test('a mailbox window lists its own folders but no address that leads out of it', async () => {
+    const s = fixture(true);
+    varied(s);
+    await s.run({ action: 'open', url });
+    // resume waits for the mailbox list, which this page has.
+    s.document.querySelector = selector => selector.startsWith('a[') ? s.button : null;
+    await s.browser.resume(origin);
+    const page = await s.run({ action: 'read', url });
+    assert.match(page, /"Sent"/);
+    assert.doesNotMatch(page, /href|"Next"/);
 });

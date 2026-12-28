@@ -22,7 +22,7 @@ func (a *Ask) browserTarget() (string, *url.URL) {
 	for d.More() {
 		key, _ := d.Token()
 		k, ok := key.(string)
-		if !ok || (k != "action" && k != "url" && k != "description") {
+		if !ok || (k != "action" && k != "url" && k != "part" && k != "description") {
 			return "", nil
 		}
 		if _, dup := fields[k]; dup {

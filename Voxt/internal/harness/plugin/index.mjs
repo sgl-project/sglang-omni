@@ -323,7 +323,9 @@ function compactReads(messages, current, replace) {
     if ((app || browser) && args?.action !== 'read') continue;
     const target = app ? args.app : browser ? args.url : args?.file_path;
     if (!target || typeof target !== 'string') continue;
-    reads.push({ index, app, browser, target, text });
+    // Parts after the first belong to the same read of the page.
+    const laterPart = browser && args.part && args.part !== '1';
+    reads.push({ index, app, browser, target, text, laterPart });
   }
   let apps = 0, pages = 0, files = 0;
   // Keep recent text blocks from completed turns within a shared UTF-8 budget.
@@ -336,21 +338,22 @@ function compactReads(messages, current, replace) {
     remaining -= Math.min(Buffer.byteLength(text), notice(kind).length);
   }
   const seen = new Map();
-  function compact({ index, app, browser, text }, later) {
+  function compact({ index, app, browser, text, laterPart }, later) {
     // File reads must not age out the current page's live controls.
-    if ((app ? ++apps : browser ? ++pages : ++files) <= 2) return;
+    if ((app ? ++apps : browser ? (laterPart ? pages + 1 : ++pages) : ++files) <= 2) return;
     let replacement;
     if (later !== undefined) {
       replacement = `[Identical read omitted. Same result for this source ${later - index} messages later.]`;
     } else if (browser) {
       // Stale element identifiers cannot be used to click. Retain the page
       // text, media state and labels, including labels absent from body text.
+      // A link address still opens.
       let page;
       try { page = JSON.parse(text); } catch { return; }
       if (typeof page?.text !== 'string' || !Array.isArray(page.controls) ||
           !page.controls.every(c => typeof c?.label === 'string')) return;
       const { controls, ...rest } = page;
-      replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => [c.type, c.label]) });
+      replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => c.href ? [c.type, c.label, c.href] : [c.type, c.label]) });
     }
     if (replacement && replacement.length < text.length) return replacement;
   }

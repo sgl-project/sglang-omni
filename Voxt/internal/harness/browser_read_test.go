@@ -12,6 +12,7 @@ func TestBrowserReadApproval(t *testing.T) {
 	const read = `{"action":"read","url":"https://mail.google.com/mail/u/0/#inbox","description":"Check inbox"}`
 	for _, tc := range []struct{ name, input, reason, session, want string }{
 		{"read", read, browserReadPrefix + site, "main", site},
+		{"first part", `{"part":"1",` + read[1:], browserReadPrefix + site, "main", site},
 		{"legacy", read, "voxt-browser-action", "main", ""},
 		{"login", read, "voxt-mail-login", "main", ""},
 		{"resume", read, "voxt-mail-resume", "main", ""},
