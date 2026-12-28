@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"image/png"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -31,7 +32,25 @@ func TestHomeInsightsSharesActivityEdges(t *testing.T) {
 			if !ok {
 				t.Fatalf("width %d: no %s card", width, cardTitle)
 			}
-			cardLeft, cardRight := homeShareCardRun(tt.Image(), int(title.Y)+45, int(title.X)+4)
+			// Measure the widest run in the card's top padding. A fixed row
+			// can land on a model's contents, whose width depends on the
+			// platform's font metrics rather than on the card's own edges.
+			cardLeft, cardRight := float32(0), float32(0)
+			widest := float32(-1)
+			x := int(title.X) + 4
+			for offset := 25; offset <= 50; offset++ {
+				y := int(title.Y) + offset
+				if tt.Image().RGBAAt(x, y) != (color.RGBA{R: 255, G: 255, B: 255, A: 255}) {
+					continue
+				}
+				runLeft, runRight := homeShareCardRun(tt.Image(), y, x)
+				if runRight-runLeft > widest {
+					cardLeft, cardRight, widest = runLeft, runRight, runRight-runLeft
+				}
+			}
+			if widest < 0 {
+				t.Fatalf("width %d: no card padding row below %s", width, cardTitle)
+			}
 			if absFloat(left-cardLeft) > 2 || absFloat(right-cardRight) > 2 {
 				t.Errorf("width %d: insights edges %.1f…%.1f, %s edges %.1f…%.1f", width, left, right, cardTitle, cardLeft, cardRight)
 			}
@@ -133,14 +152,19 @@ func imageHasColor(img *image.RGBA, want color.RGBA) bool {
 }
 
 // TestInsightsExportMatchesGolden: Home's theme parameter must never reach the
-// picture Copy and Save produce. The golden was rendered from origin/main.
+// picture Copy and Save produce. The goldens were rendered from origin/main;
+// Linux uses its own Pango/FreeType render because its text and gradient
+// rasterization differ from macOS. Both comparisons remain pixel-for-pixel.
 func TestInsightsExportMatchesGolden(t *testing.T) {
 	face := homeShareCardTestFace()
 	got := renderInsightsCard(&face)
 	if got.Bounds().Dx() != 3*insightsCardW || got.Bounds().Dy() != 3*insightsCardH {
 		t.Fatalf("export size %v, want %d×%d", got.Bounds(), 3*insightsCardW, 3*insightsCardH)
 	}
-	const golden = "testdata/home-insights-export.png"
+	golden := "testdata/home-insights-export.png"
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		golden = "testdata/home-insights-export-linux-amd64.png"
+	}
 	if os.Getenv("VOXTNEW_UPDATE_GOLDEN") == "1" {
 		out, err := os.Create(golden)
 		if err != nil {
