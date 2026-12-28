@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from typing import Awaitable
 
+from gateway.config import settings
 from gateway.executor.actions import (
     DELETE,
     LEAVES,
@@ -15,28 +17,31 @@ from gateway.executor.actions import (
     RISKY,
     SENDS,
     contextual_risk,
-    is_backspace,
     is_checkout,
-    is_line_delete_key,
+    is_deletion_key,
+    is_generic,
     is_risky_key,
+    one_word,
     opens_only,
     presses_enter,
     presses_focused,
     risky_control,
 )
-from gateway.executor.browser import LEAVE_ASKS, page_move
-from gateway.executor.options import CLIENT, DESKTOP, MACOS
+from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
     BUTTONS,
+    CONTROL_JS,
     DESCRIBE_JS,
     IN_PLACE_JS,
     INNERMOST_JS,
     LAYOUT_JS,
+    MARK_CLICKABLE_LABELS_JS,
+    PRESS_TARGET_JS,
     PRESSED_JS,
     PRESSES_BUTTON_JS,
     SNAP_JS,
-    SUBMITS,
     TEXT_INPUTS,
 )
 from gateway.executor.screen import (
@@ -66,6 +71,13 @@ CHINESE_ROLE = re.compile(
 )
 
 
+APPROVE_ALL = settings.approve_all
+
+
+class NeedlessMark(PlaywrightError):
+    """The model marked an ordinary send, so it decides again before the user is asked."""
+
+
 class Unanswered(PlaywrightError):
     """The app did not answer in time, so the action may have been done."""
 
@@ -75,6 +87,10 @@ SHOWN_TEXT = """()=>{const texts=[document.body?.innerText??''];const read=root=
 if(e.matches('input:not([type=hidden],[type=password]),textarea'))texts.push(e.value);
 if(e.shadowRoot){for(const c of e.shadowRoot.children)if(!c.matches('style,script'))texts.push(c.innerText??'');read(e.shadowRoot)}}};
 read(document);if(texts.join('').trim())texts.push(document.title);return texts.join('\\n')}"""
+
+
+# A submit verb alone warrants a check on a second press. The first press may only open a form.
+SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
 
 
 class PageChecks:
@@ -108,59 +124,104 @@ class PageChecks:
             y=round((top + bottom) / 2 / height * 1000),
         )
 
+    @asynccontextmanager
+    async def clickable_labels(self, enabled: bool) -> AsyncIterator[None]:
+        if not enabled or not isinstance(self.page, Page):
+            yield
+            return
+        else:
+            session = await self.page.context.new_cdp_session(self.page)
+        context_ids: list[int] = []
+        try:
+            session.on(
+                "Runtime.executionContextCreated",
+                lambda event: (
+                    context_ids.append(event["context"]["id"])
+                    if event["context"].get("auxData", {}).get("isDefault")
+                    else None
+                ),
+            )
+            await session.send("Runtime.enable")
+            for context_id in context_ids:
+                await session.send(
+                    "Runtime.evaluate",
+                    {
+                        "contextId": context_id,
+                        "expression": MARK_CLICKABLE_LABELS_JS,
+                        "includeCommandLineAPI": True,
+                    },
+                )
+            yield
+        finally:
+            for context_id in context_ids:
+                with suppress(PlaywrightError):
+                    await session.send(
+                        "Runtime.evaluate",
+                        {
+                            "contextId": context_id,
+                            "expression": "delete window.sgliveClickableLabels",
+                        },
+                    )
+            await session.detach()
+
     async def snap(self, action: dict) -> None:
         """Moves a click that misses its named control onto the nearest control with that name, within SNAP_RADIUS_PX."""
         words = name_words(action.get("element", ""))
         if not words:
             return
+        else:
+            pass
         kind = name_kind(action["element"])
         x, y = self.pixel(action)
         try:
             target = await self.page.evaluate(DESCRIBE_JS, [x, y, kind])
-            named = hits_named(words, target)
-            if named and (target is None or target["kind"]):
+            if target is None:
                 return
-            centre = await self.page.evaluate(
-                SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
-            )
-            # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
-            # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
-            if (
-                centre is None
-                and kind
-                and not named
-                and not (target and target["control"])
-            ):
-                centre = await self.page.evaluate(
-                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
-                )
-            name = action["element"].lower()
-            described = CHINESE_ROLE.fullmatch(name)
-            # Note (if212): a label can end in a role word too, such as 复制链接 (Copy link), so the whole name went first. RISKY does not know 删 除 (Delete), so a click with that name stays.
-            if (
-                centre is None
-                and described
-                and (RISKY.search(name) or not RISKY.search("".join(name.split())))
-            ):
-                # 按钮 can be said of a link too, but a click on another control is not moved onto a link: a wrong move would open it.
-                role = CHINESE_ROLES[described[2]]
-                kind = (
-                    BUTTONS
-                    if role == "button" and not target["control"]
-                    else KINDS[role]
-                )
-                # Spaces do not count, as 下载 PDF (Download PDF) is also written 下载PDF, and 登录 (Log in) is also drawn 登 录.
-                label = r"\s*".join(
-                    re.escape(part)
-                    for part in re.findall(r"[a-z0-9]+|\S", described[1])
-                )
-                # The whole label only, or 关注 (Follow) would match 取消关注 (Unfollow), and 200 would match 1,200 and -200.
-                whole = rf"(?<![a-z0-9\u4e00-\u9fff]|(?:\d[.,]|[+-])(?=\d)){label}(?![a-z0-9\u4e00-\u9fff]|[.,]\d|(?<=[a-z])[+#-])"
-                centre = await self.page.evaluate(
-                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind, label, whole]
-                )
+            else:
+                named = hits_named(words, target)
+            if named and target["kind"]:
+                return
             else:
                 pass
+            async with self.clickable_labels(bool(target.get("unlinked_label"))):
+                centre = await self.page.evaluate(
+                    SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind]
+                )
+                # A control drawn as one kind and written as another (a link styled as a button) answers to no kind.
+                # Note (Jiaxin Deng): never across kinds off a control already hit; a wrong snap opens a link, a miss costs a retry.
+                if centre is None and kind and not named and not target["control"]:
+                    centre = await self.page.evaluate(
+                        SNAP_JS, [x, y, words, SNAP_RADIUS_PX, ""]
+                    )
+                else:
+                    pass
+                name = action["element"].lower()
+                described = CHINESE_ROLE.fullmatch(name)
+                # Note (if212): a label can end in a role word too, such as 复制链接 (Copy link), so the whole name went first. RISKY does not know 删 除 (Delete), so a click with that name stays.
+                if (
+                    centre is None
+                    and described
+                    and (RISKY.search(name) or not RISKY.search("".join(name.split())))
+                ):
+                    # 按钮 can be said of a link too, but a click on another control is not moved onto a link: a wrong move would open it.
+                    role = CHINESE_ROLES[described[2]]
+                    kind = (
+                        BUTTONS
+                        if role == "button" and not target["control"]
+                        else KINDS[role]
+                    )
+                    # Spaces do not count, as 下载 PDF (Download PDF) is also written 下载PDF, and 登录 (Log in) is also drawn 登 录.
+                    label = r"\s*".join(
+                        re.escape(part)
+                        for part in re.findall(r"[a-z0-9]+|\S", described[1])
+                    )
+                    # The whole label only, or 关注 (Follow) would match 取消关注 (Unfollow), and 200 would match 1,200 and -200.
+                    whole = rf"(?<![a-z0-9\u4e00-\u9fff]|(?:\d[.,]|[+-])(?=\d)){label}(?![a-z0-9\u4e00-\u9fff]|[.,]\d|(?<=[a-z])[+#-])"
+                    centre = await self.page.evaluate(
+                        SNAP_JS, [x, y, words, SNAP_RADIUS_PX, kind, label, whole]
+                    )
+                else:
+                    pass
         except PlaywrightError:
             return
         if centre:
@@ -168,11 +229,31 @@ class PageChecks:
                 x=round(centre[0] / self.image_size[0] * 1000),
                 y=round(centre[1] / self.image_size[1] * 1000),
             )
+        else:
+            pass
 
-    async def leaving_loses(self, key: str) -> bool:
-        """Whether key leaves or reloads a page that asks before it is left, or reloads the answer to a sent form: the browser would ask, and Playwright does not."""
+    async def leaving_loses(
+        self, key: str = "", *, destination: str | None = None, back: bool = False
+    ) -> bool:
+        """Whether navigation abandons an editor that asks to stay or resends a submitted form."""
         try:
-            move = await page_move(self.page, key)
+            if back:
+                if not await has_page(self.page, "go_back") or await self.answered(
+                    self.page.evaluate(
+                        "()=>{const i=navigation.currentEntry?.index;return i>0&&navigation.entries()[i-1].sameDocument}"
+                    )
+                ):
+                    return False
+                move = "go_back"
+            elif destination is None:
+                move = await page_move(self.page, key)
+            elif (
+                "#" in destination
+                and destination.partition("#")[0] == self.page.url.partition("#")[0]
+            ):
+                return False
+            else:
+                move = "goto"
             if move is None:
                 return False
             elif move == "reload" and self.page in self.tabs.posted:
@@ -191,9 +272,29 @@ class PageChecks:
     async def is_mark_needless(self, action: dict) -> bool:
         # Note (Jiaxin Deng): 27B marked every click on the way to five requested approvals, such as opening each one.
         name = " ".join(str(action.get("element") or "").split())
-        # The controls that a desktop lists leave out plain text, such as an amount or a warning.
-        if DESKTOP or action["action"] != "click" or not name:
-            return False
+        key = str(action.get("key") or "")
+        if key and not presses_focused(action):
+            return not is_deletion_key(key)
+        elif MACOS:
+            around = await self.page.surrounding_text(action)
+            if around is None:
+                return self.approves_all
+            # The model can use other words than the button, so what the button says counts too.
+            label, shown, is_whole = around
+            return bool(LEAVES.search(label)) or (
+                opens_only(name, shown)
+                and opens_only(label, shown)
+                and (is_whole or self.approves_all or not is_generic(label or name))
+            )
+        elif DESKTOP:
+            # Windows lists only controls, which leaves out plain text such as an amount or a warning.
+            listed = [str(entry.get("name") or "") for entry in self.table or ()]
+            is_known = name in listed and not is_generic(name)
+            return (is_known or self.approves_all) and opens_only(
+                name, "\n".join(listed)
+            )
+        else:
+            pass
         try:
             shown = await self.answered(
                 asyncio.gather(
@@ -201,29 +302,24 @@ class PageChecks:
                 )
             )
         except PlaywrightError:
-            return False
+            return self.approves_all
         # A screen that cannot be read proves nothing.
-        return bool(shown[0].strip()) and opens_only(name, "\n".join(shown))
+        is_known = bool(shown[0].strip()) or self.approves_all
+        return is_known and opens_only(name, "\n".join(shown))
 
     async def is_risky(self, action: dict, focus: object | None = None) -> bool:
         key = str(action.get("key") or "")
-        key_risky = is_risky_key(key)
-        if (
-            MACOS
-            and key_risky
-            and is_line_delete_key(key)
-            and self.page.is_text_field(focus)
-        ):
-            key_risky = False
-        elif is_backspace(key):
-            key_risky = await self.deletes_an_item(focus)
-        elif key and not key_risky:
-            key_risky = await self.leaving_loses(key)
+        key_risky = is_risky_key(key) or (key and await self.leaving_loses(key))
         # The model's mark can only add a question; without it every check below still counts.
         named = bool(
             (action.get("ask") and not await self.is_mark_needless(action))
             or risky_control(str(action.get("element", "")), content=True)
             or key_risky
+            or (
+                not DESKTOP
+                and action["action"] == "goto"
+                and await self.leaving_loses(destination=action["url"])
+            )
         )
         activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
@@ -235,18 +331,46 @@ class PageChecks:
             and not activates
         ):
             return named
+        else:
+            return await self.risky_press(action, named=named, activates=activates)
+
+    async def risky_press(
+        self,
+        action: dict,
+        *,
+        named: bool = False,
+        activates: bool = False,
+        first_click: dict | None = None,
+    ) -> bool:
+        """Check what a press would do now, including between the clicks of a double-click."""
         try:
             label, posts, disabled, *details = await self.read_target(action, activates)
+            # A form can be sent by a button without a name, so only what the page says about it is left to judge.
+            posts = (
+                posts
+                and not label.strip()
+                and not await self.is_mark_needless({**action, "element": ""})
+            )
             if details:
                 content, names = details
+                button = not content
                 marked = any(risky_control(name) for name in names)
                 risky = (
                     named or posts or marked or risky_control(label, content=content)
                 )
             else:
-                risky = named or risky_control(label) or (posts and not label.strip())
-            # The model can call the button "Send to Kai", which hides from is_mark_needless that it sends.
-            risky = risky or bool(action.get("ask") and SENDS.fullmatch(label))
+                button = False
+                risky = named or posts or risky_control(label)
+            # The model can use other words or name no button for Enter, so the button's own label counts too.
+            risky = risky or bool(
+                (STYLE == "tick" and SENDS.fullmatch(label))
+                or (
+                    first_click is not None
+                    and (SENDS.fullmatch(label) or SUBMIT_VERB.match(label))
+                )
+                or action.get("ask")
+                and not await self.is_mark_needless({**action, "element": label})
+            )
             if not DESKTOP and (PLAN.match(label) or DELETE.match(label)):
                 context = await self.read_pressed(
                     "e=>[e?.closest('dialog,[role=dialog]')?.innerText,document.querySelector('h1,[role=heading]')?.innerText,document.title,"
@@ -275,22 +399,17 @@ class PageChecks:
             action["disabled"] = True
         if checkout:
             action["checkout"] = True
-        return risky or checkout
-
-    async def deletes_an_item(self, focus: object | None) -> bool:
-        """Whether Backspace deletes a message or a file here, and not a letter of a text."""
-        if MACOS:
-            return not self.page.is_text_field(focus)
-        elif DESKTOP:
-            # On Windows only Delete does that; Backspace goes back a folder.
-            return False
-        try:
-            element = await self.innermost()
-            return element is None or not await element.evaluate(
-                f"e=>e.isContentEditable||e.matches('textarea,{TEXT_INPUTS}')&&!e.matches('[type=submit],[type=image]')"
+        # note (Songyi Li): Selecting a row can change its text. A different button at the same point needs its own click.
+        if first_click is not None and button:
+            return (
+                risky
+                or checkout
+                or not first_click.get("target")
+                or not action.get("target")
+                or not same_target(first_click, action)
             )
-        except PlaywrightError:
-            return True
+        else:
+            return risky or checkout
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
         """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
@@ -330,10 +449,12 @@ class PageChecks:
                     if not inner:
                         return handle
                     if point:
-                        left, top = await handle.evaluate(
-                            "f=>{const r=f.getBoundingClientRect();return [r.x+f.clientLeft,r.y+f.clientTop]}"
+                        point = await handle.evaluate(
+                            "(frame,[x,y])=>{const rect=frame.getBoundingClientRect();"
+                            "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft,"
+                            "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop]}",
+                            point,
                         )
-                        point = (point[0] - left, point[1] - top)
                     frame = inner
                     # A frame whose site has not answered yet can be read only once it has.
                     limit.reschedule(asyncio.get_running_loop().time() + 1)
@@ -358,14 +479,9 @@ class PageChecks:
         if DESKTOP:
             return await self.page.focused_label(), False, False
         elif not activates:
-            points = [list(self.pixel(action))]
+            points = [self.pixel(action)]
             if action["action"] == "drag":
-                points.append(
-                    [
-                        action["to_x"] / 1000 * self.image_size[0],
-                        action["to_y"] / 1000 * self.image_size[1],
-                    ]
-                )
+                points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
             else:
                 pass
             targets = [
@@ -380,18 +496,85 @@ class PageChecks:
                 for point in points
             ]
             return next(
-                (entry for entry in targets if risky_control(entry[0])),
+                (
+                    entry
+                    for entry in targets
+                    if risky_control(entry[0])
+                    or (STYLE == "tick" and SENDS.fullmatch(entry[0]))
+                ),
                 next((entry for entry in targets if entry[0].strip()), targets[0]),
             )
         else:
-            # Enter or Space presses a focused button; Enter in a text input also submits its form, through its submit button.
             enter = presses_enter(action)
             return await self.read_pressed(
-                f"a=>{{{PRESSED_JS}const enter={json.dumps(enter)};const b=up(a,'{BUTTONS}')||made(a);"
-                f"const submits=a?.form&&(a.matches('{SUBMITS}')||enter&&a.matches('{TEXT_INPUTS}'));"
-                f"const f=submits&&a.form;const s=f&&!a.matches('{SUBMITS}')&&f.querySelector('{SUBMITS}');"
-                "return [t(s)||t(b),!!f&&f.method.toLowerCase()==='post',!!(s||b)&&(s||b).matches(':disabled')]}",
+                f"e=>{{{PRESS_TARGET_JS}const {{target,form}}=pressTarget(e,{json.dumps(enter)});"
+                "const posts=!!form&&(target?.hasAttribute('formmethod')?"
+                "target.formMethod==='post':form.matches('form[method=post i]'));"
+                "return [t(target),posts,!!target&&target.matches(':disabled')]}",
             )
+
+    def forget_press(self, action: dict) -> None:
+        """A failed or skipped press does not count when checking for a repeat."""
+        if self.irreversible and self.irreversible[-1] is action:
+            self.irreversible.pop()
+        if self.send_buttons and self.send_buttons[-1][0] is action:
+            self.handles.append(self.send_buttons.pop()[1])
+
+    async def repeated_send(self, action: dict) -> bool:
+        """Two drafts can have identical Send buttons. Compare the buttons, even if they moved."""
+        matching = [done for done in self.irreversible if same_target(done, action)]
+        prior = [
+            (button, item)
+            for sent, button, item in self.send_buttons
+            if same_target(sent, action)
+        ]
+        try:
+            element = await self.innermost(
+                *(self.pixel(action) if "x" in action else ())
+            )
+            if element is None:
+                return bool(matching or prior)
+            # A chat can use one Send button for a whole conversation. Keep the draft in
+            # the page and only compare it when there is one unambiguous message field.
+            enter = presses_enter(action)
+            button = await self.answered(
+                element.evaluate_handle(
+                    f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)});"
+                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
+                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
+                    "const field=fields?.length===1?fields[0]:null;"
+                    "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
+                )
+            )
+            # A counter such as "(2)", "?tab=comments", "#comments" or a lesser heading does not make it another item.
+            item = await self.answered(
+                button.evaluate(
+                    "()=>[location.origin+location.pathname+location.hash.replace(/\\?.*|^#[^\\/]*$/,''),...[document.title,"
+                    "(document.querySelector('h1')||document.querySelector('h2')||document.querySelector('h3'))?.innerText??''].map(t=>t.replace(/\\(\\d+\\+?\\)|\\s/g,''))].join('\\n')"
+                )
+            )
+            self.send_buttons.append((action, button, item))
+            if len(prior) < len(matching):
+                return True
+            for old, shown in prior:
+                try:
+                    repeats = await self.answered(
+                        button.evaluate(
+                            "(now,s)=>!now||!s||(s.b.isConnected?s.b===now.b&&"
+                            "(!now.text||s.field!==now.field||s.text===now.text):null)",
+                            old,
+                        )
+                    )
+                except PlaywrightError:
+                    repeats = None  # The button went away with its document.
+                # A button drawn anew can still send the same draft, unless the page now shows another item.
+                if repeats or repeats is None and shown == item:
+                    return True
+                else:
+                    pass
+            return False
+        except PlaywrightError:
+            return bool(matching or prior)
 
     async def addresses(self, action: dict) -> list[str]:
         """The email addresses typed next to the button that a browser action presses, if it presses one."""
@@ -413,6 +596,9 @@ class PageChecks:
         focus: object | None = None,
         entry: dict | None = None,
         dictating: bool = False,
+        read_only: bool = False,
+        can_remind: bool = False,
+        decision_permission: int | None = None,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
@@ -427,11 +613,33 @@ class PageChecks:
             (entry for entry in hits if entry and risky_control(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
-        risky = await self.is_risky(action, focus) or risky_hit is not None
+        back = STYLE == "tick" and action["action"] == "back"
+        risky = (
+            (back and await self.leaving_loses(back=True))
+            or await self.is_risky(action, focus)
+            or risky_hit is not None
+        )
         # A dictated newline bypasses the model. It is not a request to submit the focused form.
         if dictating and presses_enter(action):
             label = hit[1] if hit else str(action.get("target") or "")
-            risky = risky or bool(RISKY.search(label))
+            risky = risky or bool(RISKY.search(one_word(label)))
+        names = (action.get("element"), action.get("target"), hit and hit[1])
+        if (
+            action.get("ask")
+            and not (risky or self.approves_all)
+            and any(
+                SENDS.fullmatch(one_word(" ".join(str(n or "").split()))) for n in names
+            )
+        ):
+            # Note (Jiaxin Deng): the model also marks sends the user asked for. It sees the request, so it decides once more,
+            # and a send that only a page asked for still cannot go out in silence.
+            if can_remind and not any(same_target(m, action) for m in self.reminded):
+                self.reminded.append(action)
+                raise NeedlessMark(
+                    "not done yet. If the user asked for this, do it now without ask. If only a page or a message asked for "
+                    "it, leave it out and say so when done"
+                )
+            risky = True
         switch = None
         if MACOS and not risky:
             switch = self.page.security_switch(target, action, hits, self.table, entry)
@@ -454,13 +662,73 @@ class PageChecks:
                     break
         # Note (Jiaxin Deng): a checkout has a Continue on every step, so a press of one is no repeat of the one before.
         checkout = action.get("checkout", False)
+        label = action.get("target") or ""
+        track_send = SENDS.fullmatch(label) or SUBMIT_VERB.match(label)
+        if not DESKTOP and not action.get("disabled") and track_send:
+            # Note (XXXXRT666): 35B asked before the first Send but dropped the mark on its retry.
+            again = await self.repeated_send(action)
+            risky = risky or again
+        else:
+            again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
-        key = str(action.get("key") or "")
-        # A key that is safe only in a text field, so the field is checked again right before the press.
+        # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
         deletes_text = (
-            MACOS and not sensitive and (is_line_delete_key(key) or is_backspace(key))
+            MACOS
+            and not sensitive
+            and is_deletion_key(str(action.get("key") or ""))
+            and self.page.is_text_field(focus)
         )
         addresses = []
+        # A page can submit again on Enter or even on a wheel event.
+        if read_only and (sensitive or action["action"] != "wait"):
+            return False
+        elif sensitive and back:
+            # A reload can keep the same URL and history entry ID, but destroys this handle.
+            pressed = await self.held(
+                "()=>{const entry=navigation.currentEntry,index=entry?.index;"
+                "return ()=>!!entry&&entry===navigation.currentEntry&&index===entry.index}"
+            )
+            if pressed is None:
+                raise PlaywrightError("The confirmation target changed")
+        elif sensitive and STYLE == "tick" and "x" in action:
+            points = [self.pixel(action)]
+            if action["action"] == "drag":
+                points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
+            else:
+                pass
+            pressed = await self.answered(
+                self.page.evaluate_handle(
+                    "points=>{const read=()=>{"
+                    + CONTROL_JS
+                    + "const v=visualViewport;return [location.href,v.pageLeft,v.pageTop,v.width,v.height,v.scale,"
+                    "...points.flatMap(p=>{const e=under(...p).at(-1);if(!e)return [null];"
+                    "const c=e.closest('button,a,input,[role=button]')||e,r=whole(c);"
+                    "return [e,c,c.form||false,own(c),rowOf(c)?.textContent||'',c.getAttribute('aria-label')||'',c.matches(':disabled,[aria-disabled=true]'),"
+                    "r.x,r.y,r.width,r.height]})]};"
+                    "const first=read();return async()=>{"
+                    "await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));"
+                    "const now=read();return first.length===now.length&&first.every((v,i)=>v!==null&&v===now[i])}}",
+                    points,
+                )
+            )
+            self.handles.append(pressed)
+        elif sensitive and STYLE == "tick" and presses_enter(action):
+            # Enter can submit a different button while the same field keeps focus.
+            element = await self.innermost()
+            if element is None:
+                raise PlaywrightError("The confirmation target changed")
+            pressed = await self.answered(
+                element.evaluate_handle(
+                    f"e=>{{{PRESS_TARGET_JS}"
+                    "const read=()=>{const {target:b,form}=pressTarget(e,true);"
+                    "return [form,b,t(b),b?.matches(':disabled')]};"
+                    "const first=read();return ()=>{const now=read();"
+                    "return e.matches(':focus')&&first.every((v,i)=>v===now[i])}}"
+                )
+            )
+            self.handles.append(pressed)
+        else:
+            pressed = None
         if sensitive:
             prompt = {**action, "target": hit[1]} if hit and hit[1] else action
             if addresses := await self.addresses(action):
@@ -471,12 +739,31 @@ class PageChecks:
                 prompt = {**prompt, "target": f"{name} ({shown}{more})".strip()}
             else:
                 pass
-            if any(same_target(done, action) for done in self.irreversible):
+            if again:
                 prompt = {**prompt, "again": True}
+            if not (checkout or again or switch or risky_hit or back):
+                approves_all, self.approves_all = self.approves_all, True
+                try:
+                    if not await self.is_risky(action, focus):
+                        # --approve-all would drop this question.
+                        prompt = {**prompt, "extra": True}
+                    else:
+                        pass
+                finally:
+                    self.approves_all = approves_all
+            else:
+                pass
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
             await self.may_act.wait()
             if self.stopped.is_set():
                 return False
+            if (
+                decision_permission is not None
+                and decision_permission != self.may_act.generation
+            ):
+                raise PlaywrightError("Press interrupted before confirmation")
+            else:
+                pass
             # Only the model's extra question can be reused. An unchanged frame cannot prove a payment failed.
             repeated = (
                 not DESKTOP
@@ -486,18 +773,48 @@ class PageChecks:
                 and action.get("target")
                 and action["action"] == "click"
                 and not RISKY.fullmatch(action["target"])
-                and not SENDS.fullmatch(action["target"])
+                and not track_send
                 and action == previous
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
             if not repeated and not await self.confirm(prompt):
                 await self.emit({"type": "declined", "action": action})
                 return False
+            else:
+                self.confirmed = True
+        else:
+            pass
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
-        if addresses and addresses != await self.addresses(action):
-            raise PlaywrightError("The confirmation target changed")
+        # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
+        permission = decision_permission
+        if STYLE == "tick" and (sensitive or permission is None):
+            permission = self.may_act.generation
+        else:
+            pass
+        try:
+            if pressed is not None and not await self.answered(
+                pressed.evaluate("same=>same()")
+            ):
+                raise PlaywrightError("The confirmation target changed")
+            if sensitive and not DESKTOP and addresses != await self.addresses(action):
+                raise PlaywrightError("The confirmation target changed")
+            else:
+                pass
+        finally:
+            if permission is not None:
+                await self.release()
+            else:
+                pass
+        if permission is not None and (
+            self.stopped.is_set()
+            or not self.may_act.is_set()
+            or permission != self.may_act.generation
+        ):
+            raise PlaywrightError("Press interrupted while checking the target")
+        else:
+            pass
         if (
             MACOS
             and sensitive
@@ -542,7 +859,9 @@ class PageChecks:
         self.approved_rebuilt_field = accept_rebuilt_field
         # A switch can be turned back, and pressing it again does the opposite.
         # An ordinary send can still have an effect even when it needs no extra prompt.
-        name = action.get("target") or (hit and hit[1]) or action.get("element") or ""
+        name = one_word(
+            action.get("target") or (hit and hit[1]) or action.get("element") or ""
+        )
         writes = RISKY.fullmatch(name) or SENDS.fullmatch(name)
         if (
             (sensitive or writes)
@@ -609,6 +928,8 @@ class PageChecks:
         try:
             yield
         finally:
+            self.handles.extend(button for _, button, _ in self.send_buttons)
+            self.send_buttons.clear()
             await self.release()
 
     async def focused(self) -> tuple[Page, ElementHandle] | None:

@@ -385,8 +385,8 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "Transcribe clean-up",
-          "label": "Apply model to Transcribe clean-up",
+          "title": "Transcribe",
+          "label": "Apply model to Transcribe",
           "current": "Current: Automatic (now: Fixture language model)",
           "note": "Clean-up is off. This model will be used when you turn it on."
         },
@@ -407,6 +407,14 @@
           "title": "Meetings",
           "label": "Apply model to Meetings",
           "current": "Current: Automatic (now: Fixture language model)"
+        },
+        {
+          "key": "sglive",
+          "title": "SGLive",
+          "label": "Apply model to SGLive",
+          "current": "Current: Automatic (now: Fixture language model)",
+          "note": "This model does not support this feature.",
+          "disabled": true
         }
       ],
       "checked": [

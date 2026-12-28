@@ -11,6 +11,7 @@ from collections.abc import Callable
 from fastapi import WebSocketDisconnect
 from gateway.bar.state import BarProcess
 from gateway.child_process import child_options, interpreter_options
+from gateway.config import settings
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
@@ -27,6 +28,17 @@ class BarControl:
 
     def start_bar(self) -> None:
         args = [sys.executable, *interpreter_options(), "-m", BAR_MODULE]
+        args += ["--bar-theme", settings.bar_theme]
+        if sys.platform == "darwin":
+            args += ["--bar-font", settings.bar_font]
+            if settings.large_bar:
+                args.append("--large-bar")
+        else:
+            pass
+        if settings.bar_color is not None:
+            args += ["--bar-color", settings.bar_color]
+        else:
+            pass
         if DESKTOP:
             args += ["--controls", *(["--cursor"] if MACOS else [])]
             if REPLY_SECONDS is not None:
@@ -123,6 +135,27 @@ class BarControl:
             asyncio.create_task(self.answer_question(question_id, text))
             self.set_composing(False)
 
+    def set_stop_keys(self, keys: str) -> None:
+        """What the user presses to stop, as the bar writes it; empty: Esc. The supervisor watches for any other shortcut."""
+        if self.tabs and hasattr(self.tabs.page, "monitor"):
+            self.tabs.page.monitor.escape_stops = not keys
+        else:
+            pass
+        if self.bar:
+            self.bar.send({"type": "stop_keys", "keys": keys})
+        else:
+            pass
+
+    def is_working(self) -> bool:
+        """Whether there is something to stop. Speech alone is not: the microphone may be open all the time."""
+        return bool(
+            self.pending
+            or self.dictating
+            or self.pending_question
+            or (self.pending_confirm and not self.pending_confirm.done())
+            or (self.task and not self.task.done())
+        )
+
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
         if is_bar_input and not is_escape:
             return
@@ -202,6 +235,11 @@ class BarControl:
             or not isinstance(message, str)
         ):
             return
+        if active and not self.mic_active:
+            self.is_first_reply_awaited = MACOS and settings.native_client
+            self.is_loud_chunk_held = False
+        else:
+            pass
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
             if self.dictating:

@@ -58,7 +58,7 @@ func buildKeyNoticeViewState(translator *i18n.Translator, recording keyRecording
 	case hotkey.Note:
 		text = translator.T("Notes has no key yet. Pick one to save a note from any app.")
 	case hotkey.Task:
-		text = translator.T("Tasks has no key yet. Pick one to speak a task from any app.")
+		text = translator.T("Vocode has no key yet. Pick one to speak a task from any app.")
 	}
 	return &keyNoticeViewState{Text: text, Key: buildKeyButtonViewState(translator, recording, hotkey.ID(feature, 0), title, translator.T("Choose a key"))}
 }

@@ -19,6 +19,7 @@ from fastapi import WebSocket
 from gateway import server
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import EVENT_HIGH_WATER, BrowserSender
+from gateway.session import bar_control as bar_control_module
 from gateway.session import gateway as gateway_module
 from gateway.session import speech as speech_module
 from gateway.session.front import REQUEST_ID
@@ -69,7 +70,10 @@ def test_invalid_pcm_never_reaches_playback(headers: dict[str, str]) -> None:
         {"type": "done", "status": "failed", "answer": "Internal error"},
         {"type": "done", "status": "stuck", "answer": "Retry limit"},
         {"type": "done", "answer": "  Stuck: no effect"},
-        {"type": "done", "answer": "The model wrote no command for this request."},
+        {
+            "type": "done",
+            "answer": "The model gave no usable step. Say it again, or choose another model.",
+        },
         {
             "type": "done",
             "answer": "The action limit was reached before the task was completed.",
@@ -79,6 +83,13 @@ def test_invalid_pcm_never_reaches_playback(headers: dict[str, str]) -> None:
         {"type": "done", "answer": "  "},
         {"type": "assistant_message", "kind": "question", "text": " "},
         {"type": "assistant_message", "kind": "progress", "text": None},
+        {
+            "type": "assistant_message",
+            "kind": "progress",
+            "requested": True,
+            "side_answer": True,
+            "text": "Yes.",
+        },
         {"type": "assistant_message", "kind": "internal", "text": "Thinking"},
         {"type": "confirm_request", "action": {}},
         {"type": "front_text", "text": "Already spoken"},
@@ -190,7 +201,6 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
                 server,
                 DESKTOP=False,
                 FRONT_WS="",
-                TTS_BASE_URL=SPEECH_URL,
             )
         )
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.respond))
@@ -321,15 +331,81 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         """A browser can still have the previous card's audio queued after its estimated end."""
-        await self.synthesizer.speak("Hello world.", "done")
+        for has_running_task in (False, True):
+            with self.subTest(has_running_task=has_running_task):
+                self.gateway.conversation = None
+                self.gateway.other_memories.clear()
+                self.gateway.memory.reset()
+                self.elapsed_seconds = 0.0
+                speech_id = await self.synthesizer.speak("Hello world.", "done")
+                assert speech_id is not None
+                await self.finish_stream()
+                self.elapsed_seconds = 1.1
+                self.events.clear()
+                if has_running_task:
+                    running_task = asyncio.create_task(asyncio.sleep(60))
+                    self.gateway.task = running_task
+                else:
+                    pass
+                await self.gateway.open_conversation("next")
+                assert [
+                    event for event in self.events if event["type"] == "tts_stop"
+                ] == [
+                    {
+                        "type": "tts_stop",
+                        "speech_id": speech_id,
+                        "reason": "other conversation",
+                    }
+                ]
+                await self.gateway.open_conversation(None)
+                assert self.gateway.memory.lines() == (
+                    ["  (interrupted: other conversation)"] if has_running_task else []
+                )
+
+    async def test_stop_and_superseding_reply_stop_delayed_audio_without_interruption(
+        self,
+    ) -> None:
+        """Explicit stops and newer replies must flush delayed browser audio without recording an interruption."""
+        for reason in ("bar", "superseded", "shutdown", "disconnect"):
+            with self.subTest(reason=reason):
+                self.elapsed_seconds = 0.0
+                speech_id = await self.synthesizer.speak("First reply.", "progress")
+                assert speech_id is not None
+                await self.finish_stream()
+                self.elapsed_seconds = 1.1
+                self.events.clear()
+                await self.gateway.stop(reason)
+                expected = (
+                    [
+                        {"type": "tts_stop", "speech_id": speech_id, "reason": reason},
+                        "stopped",
+                    ]
+                    if reason not in ("shutdown", "disconnect")
+                    else ["stopped"]
+                )
+                actual = [
+                    "stopped" if event["type"] == "stopped" else event
+                    for event in self.events
+                ]
+                assert actual == expected
+                assert self.gateway.memory.lines() == []
+
+        self.elapsed_seconds = 0.0
+        first_speech_id = await self.synthesizer.speak("Checking.", "progress")
+        assert first_speech_id is not None
         await self.finish_stream()
         self.elapsed_seconds = 1.1
         self.events.clear()
-        await self.gateway.open_conversation("next")
-        assert self.events == [
-            {"type": "tts_stop", "speech_id": 1, "reason": "other conversation"}
-        ]
-        await self.gateway.open_conversation(None)
+        next_speech_id = await self.synthesizer.speak("All done.", "done")
+        assert next_speech_id == first_speech_id + 1
+        await self.finish_stream()
+        assert self.events[0] == {
+            "type": "tts_stop",
+            "speech_id": first_speech_id,
+            "reason": "superseded",
+        }
+        assert self.events[1]["type"] == "tts_audio"
+        assert self.events[1]["speech_id"] == next_speech_id
         assert self.gateway.memory.lines() == []
 
     async def test_stop_during_conversation_switch_ends_the_waiting_request(
@@ -461,6 +537,166 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "reason": "speech_started",
         }
 
+    async def start_reply_with_running_task(self) -> None:
+        """Leaves a reply audible and a task that may act."""
+        self.gateway.executor = Mock(may_act=asyncio.Event())
+        self.gateway.executor.may_act.set()
+        await self.synthesizer.speak("Hello world.", "progress")
+        await self.finish_stream()
+        self.events.clear()
+
+    async def turn_on_capsule_microphone(self) -> None:
+        with (
+            patch.object(bar_control_module, "MACOS", True),
+            patch.object(
+                bar_control_module,
+                "settings",
+                bar_control_module.settings.model_copy(update={"native_client": True}),
+            ),
+        ):
+            await self.gateway.receive_mic_state({"active": True})
+
+    async def test_echo_of_the_first_reply_is_not_heard_as_speech(self) -> None:
+        """One loud chunk of echo cut off the reply, began an utterance and paused the task."""
+        loud = array("h", [2000] * 2048).tobytes()
+        quiet = bytes(4096)
+        await self.turn_on_capsule_microphone()
+        await self.start_reply_with_running_task()
+        with patch.object(self.gateway, "transcribe", AsyncMock(return_value="Hello")):
+            for chunk in (loud, quiet, quiet, loud, quiet, quiet):
+                await self.gateway.on_mic(chunk)
+                await asyncio.sleep(0)
+            assert self.gateway.transcribe.await_count == 2
+        assert self.events == [] and not self.gateway.speech
+        assert not self.gateway.held_audio and self.gateway.held_transcription is None
+        assert self.gateway.pending is None
+        assert self.gateway.executor.may_act.is_set()
+
+    async def test_a_one_chunk_stop_during_the_first_reply_stops_the_task(self) -> None:
+        """A spoken 停 can be one chunk, and must work before the echo cancellation has adapted."""
+        loud = array("h", [2000] * 2048).tobytes()
+        quiet = bytes(4096)
+        recognized = asyncio.Event()
+
+        async def transcribe(pcm: bytes) -> str:
+            assert pcm == quiet + loud + quiet + quiet
+            await recognized.wait()
+            return "停"
+
+        await self.turn_on_capsule_microphone()
+        await self.start_reply_with_running_task()
+        running = self.gateway.task = asyncio.create_task(asyncio.Event().wait())
+        self.gateway.executor.stop_loading = AsyncMock()
+        with patch.object(self.gateway, "transcribe", transcribe):
+            for chunk in (quiet, loud, quiet, quiet):
+                await self.gateway.on_mic(chunk)
+            await asyncio.sleep(0)
+            assert self.events == [] and self.gateway.executor.may_act.is_set()
+            transcription = self.gateway.held_transcription
+            assert transcription is not None
+            recognized.set()
+            await asyncio.wait_for(transcription, timeout=5)
+        assert running.cancelled()
+        self.gateway.executor.stopped.set.assert_called_once_with()
+        assert [event["type"] for event in self.events] == [
+            "user_text",
+            "tts_stop",
+            "stopped",
+        ]
+        assert self.events[-1]["reason"] == "voice"
+
+    async def test_words_after_a_held_chunk_join_it(self) -> None:
+        """A stop recognised on its own would drop the request that the user went on to say."""
+        loud = array("h", [2000] * 2048).tobytes()
+        quiet = bytes(4096)
+        await self.turn_on_capsule_microphone()
+        await self.start_reply_with_running_task()
+        with patch.object(self.gateway, "transcribe", side_effect=asyncio.Event().wait):
+            for chunk in (loud, quiet, quiet):
+                await self.gateway.on_mic(chunk)
+            transcription = self.gateway.held_transcription
+            assert transcription is not None
+            for chunk in (loud, loud):
+                await self.gateway.on_mic(chunk)
+            await asyncio.gather(transcription, return_exceptions=True)
+        assert transcription.cancelled()
+        assert self.gateway.speech == [loud, quiet, quiet, loud, loud]
+
+    async def test_stop_button_drops_a_held_chunk(self) -> None:
+        """A stop word recognised after the button was pressed could end the next task."""
+        await self.turn_on_capsule_microphone()
+        await self.start_reply_with_running_task()
+        self.gateway.executor.stop_loading = AsyncMock()
+        with patch.object(self.gateway, "transcribe", side_effect=asyncio.Event().wait):
+            for chunk in (
+                array("h", [2000] * 2048).tobytes(),
+                bytes(4096),
+                bytes(4096),
+            ):
+                await self.gateway.on_mic(chunk)
+            transcription = self.gateway.held_transcription
+            assert transcription is not None
+            await self.gateway.stop("button")
+            await asyncio.gather(transcription, return_exceptions=True)
+        assert transcription.cancelled() and not self.gateway.held_audio
+
+    async def test_failed_recognition_of_a_held_chunk_leaves_later_ones_heard(
+        self,
+    ) -> None:
+        """One failed request must not leave every later single-chunk stop unheard."""
+        loud = array("h", [2000] * 2048).tobytes()
+        await self.turn_on_capsule_microphone()
+        await self.start_reply_with_running_task()
+        self.gateway.executor.stop_loading = AsyncMock()
+        replies = AsyncMock(side_effect=[httpx.ConnectError("down"), "stop"])
+        with patch.object(self.gateway, "transcribe", replies):
+            for _ in range(2):
+                for chunk in (loud, bytes(4096), bytes(4096)):
+                    await self.gateway.on_mic(chunk)
+                transcription = self.gateway.held_transcription
+                assert transcription is not None
+                await asyncio.wait_for(transcription, timeout=5)
+        assert self.events[-1]["type"] == "stopped"
+
+    async def test_two_loud_chunks_interrupt_the_first_reply(self) -> None:
+        """Speech over the first reply must stop it and keep the sound of its first chunk."""
+        first, second = (array("h", [level] * 2048).tobytes() for level in (2000, 3000))
+        await self.turn_on_capsule_microphone()
+        await self.start_reply_with_running_task()
+        await self.gateway.on_mic(first)
+        await self.gateway.on_mic(second)
+        assert [event["type"] for event in self.events] == [
+            "tts_stop",
+            "speech_started",
+        ]
+        assert self.gateway.speech == [first, second]
+        assert not self.gateway.executor.may_act.is_set()
+
+    async def test_one_loud_chunk_interrupts_outside_the_first_reply(self) -> None:
+        """Waiting for a second chunk at any other time makes every interruption slower."""
+        loud = array("h", [2000] * 2048).tobytes()
+        for case in ("later reply", "after the first reply", "browser"):
+            with self.subTest(case):
+                self.gateway.speech = []
+                if case == "browser":
+                    await self.gateway.receive_mic_state({"active": False})
+                    await self.gateway.receive_mic_state({"active": True})
+                else:
+                    await self.gateway.receive_mic_state({"active": False})
+                    await self.turn_on_capsule_microphone()
+                await self.start_reply_with_running_task()
+                if case == "later reply":
+                    await self.gateway.on_mic(bytes(4096))
+                    await self.start_reply_with_running_task()
+                elif case == "after the first reply":
+                    await self.gateway.on_mic(bytes(4096))
+                    self.elapsed_seconds += 60
+                else:
+                    pass
+                await self.gateway.on_mic(loud)
+                assert self.events[-1] == {"type": "speech_started"}
+                assert not self.gateway.executor.may_act.is_set()
+
     async def test_barge_in_stops_a_reply_started_after_the_minimum(self) -> None:
         """A reply could talk over the user if no TTS was playing at the threshold."""
         loud = array("h", [2000] * 2048).tobytes()
@@ -541,6 +777,95 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         assert self.gateway.memory.lines() == [
             "  conversation: Assistant speech interrupted before playback (button)"
         ]
+
+    async def delay_progress(self) -> tuple[asyncio.Event, asyncio.Task[None]]:
+        sending, resume = asyncio.Event(), asyncio.Event()
+
+        async def send(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1].get("text") == "Checking":
+                sending.set()
+                await resume.wait()
+            else:
+                pass
+
+        self.socket.send_text.side_effect = send
+        pending = asyncio.create_task(
+            self.gateway.broadcast(
+                {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+            )
+        )
+        await asyncio.wait_for(sending.wait(), timeout=5)
+        return resume, pending
+
+    async def test_slow_progress_cannot_interrupt_a_newer_confirmation(self) -> None:
+        resume, pending = await self.delay_progress()
+        confirm = {
+            "type": "confirm_request",
+            "id": 1,
+            "action": {"action": "click", "target": "Send"},
+        }
+        await self.gateway.broadcast(confirm)
+        await self.finish_stream()
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        assert self.synthesizer.next_speech_id == 1
+        assert "Send" in json.loads(self.requests[0].content)["input"]
+        assert not any(event["type"] == "tts_stop" for event in self.events)
+
+    async def test_stop_during_delivery_drops_the_unspoken_progress(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.stop("button")
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        assert self.synthesizer.next_speech_id == 0
+
+    async def test_silent_events_leave_delayed_progress_alone(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.broadcast({"type": "phase", "phase": "observing"})
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        await self.finish_stream()
+        assert json.loads(self.requests[0].content)["input"] == "Checking"
+
+    async def test_old_requested_progress_cannot_displace_a_pending_reply(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.broadcast(
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "text": "Old",
+                "requested": True,
+            }
+        )
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        await self.finish_stream()
+        assert json.loads(self.requests[0].content)["input"] == "Checking"
+
+    async def test_only_the_latest_reply_starts_while_stopping_a_previous_one(
+        self,
+    ) -> None:
+        await self.synthesizer.speak("Starting", "progress")
+        await self.finish_stream()
+        stopping, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold_first_stop(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1]["type"] == "tts_stop":
+                stopping.set()
+                await resume.wait()
+            else:
+                pass
+
+        self.socket.send_text.side_effect = hold_first_stop
+        older = asyncio.create_task(self.synthesizer.speak("Checking", "progress"))
+        await asyncio.wait_for(stopping.wait(), timeout=5)
+        latest = asyncio.create_task(self.synthesizer.speak("Confirm Send?", "confirm"))
+        await asyncio.sleep(0)
+        resume.set()
+        assert await asyncio.wait_for(older, timeout=5) is None
+        assert await asyncio.wait_for(latest, timeout=5) == 2
 
     async def test_final_reply_supersedes_progress_without_a_false_interruption(
         self,
@@ -679,6 +1004,38 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             release.set()
             await sender.stop()
             self.gateway.browser_senders.pop(self.socket, None)
+
+    async def test_a_slow_browser_cannot_replay_an_answered_confirmation(self) -> None:
+        """The user already declined on another browser while this one was blocked."""
+        release = asyncio.Event()
+        sender = BrowserSender(self.socket)
+        self.gateway.browser_senders[self.socket] = sender
+
+        async def slow_send(text: str) -> None:
+            await release.wait()
+            self.receive_text(text)
+
+        self.socket.send_text.side_effect = slow_send
+        other = AsyncMock()
+        self.gateway.clients.add(other)
+        try:
+            for index in range(EVENT_HIGH_WATER):
+                sender.enqueue("action", json.dumps({"type": "action", "id": index}))
+            confirmation = asyncio.create_task(
+                self.gateway.ask_confirm({"action": "click", "label": "Submit"})
+            )
+            await asyncio.sleep(0)
+            prompt = json.loads(other.send_text.await_args.args[0])
+            assert prompt["type"] == "confirm_request"
+            assert self.gateway.pending_confirm is not None
+            self.gateway.pending_confirm.set_result(False)
+            release.set()
+            assert not await asyncio.wait_for(confirmation, timeout=5)
+            assert self.requests == []
+            assert self.synthesizer.active_task is None
+        finally:
+            release.set()
+            await sender.stop()
 
     async def test_last_browser_disconnect_closes_the_stream(self) -> None:
         stream = PcmStream(b"\x00\x01", pause=True)
@@ -903,11 +1260,3 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
                 await self.finish_stream()
         assert len(self.requests) == 2
         assert all("Authorization" not in request.headers for request in self.requests)
-
-    async def test_native_client_is_rejected_before_startup(self) -> None:
-        with (
-            patch.object(server, "NATIVE_CLIENT", True),
-            pytest.raises(RuntimeError, match="leave --tts-base-url unset"),
-        ):
-            async with server.lifespan(server.app):
-                pytest.fail("Native playback was accepted")

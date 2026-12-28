@@ -95,7 +95,7 @@ func (g *Gateway) Said(t *testing.T) []string {
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	return strings.Fields(string(data))
+	return strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' })
 }
 
 // ClickX is the user who closes the bar of the run.
@@ -234,7 +234,10 @@ func gateway(dir string) int {
 				return 0
 			}
 			note("said", line)
-			var command struct{ Mic, Hold, Stop *bool }
+			var command struct {
+				Mic, Hold *bool
+				StopOrMic *bool `json:"stop_or_mic"` // a task always runs, so the microphone stays as it is
+			}
 			if err := json.Unmarshal([]byte(line), &command); err != nil {
 				panic(err)
 			}
@@ -242,6 +245,8 @@ func gateway(dir string) int {
 				set(*command.Mic)
 			} else if command.Hold != nil {
 				held = *command.Hold
+			} else if command.StopOrMic != nil {
+				set(mic)
 			}
 		}
 	}

@@ -16,7 +16,10 @@ import websockets
 from gateway import server
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
+from gateway.executor.prefill import FramePrefill
+from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
+from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
 from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
@@ -452,6 +455,25 @@ def test_on_a_mac_the_client_window_may_answer_a_question(
             await until(lambda: "a" in socket.ended())
             assert monitor.client_process_id is None
             assert socket.of("done")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("invalid_id", [True, 1.0])
+def test_only_an_integer_id_can_confirm_an_action(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, invalid_id: bool | float
+) -> None:
+    """A JSON boolean or float used to approve the first action before its real reply."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "a"))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send({"type": "confirm", "id": invalid_id, "ok": True})
+            socket.send({"type": "confirm", "id": 1, "ok": False})
+            await until(lambda: "a" in socket.ended())
+            assert session.acted == []
+            assert socket.of("declined")
 
     asyncio.run(run())
 
@@ -1129,12 +1151,27 @@ def test_new_input_during_unaccepted_change_cannot_release_the_old_task(
 
 
 @pytest.mark.parametrize(
-    "reply", ["yes", "no", "continue", "yeah", "继续吧", "leave it stopped"]
+    "reply,resume,needs_judge",
+    [
+        ("yes", True, False),
+        ("no", False, False),
+        ("繼續", True, False),
+        ("繼續原任務", True, False),
+        ("繼續剛才的任務。", True, False),
+        ("不繼續", False, False),
+        ("continue", True, True),
+        ("yeah", True, True),
+        ("继续吧", True, True),
+        ("繼續吧", True, True),
+        ("leave it stopped", False, True),
+    ],
 )
 def test_recovery_question_reply_is_bound_to_the_original_request(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     reply: str,
+    resume: bool,
+    needs_judge: bool,
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
@@ -1148,7 +1185,6 @@ def test_recovery_question_reply_is_bound_to_the_original_request(
                 e for e in socket.of("assistant_message") if e["kind"] == "question"
             ][-1]
             assert question["request"] == "original"
-            resume = reply not in ("no", "leave it stopped")
             judge = AsyncMock(return_value="resume" if resume else "stop")
             patch_all(monkeypatch, "session", "judge_for_task", judge)
             session.steps.release()
@@ -1164,11 +1200,11 @@ def test_recovery_question_reply_is_bound_to_the_original_request(
             assert socket.of("question_answered")[-1]["request"] == "original"
             assert gateway.pending_question is None
             assert socket.of("question_answered")[-1]["text"] == reply
-            if reply in ("yes", "no"):
-                judge.assert_not_awaited()
-            else:
+            if needs_judge:
                 assert judge.await_args.kwargs["resume_question"]
                 assert judge.await_args.args[3] == reply
+            else:
+                judge.assert_not_awaited()
             if resume:
                 await until(lambda: session.acted == ["work"])
                 assert "original" not in socket.ended()
@@ -1981,3 +2017,219 @@ def test_superseded_conversation_switch_keeps_current_offer(
             assert list(gateway.waiting) == ["check"]
 
     asyncio.run(run())
+
+
+class Listener:
+    """A client that keeps every event."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def send_text(self, line: str) -> None:
+        self.events.append(json.loads(line))
+
+    def calls(self) -> dict[str, dict]:
+        return {
+            event["id"]: event for event in self.events if event["type"] == "model_call"
+        }
+
+
+def router_reply(name: str) -> httpx.Response:
+    function = {"name": name, "arguments": "{}"}
+    message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{"id": "call", "type": "function", "function": function}],
+    }
+    return httpx.Response(
+        200, json={"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+    )
+
+
+@asynccontextmanager
+async def model_servers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> AsyncIterator[tuple[Gateway, Listener, list[str]]]:
+    """A gateway whose speech recognition hears "look at this" and whose router ignores it.
+
+    Yields the id that each model request carried, in the order the requests were sent.
+    """
+    sent_ids: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/audio/transcriptions"):
+            sent_ids.append(request.headers["x-request-id"])
+            return httpx.Response(200, json={"text": "look at this"})
+        else:
+            sent_ids.append(json.loads(request.content)["rid"])
+            return router_reply("ignore")
+
+    for name, value in {
+        "DESKTOP": False,
+        "MACOS": False,
+        "FRONT_WS": "",
+        "LISTEN_AHEAD": False,
+        "SPECULATE": False,
+        "SESSION_LOG": tmp_path / "session.jsonl",
+    }.items():
+        patch_all(monkeypatch, "session", name, value)
+    gateway, listener = Gateway(), Listener()
+    await gateway.http.aclose()
+    gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    gateway.tabs = Tabs([AsyncMock()])
+    gateway.clients.add(listener)
+    try:
+        yield gateway, listener, sent_ids
+    finally:
+        await gateway.stop("shutdown")
+        await gateway.http.aclose()
+
+
+def chunk(level: int) -> bytes:
+    return array("h", [level] * 2048).tobytes()
+
+
+def test_a_cancelled_draft_keeps_its_turn_after_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with model_servers(monkeypatch, tmp_path) as (gateway, listener, _):
+            started = asyncio.Event()
+
+            async def handle(request: httpx.Request) -> httpx.Response:
+                started.set()
+                await asyncio.Event().wait()
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handle)
+            ) as client:
+                REQUEST_ID.set("a")
+                start_turn(gateway.broadcast, "a")
+                prefill = FramePrefill("http://localhost/v1", client, gateway.broadcast)
+                prefill.busy = AsyncMock(return_value=False)
+                prefill.warm({"model": "local", "messages": []})
+                writer = next(iter(prefill.inflight.values()))
+                await asyncio.wait_for(started.wait(), timeout=2)
+                await gateway.broadcast({"type": "ended", "request": "a"})
+                REQUEST_ID.set("b")
+                start_turn(gateway.broadcast, "b")
+                prefill.close()
+                await asyncio.wait_for(asyncio.wait([writer]), timeout=2)
+            assert writer.cancelled()
+            [call] = listener.calls().values()
+            assert (call["turn"], call["kind"]) == ("a", "draft")
+            assert "request" not in call
+
+    asyncio.run(run())
+
+
+def test_each_model_request_carries_the_id_of_its_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model server's records of a request can be found from the gateway's: the id sent is the id recorded,
+    one utterance's speech recognition and routing share its turn, and the next utterance has its own.
+    """
+
+    async def run() -> None:
+        async with model_servers(monkeypatch, tmp_path) as (
+            gateway,
+            listener,
+            sent_ids,
+        ):
+            for _ in range(2):
+                for level in [4000] * 3 + [0] * 6:
+                    await gateway.on_mic(chunk(level))
+                await asyncio.wait_for(gateway.pending or asyncio.sleep(0), timeout=2)
+                await until(
+                    lambda: listener.calls().keys() >= set(sent_ids) and sent_ids
+                )
+            calls = listener.calls()
+            assert [calls[call_id]["kind"] for call_id in sent_ids] == [
+                "asr",
+                "route",
+            ] * 2
+            turns = [calls[call_id]["turn"] for call_id in sent_ids]
+            assert turns[0] == turns[1] != turns[2] == turns[3]
+            assert all(
+                0 < call["sent_ns"] <= call["ended_ns"] for call in calls.values()
+            )
+
+    asyncio.run(run())
+
+
+def test_a_typed_request_names_its_model_calls_after_its_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The client's request id is the turn of the calls made for it."""
+
+    async def run() -> None:
+        async with model_servers(monkeypatch, tmp_path) as (
+            gateway,
+            listener,
+            sent_ids,
+        ):
+            gateway.start_text("look at this", 0, request_id="voxt-7")
+            await asyncio.wait_for(gateway.pending, timeout=2)
+            [call] = listener.calls().values()
+            assert (call["turn"], call["kind"], [call["id"]]) == (
+                "voxt-7",
+                "route",
+                sent_ids,
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("body", "outcome"),
+    [
+        ("return", "returned"),
+        ("raise", "raised"),
+        ("cancel", "cancelled"),
+        ("leave", "cancelled"),
+    ],
+)
+def test_a_model_call_records_how_it_ended(body: str, outcome: str) -> None:
+    """Only a call that returned was answered, so only its times bound the server's work."""
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def call() -> None:
+        start_turn(emit, "turn-a")
+        async with model_call("asr"):
+            if body == "raise":
+                raise httpx.ConnectError("refused")
+            elif body == "cancel":
+                await asyncio.Event().wait()
+            else:
+                pass
+
+    async def actions() -> AsyncIterator[str]:
+        """A step streams its actions from inside its call."""
+        start_turn(emit, "turn-a")
+        async with model_call("step"):
+            yield "unreadable"
+            yield "click"
+
+    async def run() -> None:
+        if body == "leave":
+            # The gateway stops reading after an action it cannot use.
+            stream = actions()
+            await anext(stream)
+            await stream.aclose()
+            return
+        else:
+            pass
+        task = asyncio.create_task(call())
+        await asyncio.sleep(0)
+        if body == "cancel":
+            task.cancel()
+        else:
+            pass
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    [event] = events
+    assert event["outcome"] == outcome

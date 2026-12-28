@@ -107,6 +107,11 @@ func Main() {
 	go func() { _ = http.Serve(ln, mux) }()
 	emit(map[string]any{"event": "ready", "host": "127.0.0.1", "port": ln.Addr().(*net.TCPAddr).Port,
 		"model_name": "fake-" + kind, "server_pid": os.Getpid(), "startup_s": 0.01})
+	if o.Mode == ModeDeaf {
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
 		if strings.Contains(sc.Text(), `"shutdown"`) {

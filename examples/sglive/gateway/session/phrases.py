@@ -9,8 +9,8 @@ from gateway.session.options import VOCABULARY
 # A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
 # one, so that offsets in the copy still index the original.
 TO_SIMPLIFIED = str.maketrans(
-    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録",
-    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录",
+    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録繼續剛",
+    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录继续刚",
 )
 
 
@@ -37,12 +37,28 @@ STOP_SENTENCE = re.compile(
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
 # "打开第一首歌。听一下。" ends in a real request.
 MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
+MIC_CHECK = re.compile(
+    r"\s*(?:(?P<name>s\.?[ \t]*g\.?[ \t]*live|小助手)[\s,，、。.!！:：]*)?"
+    r"(?:(?P<chinese>你?(?:还?在|(?:能|可以)?听得?[到见]"
+    r"(?:我(?:说话|讲话|的声音)?了?|(?P<followup>了))?)吗)"
+    r"|can you hear (?:me|my voice)|is my mic(?:rophone)? working|are you (?:still )?there)[\s?？。.!！]*",
+    re.IGNORECASE,
+)
 YES_WORD = (
     r"(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)"
 )
 # note (Wilson Zheng): people say yes twice, as in "Yes. Go ahead."; any other word, or a comma at the end, still declines.
 YES_WORDS = re.compile(
     rf"\s*{YES_WORD}(?:[\s，,。.!！]*{YES_WORD})*[\s。.!！]*", re.IGNORECASE
+)
+# Note (Jiaxin Deng): ASR writes the question "都确认？" as "都确认。", so short words like these approve nothing.
+APPROVES_ALL = re.compile(
+    r"[\s，,。.!！]*(?:(?:好的?|嗯|行|可以|请|ok(?:ay)?|yes)[\s，,。.!！]*)?(?:(?:后面|接下来|之后|以后|剩下)的?[\s，,。.!！]*)?"
+    r"(?:我(?:都|全部|全都)(?:确认|批准|允许|同意)|我(?:确认|批准|允许|同意)(?:一切|全部|所有)(?:操作)?"
+    r"|(?:都)?(?:不用|不要|别)(?:再?问我|再(?:找|让|跟)我确认)"
+    r"|I (?:approve|confirm) (?:all|everything)(?: of (?:it|them))?|(?:do not|don['’]t) ask(?: me)?(?: again)?)"
+    r"(?:了|吧|啦)*[\s，,。.!！]*",
+    re.IGNORECASE,
 )
 QUESTION_FILLER = re.compile(
     r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",
