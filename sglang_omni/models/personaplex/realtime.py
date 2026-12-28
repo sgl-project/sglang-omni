@@ -306,7 +306,9 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
 
     async def wait_for_answers(self, *, max_unanswered: int) -> None:
         while len(self.unanswered) > max_unanswered:
-            if self.output_reader_task is None or self.output_reader_task.done():
+            if self.is_closing:
+                raise asyncio.CancelledError
+            elif self.output_reader_task is None or self.output_reader_task.done():
                 raise self.reader_error or RuntimeError("session output stream closed")
             else:
                 self.has_answered.clear()

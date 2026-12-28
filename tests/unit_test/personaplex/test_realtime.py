@@ -611,6 +611,23 @@ def test_the_last_unit_waits_for_its_own_reply(model_dir: str, is_split: bool) -
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("is_split", [True], indirect=True)
+def test_a_hang_up_cancels_the_unit_waiting_for_a_reply(
+    model_dir: str, is_split: bool
+) -> None:
+    async def run() -> None:
+        adapter, _ = await open_scripted_call(model_dir, HeldReplies())
+        await adapter.process(caller_unit(0))
+        waiting = asyncio.create_task(adapter.process(caller_unit(1)))
+        await settle()
+        assert not waiting.done()
+        await adapter.close()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(waiting, 5)
+
+    asyncio.run(run())
+
+
 def test_cancelling_before_any_reply_leaves_the_call_alone(
     model_dir: str, is_split: bool
 ) -> None:
