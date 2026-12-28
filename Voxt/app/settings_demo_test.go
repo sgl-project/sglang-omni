@@ -114,8 +114,8 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "Models", "Transcribe", "About"), want: []string{
-			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio",
+		{name: "sections", fixture: "en/settings-normal", steps: historySteps("Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "Models", "Transcribe", "About"), want: []string{
+			"navigate /settings/permissions", "navigate /settings/audio",
 			"navigate /settings/shortcuts", "navigate /settings/languages", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/models", "navigate /settings/transcribe", "navigate /settings/about",
 		}},
 		{name: "app language", fixture: "en/settings-languages-normal", steps: settingsDemoSelect("Voxt’s language", ui.KeyDown), want: []string{"setAppLanguage en"}},

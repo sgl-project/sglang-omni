@@ -6,6 +6,7 @@ package main
 // until the user chooses, the rail shows while the window is narrow.
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -34,6 +35,10 @@ type navLocalUI struct {
 
 // navIcon is a page's icon in the sidebar and the rail.
 func navIcon(path string) icons.Icon {
+	if section(path) == settingsPath {
+		id := strings.TrimPrefix(path, settingsPath+"/")
+		return settingsSectionIcon(id)
+	}
 	for _, g := range navGroups {
 		for _, p := range g.pages {
 			if p.path == path {
@@ -239,7 +244,14 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	// page, and the page's again once it closes.
 	if state.SettingsSelected {
 		*local.nav = settingsPath
-	} else if *local.nav == settingsPath {
+		for _, group := range state.Groups {
+			for _, page := range group.Pages {
+				if page.Selected {
+					*local.nav = page.Path
+				}
+			}
+		}
+	} else if section(*local.nav) == settingsPath {
 		*local.nav = state.Current
 	}
 	// The list scrolls: a fade at its foot says there is more below.
