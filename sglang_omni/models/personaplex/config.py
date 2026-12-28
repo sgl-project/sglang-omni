@@ -26,6 +26,7 @@ from sglang_omni.models.personaplex.architecture import (
 from sglang_omni.models.personaplex.hf_config import PERSONAPLEX_ARCH
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.streams import PluginPort
+from sglang_omni.utils.cpu import effective_cpu_count
 
 MODEL_STAGES_PREFIX = "sglang_omni.models.personaplex.stages"
 PREPROCESSING_STAGE = "preprocessing"
@@ -38,6 +39,26 @@ DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
 LM_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.3
 # In the LM's process, Mimi's OpenMP threads would run on the cores of the LM's own.
 CODE2WAV_PROCESS = CODE2WAV_STAGE if current_platform.is_cpu() else LM_STAGE
+CPU_STAGE_MAX_THREADS = 32
+# The LM engine runs two OpenMP pools and each Mimi stage one. With more threads than cores, OpenMP threads sleep at every barrier.
+CPU_NODE_POOLS = 4
+
+
+def compute_thread_defaults(stage_name: str) -> dict[str, str]:
+    """OpenMP default for the model stages on CPU."""
+    if current_platform.is_cpu() and stage_name in (
+        MIMI_ENCODE_STAGE,
+        LM_STAGE,
+        CODE2WAV_STAGE,
+    ):
+        cores = min(
+            effective_cpu_count(),
+            current_platform.get_process_thread_budget() or effective_cpu_count(),
+        )
+        threads = min(max(cores // CPU_NODE_POOLS, 1), CPU_STAGE_MAX_THREADS)
+        return {"OMP_NUM_THREADS": str(threads)}
+    else:
+        return {}
 
 
 class PersonaPlexDepformerFactoryArgs(FactoryArgs):
@@ -192,6 +213,12 @@ class PersonaPlexPipelineConfig(PipelineConfig):
             )
         else:
             pass
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **compute_thread_defaults(stage_name),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
         if stage_name == CODE2WAV_STAGE:

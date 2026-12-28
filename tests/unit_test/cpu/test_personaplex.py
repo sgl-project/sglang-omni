@@ -8,6 +8,7 @@ import os
 import pytest
 from sglang.srt.server_args import ServerArgs
 
+from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex import engine_builder
 from sglang_omni.models.personaplex.config import (
     PersonaPlexPipelineConfig,
@@ -94,3 +95,31 @@ def test_cpu_lm_takes_no_host_memory_share_and_no_shared_process(
 
     assert config.stage_named("lm").engine.mem_fraction_static is None
     assert len({config.stage_named(name).process for name in MODEL_STAGES}) == 3
+
+
+@pytest.mark.parametrize("config_class", CONFIG_CLASSES)
+@pytest.mark.parametrize("stage_name", MODEL_STAGES)
+@pytest.mark.parametrize(
+    ("usable_cpus", "node_cores", "threads"),
+    [(512, 128, "32"), (192, 48, "12"), (24, 128, "6"), (64, None, "16"), (2, 2, "1")],
+)
+def test_cpu_stage_threads_leave_room_for_every_openmp_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    config_class: type[PersonaPlexPipelineConfig],
+    stage_name: str,
+    usable_cpus: int,
+    node_cores: int | None,
+    threads: str,
+) -> None:
+    monkeypatch.setattr(personaplex_config, "effective_cpu_count", lambda: usable_cpus)
+    monkeypatch.setattr(
+        personaplex_config.current_platform,
+        "get_process_thread_budget",
+        lambda: node_cores,
+    )
+    config = config_class(model_path="unused")
+
+    assert config.resolved_stage_env_defaults(stage_name)["OMP_NUM_THREADS"] == threads
+    assert "OMP_NUM_THREADS" not in config.resolved_stage_env_defaults("preprocessing")
+    config.stage_named(stage_name).env["OMP_NUM_THREADS"] = "48"
+    assert config.resolved_stage_env_defaults(stage_name)["OMP_NUM_THREADS"] == "48"
