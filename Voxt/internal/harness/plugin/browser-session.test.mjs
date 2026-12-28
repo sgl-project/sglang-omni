@@ -174,6 +174,20 @@ test('only verified same-origin reads offer site approval, and crossing away and
     assert.equal(s.script, undefined);
 });
 
+test('an approved open offers site approval again, on another site and after a read that came too early', async () => {
+    const s = fixture(), tool = toolFor(s), other = 'https://news.example/list?p=2';
+    s.document.readyState = 'loading';
+    await tool.run({ action: 'open', url });
+    await tool.run({ action: 'read', url });
+    assert.equal(tool.reasons.at(-1), 'voxt-browser-action');
+    s.document.readyState = 'complete';
+    for (const next of [other, url]) {
+        await tool.run({ action: 'open', url: next });
+        await tool.run({ action: 'read', url: next });
+        assert.equal(tool.reasons.at(-1), 'voxt-browser-read:' + new URL(next).origin);
+    }
+});
+
 test('login signals and failed checks fall back to ordinary approval', async () => {
     for (const situation of ['login', 'error', 'signin']) {
         const s = fixture(), tool = toolFor(s);

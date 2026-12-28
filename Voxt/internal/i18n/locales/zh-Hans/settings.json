@@ -1,5 +1,5 @@
 {
-  "Isolated Chrome opens exact HTTPS links you request. Other links, clicks and typing need approval. You can allow site reads for this turn.": "当前使用独立的 Chrome。你指定的完整 HTTPS 链接可直接打开，其他链接、点击和填写需确认。可授权本轮读取同一网站。",
+  "Isolated Chrome opens exact HTTPS links you request. Other links, clicks and typing need approval. You can allow opening and reading a site for this turn.": "当前使用独立的 Chrome。你指定的完整 HTTPS 链接可直接打开，其他链接、点击和填写需确认。可授权本轮打开和读取同一网站。",
   "Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.": "当前使用个人 Chrome，只读。Voxt 只打开一个经你批准的新标签页。扩展不可用或你拒绝授权时，任务会停止访问网页。",
   "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，用来开关麦克风",
   "Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.": "打开 SGLive 并打开麦克风；SGLive 已打开时，有任务就停止任务，没有任务就开关麦克风",

@@ -57,14 +57,24 @@ func (a *Ask) browserRead(origin string) bool {
 		return false
 	}
 	// A valid read can still require a separate one-time decision.
-	if a.Matched && reusableBrowserURL(*u) {
+	if a.Matched && readableBrowserURL(*u) {
 		a.BrowserOrigin = origin
 	}
 	return true
 }
 
-var sensitiveBrowserPage = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?in|sign[-_]?in|sign[-_]?up|auth|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
+// "auth" also starts "author", which is no sign-in page.
+var sensitiveBrowserPage = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?in|sign[-_]?in|sign[-_]?up|auth(?:$|[^o]|ori)|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
 var mailboxFragment = regexp.MustCompile(`^inbox(?:/[a-zA-Z0-9_-]+)?$`)
+
+// readableBrowserURL also takes a query: the user let the task open that page.
+func readableBrowserURL(u url.URL) bool {
+	if len(u.RawQuery) > 256 || sensitiveBrowserPage.MatchString(u.RawQuery) {
+		return false
+	}
+	u.RawQuery = ""
+	return reusableBrowserURL(u)
+}
 
 func reusableBrowserURL(u url.URL) bool {
 	if u.Scheme != "https" || u.RawPath != "" || strings.Contains(u.Path, "%") || sensitiveBrowserPage.MatchString(u.Host+u.Path) {

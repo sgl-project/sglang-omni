@@ -166,10 +166,11 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             }
             if (args.action === 'open') {
                 seen = undefined;
-                if (!initialOrigin) {
-                    initialOrigin = url.origin;
-                    await request('Page.enable');
-                } else if (url.origin !== initialOrigin) reusable = false;
+                if (!initialOrigin) await request('Page.enable');
+                // An approved open starts over: on another site, or after a
+                // read that came before the page had loaded.
+                initialOrigin = url.origin;
+                reusable = !visible;
                 if (visible) {
                     if (profileOrigin && profileOrigin !== url.origin) throw Error('Outside the approved mailbox session');
                     if (approvedOrigin) throw Error('Open a new isolated session for another page');

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"net/url"
 	"path/filepath"
+	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -119,16 +121,38 @@ func (item *taskItem) checkTaskRead() {
 		}
 		return
 	}
-	if ask.BrowserOrigin == "" || ask.BrowserOrigin != p.browser {
-		p.browser, p.page = "", ""
+	if p.browser == "" {
 		return
 	}
-	if item.run.Allow(ask.ID, true) == nil {
-		p.readAnswered = ask.ID
+	args := stepArgs(ask.Step)
+	switch {
+	case ask.BrowserOrigin == p.browser || ask.BrowserPage != "" && siteOf(ask.BrowserPage) == p.browser:
+		if item.run.Allow(ask.ID, true) == nil {
+			p.readAnswered = ask.ID
+		}
+	case ask.Matched && ask.Mail == nil && siteOf(args.URL) == p.browser && (args.Action == "open" || args.Action == "click" || args.Action == "fill"):
+		// This one asks. Allowing it does not end the site's grant, refusing it does.
+	default:
+		p.browser = ""
 	}
 }
 
-func (a *app) allowTaskReads(id, ask string) {
+// siteOf is a page's origin as the plugin reports it for a read.
+func siteOf(page string) string {
+	u, err := url.Parse(page)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host)
+}
+
+func (a *app) allowTaskReads(id, ask string) { a.allowTaskPages(id, ask, false) }
+
+// allowTaskSite covers opening and reading ordinary pages of one origin
+// until the turn ends, the task leaves the site or the user refuses something.
+func (a *app) allowTaskSite(id, ask string) { a.allowTaskPages(id, ask, true) }
+
+func (a *app) allowTaskPages(id, ask string, site bool) {
 	item := a.task(id)
 	if item == nil || item.run == nil || item.sglive || item.snap.State != harness.Asking || len(item.snap.Asks) != 1 {
 		return
@@ -138,9 +162,12 @@ func (a *app) allowTaskReads(id, ask string) {
 	if pending.ID != ask || (!browser && !pending.MailRead) || item.permissions.readAnswered == ask || item.run.Allow(ask, true) != nil {
 		return
 	}
-	if pending.MailRead {
+	switch {
+	case pending.MailRead:
 		item.permissions.mailCall = pending.Step.ID
-	} else {
+	case site && pending.BrowserPage != "":
+		item.permissions.browser, item.permissions.page = siteOf(pending.BrowserPage), ""
+	default:
 		item.permissions.browser, item.permissions.page = pending.BrowserOrigin, pending.BrowserPage
 	}
 	item.permissions.readAnswered = ask

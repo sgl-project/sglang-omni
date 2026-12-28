@@ -29,6 +29,8 @@ func TestBrowserReadApproval(t *testing.T) {
 		{"http", strings.Replace(read, "https", "http", 1), browserReadPrefix + "http://mail.google.com", "main", ""},
 		{"password", strings.Replace(read, "mail/u/0/#inbox", "password", 1), browserReadPrefix + site, "main", ""},
 		{"token", strings.Replace(read, "#inbox", "?token=sample", 1), browserReadPrefix + site, "main", ""},
+		{"next page", strings.Replace(read, "mail/u/0/#inbox", "authors?p=2", 1), browserReadPrefix + site, "main", site},
+		{"authorize", strings.Replace(read, "mail/u/0/#inbox", "authorize", 1), browserReadPrefix + site, "main", ""},
 		{"local", strings.Replace(read, "mail.google.com", "test.local", 1), browserReadPrefix + "https://test.local", "main", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
