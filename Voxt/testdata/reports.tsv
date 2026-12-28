@@ -156,4 +156,7 @@ report	fix	symptom	level	check
 #5562	#6262	Safari and Firefox requests need an explicit route when the Chrome bridge is unavailable	L	TestTaskBrowserPreflight
 #6168	#6229	Editing separate clauses around an English word suggests both clauses as one dictionary term	L	TestEditToSuggestion
 #5336	#5933	Meetings capture silence on the system track when the default output exposes input streams (such as BoomAudio)	M	testTapPCMBufferReadsTrailingTapBufferPastSilentSubdeviceInput
+#6605	#6606	Home insights card is narrower than the activity and models cards	L	TestHomeInsightsSharesActivityEdges
+#6605	#6606	Home insights card uses a blue-purple gradient and purple heatmap instead of the app palette	L	TestHomeInsightsUsesAppPalette
+#6605	#6606	Exported insights picture loses its gradient or changes size	L	TestInsightsExportMatchesGolden
 #6615	#6619	Rewrite attaches clipboard, selection, or window images automatically instead of only composer paste or drop	L	TestShortcutsDoNotAttachAutomaticImages
