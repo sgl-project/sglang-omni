@@ -29,6 +29,7 @@ from resolve_ci_labels import (
     suggest_stage_targets,
 )
 from sglive_voxt_auto_merge import BLOCKING_LABELS as AUTO_MERGE_BLOCKING_LABELS
+from sglive_voxt_auto_merge import TARGET_BASE_BRANCH as AUTO_MERGE_TARGET_BASE_BRANCH
 from sglive_voxt_auto_merge import (
     is_allowed_scope_path as is_sglive_voxt_auto_merge_path,
 )
@@ -393,6 +394,12 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         ).splitlines()
     ]
     labels = frozenset(label["name"] for label in pull_request["labels"])
+    base = pull_request.get("base")
+    base_ref = (
+        base.get("ref")
+        if isinstance(base, dict) and isinstance(base.get("ref"), str)
+        else ""
+    )
     head = pull_request.get("head")
     head_sha = (
         head.get("sha")
@@ -447,12 +454,18 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         path.startswith(WORKFLOWS_PATH_PREFIX) for path in changed_paths
     )
     eligible_for_auto_merge = (
-        len(changed_files) == pull_request["changed_files"]
+        base_ref == AUTO_MERGE_TARGET_BASE_BRANCH
+        and len(changed_files) == pull_request["changed_files"]
         and bool(changed_paths)
         and all(is_sglive_voxt_auto_merge_path(path) for path in changed_paths)
         and not ({label.lower() for label in labels} & AUTO_MERGE_BLOCKING_LABELS)
     )
-    if body is None and not own_comments and not changes_workflows:
+    if (
+        body is None
+        and not own_comments
+        and not changes_workflows
+        and not eligible_for_auto_merge
+    ):
         return
     elif body is None:
         body = f"{COMMENT_HEADER}\n\nAll set. No additional CI labels suggested."
