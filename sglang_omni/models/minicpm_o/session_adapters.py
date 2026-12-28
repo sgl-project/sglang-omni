@@ -3,12 +3,15 @@
 
 import json
 import logging
+import re
 from array import array
 from dataclasses import dataclass, field, replace
 from functools import partial
 from hashlib import sha256
 from itertools import compress
+from pathlib import Path
 from typing import Literal
+from xml.etree import ElementTree
 
 import torch
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
@@ -18,6 +21,10 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.client.client import Client
+from sglang_omni.models.minicpm_o.canvas_positions import (
+    CanvasSpecialTokens,
+    canvas_position_ids,
+)
 from sglang_omni.models.minicpm_o.components.code2wav import OUTPUT_SAMPLE_RATE
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
     SAMPLE_RATE,
@@ -25,6 +32,8 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     UNIT_SAMPLES,
     PerceptionStepPlan,
 )
+from sglang_omni.models.minicpm_o.generation_defaults import duplex_sampling_defaults
+from sglang_omni.models.minicpm_o.hf_config import checkpoint_uses_hybrid_backbone
 from sglang_omni.models.minicpm_o.native_config import (
     MAX_DRAIN_UNITS,
     MiniCPMODuplexPipelineConfig,
@@ -32,6 +41,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexWindow,
 )
 from sglang_omni.models.minicpm_o.realtime_warmup import warm_up_minicpm_session
+from sglang_omni.models.minicpm_o.request_builders import canvas_special_tokens
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.special_tokens import (
     DELEGATE_SPECIAL_TOKENS,
@@ -83,6 +93,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseStatus,
     TextDelta,
     TextFinished,
+    UnitDecision,
 )
 from sglang_omni.serve.realtime.types import (
     Capabilities,
@@ -130,6 +141,40 @@ def plan_embedding_spans(
     ]
 
 
+def duplex_unit_canvas_positions(
+    token_ids: list[int],
+    plan: PerceptionStepPlan,
+    token_offset: int,
+    special: CanvasSpecialTokens | None,
+) -> torch.Tensor | None:
+    """The unit's canvas positions, relative to its start, or None when it carries no image."""
+    if special is None:
+        return None
+    else:
+        pass
+    bounds = plan.get("image_bounds")
+    target_sizes = plan.get("image_tgt_sizes")
+    if (
+        bounds is None
+        or target_sizes is None
+        or bounds.numel() == 0
+        or target_sizes.numel() == 0
+    ):
+        return None
+    else:
+        pass
+    if bounds.ndim != 2 or bounds.shape[1] != 2 or target_sizes.shape != bounds.shape:
+        raise ValueError("canvas image bounds and target sizes must be N x 2 tensors")
+    else:
+        pass
+    return canvas_position_ids(
+        torch.tensor(token_ids, dtype=torch.long),
+        bounds.to(dtype=torch.long, device="cpu") + token_offset,
+        target_sizes.to(dtype=torch.long, device="cpu"),
+        special,
+    )
+
+
 def keep_through_unit_of(event: TimedChunk) -> int | None:
     """The unit a stop or truncate control keeps the reply through; None when the payload carries none, as any session client may send."""
     keep_through_unit = event.payload.get("keep_through_unit")
@@ -140,34 +185,77 @@ def keep_through_unit_of(event: TimedChunk) -> int | None:
 
 
 class ThinkerAdapter(ARSessionAdapter):
+    canvas_mrope: bool = False
+
     def __init__(
         self,
         tokenizer: PreTrainedTokenizerBase,
         vocab_size: int,
         *,
         window: MiniCPMODuplexWindow,
-        rotary_embedding: RotaryEmbedding,
+        rotary_embedding: RotaryEmbedding | None,
         random_seed: int,
         is_draft_enabled: bool,
+        canvas_mrope: bool = False,
     ) -> None:
-        assert (
-            rotary_embedding.is_neox_style
-            and rotary_embedding.rotary_dim == rotary_embedding.head_size
-        ), "the thinker window shifts keys with full-width neox RoPE"
+        # note (MayDomine): the dense backbone uses full-width neox RoPE; a hybrid
+        # backbone rotates only the first rotary_dim of each head.
+        if rotary_embedding is None:
+            assert (
+                window.sliding_window_mode == "off" or window.cut_strategy == "replay"
+            ), (
+                "the thinker window shifts retained keys with the backbone's neox RoPE; "
+                "none was found"
+            )
+        else:
+            assert rotary_embedding.is_neox_style and (
+                0 < rotary_embedding.rotary_dim <= rotary_embedding.head_size
+            ), "the thinker window shifts keys with neox RoPE"
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.vocab_size: int = vocab_size
         self.window: MiniCPMODuplexWindow = window
-        self.rotary_embedding: RotaryEmbedding = rotary_embedding
+        self.rotary_embedding: RotaryEmbedding | None = rotary_embedding
         self.random_seed: int = random_seed
         self.is_draft_enabled: bool = is_draft_enabled
+        self.canvas_mrope: bool = canvas_mrope
         self.special: MiniCPMOSpecialTokenIds = resolve_special_token_ids(
             tokenizer, bad_token_ids=tuple(tokenizer.bad_token_ids)
         )
+        self.canvas_special: CanvasSpecialTokens | None = None
+        self.is_canvas_special_checked: bool = False
         self.states: dict[SessionIdentity, MiniCPMOThinkerSessionState] = {}
         self.silence_unit_plan: PerceptionStepPlan | None = None
 
+    def unit_canvas_positions(
+        self, token_ids: list[int], plan: PerceptionStepPlan, token_offset: int
+    ) -> torch.Tensor | None:
+        """The unit's canvas positions when it carries image geometry, else None."""
+        if not self.canvas_mrope:
+            return None
+        else:
+            pass
+        bounds = plan.get("image_bounds")
+        target_sizes = plan.get("image_tgt_sizes")
+        if (
+            bounds is None
+            or target_sizes is None
+            or bounds.numel() == 0
+            or target_sizes.numel() == 0
+        ):
+            return None
+        else:
+            pass
+        if not self.is_canvas_special_checked:
+            self.canvas_special = canvas_special_tokens(self.tokenizer)
+            self.is_canvas_special_checked = True
+        else:
+            pass
+        return duplex_unit_canvas_positions(
+            token_ids, plan, token_offset, self.canvas_special
+        )
+
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.states[session_identity] = MiniCPMOThinkerSessionState(
+        state = MiniCPMOThinkerSessionState(
             sampling=MiniCPMODuplexSampling.model_validate(
                 {
                     key: request.params[key]
@@ -186,6 +274,11 @@ class ThinkerAdapter(ARSessionAdapter):
                 else None
             ),
         )
+        if state.sampling.duplex_protocol == "fc":
+            state.fc_tools = list(request.params.get("tools") or [])
+        else:
+            pass
+        self.states[session_identity] = state
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity, None)
@@ -195,6 +288,14 @@ class ThinkerAdapter(ARSessionAdapter):
             state = self.states[session_identity]
             state.is_interrupt_pending = True
             state.is_listen_held = True
+            if state.sampling.duplex_protocol == "fc":
+                # note (0xtoward): FC has no turn_eos suffix; close the open turn here
+                # so the next unit listens instead of locking speak.
+                state.is_turn_ended = True
+                state.fc_in_tool_call = False
+                state.fc_tool_call_buf = []
+            else:
+                pass
             # note (luojiaxuan): The detector hears no unit between holds, so each hold starts it afresh.
             state.speech_detector.reset()
             state.drain_units_left = 0
@@ -214,6 +315,14 @@ class ThinkerAdapter(ARSessionAdapter):
                 pass
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
+            if state.sampling.duplex_protocol == "fc":
+                for response in tool_responses_of(event):
+                    state.fc_pending_events.append(
+                        {"call_id": response.id, "content": response.response}
+                    )
+                return
+            else:
+                pass
             delegate_tokens = self.special.delegate_tokens
             token_ids: list[int] = []
             for response in tool_responses_of(event):
@@ -311,11 +420,26 @@ class ThinkerAdapter(ARSessionAdapter):
         if not dropped_positions:
             pass
         else:
+            is_fc = state.sampling.duplex_protocol == "fc"
+            if is_fc:
+                fc = self.special.fc
+                assert fc is not None
+                forced_listen_tail = [
+                    self.special.listen,
+                    self.special.ai_spoken_slot_end,
+                    fc.ai_non_spoken_slot_start,
+                    fc.ai_non_spoken_slot_end,
+                ]
+                no_turn_tail = list(forced_listen_tail)
+                with_turn_tail = [self.special.turn_eos, *forced_listen_tail]
+            else:
+                no_turn_tail = [self.special.listen]
+                with_turn_tail = [self.special.turn_eos, self.special.listen]
             first_dropped_unit = state.reply_units[dropped_positions[0]]
             refill_token_ids = (
-                [self.special.listen]
+                list(no_turn_tail)
                 if first_dropped_unit.is_turn_ended_at_start
-                else [self.special.turn_eos, self.special.listen]
+                else list(with_turn_tail)
             )
             refill_embedding_spans: list[EmbeddingSpan] = []
             for later_unit in state.reply_units[dropped_positions[0] + 1 :]:
@@ -329,7 +453,10 @@ class ThinkerAdapter(ARSessionAdapter):
                     for span in later_unit.perception_embedding_spans
                 )
                 refill_token_ids.extend(later_unit.perception_token_ids)
-                refill_token_ids.append(self.special.listen)
+                if is_fc:
+                    refill_token_ids.extend(forced_listen_tail)
+                else:
+                    refill_token_ids.append(self.special.listen)
             state.kept_token_count = first_dropped_unit.kept_token_count
             state.refill_token_ids = refill_token_ids
             state.refill_embedding_spans = refill_embedding_spans
@@ -371,6 +498,18 @@ class ThinkerAdapter(ARSessionAdapter):
         )
         return payload
 
+    def chunk_hears_user(
+        self, state: MiniCPMOThinkerSessionState, chunk: TimedChunk
+    ) -> bool:
+        """Whether the unit's audio carries the user's voice, for a listen hold."""
+        pcm = chunk.payload["pcm"] if isinstance(chunk.payload, dict) else chunk.payload
+        return any(
+            state.speech_detector.step(frame, in_speech=False) is not None
+            for frame in state.speech_detector.score(
+                pcm, round(chunk.t_start_ms * SAMPLE_RATE / 1000)
+            )
+        )
+
     def build(
         self,
         session_identity: SessionIdentity,
@@ -378,6 +517,13 @@ class ThinkerAdapter(ARSessionAdapter):
         payload: StagePayload,
     ) -> DuplexUnitRequestData:
         state = self.states[session_identity]
+        if state.sampling.duplex_protocol == "fc":
+            return self.build_fc(session_identity, chunk, payload)
+        else:
+            pass
+        # note (MayDomine): Each unit decides once; a stale probability would describe
+        # the previous unit when this one does not compute one.
+        state.speak_probability = None
         plan: PerceptionStepPlan = payload.data
         silence_unit_plan = plan.get("silence_unit_plan")
         if silence_unit_plan is not None:
@@ -395,25 +541,20 @@ class ThinkerAdapter(ARSessionAdapter):
                 and (state.backend_token_ids or state.injected_token_ids)
             )
         ):
-            pcm = (
-                chunk.payload["pcm"]
-                if isinstance(chunk.payload, dict)
-                else chunk.payload
-            )
-            hears_user = any(
-                state.speech_detector.step(frame, in_speech=False) is not None
-                for frame in state.speech_detector.score(
-                    pcm, round(chunk.t_start_ms * SAMPLE_RATE / 1000)
-                )
-            )
+            hears_user = self.chunk_hears_user(state, chunk)
         else:
             hears_user = False
         state.is_listen_held = state.is_listen_held and not hears_user
         state.drain_units_left = 0 if hears_user else max(state.drain_units_left - 1, 0)
+        closing_token_ids = [
+            token_id
+            for token_id in (self.special.ai_spoken_slot_end, self.special.unit_end)
+            if token_id is not None
+        ]
         prefix = (
             []
             if state.is_prefix_pending
-            else [*state.refill_token_ids, self.special.unit_end]
+            else [*state.refill_token_ids, *closing_token_ids]
         )
         refill_embedding_spans = state.refill_embedding_spans
         state.refill_token_ids = []
@@ -484,6 +625,9 @@ class ThinkerAdapter(ARSessionAdapter):
             is_turn_ended_at_start=state.is_turn_ended,
             generated_history_at_start=list(state.generated_history),
             draft_token_ids=draft_token_ids,
+            unit_mrope_positions=self.unit_canvas_positions(
+                token_ids, plan, len(prefix)
+            ),
         )
 
     def build_draft(
@@ -496,6 +640,10 @@ class ThinkerAdapter(ARSessionAdapter):
         state = self.states[session_identity]
         silence_plan = self.silence_unit_plan
         sampling = state.sampling
+        if sampling.duplex_protocol == "fc":
+            return None
+        else:
+            pass
         # note (bianyutong): While the model speaks, a draft competes with the talker for forwards and shortens nothing the user hears.
         if (
             not self.is_draft_enabled
@@ -540,16 +688,30 @@ class ThinkerAdapter(ARSessionAdapter):
         ]
 
     def unit_request(
-        self, request_id: str, token_ids: list[int], sampling: MiniCPMODuplexSampling
+        self,
+        request_id: str,
+        token_ids: list[int],
+        sampling: MiniCPMODuplexSampling,
+        *,
+        max_new_tokens: int | None = None,
+        stop_token_ids: frozenset[int] | None = None,
     ) -> Req:
         """The native request of one unit, sampled by the duplex sampler up to the unit's token budget."""
         sampling_params = SamplingParams(
-            max_new_tokens=sampling.max_new_tokens_per_unit,
+            max_new_tokens=(
+                sampling.max_new_tokens_per_unit
+                if max_new_tokens is None
+                else max_new_tokens
+            ),
             temperature=1.0,
             top_p=1.0,
             top_k=-1,
             repetition_penalty=1.0,
-            stop_token_ids=set(self.special.chunk_terminators),
+            stop_token_ids=set(
+                self.special.chunk_terminators
+                if stop_token_ids is None
+                else stop_token_ids
+            ),
             no_stop_trim=True,
             skip_special_tokens=False,
         )
@@ -618,28 +780,45 @@ class ThinkerAdapter(ARSessionAdapter):
             pass
         return removed_token_count
 
+    def cuts_hybrid_history_in_place(self) -> bool:
+        """The hybrid thinker cuts KV only by default; window.cut_strategy replay releases and re-prefills instead."""
+        return self.window.cut_strategy == "kv_only"
+
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
+        assert (
+            self.rotary_embedding is not None
+        ), "the thinker window shifts retained keys with the backbone's neox RoPE"
+        rotary_dim = self.rotary_embedding.rotary_dim
         cosine, sine = (
             self.rotary_embedding.cos_sin_cache[distances]
             .to(torch.float32)
             .unsqueeze(1)
             .chunk(2, dim=-1)
         )
-        first_half, second_half = keys.to(torch.float32).chunk(2, dim=-1)
-        return torch.cat(
+        rotating, passed = keys[..., :rotary_dim], keys[..., rotary_dim:]
+        first_half, second_half = rotating.to(torch.float32).chunk(2, dim=-1)
+        shifted = torch.cat(
             (
                 first_half * cosine + second_half * sine,
                 second_half * cosine - first_half * sine,
             ),
             dim=-1,
         ).to(keys.dtype)
+        if passed.shape[-1]:
+            return torch.cat((shifted, passed), dim=-1)
+        else:
+            return shifted
 
     def result(
         self, session_identity: SessionIdentity, data: DuplexUnitRequestData
     ) -> StagePayload:
         state = self.states[session_identity]
+        if state.sampling.duplex_protocol == "fc":
+            return self.fc_result(session_identity, data)
+        else:
+            pass
         state.is_prefix_pending = False
         state.unit_starts.append(data.session_history_length + data.unit_token_index)
         if data.is_interrupted:
@@ -711,6 +890,465 @@ class ThinkerAdapter(ARSessionAdapter):
             hears_user=data.hears_user,
             delegates=tasks,
         )
+        if state.speak_probability is not None:
+            # note (MayDomine): Reported when binary or log_prob computed it, so a
+            # threshold can be swept offline; absent on the untouched legacy path.
+            # The speech stage forwards it through the voice chunk to the
+            # realtime UnitDecision event (sglang.unit.decision) in recordings.
+            data.stage_payload.data["speak_probability"] = state.speak_probability
+        else:
+            pass
+        return data.stage_payload
+
+    def fc_event_token_ids(self, state: MiniCPMOThinkerSessionState) -> list[int]:
+        """Render one unit's input_event slot from the tool results received since the last unit."""
+        fc = self.special.fc
+        assert fc is not None, "the FC protocol needs the FC special tokens"
+        events = state.fc_pending_events
+        state.fc_pending_events = []
+        if not events:
+            return []
+        else:
+            pass
+        token_ids = [fc.input_event_slot_start]
+        for event in events:
+            call_id = str(event["call_id"])
+            content = str(event["content"])
+            token_ids.extend([fc.tool_response_event_start, fc.tool_call_id_start])
+            token_ids.extend(
+                self.tokenizer.encode(
+                    call_id, add_special_tokens=False, split_special_tokens=True
+                )
+            )
+            token_ids.append(fc.tool_call_id_end)
+            token_ids.append(fc.tool_response_start)
+            token_ids.extend(
+                self.tokenizer.encode(
+                    content, add_special_tokens=False, split_special_tokens=True
+                )
+            )
+            token_ids.extend([fc.tool_response_end, fc.tool_response_event_end])
+        token_ids.append(fc.input_event_slot_end)
+        return token_ids
+
+    def build_fc(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> DuplexUnitRequestData:
+        state = self.states[session_identity]
+        fc = self.special.fc
+        assert fc is not None, "the FC protocol needs the FC special tokens"
+        assert self.special.ai_spoken_slot_start is not None
+        assert self.special.ai_spoken_slot_end is not None
+        plan: PerceptionStepPlan = payload.data
+        state.fc_phase = "spoken"
+        state.fc_close_queue = []
+        state.fc_spoken_count = 0
+        state.fc_non_spoken_count = 0
+        state.fc_is_speaking = False
+        state.fc_turn_eos = False
+        state.fc_spoken_ids = []
+        state.fc_non_spoken_ids = []
+        state.fc_step_kind = ""
+        state.speak_probability = None
+        is_interrupted = state.is_interrupt_pending
+        state.is_interrupt_pending = False
+        if state.is_listen_held:
+            hears_user = self.chunk_hears_user(state, chunk)
+        else:
+            hears_user = False
+        state.is_listen_held = state.is_listen_held and not hears_user
+        plan_token_ids = list(plan["token_ids"])
+        event_token_ids = self.fc_event_token_ids(state)
+        own_token_ids = [
+            *plan_token_ids,
+            *event_token_ids,
+            self.special.ai_spoken_slot_start,
+        ]
+        refill_token_ids = state.refill_token_ids
+        refill_embedding_spans = state.refill_embedding_spans
+        state.refill_token_ids = []
+        state.refill_embedding_spans = []
+        prefix = (
+            []
+            if state.is_prefix_pending
+            else [*refill_token_ids, self.special.unit_end]
+        )
+        token_ids = [*prefix, *own_token_ids]
+        sampling = state.sampling
+        # note (MayDomine): With force_listen_count, the first spoken slots force a
+        # listen while no turn is open; the sampler ignores the flag once a turn is open.
+        # After a client stop, silence keeps the listen hold until the user speaks,
+        # matching the chat protocol, so the model cannot reopen a turn on its own.
+        is_listen_forced = (
+            is_interrupted
+            or state.is_listen_held
+            or state.force_listen_counter < sampling.force_listen_count
+        )
+        max_new_tokens = (
+            sampling.max_new_tokens_per_unit
+            + max(
+                sampling.non_spoken_budget_while_listening,
+                sampling.non_spoken_budget_while_speaking,
+            )
+            + 8
+        )
+        unit_token_index = len(prefix) + max(
+            index
+            for index, token_id in enumerate(plan_token_ids)
+            if token_id == self.special.unit
+        )
+        noise_unit_index = state.built_unit_count
+        state.built_unit_count += 1
+        return DuplexUnitRequestData(
+            req=self.unit_request(
+                payload.request_id,
+                token_ids,
+                sampling,
+                max_new_tokens=max_new_tokens,
+                stop_token_ids=frozenset({fc.ai_non_spoken_slot_end}),
+            ),
+            input_ids=torch.tensor(token_ids),
+            max_new_tokens=max_new_tokens,
+            stage_payload=payload,
+            thinker_state=state,
+            unit_token_index=unit_token_index,
+            unit_embedding_spans=[
+                *refill_embedding_spans,
+                *plan_embedding_spans(plan, len(prefix)),
+            ],
+            is_listen_forced=is_listen_forced,
+            is_interrupted=is_interrupted,
+            hears_user=hears_user,
+            unit_index=chunk.seq,
+            noise_unit_index=noise_unit_index,
+            perception_token_ids=own_token_ids,
+            perception_embedding_spans=plan_embedding_spans(plan, 0),
+            is_turn_ended_at_start=state.is_turn_ended,
+            generated_history_at_start=list(state.generated_history),
+            draft_token_ids=[],
+            unit_mrope_positions=self.unit_canvas_positions(
+                token_ids, plan, len(prefix)
+            ),
+        )
+
+    def coerce_fc_argument(
+        self,
+        tools: list[dict[str, object]],
+        name: str,
+        key: str,
+        raw: str,
+    ) -> object:
+        schema: dict[str, object] = {}
+        for tool in tools:
+            function = tool.get("function") if isinstance(tool, dict) else None
+            target = function if isinstance(function, dict) else tool
+            if isinstance(target, dict) and target.get("name") == name:
+                parameters = target.get("parameters") or {}
+                schema = (parameters.get("properties") or {}).get(key) or {}
+                break
+            else:
+                pass
+        else:
+            schema = {}
+        kind = schema.get("type")
+        if isinstance(kind, list):
+            kind = next((item for item in kind if item != "null"), None)
+        else:
+            pass
+        if kind == "integer":
+            try:
+                return int(raw.strip())
+            except ValueError:
+                try:
+                    return int(float(raw.strip()))
+                except ValueError:
+                    return raw
+        elif kind == "number":
+            try:
+                return float(raw.strip())
+            except ValueError:
+                return raw
+        elif kind == "boolean":
+            return raw.strip().lower() in ("true", "1")
+        elif kind in ("array", "object"):
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return raw
+        elif kind == "string":
+            return raw
+        else:
+            stripped = raw.strip()
+            if stripped[:1] in ("{", "[") or stripped in ("true", "false", "null"):
+                try:
+                    return json.loads(stripped)
+                except ValueError:
+                    return raw
+            else:
+                return raw
+
+    def strip_fc_argument_newlines(self, raw_value: str) -> str:
+        """Remove one formatting newline at each end of a generated parameter value."""
+        if raw_value.startswith("\n"):
+            raw_value = raw_value[1:]
+        else:
+            pass
+        if raw_value.endswith("\n"):
+            raw_value = raw_value[:-1]
+        else:
+            pass
+        return raw_value
+
+    def coerce_fc_arguments(
+        self,
+        tools: list[dict[str, object]],
+        function_name: str,
+        raw_arguments: dict[str, str],
+    ) -> dict[str, object]:
+        arguments: dict[str, object] = {}
+        for argument_name, raw_value in raw_arguments.items():
+            arguments[argument_name] = self.coerce_fc_argument(
+                tools, function_name, argument_name, raw_value
+            )
+        return arguments
+
+    def parse_fc_xml_functions(self, block: str) -> list[ElementTree.Element]:
+        """Parse the function elements of a MiniCPM4 XML tool-call block, tolerating text around them."""
+        try:
+            root = ElementTree.fromstring(f"<root>{block}</root>")
+        except ElementTree.ParseError:
+            functions: list[ElementTree.Element] = []
+            for match in re.finditer(
+                r"<function\b[^>]*>.*?</function\s*>", block, re.S
+            ):
+                try:
+                    functions.append(ElementTree.fromstring(match.group(0)))
+                except ElementTree.ParseError:
+                    continue
+                else:
+                    pass
+            return functions
+        else:
+            return list(root.iter("function"))
+
+    def parse_fc_tool_calls_xml(
+        self, block: str, tools: list[dict[str, object]]
+    ) -> list[tuple[str, dict[str, object]]]:
+        """Parse MiniCPM4 XML function calls: function name attributes with param name attributes."""
+        calls: list[tuple[str, dict[str, object]]] = []
+        for function in self.parse_fc_xml_functions(block):
+            function_name = function.get("name")
+            if function_name is None:
+                continue
+            else:
+                pass
+            function_name = function_name.strip()
+            if not function_name:
+                continue
+            else:
+                pass
+            raw_arguments: dict[str, str] = {}
+            for parameter in function.findall("param"):
+                argument_name = parameter.get("name")
+                if argument_name is None:
+                    continue
+                else:
+                    pass
+                argument_name = argument_name.strip()
+                if not argument_name:
+                    continue
+                else:
+                    pass
+                raw_value = "".join(parameter.itertext())
+                raw_arguments[argument_name] = self.strip_fc_argument_newlines(
+                    raw_value
+                )
+            calls.append(
+                (
+                    function_name,
+                    self.coerce_fc_arguments(tools, function_name, raw_arguments),
+                )
+            )
+        return calls
+
+    def parse_fc_tool_calls_legacy(
+        self, block: str, tools: list[dict[str, object]]
+    ) -> list[tuple[str, dict[str, object]]]:
+        """Parse the legacy Qwen-style function= and parameter= tags."""
+        calls: list[tuple[str, dict[str, object]]] = []
+        name_matches = list(re.finditer(r"<function=([^>\s<]+)>?", block))
+        for index, name_match in enumerate(name_matches):
+            if index + 1 < len(name_matches):
+                function_block_end = name_matches[index + 1].start()
+            else:
+                function_block_end = len(block)
+            function_block = block[name_match.end() : function_block_end]
+            function_name = name_match.group(1).strip()
+            raw_arguments: dict[str, str] = {}
+            for parameter in re.finditer(
+                r"<parameter=([^>]+)>(.*?)(?=</parameter>)", function_block, re.S
+            ):
+                argument_name = parameter.group(1).strip()
+                raw_arguments[argument_name] = self.strip_fc_argument_newlines(
+                    parameter.group(2)
+                )
+            calls.append(
+                (
+                    function_name,
+                    self.coerce_fc_arguments(tools, function_name, raw_arguments),
+                )
+            )
+        return calls
+
+    def parse_fc_tool_call_block(
+        self, block: str, tools: list[dict[str, object]]
+    ) -> list[tuple[str, dict[str, object]]]:
+        """Parse one tool_call block in the MiniCPM4 XML format, falling back to the legacy Qwen style."""
+        stripped = block.strip()
+        if stripped.startswith("<tool_call>"):
+            stripped = stripped[len("<tool_call>") :]
+        else:
+            pass
+        if stripped.endswith("</tool_call>"):
+            stripped = stripped[: -len("</tool_call>")]
+        else:
+            pass
+        stripped = stripped.strip()
+        xml_calls = self.parse_fc_tool_calls_xml(stripped, tools)
+        if xml_calls:
+            return xml_calls
+        elif "<function=" in stripped:
+            return self.parse_fc_tool_calls_legacy(stripped, tools)
+        else:
+            return []
+
+    def parse_fc_tool_calls(
+        self, session_identity: SessionIdentity, state: MiniCPMOThinkerSessionState
+    ) -> list[dict[str, object]]:
+        fc = self.special.fc
+        assert fc is not None, "the FC protocol needs the FC special tokens"
+        calls: list[dict[str, object]] = []
+        special_ids = self.special.protocol_token_ids()
+        for token_id in state.fc_non_spoken_ids:
+            if state.fc_in_tool_call and token_id == fc.non_spoken_abort:
+                # note (0xtoward): An aborted block is not a call; drop it so the next
+                # unit cannot extend the stale buffer into a new call.
+                state.fc_in_tool_call = False
+                state.fc_tool_call_buf = []
+                continue
+            elif state.fc_in_tool_call and token_id == fc.non_spoken_budget_reached:
+                # A tool call may span several units: the non-spoken budget can end
+                # this unit mid-call and the next unit continues the same block.
+                continue
+            else:
+                pass
+            if not state.fc_in_tool_call:
+                if token_id == fc.tool_call_start:
+                    state.fc_in_tool_call = True
+                    state.fc_tool_call_buf = []
+                else:
+                    pass
+            elif token_id == fc.tool_call_end:
+                text = self.tokenizer.decode(
+                    state.fc_tool_call_buf, skip_special_tokens=False
+                )
+                state.fc_in_tool_call = False
+                state.fc_tool_call_buf = []
+                for name, arguments in self.parse_fc_tool_call_block(
+                    text, state.fc_tools
+                ):
+                    call_id = f"{session_identity.id}-fc-call-{state.fc_call_serial}"
+                    state.fc_call_serial += 1
+                    calls.append(
+                        {"call_id": call_id, "name": name, "arguments": arguments}
+                    )
+            elif token_id in special_ids:
+                continue
+            else:
+                state.fc_tool_call_buf.append(token_id)
+        return calls
+
+    def fc_result(
+        self, session_identity: SessionIdentity, data: DuplexUnitRequestData
+    ) -> StagePayload:
+        state = self.states[session_identity]
+        state.is_prefix_pending = False
+        state.unit_starts.append(data.session_history_length + data.unit_token_index)
+        tool_calls = self.parse_fc_tool_calls(session_identity, state)
+        text = self.tokenizer.decode(data.generated_unit_ids, skip_special_tokens=True)
+        first_spoken_token_id = state.fc_spoken_ids[0] if state.fc_spoken_ids else None
+        if first_spoken_token_id == self.special.listen:
+            is_listen: bool | None = True
+        elif first_spoken_token_id in (
+            self.special.turn_eos,
+            self.special.chunk_eos,
+            None,
+        ) or (not data.generated_unit_ids and state.fc_turn_eos):
+            # An empty turn end chose no spoken content, so the unit named neither listen nor speak.
+            is_listen = None
+        else:
+            is_listen = False
+        is_turn_ending = state.fc_turn_eos or data.is_interrupted
+        # note (MayDomine): Match commit_candidate_token: turn_eos ends the turn,
+        # ordinary spoken tokens reopen it, and a listen-only unit leaves it as it was.
+        if is_turn_ending:
+            state.is_turn_ended = True
+        elif any(
+            token_id not in self.special.chunk_terminators
+            for token_id in state.fc_spoken_ids
+        ):
+            state.is_turn_ended = False
+        else:
+            pass
+        if data.generated_unit_ids and data.is_turn_ended_at_start:
+            # note (0xtoward): A new FC reply begins here; the previous one can no
+            # longer be cut.
+            state.reply_units = []
+            state.is_latest_reply_ended = False
+        else:
+            pass
+        if data.generated_unit_ids or state.reply_units:
+            state.reply_units.append(
+                ReplyUnit(
+                    unit_index=data.unit_index,
+                    is_spoken=bool(data.generated_unit_ids),
+                    kept_token_count=len(data.req.origin_input_ids),
+                    perception_token_ids=data.perception_token_ids,
+                    perception_embedding_spans=data.perception_embedding_spans,
+                    is_turn_ended_at_start=data.is_turn_ended_at_start,
+                    generated_history_at_start=data.generated_history_at_start,
+                )
+            )
+            if data.generated_unit_ids:
+                state.units_since_last_spoken = 0
+            elif state.units_since_last_spoken < TRUNCATE_WINDOW_UNITS:
+                state.units_since_last_spoken += 1
+            else:
+                state.reply_units = []
+                state.is_latest_reply_ended = False
+        else:
+            pass
+        if is_turn_ending and state.reply_units:
+            state.is_latest_reply_ended = True
+        else:
+            pass
+        data.stage_payload.data = dict(
+            talker_conditions=list(data.talker_conditions),
+            text=text,
+            is_listen=is_listen,
+            end_of_turn=is_turn_ending,
+            is_interrupted=data.is_interrupted,
+            hears_user=data.hears_user,
+            delegates=[],
+            tool_calls=tool_calls,
+        )
+        if state.speak_probability is not None:
+            data.stage_payload.data["speak_probability"] = state.speak_probability
+        else:
+            pass
         return data.stage_payload
 
     def split_delegates(
@@ -905,7 +1543,12 @@ class OutputConverter:
         ):
             # note (ruoyu): The client stopped this reply, so what the pipeline still produces for its turn is not played.
             pass
-        elif value["text"] or value["pcm"] or value["delegates"]:
+        elif (
+            value["text"]
+            or value["pcm"]
+            or value["delegates"]
+            or value.get("tool_calls")
+        ):
             # note (cuzmi): A unit that only hands off a task still reached the client, so a stop keeps it in the history the task's result answers.
             if reply is None or not reply.is_open:
                 response_id = f"{output.session_identity.id}-response-{self.serial}"
@@ -963,6 +1606,20 @@ class OutputConverter:
                         arguments=json.dumps({"task": task}),
                     )
                 )
+            for call in value.get("tool_calls") or []:
+                reply.call_count += 1
+                call_id = call["call_id"]
+                self.unanswered_call_ids.add(call_id)
+                events.append(
+                    FunctionCallFinished(
+                        reply.response_id,
+                        item_id=f"{reply.response_id}-function-call-{reply.call_count}",
+                        output_index=reply.call_count,
+                        call_id=call_id,
+                        name=call["name"],
+                        arguments=json.dumps(call["arguments"], ensure_ascii=False),
+                    )
+                )
         elif (
             reply is not None
             and reply.is_open
@@ -973,6 +1630,17 @@ class OutputConverter:
         ):
             reply.delivered_units[-1] = replace(
                 reply.delivered_units[-1], is_partial=False
+            )
+        else:
+            pass
+        if value.get("speak_probability") is not None:
+            # note (MayDomine): Report the unit's decision probability as its own event, so a threshold can be swept from a recording whether or not the unit spoke.
+            events.append(
+                UnitDecision(
+                    float(value["speak_probability"]),
+                    is_listen=value.get("is_listen"),
+                    end_of_turn=value.get("end_of_turn"),
+                )
             )
         else:
             pass
@@ -1192,9 +1860,41 @@ class RealtimeAdapter(CoordinatorAdapter):
             raise
 
 
+FC_SAMPLING_FIELDS = frozenset(
+    {
+        "duplex_protocol",
+        "non_spoken_budget_while_listening",
+        "non_spoken_budget_while_speaking",
+        "tts_pad_protocol",
+    }
+)
+
+
 def build_realtime_deployment(
     client: Client, config: MiniCPMODuplexPipelineConfig
 ) -> RealtimeDeployment:
+    model_path = str(config.model_path)
+    if Path(model_path).exists() or "/" in model_path:
+        try:
+            supports_fc = checkpoint_uses_hybrid_backbone(model_path)
+        except Exception:
+            # An unresolvable repo id cannot be inspected here; keep the fields
+            # advertised and let the tokenizer check at session open.
+            supports_fc = True
+    else:
+        supports_fc = True
+    if config.sampling.duplex_protocol == "fc" and not supports_fc:
+        raise ValueError(
+            "MiniCPM-o FC duplex protocol needs a 5.5 hybrid checkpoint; "
+            f"{config.model_path} uses the chat protocol"
+        )
+    else:
+        pass
+    sampling_fields = tuple(
+        name
+        for name in MiniCPMODuplexSampling.model_fields
+        if supports_fc or name not in FC_SAMPLING_FIELDS
+    )
 
     def factory(session_limits: SessionLimits | None = None) -> RealtimeAdapter:
         return RealtimeAdapter(
@@ -1204,7 +1904,7 @@ def build_realtime_deployment(
                 params={
                     "instructions": session.get("instructions")
                     or "Streaming Omni Conversation.",
-                    **config.sampling.model_dump(),
+                    **duplex_sampling_defaults(config),
                     **session.get("sglang", {}).get("sampling", {}),
                     **{
                         field: reference.data
@@ -1215,6 +1915,17 @@ def build_realtime_deployment(
                     "max_slice_nums": session.get("sglang", {}).get(
                         "max_slice_nums", config.vision.max_slice_nums
                     ),
+                    **(
+                        {
+                            "post_audio_instructions": session["sglang"][
+                                "post_audio_instructions"
+                            ]
+                        }
+                        if session.get("sglang", {}).get("post_audio_instructions")
+                        is not None
+                        else {}
+                    ),
+                    **({"tools": session["tools"]} if session.get("tools") else {}),
                     "stack_frames": session.get("sglang", {}).get("stack_frames", 1),
                 },
             ),
@@ -1259,8 +1970,9 @@ def build_realtime_deployment(
         supports_text_injection=True,
         supports_truncate=True,
         supports_cancel=True,
-        sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
+        sampling_parameters=sampling_fields,
         function_names=(DELEGATE_FUNCTION_NAME,),
+        accepts_client_tools=supports_fc and config.sampling.duplex_protocol == "fc",
     )
     limits = runtime_limits_for_pipeline(config)
 

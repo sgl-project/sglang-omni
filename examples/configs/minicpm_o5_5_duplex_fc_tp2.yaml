@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+# MiniCPM-o 5.5 Omni Agent (FC) full-duplex deployment on 2x H100 80GB.
+# The thinker runs as one TP=2, EP=2 engine with one rank per GPU. GPU 0 also
+# hosts perception and speech beside thinker rank 0; GPU 1 hosts the talker alone.
+config_cls: MiniCPMODuplexPipelineConfig
+model_path: /path/to/MiniCPM-o-5.5
+max_sessions: 2
+reference_audio: /path/to/MiniCPM-o-5.5/assets/ref_audio_en.wav
+window:
+  sliding_window_mode: basic
+  basic_window_high_tokens: 8000
+  basic_window_low_tokens: 6000
+  cut_strategy: kv_only
+sampling:
+  duplex_protocol: fc
+  greedy: true
+  max_new_tokens_per_unit: 24
+  non_spoken_budget_while_listening: 45
+  non_spoken_budget_while_speaking: 25
+  tts_pad_protocol: revised
+  force_listen_count: 0
+  strict_unit: true
+  log_prob: true
+  listen_speak_decision_mode: binary
+  speak_threshold: 0.3
+speech:
+  dtype: float16
+  n_timesteps: 5
+# Colocated stages on each GPU share through CUDA time slicing.
+mps: "off"
+stages:
+  perception:
+    process: perception
+    gpu: 0
+    gpu_memory_fraction: 0.12
+  thinker:
+    # A TP stage must run in its own process, apart from the pipeline stages.
+    process: thinker
+    gpu: [0, 1]
+    tp_size: 2
+    gpu_memory_fraction: 0.70
+    engine:
+      # Expert parallelism requires tp_size > 1.
+      ep_size: 2
+      # A hybrid backbone cannot restore its linear-attention state from the radix cache;
+      # the thinker builder also sets this automatically when it detects the backbone.
+      disable_radix_cache: true
+  talker:
+    process: talker
+    gpu: 1
+    gpu_memory_fraction: 0.15
+    engine:
+      disable_radix_cache: true
+  speech:
+    process: speech
+    gpu: 0
+    gpu_memory_fraction: 0.15

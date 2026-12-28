@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# Native full-duplex MiniCPM-o on a hybrid linear-attention backbone (35B-A3B).
+# The thinker runs on GPU 0; perception, talker and speech share GPU 1.
+config_cls: MiniCPMODuplexPipelineConfig
+model_path: /path/to/MiniCPM-o-5.5
+max_sessions: 2
+reference_audio: /path/to/MiniCPM-o-5.5/assets/ref_audio_en.wav
+window:
+  sliding_window_mode: basic
+  basic_window_high_tokens: 8000
+  basic_window_low_tokens: 6000
+  cut_strategy: kv_only
+sampling:
+  listen_speak_decision_mode: binary
+  speak_threshold: 0.3
+  strict_unit: true
+  log_prob: true
+speech:
+  dtype: float16
+stages:
+  perception:
+    gpu: 1
+    gpu_memory_fraction: 0.12
+  thinker:
+    gpu: 0
+    gpu_memory_fraction: 0.85
+    engine:
+      # A hybrid backbone cannot restore its linear-attention state from the radix cache;
+      # the thinker builder also sets this automatically when it detects the backbone.
+      disable_radix_cache: true
+  talker:
+    gpu: 1
+    gpu_memory_fraction: 0.15
+    engine:
+      disable_radix_cache: true
+  speech:
+    gpu: 1
+    gpu_memory_fraction: 0.15

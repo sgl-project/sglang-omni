@@ -47,18 +47,18 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     super();
     const config = options.processorOptions || {};
     this.initialSamples = config.initialSamples || Math.round(sampleRate * 0.3);
-    this.maxSamples = config.maxSamples || Math.round(sampleRate * 2.5);
-    this.keepSamples = config.keepSamples || Math.round(sampleRate * 1.5);
+    this.maxSamples = config.maxSamples || Math.round(sampleRate * 60);
+    this.keepSamples = config.keepSamples || Math.round(sampleRate * 45);
     // Adaptive jitter target: each underrun raises it (up to maxJitterSamples),
-    // a quiet stretch lowers it back. With maxJitterSamples == initialSamples
-    // (the default) it stays fixed, which suits models that answer in 1 s chunks.
+    // a quiet stretch lowers it back. The default cap leaves headroom so a stall
+    // does not leave playback stuck on the initial buffer.
     this.target = this.initialSamples;
-    this.maxJitterSamples = this.initialSamples;
+    this.maxJitterSamples = Math.round(sampleRate * 3);
     this.nativeUnitSamples = 0;
     this.turnBased = false;
     this.generation = null;
     this.sinceUnderrun = 0;
-    this.catchUp = { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 };
+    this.catchUp = { slow: 0.2, fast: 0.7, skip: null, slowRate: 1.12, fastRate: 1.25 };
     this.dropped = 0;
     this.rate = 1;
     this.frameLen = Math.round(sampleRate * 0.02);
@@ -251,13 +251,13 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.stretch = null;
   }
 
-  // Seconds-old speech is stale in a duplex talk, so a large backlog is skipped instead of stretched.
+  // A configured skip policy treats old speech as stale; by default a backlog is only stretched.
   catchUpRate() {
     if (this.turnBased) return 1;
     const { slow, fast, skip, slowRate, fastRate } = this.catchUp;
     const baselineSamples = Math.max(this.target, this.nativeUnitSamples);
     const backlog = (this.queuedSamples - baselineSamples) / sampleRate;
-    if (backlog > skip) {
+    if (skip !== null && skip !== undefined && backlog > skip) {
       this.trim(baselineSamples + Math.round(sampleRate * fast));
       return fastRate;
     } else if (backlog > fast) return fastRate;
