@@ -270,4 +270,6 @@ def test_radix_caching_is_refused_at_startup() -> None:
         builder.validate_before_infrastructure(
             SimpleNamespace(disable_radix_cache=False)
         )
-    builder.validate_before_infrastructure(SimpleNamespace(disable_radix_cache=True))
+    builder.validate_before_infrastructure(
+        SimpleNamespace(disable_radix_cache=True, dtype="bfloat16")
+    )
