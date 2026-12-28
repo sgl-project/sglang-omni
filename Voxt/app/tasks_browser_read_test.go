@@ -261,11 +261,13 @@ func TestTaskSiteGrant(t *testing.T) {
 		r.a.replyTask(item.id, ask.ID, true)
 		show(step("after "+ask.ID, "read", site+"/page/1"), false)
 	}
-	// The default port is the same site.
+	// An address with a port asks, but the default one is the same site and keeps the choice.
 	grant("before port")
-	show(step("port", "open", "https://EXAMPLE.org:443/page/2"), true)
-	show(step("asks", "click", site+":443/page/2"), false)
-	r.a.replyTask(item.id, "asks", true)
+	port := step("port", "open", "https://EXAMPLE.org:443/page/2")
+	port.BrowserPage = "" // the harness offers no reuse for it
+	show(port, false)
+	r.a.replyTask(item.id, "port", true)
+	show(step("after port", "open", site+"/page/2"), true)
 	act := step("act", "click", site+"/page/2")
 	act.BrowserAct = site
 	show(act, true)

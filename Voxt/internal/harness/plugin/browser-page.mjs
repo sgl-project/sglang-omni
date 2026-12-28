@@ -119,10 +119,20 @@ export function ordinary(node, action, words, harmless, value, account) {
     const names = (e) => [e.name, e.id, e.title, e.placeholder, ...[...(e.labels ?? [])].map((l) => l.innerText), e.getAttribute('aria-label')].join('\n');
     const acting = (text) => new RegExp(words, 'i').test(text);
     // A choice can be saved at once, unless its form has a button for that and the markup runs nothing before.
-    const waits = () => [...node.form?.elements ?? []].some((e) => ['submit', 'image'].includes(e.type)) &&
-        ![node, node.form].some((e) => ['onclick', 'onchange', 'oninput'].some((name) => e.getAttribute(name) !== null));
+    // A listener that a script added does not show here.
+    const waits = () => {
+        if (![...node.form?.elements ?? []].some((e) => ['submit', 'image'].includes(e.type))) return false;
+        const up = [node.form];
+        for (let e = node; e; e = e.parentElement) up.push(e);
+        return !up.some((e) => ['onclick', 'onchange', 'oninput'].some((name) => e.getAttribute(name) !== null));
+    };
+    const seen = (...texts) => texts.map((s) => s?.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')).filter(Boolean);
     if (action === 'fill') {
-        if (account && node.tagName === 'SELECT' && !waits() && !/\b(?:sort|order by|filter|show|view|per page)\b|排序|筛选|显示|每页/i.test(names(node))) return false;
+        if (account && node.tagName === 'SELECT' && !waits()) {
+            // The whole label, as "Who can view this" is a setting.
+            const said = seen(...[...node.labels ?? []].map((l) => l.innerText), node.getAttribute('aria-label'), node.title);
+            if (!said.length || !said.every((s) => /^(?:(?:sort|filter|order)(?: by\b.*)?|sort order|show|view|(?:(?:items|results|rows) )?per page|排序(?:方式)?|筛选|显示|每页(?:显示|条数)?)$/i.test(s))) return false;
+        }
         // A list or a rich text can be saved at once, without a button.
         if ((node.tagName === 'SELECT' || node.isContentEditable) && (!harmless || acting(names(node)) || (node.tagName === 'SELECT' && (acting(value) ||
             [...node.options].some((o) => o.text.replace(/\s+/g, ' ').trim().slice(0, 60) === value && acting(o.label + '\n' + o.value)))))) return false;
@@ -139,14 +149,21 @@ export function ordinary(node, action, words, harmless, value, account) {
     const role = node.getAttribute('role');
     const shows = () => {
         // An entry of a list has more to say than a choice such as "Done".
-        if (row) return role !== 'option' || says.trim().length > 40;
+        if (row) return role !== 'option' || (node.innerText || '').trim().length > 40;
         // Any other link is opened, not clicked. A bare "#" says nothing.
-        if (node.matches('a[href]') && node.protocol !== 'javascript:' && /[^#!/]/.test(node.hash))
-            return !/cancel|destroy|log-?out|sign-?out/i.test(node.hash) && !acting(node.hash.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[\W_]+/g, ' '));
+        if (node.matches('a[href]') && node.protocol !== 'javascript:' && /[^#!/]/.test(node.hash)) {
+            let hash;
+            try {
+                hash = decodeURIComponent(node.hash);
+            } catch {
+                return false;
+            }
+            return !/cancel|destroy|log-?out|sign-?out/i.test(hash) && !acting(hash.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\d]+/gu, ' '));
+        }
         if (role === 'tab' || node.matches('summary') || node.getAttribute('aria-expanded') !== null || ![null, 'false'].includes(node.getAttribute('aria-haspopup'))) return true;
-        const said = [node.innerText, node.getAttribute('aria-label'), node.title].map((s) => s?.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')).filter(Boolean);
+        const said = seen(node.innerText, node.tagName === 'INPUT' ? node.value : '', node.getAttribute('aria-label'), node.title);
         return said.length > 0 && said.every((s) =>
-            /^(?:(?:next|previous|prev|older|newer)(?: (?:page|results|messages))?|(?:load|show|see|view|read) (?:more|less)(?: (?:results|messages))?|(?:expand|collapse)(?: all)?|(?:下|上)一?页|(?:加载|显示|查看)更多|展开(?:全部)?|收起)$/i.test(s));
+            /^(?:search|搜索|(?:next|previous|prev|older|newer)(?: (?:page|results|messages))?|(?:load|show|see|view|read) (?:more|less)(?: (?:results|messages))?|(?:expand|collapse)(?: all)?|(?:下|上)一?页|(?:加载|显示|查看)更多|展开(?:全部)?|收起)$/i.test(s));
     };
     // Ticking or picking something in a form does not send it.
     if (['checkbox', 'radio'].includes(node.type) || (!submits && ['checkbox', 'radio'].includes(role))) return !account || waits();
@@ -157,6 +174,8 @@ export function ordinary(node, action, words, harmless, value, account) {
     const finds = /\bsearch|\bquery\b|\bq\b|\bfind\b|\bfilter|keyword|搜索|搜寻|查找|查询|筛选|关键[字词]/i;
     const texts = [...form.querySelectorAll('input:not([type]),input[type=text],input[type=search]')];
     if (!submits && !texts.length && !form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel]')) return !account || shows();
+    // Any other button there runs a script of its own.
+    if (account && !submits && !shows()) return false;
     // A field named "action" hides the form's own.
     return form.method === 'get' && typeof form.action === 'string' && new URL(form.action, location.href).origin === location.origin &&
         !acting(form.action.replace(/[\W_]+/g, ' ')) && !/\bcancel/i.test(form.action) && !node.hasAttribute('formaction') && !node.hasAttribute('formmethod') &&

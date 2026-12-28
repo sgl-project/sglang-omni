@@ -679,7 +679,9 @@ test('in a signed-in window a harmless label and the word of the model are not e
     const button = (label, attrs = {}, more) => node('button', attrs, label, more);
     const link = (hash) => node('a', { href: at + hash }, 'Details', { hash });
     const form = (elements, attrs = {}) => ({ method: 'post', elements, querySelector: () => null, querySelectorAll: () => [], getAttribute: name => attrs[name] ?? null });
-    const send = { type: 'submit' }, tick = (form, attrs) => node('input', { type: 'checkbox', 'aria-label': 'Gift wrap', ...attrs }, '', { type: 'checkbox', form });
+    const send = { type: 'submit' }, tick = (form, attrs) => node('input', { type: 'checkbox', 'aria-label': 'Gift wrap', ...attrs }, '', { type: 'checkbox', form, parentElement: attrs?.parentElement });
+    const query = node('input', { type: 'search' }, '', { type: 'search', name: 'q' });
+    const find = { ...form([]), method: 'get', action: at, querySelectorAll: () => [query] };
     const list = (label, form) => {
         const e = node('select', { 'aria-label': label }, '', { type: 'select-one', form, value: '' });
         e.options = ['Newest', 'Oldest'].map((text, index) => ({ text, label: text, value: text, index }));
@@ -694,9 +696,15 @@ test('in a signed-in window a harmless label and the word of the model are not e
         [button('Details', { 'aria-expanded': 'false' }), act, act], [button('Shipped', { role: 'tab' }), act, act], [button('Options', { 'aria-haspopup': 'menu' }), act, act],
         [node('tr', { role: 'row' }, 'Alice Lunch on Friday', { cursor: 'pointer' }), act, act], [node('div', { role: 'option' }, 'Done'), ask, act],
         [link('#detail'), act, act], [link('#'), ask, act], [link('#/orders/5/cancel'), ask, act],
+        [link('#/%E8%AE%A2%E5%8D%95/42/%E5%88%A0%E9%99%A4'), ask, act], [link('#/orders/5/%63ancel'), ask, act], [link('#100%'), ask, act],
+        [node('input', { type: 'button', title: 'Next page' }, '', { type: 'button', value: 'Open', title: 'Next page' }), ask, act],
+        [node('input', { type: 'button' }, '', { type: 'button', value: 'Next page' }), act, act], [button('Search'), act, act], [button('搜索'), act, act],
+        [button('Open', {}, { type: 'button', form: find, hasAttribute: () => false }), ask, act], [button('Search', {}, { type: 'button', form: find, hasAttribute: () => false }), act, act],
+        [node('div', { role: 'option' }, 'Done', { id: 'react-select-order-status-option-number-0' }), ask, act],
+        [tick(form([send]), { parentElement: node('fieldset', { onchange: 'this.form.requestSubmit()' }) }), ask, act],
         [tick(null), ask, act], [tick(form([send])), act, act], [tick(form([])), ask, act], [tick(form([send]), { onchange: 'save()' }), ask, act], [tick(form([send], { onchange: 'save()' })), ask, act],
         [node('div', { role: 'checkbox' }, 'Gift wrap'), ask, act],
-        [list('Sort by', null), act, act, pick], [list('Status', null), ask, act, pick], [list('Status', form([send])), act, act, pick],
+        [list('Sort by', null), act, act, pick], [list('Status', null), ask, act, pick], [list('Who can view my profile?', null), ask, act, pick], [list('显示我的手机号', null), ask, act, pick], [list('Filter by status', null), act, act, pick], [list('Status', form([send])), act, act, pick],
     ];
     for (const signedIn of [true, false]) {
         const s = fixture(signedIn), tool = toolFor(s);
@@ -706,7 +714,7 @@ test('in a signed-in window a harmless label and the word of the model are not e
         for (const [target, there, elsewhere, more] of cases) {
             s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
             await tool.run({ action: 'read', url: at });
-            const label = target.getAttribute('aria-label') || target.innerText;
+            const label = target.getAttribute('aria-label') || target.innerText || target.value;
             await tool.run({ action: 'click', url: at, element: '1', label, changes: 'no', ...more });
             assert.equal(tool.reasons.at(-1), signedIn ? there : elsewhere, `${label} ${target.tagName} ${signedIn}`);
         }
