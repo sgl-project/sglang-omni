@@ -102,6 +102,16 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     if (
+        CFG_CPU_ATTENTION_BACKEND in attention_backends_of(cfg)
+        and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+    ):
+        raise ValueError(
+            f"{CFG_CPU_ATTENTION_BACKEND} does not support decode CUDA graphs; "
+            "set disable_cuda_graph=true"
+        )
+    else:
+        pass
+    if (
         envs.SGLANG_FLASHINFER_USE_PAGED.get()
         and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
     ):

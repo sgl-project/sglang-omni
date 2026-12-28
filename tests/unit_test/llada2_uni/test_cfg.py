@@ -128,6 +128,33 @@ def test_triton_cfg_rejects_decode_graphs(decode_backend: str) -> None:
         validate_cfg(server_args)
 
 
+@pytest.mark.parametrize(
+    "decode_backend", [CudaGraphBackend.DISABLED, CudaGraphBackend.FULL]
+)
+def test_torch_native_cfg_rejects_decode_graphs(
+    monkeypatch: pytest.MonkeyPatch, decode_backend: str
+) -> None:
+    """Reject configurations that fail during CUDA graph initialization."""
+    monkeypatch.setattr(
+        "sglang_omni.models.llada2_uni.bootstrap.register_llada2_uni_cfg",
+        lambda device_type: None,
+    )
+    server_args = NS(
+        dllm_algorithm="LowConfidenceCFG",
+        attention_backend=CFG_CPU_ATTENTION_BACKEND,
+        prefill_attention_backend=None,
+        decode_attention_backend=None,
+        device="cuda",
+        dllm_fdfo=False,
+        cuda_graph_config=NS(decode=NS(backend=decode_backend)),
+    )
+    if decode_backend != CudaGraphBackend.DISABLED:
+        with pytest.raises(ValueError, match="does not support decode CUDA graphs"):
+            validate_cfg(server_args)
+    else:
+        validate_cfg(server_args)
+
+
 def make_config(*, fdfo: bool = False) -> DllmConfig:
     return DllmConfig(
         algorithm="LowConfidenceCFG",
