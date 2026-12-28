@@ -7,6 +7,7 @@ import ctypes
 import time
 from collections import deque
 from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import NotRequired, TypedDict
 
@@ -14,6 +15,7 @@ import AppKit
 import ApplicationServices as AX
 import objc
 from ApplicationServices import AXUIElementRef
+from gateway.desktop.macos_input import mark_dispatch
 from gateway.executor.checks import Unanswered
 from playwright.async_api import Error as PlaywrightError
 
@@ -98,6 +100,7 @@ secure_input = ctypes.CDLL(
 secure_input.restype = ctypes.c_bool
 
 Rectangle = tuple[float, float, float, float]
+AX_CALLS: ContextVar[list[int] | None] = ContextVar("AX_CALLS", default=None)
 
 
 class ControlMoved(PlaywrightError):
@@ -117,8 +120,39 @@ class Control(TypedDict):
 def attribute(
     element: AXUIElementRef, name: str
 ) -> str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None:
+    calls = AX_CALLS.get()
+    if calls is not None:
+        calls[0] += 1
+    else:
+        pass
     error, value = AX.AXUIElementCopyAttributeValue(element, name, None)
     return value if error == AX.kAXErrorSuccess else None
+
+
+def attributes(
+    element: AXUIElementRef, names: tuple[str, ...]
+) -> list[str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None]:
+    calls = AX_CALLS.get()
+    if calls is not None:
+        calls[0] += 1
+    else:
+        pass
+    error, values = AX.AXUIElementCopyMultipleAttributeValues(element, names, 0, None)
+    if error != AX.kAXErrorSuccess or values is None:
+        return [attribute(element, name) for name in names]
+    else:
+        return [
+            (
+                None
+                if isinstance(value, AppKit.NSNull)
+                or (
+                    isinstance(value, AX.AXValueRef)
+                    and AX.AXValueGetType(value) == AX.kAXValueAXErrorType
+                )
+                else value
+            )
+            for value in values
+        ]
 
 
 def is_disabled(element: AXUIElementRef) -> bool:
@@ -143,8 +177,7 @@ def visible_children(element: AXUIElementRef) -> list[AXUIElementRef]:
 
 
 def explicit_label(element: AXUIElementRef) -> str:
-    for name in ("AXTitle", "AXDescription", "AXPlaceholderValue"):
-        text = attribute(element, name)
+    for text in attributes(element, ("AXTitle", "AXDescription", "AXPlaceholderValue")):
         if text:
             return " ".join(str(text).split())[:100]
     return ""
@@ -332,8 +365,7 @@ def page_urls(element: AXUIElementRef) -> Iterator[str]:
 
 
 def bounds(element: AXUIElementRef) -> Rectangle | None:
-    position = attribute(element, "AXPosition")
-    size = attribute(element, "AXSize")
+    position, size = attributes(element, ("AXPosition", "AXSize"))
     if position is None or size is None:
         return None
     valid_point, point = AX.AXValueGetValue(position, AX.kAXValueCGPointType, None)
@@ -363,7 +395,9 @@ def has_page(pid: int) -> bool:
     return False
 
 
-def controls(pid: int, display: Rectangle) -> list[Control]:
+def controls(
+    pid: int, display: Rectangle, deadline: float | None = None
+) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
         # Note (Jiaxin Deng): Electron builds the tree of a web page only for a client that asks for it; without this the
@@ -382,7 +416,8 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
         outside: list[Control] = []
         rows: list[Control] = []
         seen = set()
-        deadline = time.monotonic() + TREE_BUDGET_SECONDS
+        limit = time.monotonic() + TREE_BUDGET_SECONDS
+        deadline = min(limit, deadline) if deadline is not None else limit
         for _ in range(MAX_VISITS):
             if (
                 not (page or queue)
@@ -392,9 +427,15 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                 break
             in_page = bool(page)
             element = (page or queue).popleft()
-            if attribute(element, "AXHidden"):
+            hidden, raw_role, subrole = attributes(
+                element, ("AXHidden", "AXRole", "AXSubrole")
+            )
+            if hidden:
                 continue
-            raw_role = role_of(element)
+            if raw_role == "AXButton" and subrole == "AXSwitch":
+                raw_role = "AXCheckBox"
+            else:
+                pass
             # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
             if (
                 not in_page
@@ -409,11 +450,7 @@ def controls(pid: int, display: Rectangle) -> list[Control]:
                 target = page if in_page or raw_role == "AXWebArea" else queue
                 target.extend(children[: MAX_VISITS - len(target)])
             role = ROLES.get(raw_role)
-            if (
-                not role
-                or is_disabled(element)
-                or (subrole := attribute(element, "AXSubrole")) == "AXSecureTextField"
-            ):
+            if not role or is_disabled(element) or subrole == "AXSecureTextField":
                 continue
             # Note (Jiaxin Deng): every row of a plain table in a page is an AXRow, and a click on it does nothing. A
             # page can also have a checkbox in every row, and naming them all would use up the places of its buttons.
@@ -620,6 +657,7 @@ def press_control(
     if check_only:
         return True
     if not error:
+        mark_dispatch()
         error = AX.AXUIElementPerformAction(element, "AXPress")
         if error == AX.kAXErrorActionUnsupported and not labelled:
             # Nothing was pressed, so a mouse click cannot be the second one.
@@ -642,6 +680,14 @@ def press_control(
 
 def focus(pid: int) -> AXUIElementRef | None:
     return attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedUIElement")
+
+
+def hides_focus(pid: int) -> bool:
+    """Whether an app answers that it has no focused element, unlike one that is too slow to answer."""
+    error, _ = AX.AXUIElementCopyAttributeValue(
+        AX.AXUIElementCreateApplication(pid), "AXFocusedUIElement", None
+    )
+    return error in (AX.kAXErrorNoValue, AX.kAXErrorAttributeUnsupported)
 
 
 def is_settable(element: AXUIElementRef, name: str) -> bool | None:
@@ -805,6 +851,7 @@ def insert(element: AXUIElementRef, text: str) -> bool:
     error, writable = AX.AXUIElementIsAttributeSettable(element, "AXSelectedText", None)
     if error or not writable:
         return False
+    mark_dispatch()
     error = AX.AXUIElementSetAttributeValue(element, "AXSelectedText", text)
     if error == AX.kAXErrorSuccess:
         return True

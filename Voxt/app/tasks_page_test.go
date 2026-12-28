@@ -326,7 +326,7 @@ func TestTasksPageBackup(t *testing.T) {
 	if a.prefs.Features.TaskBackup {
 		t.Fatal("backups enabled without asking")
 	}
-	click(t, tt, "Task settings")
+	click(t, tt, "Vocode settings")
 	if err := tt.ClickControl("Back up the folder before each turn"); err != nil {
 		t.Fatal(err)
 	}
@@ -343,9 +343,9 @@ func TestTasksPageBackup(t *testing.T) {
 // request is shown whole and answered once.
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
-	click(t, tt, "Task settings")
+	click(t, tt, "Vocode settings")
 	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
-		t.Fatalf("Task settings shows %s, %q", a.shownPath(), tt.Texts())
+		t.Fatalf("Vocode settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
 	checkTaskPresets(t, a, tt)
 	a.navigate(tasksPath)

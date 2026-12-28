@@ -61,7 +61,12 @@ async def warm_models(gateway, vocabulary: str) -> str:
     vision = gateway.make_executor(True, no_events, never)
     vision.tabs = NoScreen([])
     # Note (Jiaxin Deng): asked before the first request, which would count as load on a server that does both.
-    routes, looks = await is_warmable(router), await is_warmable(vision)
+    if router.base_url == vision.base_url and bool(router.claude) == bool(
+        vision.claude
+    ):
+        routes = looks = await is_warmable(router)
+    else:
+        routes, looks = await asyncio.gather(is_warmable(router), is_warmable(vision))
     await gateway.models_loading(("router",) * routes + ("executor",) * looks)
     router_report = executor_report = "skipped"
     # Note (Jiaxin Deng): a server that has replied is warm, even if its reply cannot be read as an action.

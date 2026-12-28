@@ -64,7 +64,7 @@
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -182,13 +182,28 @@
           "on": true
         },
         {
+          "id": "transcribe",
+          "title": "Transcribe",
+          "on": true
+        },
+        {
+          "id": "translate",
+          "title": "Translate",
+          "on": true
+        },
+        {
+          "id": "rewrite",
+          "title": "Rewrite",
+          "on": true
+        },
+        {
           "id": "meetings",
           "title": "Meetings",
           "on": true
         },
         {
           "id": "tasks",
-          "title": "Tasks",
+          "title": "Vocode",
           "on": true
         },
         {

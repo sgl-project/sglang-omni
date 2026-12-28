@@ -359,7 +359,7 @@ func TestTasksShowsByDefault(t *testing.T) {
 		t.Fatalf("Experiments: %q", tt.Texts())
 	}
 	a.navigate("/home")
-	click(t, tt, "Tasks")
+	click(t, tt, "Vocode")
 	if a.shownPath() != tasksPath {
 		t.Fatal("could not start setup from the sidebar")
 	}
@@ -393,7 +393,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
 	frames(tt)
-	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "For Tasks") ||
+	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "For Vocode") ||
 		slices.Contains(tt.Texts(), "Address") || slices.Contains(tt.Texts(), "Model") || slices.Contains(tt.Texts(), "Test connection") {
 		t.Error("Tasks should offer just the key, without the language model editor")
 	}

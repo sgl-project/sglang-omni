@@ -65,12 +65,13 @@ func TestStreamedAnswerCalm(t *testing.T) {
 	}
 }
 
-// TestStreamedAnswerAskedAgain: a translation streams into the card, looks
-// untranslated, and the model is asked again, strictly: the draft starts
-// over. The new answer showed at once up to where the first one had got,
-// instead of at the pace from its start.
+// TestStreamedAnswerAskedAgain: an open translation card looks untranslated,
+// and the model is asked again, strictly: the draft starts over. The new
+// answer showed at once up to where the first one had got, instead of at the
+// pace from its start.
 func TestStreamedAnswerAskedAgain(t *testing.T) {
 	a, _, _ := newTestApp(t)
+	a.answer = answerCard{open: true, id: "t1", kind: store.KindTranslate, redo: "t1", text: "previous answer"}
 	clock := (&fakeTimers{}).install(a)
 	s := session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Card: true, Selection: "x", TargetLanguage: "zh-Hans",
 		Draft: strings.Repeat("The meeting moves to Thursday. ", 6)}

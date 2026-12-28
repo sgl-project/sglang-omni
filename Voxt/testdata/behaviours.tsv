@@ -171,6 +171,7 @@ Stopping or cancelling a warm dictation while it starts releases the microphone	
 A meeting started just after a dictation reads the held headset and leaves no hold	L	testAMeetingAfterADictationReadsTheHeldInputAndLeavesNoHold	Meeting audio from the real microphone is checked in docs/manual-test.md, 9.3c
 Command-line transcription	L	TestTranscribeCLIWritesSRTAndText	none
 Command-line transcription	L	TestTranscribeCLIFailures	none
+Command-line transcription: speaker labels	L	TestTranscribeSpeakersNeedsTheDiarizingModel	The real MOSS-Transcribe-Diarize on a long recording is checked by hand only
 Command-line dictionary import	L	TestDictionaryCLIImports	none
 Command-line dictionary import	L	TestDictionaryCLIFailures	none
 Command-line personal dictionary: read and replace without a restart	L	TestCommandReplacesThePersonalDictionary	none
@@ -314,6 +315,7 @@ One click on SGLive's page opens its bar with the microphone on, also after a fa
 SGLive's page says what is missing, and its button leads to where it is solved	L	TestSGLivePageSetup	none
 SGLive's page after a failure: open again, or go to what was wrong	L	TestSGLivePageAfterAFailure	No real service was asked
 Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	L	TestSGLiveClicksHere	A real screen is not checked
+Tasks for an SGLive gateway without a screen: Voxt asks for Screen Recording before the first one starts	L	TestSGLiveNeedsScreenRecording	No real permission was asked for, and whether macOS wants Voxt reopened is not checked
 Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	L	TestSGLiveLeavesSystemDialogsToTheUser	No real dialog of macOS was opened; its processes are known by bundle id
 Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	L	TestSGLiveClicksHere	The page addresses of real browsers are not checked
 The SGLive in Voxt: the shortcut opens its bar with the microphone on, then turns the microphone off and on	L	TestSGLiveBarShortcut	The real gateway, its bar and a real key are not checked

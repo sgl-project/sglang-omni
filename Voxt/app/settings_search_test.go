@@ -55,7 +55,7 @@ func TestSettingsSearchFindsGroups(t *testing.T) {
 	a.navigate("/settings/appearance")
 	a.settingsForm.search = "侧边栏"
 	frames(tt)
-	for _, want := range []string{"侧边栏显示的功能", "1 处", i18n.T("Notes"), i18n.T("Meetings"), i18n.T("Tasks")} {
+	for _, want := range []string{"侧边栏显示的功能", "1 处", i18n.T("Notes"), i18n.T("Meetings"), i18n.T("Vocode")} {
 		if !has(tt, want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}

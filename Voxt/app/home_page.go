@@ -22,12 +22,12 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 				notice(c, "home-history-error", noticeError, i18n.T("Could not read the history."), state.Error, nil, nil)
 			}
 			homeActivitySection(c, state, actions)
-			homeInsights(c, state)
+			homeRecent(c, state, actions)
 			homeReadiness(c, state, actions)
 			homeSteps(c, state, actions)
 			homeModels(c, state, actions)
-			homeRecent(c, state, actions)
 			homeNext(c, state, actions)
+			homeInsights(c, state)
 		})
 	})
 }
@@ -38,7 +38,7 @@ func homeInsights(c *ui.Context, state *homeViewState) {
 	if state.Insights == nil || !state.KeepHistory {
 		return
 	}
-	insightsCardFace(c, state.Insights, insightsSettled, false)
+	insightsCardFace(c, state.Insights, insightsSettled, false, insightsAppPalette(c))
 }
 
 // homeSection is a card under its title, with trailing at the title's right.
@@ -163,7 +163,7 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 	}
 	t := c.Theme()
 	k := tok(t)
-	homeSection(c, "home-recent", i18n.T("Recent"), func() {
+	homeSection(c, "home-recent", i18n.T("Recent transcripts"), func() {
 		if len(state.Recent) > 0 && ghostButton(c.Key("history"), i18n.T("All history")).Clicked() {
 			actions.navigate("/history")
 		}
@@ -189,7 +189,14 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 						actions.copyHistoryText(item.Text)
 					}
 				}
-				listRow(c, item.Kind+item.ID, false, nil, func() {
+				var pick func()
+				if !open {
+					pick = func() {
+						actions.navigate("/history")
+						actions.openHistoryDetail(item.ID)
+					}
+				}
+				listRow(c, item.Kind+item.ID, false, pick, func() {
 					rowText(c).Grow(1).Children(func() {
 						ui.Text(c, strings.ReplaceAll(item.Text, "\n", " ")).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0)
 						ui.Text(c, item.Meta).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").MinWidth(0)
