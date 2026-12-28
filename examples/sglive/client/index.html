@@ -611,11 +611,14 @@ function completedLabel() {
   const seconds = taskFrom && ((performance.now() - taskFrom) / 1000).toFixed(1);
   return () => [texts.taskDone, steps && texts.steps(steps), seconds && texts.seconds(seconds)].filter(Boolean).join(" · ");
 }
-function finishTask(state, label, result = () => "") {
+function listeningLabel() {
+  return taskActive ? texts.listeningActionsOnHold : texts.listening;
+}
+function finishTask(state, label, result = () => "", keepSpeech = false) {
   clearSubtitle();
   subtitlesBlocked = true;
   taskActive = false;
-  pendingSpeech = false;
+  if (!keepSpeech) pendingSpeech = false;
   finishPending("cancelled");
   setTaskState(state, label);
   setResult(result);
@@ -933,8 +936,7 @@ ws.onmessage = (message) => {
     pendingSpeech = true;
     hasSpeechText = false;
     showText($("heard"), () => "…");
-    const isActing = taskActive;
-    showText($("voiceState"), () => isActing ? texts.listeningActionsOnHold : texts.listening);
+    showText($("voiceState"), listeningLabel);
   }
   if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
   if (e.type === "user_text") {
@@ -1035,14 +1037,16 @@ ws.onmessage = (message) => {
     stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
     showMetrics(e.summary);
+    if (e.new_speech && !taskActive) return;
     // The next phrase takes over unsent words without ending dictation.
     if (e.reason === "superseded" && dictating && taskActive && taskRoute === "dictation") {
       finishPending("cancelled");
       return;
     }
     subtitlesBlocked = true;
-    if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped);
-    showText($("voiceState"), () => texts.waitingForCommand);
+    if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped, e.new_speech);
+    if (!e.new_speech) showText($("voiceState"), () => texts.waitingForCommand);
+    else if ($("voiceState").shownText === listeningLabel) showText($("voiceState"), listeningLabel);
   }
   if (e.type === "done") {
     const answer = friendlyMessage(e.answer);

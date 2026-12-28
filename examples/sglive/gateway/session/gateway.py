@@ -773,6 +773,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         typed_stop: str | None = None,
     ) -> None:
         started = time.perf_counter()
+        speech_generation = self.speech_generation
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
@@ -910,11 +911,17 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             return
         else:
             pass
-        await self.broadcast(
-            {
-                "type": "stopped",
-                "reason": reason,
-                "gateway_ms": round((time.perf_counter() - started) * 1000, 2),
-                "summary": self.summary(),
-            }
-        )
+        event = {
+            "type": "stopped",
+            "reason": reason,
+            "gateway_ms": round((time.perf_counter() - started) * 1000, 2),
+            "summary": self.summary(),
+        }
+        # A second browser can start speaking while the first is still stopping.
+        if (
+            reason == "button"
+            and not DESKTOP
+            and speech_generation != self.speech_generation
+        ):
+            event["new_speech"] = True
+        await self.broadcast(event)
