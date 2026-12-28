@@ -101,6 +101,7 @@ def test_penalized_steps_equal_sglang_bit_for_bit(
 
 
 def test_a_step_with_an_unpenalized_row_is_left_to_sglang() -> None:
+    """The kernel reads a history for every row, and an unpenalized row has none."""
     device = torch.device("cuda", torch.cuda.current_device())
     penalized = {"repetition_penalty": 1.05}
     pool, indices = admitted_pool([penalized, {}, penalized, penalized], device)

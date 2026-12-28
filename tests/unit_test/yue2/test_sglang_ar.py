@@ -257,8 +257,18 @@ def test_cfg_pairs_stay_together_when_the_policy_reorders_the_queue(
         return [rows[index] for index in (2, 0, 3, 1)]
 
     monkeypatch.setattr(SchedulePlanner, "calc_priority", calc_priority)
-    ordered = object.__new__(Yue2SchedulePlanner).calc_priority(queue)
+    ordered = make_planner().calc_priority(queue)
     assert [req.rid for req in ordered] == ["b", "b-cfg", "a", "a-cfg"]
+
+
+def make_planner() -> Yue2SchedulePlanner:
+    return Yue2SchedulePlanner(
+        policy="fcfs",
+        tree_cache=SimpleNamespace(disable=True),
+        enable_hierarchical_cache=False,
+        enable_priority_scheduling=False,
+        schedule_low_priority_values_first=False,
+    )
 
 
 def unsorted_priority(
@@ -275,7 +285,7 @@ def admission_scheduler(
     move(rows, scheduler.waiting_queue)
     scheduler.max_prefill_tokens = input_budget_tokens
     scheduler.get_num_allocatable_reqs = lambda running_count: allocatable_rows
-    scheduler.schedule_planner = object.__new__(Yue2SchedulePlanner)
+    scheduler.schedule_planner = make_planner()
     scheduler.schedule_planner.scheduler = scheduler
     return scheduler
 

@@ -179,7 +179,7 @@ def test_a_running_video_job_reports_the_progress_of_its_driver(native):
                         "progress"
                     ] != 50:
                         reporter.step(["video-1"], completed=2, total=4)
-                        await asyncio.sleep(0.01)
+                        await asyncio.sleep(0)
 
                 try:
                     await asyncio.wait_for(reported(), 5)
@@ -277,6 +277,8 @@ def test_a_native_request_reads_its_own_copy_of_a_local_file(native, tmp_path):
 def test_a_native_request_reads_media_up_to_the_request_byte_budget(
     native, byte_count, status_code
 ):
+    """A request that decodes more media than the budget must fail, or it could fill the host's memory."""
+
     async def charged():
         charge_media_bytes(byte_count)
 

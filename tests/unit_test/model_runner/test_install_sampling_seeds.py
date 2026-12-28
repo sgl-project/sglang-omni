@@ -77,6 +77,7 @@ def test_installs_per_row_seeds_and_noops_without_one():
 
 @pytest.mark.parametrize("min_p", [False, True])
 def test_keeps_the_seeds_of_deterministic_inference(min_p: bool) -> None:
+    """Deterministic inference seeds every row itself, and other seeds would change its output."""
     runner = seed_runner()
     preset = torch.tensor([42, 42])
     fb = make_fb(sampling_seeds=preset, min_p=min_p)

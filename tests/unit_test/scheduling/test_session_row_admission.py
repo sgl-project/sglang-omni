@@ -259,9 +259,10 @@ def test_first_units_and_plain_requests_are_limited_by_free_rows() -> None:
     "limit_name", ["pp_max_micro_batch_size", "max_running_requests_cap"]
 )
 def test_session_units_stay_within_the_admission_cap(
-    admission_limits: SimpleNamespace, limit_name: str
+    monkeypatch: pytest.MonkeyPatch, admission_limits: SimpleNamespace, limit_name: str
 ) -> None:
-    setattr(admission_limits, limit_name, 6)
+    """A unit of a session that holds a row skips the free-row count and must still respect the cap on running requests."""
+    monkeypatch.setattr(admission_limits, limit_name, 6)
     scheduler = AdmissionScheduler(request_rows=9)
     for index in range(8):
         scheduler.open_session(f"session-{index}", holds_row=True)

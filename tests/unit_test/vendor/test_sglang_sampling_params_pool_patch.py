@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from operator import attrgetter
 from types import SimpleNamespace
 
 import pytest
@@ -46,8 +47,10 @@ def gathered(pool: SamplingParamsPool, slots: list[int]) -> SamplingRows:
 
 def assert_same_rows(rows: SamplingRows, expected: SamplingRows) -> None:
     assert rows.facts == expected.facts
-    for name in ("temperatures", "top_ps", "top_ks", "min_ps", "sampling_seeds"):
-        value, wanted = getattr(rows, name), getattr(expected, name)
+    row_values = attrgetter(
+        "temperatures", "top_ps", "top_ks", "min_ps", "sampling_seeds"
+    )
+    for value, wanted in zip(row_values(rows), row_values(expected), strict=True):
         if wanted is None:
             assert value is None
         else:

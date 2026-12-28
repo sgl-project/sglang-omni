@@ -60,9 +60,7 @@ def test_a_device_this_host_cannot_serve_is_rejected_not_retargeted():
 
 
 def test_sglang_caps_xpu_free_memory_against_the_allocator(monkeypatch) -> None:
-    """Omni sizes the KV pool from this number. SGLang takes the smallest of the
-    driver's free memory, total minus allocated and total minus reserved.
-    """
+    """Omni sizes the KV pool from this number. SGLang takes the smallest of the driver's free memory, total minus allocated and total minus reserved."""
     from types import SimpleNamespace
 
     import torch

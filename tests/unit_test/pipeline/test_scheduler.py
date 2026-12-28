@@ -5221,7 +5221,7 @@ def install_tp_broadcast(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_tp_broadcast_sends_large_tensors_through_shared_memory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The entry rank used to pickle a request's whole relay buffer once for every tensor that is a view of it."""
+    """A pickled view carries its whole relay buffer, once for every tensor, and stops decoding for seconds."""
     published: Queue[bytes] = Queue()
     both_ranks = threading.Barrier(2, timeout=30)
     serialized: list[bytes] = []

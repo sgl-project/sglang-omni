@@ -682,6 +682,8 @@ def test_decode_publishes_its_role_before_the_scheduler_is_built(
     emit_transferred_token: bool,
     first_token_stream: str,
 ) -> None:
+    """A scheduler built before the stage publishes its role would take the settings of a server without PD."""
+
     class SchedulerBuilt(Exception):
         pass
 

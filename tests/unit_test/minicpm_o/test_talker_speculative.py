@@ -19,6 +19,7 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import Sampler
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler import Scheduler
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 from sglang.srt.model_executor.model_runner import ModelRunnerOutput
@@ -69,7 +70,6 @@ from sglang_omni.models.minicpm_o.talker_model_runner import (
 from sglang_omni.models.minicpm_o.talker_slot_kernels import commit_slot_rows
 from sglang_omni.platforms import current_platform
 from sglang_omni.sampling import speculative_noise
-from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.types import SchedulerRequest
 from tests.unit_test.fixtures.accelerator import require_cuda
 
@@ -766,9 +766,10 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
     worker.talker_proposer = SimpleNamespace()
     worker.exact_verify_executor = SimpleNamespace()
     worker.gamma = 2
-    scheduler = object.__new__(OmniScheduler)
     with get_context().override_server_args():
-        scheduler.sampling_params_pool = SamplingParamsPool(3, VOCAB_SIZE, device)
+        scheduler = SimpleNamespace(
+            sampling_params_pool=SamplingParamsPool(3, VOCAB_SIZE, device)
+        )
 
     def admit(
         requests: list[tuple[str, int, int | None, int]], *, deterministic: bool = False
@@ -801,8 +802,8 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
                 request.kv.req_pool_idx = slot
             batch.sampling_info = SamplingBatchInfo(vocab_size=VOCAB_SIZE, device="cpu")
             scheduler.sampling_params_pool.admit(batch.reqs)
-            scheduler._set_sampling_launch_state(
-                batch
+            Scheduler._set_sampling_launch_state(
+                scheduler, batch
             )  # noqa: leading-underscore  # upstream scheduler contract
             pending = [
                 SchedulerRequest(
@@ -829,8 +830,8 @@ def test_worker_follows_seeded_requests_through_filter_merge_and_slot_reuse(
             DSparkWorkerV2, "forward_batch_generation", lambda *args, **kwargs: result
         )
         with get_context().override_server_args(speculative_algorithm="DSPARK"):
-            scheduler._set_sampling_launch_state(
-                batch
+            Scheduler._set_sampling_launch_state(
+                scheduler, batch
             )  # noqa: leading-underscore  # upstream scheduler contract
         worker.forward_batch_generation(batch)
         assert (
