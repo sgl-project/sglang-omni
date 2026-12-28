@@ -72,14 +72,40 @@ func TestCustomOpenAISetupConnectsAndApplies(t *testing.T) {
 	}
 	click(t, tt, "Save")
 	frames(tt)
+	if a.provDlg.open {
+		t.Fatalf("Save left the dialog open: %q (%q)", a.provDlg.err, a.provDlg.errMore)
+	}
 	m, ok := a.featureModel(local.LLM, hotkey.Transcribe)
 	if !ok || m.ID != "custom" {
 		t.Fatalf("saved custom service is not usable: %+v, %v", m, ok)
+	}
+	if !hasExact(tt, "mock-model") {
+		t.Errorf("Home does not show the saved model: %q", tt.Texts())
 	}
 	got := requests()
 	if len(got) == 0 || !strings.HasPrefix(got[0], "/v1/chat/completions Bearer sk-mock-0123456789 ") ||
 		!strings.Contains(got[0], `"model":"mock-model"`) {
 		t.Fatalf("custom test requests %q", got)
+	}
+}
+
+// TestHomeLanguageSetupUsesConfiguredService: Home's setup action reopens
+// the service the user chose when its key is missing, with the saved address
+// and model, instead of starting a blank custom API setup.
+func TestHomeLanguageSetupUsesConfiguredService(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: "deepseek", Endpoint: "https://deepseek.example/v1", Model: "deepseek-chat"}}
+	})
+	a.navigate("/home")
+	clickControl(t, tt, "Polishes, translates and writes: Set up…")
+	d := a.provDlg
+	if !d.open || d.id != "deepseek" || d.endpoint != "https://deepseek.example/v1" || d.setup().Model != "deepseek-chat" {
+		t.Fatalf("Home opened the wrong setup: path %s, dialog %+v", a.shownPath(), d)
+	}
+	if a.hasKey(local.LLM, "deepseek") {
+		t.Fatal("the regression setup must start without its saved key")
 	}
 }
 
