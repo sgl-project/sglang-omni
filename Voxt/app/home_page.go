@@ -21,13 +21,12 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 			if state.Error != "" {
 				notice(c, "home-history-error", noticeError, i18n.T("Could not read the history."), state.Error, nil, nil)
 			}
-			homeActivitySection(c, state, actions)
 			homeRecent(c, state, actions)
 			homeReadiness(c, state, actions)
 			homeSteps(c, state, actions)
 			homeModels(c, state, actions)
 			homeNext(c, state, actions)
-			homeInsights(c, state)
+			homeActivitySection(c, state, actions)
 		})
 	})
 }

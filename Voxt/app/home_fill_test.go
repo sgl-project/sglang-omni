@@ -12,7 +12,13 @@ import (
 func TestHomeActivityHeatmapFillsCard(t *testing.T) {
 	state := buildHomeViewState(i18n.NewTranslator("en"), homeFixtureInput())
 	tt := ui.NewTester(func(c *ui.Context) {
-		pageColumn(c).Children(func() { homeActivitySection(c, &state, nil) })
+		pageColumn(c).Children(func() {
+			fillCard(c.Key("home-activity")).Children(func() {
+				ui.Column(c).Gap(px(c.Theme(), activityGap)).MinWidth(0).Children(func() {
+					homeActivityCalendar(c, state.Activity, nil)
+				})
+			})
+		})
 	}, 816, 500)
 	frames(tt)
 	monday, ok := tt.Find("M")
@@ -106,8 +112,7 @@ func TestHomeActivityStatsSingleRow(t *testing.T) {
 	}
 }
 
-// TestHomeFillSectionOrder: activity, recent transcripts and the share card
-// use the same card edges, in that order, at every requested window width.
+// Recent transcripts precede the activity header and the single share card.
 func TestHomeFillSectionOrder(t *testing.T) {
 	host, err := loadMeetingDemoHost("testdata/meeting")
 	if err != nil {
@@ -119,17 +124,17 @@ func TestHomeFillSectionOrder(t *testing.T) {
 		tt.SetSize(width, 1600)
 		frames(tt)
 		activity, okActivity := tt.Find("Activity")
-		stats, okStats := tt.Find("120")
+		button, okButton := tt.Find("Share")
 		recent, okRecent := tt.Find("Recent transcripts")
 		row, okRow := tt.Find("The design review moves to Thursday.")
 		share, okShare := tt.Find("Me and Voxt, lately")
-		if !okActivity || !okStats || !okRecent || !okRow || !okShare {
-			t.Fatalf("width %d: missing Home sections: activity=%v stats=%v recent=%v row=%v share=%v; texts %q",
-				width, okActivity, okStats, okRecent, okRow, okShare, tt.Texts())
+		if !okActivity || !okButton || !okRecent || !okRow || !okShare {
+			t.Fatalf("width %d: missing Home sections: activity=%v button=%v recent=%v row=%v share=%v; texts %q",
+				width, okActivity, okButton, okRecent, okRow, okShare, tt.Texts())
 		}
-		if !(activity.Y < stats.Y && stats.Y < recent.Y && recent.Y < row.Y && row.Y < share.Y) {
-			t.Errorf("width %d: wrong section order: activity y=%.1f, stats y=%.1f, recent y=%.1f, row y=%.1f, share y=%.1f",
-				width, activity.Y, stats.Y, recent.Y, row.Y, share.Y)
+		if !(recent.Y < row.Y && row.Y < activity.Y && activity.Y < share.Y && button.Y < share.Y && button.Y > row.Y) {
+			t.Errorf("width %d: wrong section order: activity y=%.1f, button y=%.1f, recent y=%.1f, row y=%.1f, share y=%.1f",
+				width, activity.Y, button.Y, recent.Y, row.Y, share.Y)
 		}
 		left, right := share.X, share.X+share.W
 		recentLeft, _ := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(recent.X)+2)
