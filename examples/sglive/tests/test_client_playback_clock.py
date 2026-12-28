@@ -1435,6 +1435,29 @@ class ClientPlaybackClockTest(unittest.TestCase):
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_carried_caption_replaces_only_its_own_final_text(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const say = (text, caption_id, partial = false) => emit({type: "user_text", text, caption_id, partial});
+const rows = () => getElement("captions").children.map(line => line.textContent);
+say("往上。", 1);
+emit({type: "front_text", text: "…"});
+say("往上，改成往下。", 1, true);
+const first = rows();
+say("往上，改成往下。", 1);
+say("往上，改成往下。", 2);
+say("往上。");
+console.log(JSON.stringify([first, rows()]));
+"""
+            ),
+            [
+                ["你：往上。", "…"],
+                ["你：往上，改成往下。", "…", "你：往上，改成往下。", "你：往上。"],
+            ],
+        )
+
     def test_dictation_returns_to_listening_without_losing_new_speech(self) -> None:
         self.assertEqual(
             self.run_client_harness(
