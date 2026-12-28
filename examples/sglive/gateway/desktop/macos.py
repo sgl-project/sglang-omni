@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from types import EllipsisType
 from typing import Protocol
 
@@ -385,6 +386,17 @@ def bundle_id(pid: int) -> str | None:
 
 def is_chromium(pid: int) -> bool:
     return (bundle_id(pid) or "").lower().startswith(CHROMIUM_PREFIXES)
+
+
+def is_electron(pid: int) -> bool:
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = app.bundleURL() if app else None
+    return (
+        bundle is not None
+        and Path(
+            bundle.path(), "Contents/Frameworks/Electron Framework.framework"
+        ).exists()
+    )
 
 
 def front_app() -> AppKit.NSRunningApplication:
@@ -1053,27 +1065,39 @@ class DesktopPage:
             and self.typing_target == target
             and time.monotonic() < self.typing_deadline
             and not is_chromium(target.pid)
+            # An Electron app reports its focus, but only some time after it is first asked for its page.
+            and not is_electron(target.pid)
             and ax.hides_focus(target.pid)
         )
 
-    async def paste_unseen(self, target: Target, text: str) -> None:
+    async def paste_unseen(
+        self, target: Target, text: str, check_input: CheckInput
+    ) -> None:
         """Paste into an app such as WeChat, which draws its own text fields and reports none of them."""
-        with ax.Paste(text) as paste:
+
+        def check_typing() -> None:
+            check_input()
             self.check(target)
             ax.check_input(None, for_typing=True)
+
+        with ax.Paste(text) as paste:
+            check_typing()
             if not self.accepts_unseen_paste(target):
                 raise PlaywrightError("Text focus changed before paste")
+            elif paste.use_unicode:
+                # As in type_text: the clipboard could not be backed up, so it is left alone.
+                await type_characters(text, check_typing)
             elif not paste.owns_clipboard():
                 raise PlaywrightError("Clipboard changed before paste")
             else:
                 keypress("Command+v")
-            restore_at = time.monotonic() + UNSEEN_PASTE_GRACE_S
-            try:
-                await asyncio.sleep(UNSEEN_PASTE_GRACE_S)
-            except asyncio.CancelledError:
-                # As in type_text: the Command+V can still be queued.
-                await asyncio.sleep(max(0, restore_at - time.monotonic()))
-                raise
+                restore_at = time.monotonic() + UNSEEN_PASTE_GRACE_S
+                try:
+                    await asyncio.sleep(UNSEEN_PASTE_GRACE_S)
+                except asyncio.CancelledError:
+                    # As in type_text: the Command+V can still be queued.
+                    await asyncio.sleep(max(0, restore_at - time.monotonic()))
+                    raise
         # Nothing tells whether the text arrived. This ends the step, so the model looks before it presses Return.
         raise Unanswered("The app does not say whether the text was entered")
 
@@ -1349,7 +1373,7 @@ class DesktopPage:
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif is_unseen:
-                await self.paste_unseen(target, action["text"])
+                await self.paste_unseen(target, action["text"], check_input)
             elif is_typing:
                 was_rebuilt = await self.type_text(
                     target,

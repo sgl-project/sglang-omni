@@ -5768,6 +5768,8 @@ def test_typing_keeps_the_field_checked_before_dispatch(
         ("listed control", "No focused text target"),
         ("app does not answer", "No focused text target"),
         ("Chromium", "No focused text target"),
+        ("Electron", "No focused text target"),
+        ("unreadable clipboard", None),
         ("routed text", "No focused text target"),
         ("password entry", "Secure input"),
         ("clipboard", "Clipboard changed"),
@@ -5779,6 +5781,7 @@ def test_typing_keeps_the_field_checked_before_dispatch(
 def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
     quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
     change: str | None,
     error: str | None,
 ) -> None:
@@ -5788,7 +5791,21 @@ def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
     paste.return_value.__enter__.return_value.owns_clipboard.return_value = (
         change != "clipboard"
     )
+    paste.return_value.__enter__.return_value.use_unicode = (
+        change == "unreadable clipboard"
+    )
+    typed = AsyncMock()
     monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(macos, "type_characters", typed)
+    if change == "Electron":
+        (tmp_path / "Contents/Frameworks/Electron Framework.framework").mkdir(
+            parents=True
+        )
+    else:
+        pass
+    app = Mock(**{"bundleURL.return_value.path.return_value": str(tmp_path)})
+    running = Mock(**{"runningApplicationWithProcessIdentifier_.return_value": app})
+    monkeypatch.setattr(macos.AppKit, "NSRunningApplication", running)
     monkeypatch.setattr(macos, "is_chromium", lambda pid: change == "Chromium")
     monkeypatch.setattr(ax, "secure_input", lambda: change == "password entry")
     code = (
@@ -5844,8 +5861,13 @@ def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
     expected = PlaywrightError if error else macos.Unanswered
     with pytest.raises(expected, match=error or "does not say"):
         asyncio.run(click_and_type())
-    assert events.count("key") == (0 if error else 1)
-    if error is None:
+    pastes = error is None and change != "unreadable clipboard"
+    assert events.count("key") == (1 if pastes else 0)
+    if change == "unreadable clipboard":
+        assert typed.await_args.args[0] == "hello"
+    else:
+        typed.assert_not_awaited()
+    if pastes:
         paste.assert_called_once_with("hello")
         assert events[-1] == macos.UNSEEN_PASTE_GRACE_S
     else:
