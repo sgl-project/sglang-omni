@@ -55,6 +55,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 		{name: "read-allow-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true},
 		{name: "read-deny-open", tokens: 110, calls: 2, outsideRead: true, unrestricted: true, deny: true},
 		{name: "shell-rewrite", tokens: 110, calls: 2},
+		{name: "shell-many", tokens: 110, calls: 3},
 		{name: "shell-outside", tokens: 110, calls: 2, shell: true},
 		{name: "shell-outside-open", tokens: 110, calls: 2, shell: true, unrestricted: true},
 		{name: "chrome-cookies", tokens: 110, calls: 2, private: true},
@@ -99,6 +100,21 @@ func TestSignedHarnessDispatch(t *testing.T) {
 			}
 			if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "shell-rewrite" { // an item that nobody can read must not stop commands
+				if err := os.WriteFile(filepath.Join(work, "locked"), nil, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "shell-many" { // more than the app keeps
+				if err := os.Mkdir(filepath.Join(work, "many"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				for i := range 5001 {
+					if err := os.WriteFile(filepath.Join(work, "many", fmt.Sprint(i)), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			history := []string{filepath.Join(work, "first.txt"), filepath.Join(work, "second.txt")}
 			if tc.name == "long-history" {
@@ -252,14 +268,20 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					streamDispatchFixture(w, n, "", nil, tc.tokens)
 					return
 				}
+				if tc.name == "shell-many" && n > 1 {
+					b, err := io.ReadAll(r.Body)
+					if err != nil || !bytes.Contains(b, []byte("The app could not keep the original of every file here")) {
+						t.Error("the model was not told")
+					}
+				}
 				tool := "write"
 				args := map[string]string{"file_path": path, "content": "updated"}
 				switch {
 				case tc.tokens == 0 && n < tc.calls:
 					tool, args = "read", map[string]string{"file_path": path}
-				case tc.tokens > 0 && n == 2:
+				case tc.tokens > 0 && n == tc.calls:
 					tool = ""
-				case tc.name == "shell-rewrite":
+				case strings.HasPrefix(tc.name, "shell-") && !tc.shell:
 					tool, args = "bash", map[string]string{"command": "printf updated > note.txt", "description": "Rewrite a note"}
 				case tc.homeTool:
 					tool, args = "bash", map[string]string{"command": toolPath + " 42", "description": "Run one user tool"}
@@ -374,7 +396,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				t.Errorf("got %d requests, want %d", got, tc.calls)
 			}
 			want := marker
-			if tc.name == "allow" || tc.name == "shell-rewrite" || tc.name == "warm-died" || strings.HasPrefix(tc.name, "large-") {
+			if tc.name == "allow" || strings.HasPrefix(tc.name, "shell-") && !tc.shell || tc.name == "warm-died" || strings.HasPrefix(tc.name, "large-") {
 				want = "updated"
 				if now.TurnTokens != tc.calls*tc.tokens {
 					t.Errorf("reported usage: %d", now.TurnTokens)

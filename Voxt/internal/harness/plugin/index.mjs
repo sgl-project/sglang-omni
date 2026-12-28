@@ -17,7 +17,7 @@ import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { originals } from './originals.mjs';
+import { originals, recover } from './originals.mjs';
 
 export const name = 'voxt-host';
 export const inject = ['agents', 'permissionPresets', 'fs', 'subprocess'];
@@ -444,16 +444,19 @@ export function guardUsage(ctx) {
   return reset;
 }
 
-export function apply(ctx, { socket: path, computer, browserLabels }) {
+export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
   const turn = {};
+  // Agents that were told that some originals cannot be kept: 'denied', then 'read' once the model has the reason.
+  const told = new Map();
   ctx.inject(['llm'], scope => {
     const llm = scope.llm;
     if (typeof llm.forAdapter !== 'function') return;
     const project = llm.forAdapter.bind(llm);
     llm.forAdapter = (...args) => {
       const request = history.project(project(...args));
+      if (told.has(request.sessionId)) told.set(request.sessionId, 'read');
       // The tools still enforce refusal at dispatch, even for queued calls.
       // Stop advertising them to the model until the next user turn.
       if (!turn.stopped || !Array.isArray(request.tools)) return request;
@@ -509,18 +512,30 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     }
   };
   // Without the app's own backups, keep the originals in the task folder.
-  const kept = originals(cwd);
-  let told = false;
+  if (home) recover(home);
+  const kept = originals(cwd, home);
+  const changes = ({ name }) => /^(?:bash|write|edit|apply_patch|document_\w+)$/.test(name);
+  let active = 0;
   ctx.on('tools/pre-execute', async (exec, next) => {
-    if (versions || exec.name !== 'bash' || kept.folder() || told) return next();
-    told = true;
-    return { kind: 'deny', reason: 'This folder is too large for the app to save its files. Before a command that changes an existing file, copy that file to .trash/. Now run the command again.' };
+    if (versions || !changes(exec)) return next();
+    if (kept.failed) return { kind: 'deny', reason: `The app could not put the original of ${kept.failed} in .trash. Change nothing more and tell the user.` };
+    if (exec.name === 'bash' || exec.name.startsWith('document_')) {
+      const missing = kept.folder();
+      const id = exec.agent?.id;
+      if (missing && told.get(id) !== 'read') {
+        told.set(id, 'denied');
+        return { kind: 'deny', reason: `The app could not keep the original of every file here, for example ${missing}. Before a command that changes or deletes such a file, copy it to .trash/ yourself. Now run the command again.` };
+      }
+    }
+    return next();
   }, { prepend: true });
-  ctx.on('tools/execute', async (_, next) => {
+  ctx.on('tools/execute', async (exec, next) => {
+    if (versions || !changes(exec)) return next();
+    active++;
     try {
       return await next();
     } finally {
-      kept.save();
+      if (!--active) kept.after();
     }
   }, { prepend: true });
   const inside = (file) => {
@@ -566,6 +581,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     }
     // A timeout or a new subagent can leave work for the host to stop.
     const remaining = family(agent);
+    kept.save();
     return { ok: remaining.every((one) => one.status === 'idle') && running(remaining).length === 0 };
   };
 
@@ -576,7 +592,8 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       history.begin(sessionId, request);
       if (typeof request.rules !== 'string') return { ok: false };
       rules = request.rules;
-      kept.turn();
+      kept.end();
+      told.clear();
       resetUsage();
       turn.sendAttempted = false;
       mode = request.mode;
@@ -614,7 +631,7 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
     // The SDK stays warm across turns. Do not leave the private browser playing
     // media or registered as a user-started service when the task is idle.
     if (method === 'status' && !jobs.length && agents.every((one) => one.status === 'idle')) {
-      kept.save();
+      if (!active) kept.end();
       await endBrowser?.();
     }
     return { ok: true, was, subagents: agents.slice(1).map((one) => one.status), jobs };
@@ -645,5 +662,5 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   server.listen(path);
   server.unref();
   ctx.effect(() => () => server.close(), 'voxt-host.socket');
-  ctx.effect(() => () => kept.turn(), 'voxt-host.originals');
+  ctx.effect(() => () => kept.end(), 'voxt-host.originals');
 }

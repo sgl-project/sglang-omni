@@ -66,7 +66,7 @@ func Run() {
 	}
 	a := &agent{}
 	patch, _ := os.ReadFile(os.Args[len(os.Args)-1])
-	if found := regexp.MustCompile(`socket: (\S+)}`).FindSubmatch(patch); found != nil {
+	if found := regexp.MustCompile(`socket: ([^\s,}]+)`).FindSubmatch(patch); found != nil {
 		if l, err := net.Listen("unix", string(found[1])); err == nil {
 			go a.serve(l)
 		}

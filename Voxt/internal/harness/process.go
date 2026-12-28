@@ -218,9 +218,14 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 			return dir, patch, err
 		}
 	}
+	// Not in dir, which goes with this process.
+	originals, err := json.Marshal(filepath.Join(cfg.Home, "originals"))
+	if err != nil {
+		return dir, patch, err
+	}
 	code := filepath.Join(dir, "index.mjs")
 	patch = filepath.Join(dir, "patch.yml")
-	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + "}\n"
+	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + ", home: " + string(originals) + "}\n"
 	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
 		// A missing optional module must not prevent ordinary tasks from starting.
 		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {

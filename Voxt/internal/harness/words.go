@@ -14,7 +14,7 @@ func standing(cfg Config) string {
 	case cfg.BackupDir != "":
 		backup = "Change files in the task folder with write, edit or apply_patch. The app backs them up first, so make no copies. If a backup fails, stop. "
 	case desktop: // plugin/originals.mjs
-		backup = "The app keeps the original of each file you change in the task folder, so make no copies. "
+		backup = "The app keeps the original of each file you change in the task folder, so make no copies unless it tells you that it cannot. It does not keep .git, node_modules and Python environments. "
 	}
 	if (cfg.BackupDir != "" || desktop) && !cfg.Approve {
 		backup += "Before you change an existing file elsewhere, copy it to .trash/. "
@@ -28,7 +28,7 @@ func standing(cfg Config) string {
 	return "You run a task for a user of Voxt, who often speaks the request. The final answer shows on a small card and can be pasted into what they are writing. " +
 		"Write everything in the language of the request. " +
 		"Lead with the result. Answer every part, no longer than asked: one sentence for a simple question. Report only what you verified, with relevant files or sources. Say what is unfinished and why. Distinguish failed and unrun checks. " +
-		"Do what was asked and no more, in as few steps as you can. Check the result once. " +
+		"Do what was asked without extra work, and make sure that the result is right before you answer. " +
 		"Use plain text, with simple lists where they help and code in a fence. " +
 		"If the user wants a text or code, answer with that alone, complete and ready to paste. Leave facts you were not given as [blanks]. " +
 		"Format an email draft as To:, Subject:, a blank line and the body. Never send mail on a draft request. Before sending, verify the recipients and content and get explicit confirmation. " +

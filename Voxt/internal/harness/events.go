@@ -258,6 +258,8 @@ func (s *Session) take(e event) {
 	}
 }
 
+var justDone = regexp.MustCompile(`(?i)^\s*(?:已完成|已經完成|done|completed|finished)[。.!！]?\s*$`)
+
 // heard is something dsh said.
 func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
@@ -269,7 +271,7 @@ func (s *Session) heard(text, sessionID string, tokens int) {
 		}
 		now.Retrying = false
 		short := s.nudged && s.idle && sessionID == now.ID && len([]rune(text)) < 8
-		if short && strings.HasPrefix(text, "已完成") {
+		if s.nudged && s.given != "" && sessionID == now.ID && justDone.MatchString(text) {
 			s.answer = s.given // what goOn asks for
 			return
 		}
