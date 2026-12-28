@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager, contextmanager, suppress
 from typing import Protocol
 
 import httpx
+from gateway import timing
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
     CLICKED_CONTROL_JS,
@@ -694,6 +695,7 @@ class BrowserActions:
         late = True
         return sent
 
+    @timing.timed("screenshot", "bytes")
     async def capture(self) -> bytes:
         if MACOS:
             target = self.page.foreground()
@@ -1611,6 +1613,7 @@ class BrowserActions:
                 pass
         return last_sample
 
+    @timing.timed("settle")
     async def settle(
         self,
         task: str,

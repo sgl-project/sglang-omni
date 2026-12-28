@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from typing import Awaitable
 
+from gateway import timing
 from gateway.config import settings
 from gateway.executor.actions import (
     AIMED,
@@ -635,6 +636,7 @@ class PageChecks:
         else:
             return True
 
+    @timing.timed("guard")
     async def allowed(
         self,
         action: dict,

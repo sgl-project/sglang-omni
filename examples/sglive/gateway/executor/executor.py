@@ -18,6 +18,7 @@ from typing import Awaitable, Callable, Protocol
 
 import anthropic
 import httpx
+from gateway import timing
 from gateway.config import settings
 from gateway.executor import browser
 from gateway.executor.actions import (
@@ -476,6 +477,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             steps_left = list(range(MAX_STEPS, -1, -1))
             while steps_left:
                 step = steps_left.pop()
+                timing.begin_step(step)
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
@@ -644,6 +646,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.tabs.follow()
                 else:
                     pass
+                looked = time.perf_counter()
                 capture_timeouts = 0
                 while True:
                     fence = self.page.foreground() if DESKTOP and not CLIENT else None
@@ -684,6 +687,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and ordinary_deadline is not None
                         ):
                             await asyncio.sleep(max(0, ordinary_deadline - monotonic()))
+                    timing.mark("foreground", looked)
                     if MACOS and observation_outcome != "reused":
                         try:
                             await self.page.page_ready(fence)
@@ -1426,6 +1430,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     if needs_settle:
                                         settle_until = monotonic() + browser.SETTLE_S
                                 if same_action(action, done):
+                                    if timing.begin_action(action_id, action["action"]):
+                                        timing.mark(
+                                            "first_action",
+                                            started,
+                                            at=started + model_ms / 1000,
+                                        )
+                                    else:
+                                        pass
                                     history.append(line)
                                     results.append(f"{line}   ok")
                                     if done["action"] not in ("wait", "note"):
@@ -1893,6 +1905,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         await accept()
                         action_id += 1
+                        if timing.begin_action(action_id, action["action"]):
+                            timing.mark(
+                                "first_action", started, at=started + model_ms / 1000
+                            )
+                        else:
+                            pass
                         pixel = self.pixel(action) if "x" in action else None
                         if pixel is None or not all(
                             0 <= action[axis] <= 1000 for axis in ("x", "y")
@@ -2256,7 +2274,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else:
                                     pass
                                 if clicked:
-                                    await asyncio.sleep(0.08)
+                                    await timing.fixed_wait(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
                             elif entry is not None and "taskbar_runtime_id" in entry:
@@ -2436,9 +2454,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and action["action"] != "wait"
                         ):
                             settle_origin = action_origin
-                            started = monotonic()
-                            settle_surface = (fence, self.may_act.generation, started)
-                            settle_until = started + settle_seconds(action)
+                            settle_from = monotonic()
+                            settle_surface = (
+                                fence,
+                                self.may_act.generation,
+                                settle_from,
+                            )
+                            settle_until = settle_from + settle_seconds(action)
                             needs_settle = True
                         elif status == "succeeded" and (
                             clicked or (not DESKTOP and action["action"] == "enter")
@@ -2496,6 +2518,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             call["id"] if isinstance(call, dict) else None
                         )
                         exec_ms = (time.perf_counter() - started) * 1000
+                        timing.mark("dispatch", started, ok=status == "succeeded")
                         focused = self.focus_read if unfinished else self.read_focus()
                         metric = StepMetric(
                             step,

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
+from gateway import timing
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
@@ -209,6 +210,7 @@ class Speech:
             )
         if self.executor:
             self.executor.may_act.clear()
+            timing.mark("hold")
             if MACOS:
                 asyncio.create_task(self.tabs.page.stop_capture())
             else:
@@ -383,6 +385,7 @@ class Speech:
         else:
             text = reply.raise_for_status().json().get("text", "").strip()
         self.record(sample, (time.perf_counter() - started) * 1000)
+        timing.mark("asr", started, bytes=len(pcm))
         if sample != "warm_up_asr_ms":
             await self.broadcast(
                 {

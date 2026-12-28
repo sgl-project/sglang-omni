@@ -22,6 +22,7 @@ import CoreMedia as CM
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
+from gateway import timing
 from gateway.bar.state import BarProcess
 from gateway.desktop import accessibility as ax
 from gateway.desktop.macos_app_lookup import (
@@ -793,6 +794,7 @@ class DesktopPage:
                     names.append(app.localizedName())
         return list(dict.fromkeys(names))
 
+    @timing.timed("page_ready")
     async def page_ready(self, target: Target) -> bool:
         """Waits once per browser for the page that foreground() asked for; until then it has no controls and no focus."""
         if target.pid not in self.building:
@@ -822,6 +824,7 @@ class DesktopPage:
         if system_asks(pid, on_screen_windows(), bundle_id):
             raise PlaywrightError(SYSTEM_PROMPT_MESSAGE)
 
+    @timing.timed("screenshot", "bytes")
     async def screenshot(
         self,
         type: str = "jpeg",
@@ -877,6 +880,7 @@ class DesktopPage:
                         }
                     )
 
+    @timing.timed("screenshot")
     async def capture_sample(
         self, target: Target, deadline: float, *, not_before: float = 0
     ) -> NativeSample:
@@ -938,6 +942,7 @@ class DesktopPage:
                 if work.done() and self.controls_work == (target, work):
                     self.controls_work = None
 
+    @timing.timed("elements", "count")
     async def elements(
         self, target: Target, *, deadline: float | None = None
     ) -> list[ax.Control]:

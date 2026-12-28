@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 
+from gateway import timing
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.failures import paused_task_instruction
@@ -40,6 +41,7 @@ class Questions:
             return self.tabs.page.monitor
         return None
 
+    @timing.timed("confirm")
     async def ask_confirm(self, action: dict) -> bool:
         if self.pending_question is not None:
             raise RuntimeError("A clarification reply is already pending")
@@ -166,6 +168,7 @@ class Questions:
         finally:
             REQUEST_ID.reset(token)
 
+    @timing.timed("question")
     async def ask_user(self, question: str, owner: Executor) -> str:
         if owner.stopped.is_set() or not self.clients:
             raise asyncio.CancelledError

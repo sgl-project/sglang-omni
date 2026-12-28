@@ -7,6 +7,7 @@ import os
 import time
 import unittest
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -53,6 +54,11 @@ class Desktop:
 
     def __init__(self) -> None:
         self.window, self.injected = 1, []
+        self.screen_stream = SimpleNamespace(generation=0)
+        self.dispatch_timing = {}
+
+    def observation(self, target, permission, is_current):
+        return FakeObservation(self, target, permission)
 
     def foreground(self) -> Target:
         return Target(self.window)

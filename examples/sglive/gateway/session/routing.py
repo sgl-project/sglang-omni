@@ -9,6 +9,7 @@ from copy import deepcopy
 
 import anthropic
 import httpx
+from gateway import timing
 from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import press_shortcut, released_on_cancel
@@ -637,7 +638,13 @@ class Routing:
             start_turn(self.broadcast, request_id)
         else:
             pass
+        begun = time.perf_counter() if since is None else since
+        timing.begin_task(begun)
         is_recognizing = isinstance(utterance, bytes)
+        if is_recognizing:
+            timing.mark("vad_early", since)
+        else:
+            pass
         try:
             from_text = isinstance(utterance, str)
             if not from_text and self.checking_stop:
@@ -790,6 +797,7 @@ class Routing:
                 self.judging = None
             else:
                 pass
+            timing.mark("task_end", begun)
             if self.pending_asr is asyncio.current_task():
                 self.pending_asr = None
             else:
@@ -1334,6 +1342,7 @@ class Routing:
                 route_ready_ns = time.monotonic_ns()
                 route_ms = (time.perf_counter() - started) * 1000
                 self.record("route_ms", route_ms)
+                timing.mark("route", started)
                 await self.broadcast(
                     {
                         "type": "routing_timing",
@@ -1351,7 +1360,9 @@ class Routing:
                 else:
                     pass
                 # Nothing takes effect on a partial utterance: the user may still be talking.
+                routed = time.perf_counter()
                 await final.wait()
+                timing.mark("commit_wait", routed)
                 if self.pending is not asyncio.current_task():
                     return
                 await self.commit_transcript(text, partial)
