@@ -84,12 +84,54 @@ func renderTraditional(text string) string {
 			end = len(text)
 		}
 		clause := text[:end]
-		if !InChineseScript(clause, "zh-Hant") || InChineseScript(clause, "zh-Hans") {
+		if InChineseScript(clause, "zh-Hans") {
 			clause = convert(clause)
+		} else if !InChineseScript(clause, "zh-Hant") {
+			clause = convertAround(clause, traditionalWords(), convert)
 		}
 		out.WriteString(clause)
 		text = text[end:]
 	}
+	return out.String()
+}
+
+// traditionalWords are the Traditional words a second conversion would spoil:
+// 干擾 is not in the Simplified phrases, and 干 alone becomes 幹.
+var traditionalWords = sync.OnceValue(func() map[string]bool {
+	words := map[string]bool{}
+	conversion := simplifiedToTraditional()
+	for _, word := range conversion.phrases {
+		for _, word := range []string{word, taiwanForms.Replace(word)} {
+			if InChineseScript(word, "zh-Hans") {
+				continue
+			}
+			if again, _ := conversion.convert(word); taiwanForms.Replace(again) != taiwanForms.Replace(word) {
+				words[word] = true
+			}
+		}
+	}
+	return words
+})
+
+// convertAround converts text but for the words in keep, the longest first.
+func convertAround(text string, keep map[string]bool, convert func(string) string) string {
+	const longest = 8
+	var out strings.Builder
+	runes := []rune(text)
+	start := 0
+	for i := 0; i < len(runes); {
+		n := min(longest, len(runes)-i)
+		for n > 1 && !keep[string(runes[i:i+n])] {
+			n--
+		}
+		if n > 1 {
+			out.WriteString(convert(string(runes[start:i])))
+			out.WriteString(string(runes[i : i+n]))
+			start = i + n
+		}
+		i += max(n, 1)
+	}
+	out.WriteString(convert(string(runes[start:])))
 	return out.String()
 }
 
@@ -161,15 +203,13 @@ func NewChineseWriter(script string, terms ...string) ChineseWriter {
 
 // Write is text in the writer's script. Text in another language stays as
 // it is, or its kanji would be rewritten: said is the language the speech
-// model reported ("" when it did not), and kana marks Japanese either way.
+// model reported, a code or an English name ("" when it did not), and
+// Japanese is told by its characters either way.
 func (w ChineseWriter) Write(text, said string) string {
 	if w.script == "" || text == "" {
 		return text
 	}
-	if c := Canonical(said); c != "" && c != "zh" && c != "yue" {
-		return text
-	}
-	if strings.ContainsFunc(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) }) {
+	if c := spokenCode(said); c != "" && c != "zh" && c != "yue" || WrittenInJapanese(text) {
 		return text
 	}
 	text = RenderChineseScript(text, w.script)

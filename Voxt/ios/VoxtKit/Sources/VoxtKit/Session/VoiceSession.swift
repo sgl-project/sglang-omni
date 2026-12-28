@@ -431,6 +431,8 @@ public final class VoiceSession: ObservableObject {
     private var streamSent = 0
     private var speculative: SpeculativeCleaner?
     private var latestNoiseFloorDB: Double?
+    /// The language `speech` was recognised in, when the engine told.
+    private var spokenLanguage: String?
     private var latestSpeechLevelDB: Double?
     private var latestDspMs: Int?
     private var latestRecordingSeconds: Double?
@@ -1239,7 +1241,7 @@ public final class VoiceSession: ObservableObject {
            stopPartial.count <= 260,
            !KotoAdaptiveTimeline.shouldDisableLivePrePolish(elapsedSeconds: recording.duration, speakerCount: detectedSpeakers) {
             env.diagnostics.record(.headstart, "headstart.stop_trigger", fields: ["partial": stopPartial])
-            let req = Self.request(
+            var req = Self.request(
                 feature: .transcribe,
                 speech: stopPartial,
                 source: "",
@@ -1247,6 +1249,7 @@ public final class VoiceSession: ObservableObject {
                 settings: snapshot,
                 keys: env.keys
             )
+            req.spokenLanguage = activeLiveStream?.spokenLanguage
             activeSpeculative.speculate(text: stopPartial, request: req)
         } else {
             activeSpeculative?.cancelAll()
@@ -1306,6 +1309,7 @@ public final class VoiceSession: ObservableObject {
             let stopClock = ContinuousClock.now
             let asrStart = ContinuousClock.now
             var usedPath = "batch"
+            self.spokenLanguage = nil
             do {
                 guard let audio = box.recording else {
                     speculative?.cancelAll()
@@ -1319,6 +1323,7 @@ public final class VoiceSession: ObservableObject {
                     if let streamed {
                         if pausedPrefixText.isEmpty {
                             text = streamed
+                            self.spokenLanguage = liveStream.spokenLanguage
                         } else {
                             text = pausedPrefixText + "\n" + streamed
                         }
@@ -1358,6 +1363,7 @@ public final class VoiceSession: ObservableObject {
                           audio.duration >= 5.0,
                           let diarized = await self.diarizeWithMOSS(recording: audio, settings: snapshot) {
                     text = diarized.text
+                    self.spokenLanguage = diarized.language
                     usedPath = "diarize"
                     if !diarized.segments.isEmpty {
                         self.liveSegments = diarized.segments
@@ -1915,7 +1921,10 @@ public final class VoiceSession: ObservableObject {
         let engine = env.speech(settings, env.keys)
         let prepared = await cleanForSpeech(recording)
         do {
-            return try await engine.transcribe(SpeechInput(recording: prepared, language: language, languageHints: languageHints, terms: settings.activeTerms, prompt: prompt))
+            let input = SpeechInput(recording: prepared, language: language, languageHints: languageHints, terms: settings.activeTerms, prompt: prompt)
+            let text = try await engine.transcribe(input)
+            spokenLanguage = input.spoken.value
+            return text
         } catch {
             if let stopWork {
                 let acoustic = await stopWork.value
@@ -2044,7 +2053,7 @@ public final class VoiceSession: ObservableObject {
         let snapshot = settings()
         guard snapshot.transcribe.cleanup && snapshot.developer.speculativeHeadStartEnabled else { return }
         let pauseDelay = env.headStartPauseDuration
-        let req = Self.request(
+        var early = Self.request(
             feature: .transcribe,
             speech: trimmed,
             source: "",
@@ -2052,6 +2061,8 @@ public final class VoiceSession: ObservableObject {
             settings: snapshot,
             keys: env.keys
         )
+        early.spokenLanguage = liveStream?.spokenLanguage
+        let req = early
         headStartTask = Task { [weak self] in
             try? await Task.sleep(for: pauseDelay)
             guard !Task.isCancelled, let self, self.state == .recording else { return }
@@ -2069,7 +2080,8 @@ public final class VoiceSession: ObservableObject {
         asrMs: Int? = nil,
         stopClock: ContinuousClock.Instant? = nil
     ) async {
-        let request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
+        var request = Self.request(feature: feature, speech: text, source: source, turns: turns, settings: settings, keys: env.keys)
+        request.spokenLanguage = spokenLanguage
         let llmStart = ContinuousClock.now
         let durationSeconds = latestRecordingSeconds ?? max(0, Date().timeIntervalSince(started))
         latestCompletedDurationSeconds = durationSeconds
@@ -2643,7 +2655,7 @@ public final class VoiceSession: ObservableObject {
         return preset == "moss" || model.contains("moss-transcribe-diarize") || endpoint.contains("mosi.cn")
     }
 
-    private func diarizeWithMOSS(recording: Recording, settings snapshot: AppSettings) async -> (text: String, segments: [KotoSpeakerSegment])? {
+    private func diarizeWithMOSS(recording: Recording, settings snapshot: AppSettings) async -> (text: String, language: String?, segments: [KotoSpeakerSegment])? {
         let prepared = await cleanForSpeech(recording)
         let wavURL = FileManager.default.temporaryDirectory.appendingPathComponent("voxt-diarize-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: wavURL) }
@@ -2669,7 +2681,7 @@ public final class VoiceSession: ObservableObject {
             let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return nil }
             let coalesced = KotoAdaptiveTimeline.coalesce(res.segments ?? [])
-            return (text, coalesced)
+            return (text, res.language, coalesced)
         } catch {
             env.diagnostics.record(.asr, "asr.diarize.fallback", fields: ["err": error.localizedDescription])
             return nil

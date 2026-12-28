@@ -147,6 +147,8 @@ public struct Qwen3ASRANETelemetry: Equatable, Sendable {
     public let availableMemMB: Double?
     public let thermalState: String
     public let timestamp: Date
+    /// The language the model wrote before the text ("Japanese").
+    public let language: String?
 
     public var decodeTokPerSec: Double {
         guard decodeMs > 0, decodeTokens > 0 else { return 0 }
@@ -166,9 +168,11 @@ public struct Qwen3ASRANETelemetry: Equatable, Sendable {
         residentMB: Double,
         availableMemMB: Double? = nil,
         thermalState: String,
-        timestamp: Date = Date()
+        timestamp: Date = Date(),
+        language: String? = nil
     ) {
         self.audioSeconds = audioSeconds
+        self.language = language
         self.loadMs = loadMs
         self.wasColdLoad = wasColdLoad
         self.encoderMs = encoderMs
@@ -1118,7 +1122,8 @@ public actor Qwen3ASRANERuntime {
             totalMs: totalMs,
             residentMB: Qwen3ASRANEMemory.residentFootprintMB(),
             availableMemMB: Qwen3ASRANEMemory.availableMemoryMB(),
-            thermalState: Qwen3ASRANEMemory.thermalStateLabel()
+            thermalState: Qwen3ASRANEMemory.thermalStateLabel(),
+            language: parsed.language
         )
         return (parsed.text, telemetry)
     }

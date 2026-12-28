@@ -82,7 +82,10 @@ type ProcessRequest struct {
 	// as recognised and answered.
 	MainLanguage   string   `json:"mainLanguage"`
 	OtherLanguages []string `json:"otherLanguages,omitempty"`
-	Feature        Feature  `json:"feature"`
+	// SpokenLanguage is the one the speech model reported ("" when it did
+	// not): the script is only for Chinese.
+	SpokenLanguage string  `json:"spokenLanguage,omitempty"`
+	Feature        Feature `json:"feature"`
 	// Notes are the personal dictionary's Markdown notes; Terms its
 	// glossary.
 	Notes    string    `json:"notes,omitempty"`

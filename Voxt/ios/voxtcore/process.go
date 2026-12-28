@@ -278,7 +278,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		text = dict.Replace(text, dictTerms(req.Terms))
 	}
 	written := chineseWriter(lang.MandarinScript(req.MainLanguage), req.Terms)
-	text = written.Write(text, "")
+	text = written.Write(text, req.SpokenLanguage)
 	list := snippets(req.Snippets)
 	if s, ok := snippet.Whole(text, list); ok { // only a trigger: the snippet as saved
 		return ProcessResult{Text: snippet.Alone(s.Text)}, nil
@@ -374,10 +374,10 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 			if local {
 				raw = rawCase(raw, req.Terms, isPredominantlyChinese(text))
 			}
-			answers = append(answers, written.Write(raw, ""))
+			answers = append(answers, written.Write(raw, req.SpokenLanguage))
 			continue
 		}
-		answers = append(answers, written.Write(cleaned, ""))
+		answers = append(answers, written.Write(cleaned, req.SpokenLanguage))
 	}
 	res.Text = formatTranscribe(expandSnippets(text, compose.JoinParts(parts, answers), list), req.Feature)
 	if strings.TrimSpace(res.Text) == "" {

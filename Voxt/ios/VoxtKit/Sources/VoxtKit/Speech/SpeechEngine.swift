@@ -16,6 +16,8 @@ public struct SpeechInput: Sendable {
     public var terms: [Term]
     /// Optional script/language anchor prompt for multilingual remote ASR.
     public var prompt: String?
+    /// Where the engine notes the language it recognised, when it tells.
+    public var spoken = SpokenLanguage()
 
     public init(recording: Recording, language: String?, languageHints: [String]? = nil, terms: [Term], prompt: String? = nil) {
         self.recording = recording
@@ -40,6 +42,8 @@ public protocol StreamingSpeechSession: Sendable {
     func cancel() async
     var latestAudioReport: AudioCleanReport? { get }
     var latestSegments: [KotoSpeakerSegment] { get }
+    /// The language recognised so far (a code or an English name), nil when the engine does not tell.
+    var spokenLanguage: String? { get }
 }
 
 public extension StreamingSpeechSession {
@@ -47,6 +51,7 @@ public extension StreamingSpeechSession {
     func setSegmentsHandler(_ onSegments: @escaping @Sendable ([KotoSpeakerSegment]) -> Void) {}
     var latestAudioReport: AudioCleanReport? { nil }
     var latestSegments: [KotoSpeakerSegment] { [] }
+    var spokenLanguage: String? { nil }
 }
 
 /// Optional live-streaming capability on a `SpeechEngine`. When `startStreaming`
@@ -784,6 +789,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             script: script?.rawValue,
             terms: input.terms
         ))
+        input.spoken.note(result.language)
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             throw SpeechError.noSpeech
@@ -833,6 +839,11 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
     private var lastPartial = ""
     private var segments: [KotoSpeakerSegment] = []
     private var audioReport: AudioCleanReport?
+    private var reported: String?
+
+    var spokenLanguage: String? {
+        lock.withLock { reported }
+    }
 
     var latestAudioReport: AudioCleanReport? {
         lock.withLock { audioReport }
@@ -862,6 +873,7 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
             streamID: streamID,
             pcmBase64: pcm.base64EncodedString()
         ))
+        lock.withLock { reported = res.language ?? reported }
         if let incoming = res.segments, !incoming.isEmpty {
             let coalesced = KotoAdaptiveTimeline.coalesce(incoming)
             let segCallback: (@Sendable ([KotoSpeakerSegment]) -> Void)? = lock.withLock {
@@ -885,6 +897,7 @@ private final class LiveRemoteSpeechSession: StreamingSpeechSession, @unchecked 
     func finish() async throws -> String {
         let res = try await core.streamFinish(StreamFinishRequest(streamID: streamID))
         lock.withLock {
+            reported = res.language ?? reported
             audioReport = res.audioReport
             if let finalSegs = res.segments, !finalSegs.isEmpty {
                 segments = KotoAdaptiveTimeline.coalesce(finalSegs)

@@ -178,6 +178,8 @@ public struct ProcessRequest: Codable, Equatable, Sendable {
     public var targetLanguage: String?
     public var mainLanguage: String
     public var otherLanguages: [String]?
+    /// The language the speech was recognised in, when the engine tells: only Chinese is written in the script.
+    public var spokenLanguage: String?
     public var feature: CoreFeature
     public var notes: String?
     public var terms: [Term]?
@@ -1375,6 +1377,8 @@ public struct StreamPushResult: Codable, Equatable, Sendable {
     public var bytesSent: Int
     public var partial: String?
     public var segments: [KotoSpeakerSegment]?
+    /// The language the service reported so far.
+    public var language: String?
 
     public init(bytesSent: Int, partial: String? = nil, segments: [KotoSpeakerSegment]? = nil) {
         self.bytesSent = bytesSent

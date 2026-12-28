@@ -120,6 +120,21 @@ import Testing
         #expect(try await session.finish() == "請發報告。")
     }
 
+    /// Japanese in kanji alone keeps its characters when the engine tells the language.
+    @Test func japaneseStaysAsRecognised() async throws {
+        let live = LiveFake()
+        (live.text, live.spokenLanguage) = ("日本語", "Japanese")
+        let engine = ScriptedSpeechEngine(base: live, core: VoxtCore(), script: .simplified)
+        #expect(try await engine.transcribe(SpeechInput(recording: Recording(samples: [0]), language: nil, terms: [])) == "日本語")
+        let session = try #require(try await engine.startStreaming(language: nil, terms: []))
+        #expect(try await session.finish() == "日本語")
+        live.spokenLanguage = "Chinese"
+        #expect(try await session.finish() == "日本语")
+        #expect(SpokenLanguage.common(["Japanese", "Japanese"]) == "Japanese")
+        #expect(SpokenLanguage.common(["Japanese", "Chinese"]) == nil)
+        #expect(SpokenLanguage.common(["Japanese", nil]) == nil)
+    }
+
     @Test func textStaysAsRecognisedWhenTheCoreFails() async throws {
         struct Failing: CoreService {
             func writeScript(_ request: ScriptRequest) async throws -> ScriptResult { throw CoreError(code: "internal", message: "x") }
@@ -145,13 +160,18 @@ import Testing
 /// A live engine and its session in one: hear() is what it recognised so far.
 private final class LiveFake: StreamingSpeechEngine, StreamingSpeechSession, @unchecked Sendable {
     var text = "请发报告。"
+    var spokenLanguage: String?
     private var onPartial: (@Sendable (String) -> Void)?
 
     func hear(_ partial: String) {
         onPartial?(partial)
     }
 
-    func transcribe(_ input: SpeechInput) async throws -> String { text }
+    func transcribe(_ input: SpeechInput) async throws -> String {
+        input.spoken.note(spokenLanguage)
+        return text
+    }
+
     func startStreaming(language: String?, terms: [Term]) async throws -> (any StreamingSpeechSession)? { self }
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) { self.onPartial = onPartial }
     func append(_ samples: ArraySlice<Float>) async throws {}

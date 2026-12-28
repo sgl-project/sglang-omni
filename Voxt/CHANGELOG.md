@@ -27,7 +27,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
-- **Choose Simplified or Traditional Chinese on iOS**: Settings → Languages has “Write Chinese in 简体 / 繁體” when your main language is Chinese, as on the Mac. It starts from the Chinese your iPhone lists. Text appears in the script you chose, live and final, with Apple's recognition, a remote speech service or the models on the iPhone, and clean-up keeps it.
+- **Choose Simplified or Traditional Chinese on iOS**: Settings → Languages has “Write Chinese in 简体 / 繁體” when your main language is Chinese, as on the Mac. It starts from the Chinese your iPhone lists. Text appears in the script you chose, live and final, with Apple's recognition, a remote speech service or the models on the iPhone, and clean-up keeps it. Speech recognized as Japanese keeps its own characters.
 
 ### Changed
 - **The reading font also applies to the main window**. Fresh installs use Serif (Charter, with Songti SC for Chinese); existing documents with an empty font keep Sans, and Sans, Serif and Mono remain available.
@@ -144,7 +144,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive 的停止快捷键可以自己设**：在“设置 → SGLive → 停止”里换掉 Esc，也可以和打开 SGLive 的快捷键相同：有任务时按下就停止，没有任务时开关麦克风。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
-- **iOS 可以选择简体或繁體中文**：主要语言是中文时，“设置 → 语言”里会出现“中文写成 简体 / 繁體”，和 Mac 上一样，默认按 iPhone 语言列表里的中文。无论用苹果的语音识别、远程语音服务还是 iPhone 上的本地模型，边说边出的字和最终结果都写成你选的字体，整理后也不会变回去。
+- **iOS 可以选择简体或繁體中文**：主要语言是中文时，“设置 → 语言”里会出现“中文写成 简体 / 繁體”，和 Mac 上一样，默认按 iPhone 语言列表里的中文。无论用苹果的语音识别、远程语音服务还是 iPhone 上的本地模型，边说边出的字和最终结果都写成你选的字体，整理后也不会变回去。识别为日语的文字保持不变。
 
 #### 变更
 - **阅读字体现在也作用于主界面**：新安装默认使用衬线（Charter，中文回退 Songti SC）；旧文档字体值为空时保持无衬线，无衬线、衬线和等宽选项都保留。

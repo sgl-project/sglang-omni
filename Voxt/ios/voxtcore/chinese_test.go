@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -182,5 +183,63 @@ func TestComposePromptsScript(t *testing.T) {
 		if got := ComposePrompts(ComposePromptsRequest{MainLanguage: main, TranscribeCleanup: true}); strings.Contains(got.TranscribeZH, "中文一律写成") {
 			t.Errorf("%s: the prompt names a script", main)
 		}
+	}
+}
+
+// TestJapaneseStays: Japanese in kanji alone keeps its characters when the
+// service names the language, or the other speaker lines show it.
+func TestJapaneseStays(t *testing.T) {
+	segments := func(texts ...string) (list []SpeakerSegment) {
+		for _, text := range texts {
+			list = append(list, SpeakerSegment{Text: text})
+		}
+		return list
+	}
+	for _, c := range []struct {
+		name, said string
+		in, want   []SpeakerSegment
+	}{
+		{"named", "ja", segments("国会"), segments("国会")},
+		{"by the other lines", "", segments("国会", "そうです", "駅前です"), segments("国会", "そうです", "駅前です")},
+		{"one Japanese line", "", segments("国会", "请发报告", "そうです"), segments("國會", "請發報告", "そうです")},
+	} {
+		if got := writeSegments(chineseWriter("zh-Hant", nil), c.in, c.said); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		heard []string
+		want  string
+	}{{nil, ""}, {[]string{"ja", "ja"}, "ja"}, {[]string{"ja", "zh"}, ""}, {[]string{"ja", ""}, ""}} {
+		if got := oneLanguage(c.heard); got != c.want {
+			t.Errorf("oneLanguage(%q) = %q, want %q", c.heard, got, c.want)
+		}
+	}
+	for said, want := range map[string]string{"Japanese": "国会", "": "國會"} {
+		_, p := serveChat(t, "国会")
+		res, err := Process(context.Background(), ProcessRequest{Task: "transcribe", Text: "国会", MainLanguage: "zh-Hant", SpokenLanguage: said,
+			Feature: Feature{Cleanup: true}, Provider: p}, nil)
+		if err != nil || res.Text != want {
+			t.Errorf("clean-up of speech in %q: %q, %v, want %q", said, res.Text, err, want)
+		}
+	}
+}
+
+// TestDiarizeJapanese: the language the service reports reaches the lines.
+func TestDiarizeJapanese(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"国会","language":"japanese","segments":[{"start":0,"end":2,"speaker":"S01","text":"国会"}]}`))
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "sample.wav")
+	if err := os.WriteFile(path, asr.WAV(make([]byte, 16000*2*2), 16000), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := &Calls{HTTP: srv.Client()}
+	res := call[SpeechResult](t, calls, "", MethodDiarize, SpeechRequest{Path: path, Preset: "openai", Endpoint: srv.URL,
+		Model: "moss-transcribe-diarize-pro", Key: "k", Script: "zh-Hant"})
+	if res.Error != nil || res.Result.Text != "国会" || res.Result.Segments[0].Text != "国会" {
+		t.Errorf("%+v", res)
 	}
 }

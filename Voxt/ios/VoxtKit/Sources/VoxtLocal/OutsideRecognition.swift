@@ -80,4 +80,5 @@ private struct OutsideStream: StreamingSpeechSession {
     }
     var latestAudioReport: AudioCleanReport? { session.latestAudioReport }
     var latestSegments: [KotoSpeakerSegment] { session.latestSegments }
+    var spokenLanguage: String? { session.spokenLanguage }
 }

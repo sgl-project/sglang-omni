@@ -1,4 +1,5 @@
 import Foundation
+import VoxtKit
 
 /// One recording's ASR state for LiveASRSession. Cuts are fixed once made (quietest 100 ms between 12 and 20 s into the open
 /// segment), so earlier segments never change while recording goes on (L2). Only the newest transcript per segment start is
@@ -38,7 +39,8 @@ final class TranscriptCache {
             }
             rs.append(cache[k]!)
         }
-        return QwenASR.Result(text: QwenASR.join(rs.map(\.text)), hitEOS: rs.allSatisfy(\.hitEOS), tokens: 0, melS: 0, encS: 0, prefillS: 0, decodeS: 0)
+        return QwenASR.Result(text: QwenASR.join(rs.map(\.text)), hitEOS: rs.allSatisfy(\.hitEOS), tokens: 0, melS: 0, encS: 0, prefillS: 0, decodeS: 0,
+                              language: SpokenLanguage.common(rs.filter { !$0.text.isEmpty }.map(\.language)))
     }
     func reset() { cuts = []; cache = [:]; byStart = [:] }
 }

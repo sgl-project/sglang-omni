@@ -70,6 +70,8 @@ type StreamPushResult struct {
 	BytesSent int              `json:"bytesSent"`
 	Partial   string           `json:"partial,omitempty"`
 	Segments  []SpeakerSegment `json:"segments,omitempty"`
+	// Language is the one the service reported so far.
+	Language string `json:"language,omitempty"`
 }
 
 type StreamFinishRequest struct {
@@ -109,6 +111,7 @@ type activeStream struct {
 	mu       sync.Mutex
 	partial  string
 	piece    string
+	said     string // the language the service reported so far
 	segments []asr.SpeakerSegment
 	finalRes asr.Result
 	hasFinal bool
@@ -128,6 +131,7 @@ func (a *activeStream) readLoop() {
 		func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()
+			a.said = cmp.Or(ev.Result.Lang, a.said)
 			switch ev.Kind {
 			case asr.EventPartial, asr.EventCandidate:
 				if strings.TrimSpace(ev.Text) != "" {
@@ -160,10 +164,10 @@ func (a *activeStream) readLoop() {
 	}
 }
 
-func (a *activeStream) latestPartial() (string, []SpeakerSegment) {
+func (a *activeStream) latestPartial() (string, []SpeakerSegment, string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.writer.Write(cmp.Or(a.partial, a.piece), ""), writeSegments(a.writer, toWireSegments(a.segments, false))
+	return a.writer.Write(cmp.Or(a.partial, a.piece), a.said), writeSegments(a.writer, toWireSegments(a.segments, false), a.said), a.said
 }
 
 func toWireSegments(in []asr.SpeakerSegment, forceFinal bool) []SpeakerSegment {
@@ -319,8 +323,8 @@ func (c *Calls) streamPush(req StreamPushRequest) (StreamPushResult, error) {
 			}
 		}
 	}
-	partial, segs := as.latestPartial()
-	return StreamPushResult{BytesSent: len(pcm), Partial: partial, Segments: segs}, nil
+	partial, segs, said := as.latestPartial()
+	return StreamPushResult{BytesSent: len(pcm), Partial: partial, Segments: segs, Language: said}, nil
 }
 
 func (a *activeStream) close(ctx context.Context) {
@@ -383,6 +387,7 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 	hasFinal := as.hasFinal
 	finalRes := as.finalRes
 	finalErr := as.finalErr
+	said := as.said
 	as.mu.Unlock()
 
 	if hasFinal && strings.TrimSpace(finalRes.Text) != "" {
@@ -392,13 +397,13 @@ func (c *Calls) streamFinish(ctx context.Context, req StreamFinishRequest) (Spee
 			Model:         finalRes.Model,
 			LatencyMillis: time.Since(start).Milliseconds(),
 			AudioReport:   &audioRep,
-			Segments:      writeSegments(as.writer, toWireSegments(finalRes.Segments, true)),
+			Segments:      writeSegments(as.writer, toWireSegments(finalRes.Segments, true), finalRes.Lang),
 		}, nil
 	}
 	if salvaged := as.salvagedText(); salvaged != "" {
-		_, salvagedSegs := as.latestPartial()
+		_, salvagedSegs, _ := as.latestPartial()
 		return SpeechResult{
-			Text:          as.writer.Write(salvaged, ""),
+			Text:          as.writer.Write(salvaged, said),
 			LatencyMillis: time.Since(start).Milliseconds(),
 			AudioReport:   &audioRep,
 			Segments:      salvagedSegs,

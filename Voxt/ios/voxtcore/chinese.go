@@ -2,7 +2,11 @@ package voxtcore
 
 import (
 	"cmp"
+	"context"
+	"slices"
+	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
@@ -40,12 +44,56 @@ func chineseWriter(script string, list []Term) lang.ChineseWriter {
 	return lang.NewChineseWriter(script, words...)
 }
 
-// writeSegments writes each speaker's lines in w's script, in place.
-func writeSegments(w lang.ChineseWriter, list []SpeakerSegment) []SpeakerSegment {
+// writeSegments writes each speaker's lines in w's script, in place. said is
+// the language the service reported ("" when it did not).
+func writeSegments(w lang.ChineseWriter, list []SpeakerSegment, said string) []SpeakerSegment {
+	texts := make([]string, len(list))
 	for i := range list {
-		list[i].Text = w.Write(list[i].Text, "")
+		texts[i] = list[i].Text
+	}
+	said = cmp.Or(said, japaneseTalk(texts))
+	for i := range list {
+		list[i].Text = w.Write(list[i].Text, said)
 	}
 	return list
+}
+
+// japaneseTalk is "ja" when most of a talk's lines are in Japanese, so that
+// its lines without kana (国会) stay too; else "".
+func japaneseTalk(lines []string) string {
+	japanese := 0
+	for _, line := range lines {
+		if lang.WrittenInJapanese(line) {
+			japanese++
+		}
+	}
+	if 2*japanese > len(lines) {
+		return "ja"
+	}
+	return ""
+}
+
+// heardDiarizer notes the languages its service reports.
+type heardDiarizer struct {
+	asr.Diarizer
+	heard *[]string
+}
+
+func (d heardDiarizer) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	res, err := d.Diarizer.Diarize(ctx, req)
+	if err == nil {
+		*d.heard = append(*d.heard, res.Lang)
+	}
+	return res, err
+}
+
+// oneLanguage is the language all parts of a recording were reported in, ""
+// when they differ or one was not.
+func oneLanguage(heard []string) string {
+	if len(heard) == 0 || slices.ContainsFunc(heard, func(l string) bool { return !strings.EqualFold(l, heard[0]) }) {
+		return ""
+	}
+	return heard[0]
 }
 
 // forLocalModel is a request and its marked speech as the on-device 4B gets
@@ -66,7 +114,7 @@ func forLocalModel(req ProcessRequest, marked string) (ProcessRequest, string) {
 		}
 	}
 	req.Terms = list
-	return req, w.Write(marked, "")
+	return req, w.Write(marked, req.SpokenLanguage)
 }
 
 // targetWriter writes a translation into target: in the script its tag

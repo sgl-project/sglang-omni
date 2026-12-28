@@ -138,8 +138,9 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 	for _, t := range req.Terms {
 		hints = append(hints, t.Term)
 	}
+	var heard []string // DiarizeAudio asks for one part at a time
 	start := time.Now()
-	segs, err := meeting.DiarizeAudio(ctx, diarizer, asr.FileRequest{
+	segs, err := meeting.DiarizeAudio(ctx, heardDiarizer{diarizer, &heard}, asr.FileRequest{
 		SampleRate:    rate,
 		Lang:          req.Language,
 		LanguageHints: req.LanguageHints,
@@ -150,10 +151,8 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 		return SpeechResult{}, err
 	}
 	wire := make([]SpeakerSegment, 0, len(segs))
-	parts := make([]string, 0, len(segs))
-	w := chineseWriter(req.Script, req.Terms)
 	for i, sg := range segs {
-		txt := w.Write(strings.TrimSpace(sg.Text), "")
+		txt := strings.TrimSpace(sg.Text)
 		if txt == "" {
 			continue
 		}
@@ -169,9 +168,14 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 			Text:    txt,
 			Final:   true,
 		})
-		parts = append(parts, txt)
+	}
+	said := oneLanguage(heard)
+	parts := make([]string, 0, len(wire))
+	for _, sg := range writeSegments(chineseWriter(req.Script, req.Terms), wire, said) {
+		parts = append(parts, sg.Text)
 	}
 	return SpeechResult{
+		Language:      said,
 		Text:          strings.Join(parts, "\n"),
 		Model:         req.Model,
 		LatencyMillis: time.Since(start).Milliseconds(),
