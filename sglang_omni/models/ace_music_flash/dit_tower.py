@@ -257,7 +257,7 @@ class FusedGDNLayer(nn.Module):
         positions: tuple[Tensor, Tensor],
         audio_start: int | None = None,
     ) -> Tensor:
-        del positions
+        """Accept positions for the shared fused-layer interface with FusedAttnLayer."""
         normed = self.input_layernorm(hidden)
         scan = normed.flip(1) if self.reverse_scan else normed
         bsz, seq_len, _ = scan.shape

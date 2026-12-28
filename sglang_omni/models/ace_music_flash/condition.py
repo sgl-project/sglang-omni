@@ -103,7 +103,7 @@ class Condition:
         return json.dumps(asdict(self), ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, payload: str) -> "Condition":
+    def from_json(cls, payload: str) -> Condition:
         parsed = json.loads(payload)
         if not isinstance(parsed, dict):
             raise TypeError("ACE condition payload must be a JSON object")
