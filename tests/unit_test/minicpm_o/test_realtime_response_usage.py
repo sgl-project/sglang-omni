@@ -18,19 +18,17 @@ from sglang_omni.models.minicpm_o.talker_session import TalkerAdapter
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.scheduling.session import SessionAppend, SessionContext
 from sglang_omni.serve.realtime.output import ResponseFinished, ResponseStarted
-from tests.unit_test.minicpm_o.test_cut_reply_status import (
+from tests.unit_test.fixtures.minicpm_o_sessions import (
     CODEC_VOCAB_SIZE,
     HIDDEN_SIZE,
-    TALKER_MAX_REQUEST_LENGTH,
-    talker_model,
-)
-from tests.unit_test.minicpm_o.test_thinker_window import IDENTITY as WINDOW_IDENTITY
-from tests.unit_test.minicpm_o.test_thinker_window import make_adapter
-from tests.unit_test.minicpm_o.test_vocoder_batch import (
     SPEAKING_TOKENS,
+    TALKER_MAX_REQUEST_LENGTH,
+    WINDOW_IDENTITY,
+    make_adapter,
     open_runtime,
     speech_append,
     speech_hooks,
+    talker_model,
 )
 
 IDENTITY = SessionIdentity("session", 0)

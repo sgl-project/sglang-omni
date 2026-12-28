@@ -19,18 +19,12 @@ from sglang.srt.mem_cache.memory_pool import (
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.session.session_controller import Session
 
-from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.minicpm_o.engine_builder import check_window_kv_cache
 from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexPipelineConfig,
-    MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
 )
-from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
-from sglang_omni.models.minicpm_o.special_tokens import REQUIRED_SPECIAL_TOKENS
-from sglang_omni.models.minicpm_o.thinker_state import MiniCPMOThinkerSessionState
-from sglang_omni.proto.session import SessionIdentity
 from sglang_omni.scheduling.sglang_backend.history_cut import (
     HistoryCut,
     cut_retained_kv,
@@ -38,40 +32,9 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
     retained_history_length,
 )
 from tests.unit_test.fixtures.accelerator import require_cuda
-
-IDENTITY = SessionIdentity("window")
-HEAD_DIM = 128
-ROPE_THETA = 1_000_000.0
-
-
-def make_adapter(window: MiniCPMODuplexWindow) -> ThinkerAdapter:
-    tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
-    tokenizer.convert_tokens_to_ids.side_effect = dict(
-        zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
-    ).get
-    # note (0xtoward): SGLang's RotaryEmbedding imports a vLLM kernel when no GPU is visible, so the tests build its cos_sin_cache rows.
-    angles = torch.outer(
-        torch.arange(8192, dtype=torch.float32),
-        1.0
-        / ROPE_THETA ** (torch.arange(0, HEAD_DIM, 2, dtype=torch.float32) / HEAD_DIM),
-    )
-    adapter = ThinkerAdapter(
-        tokenizer,
-        64,
-        random_seed=0,
-        window=window,
-        rotary_embedding=SimpleNamespace(
-            head_size=HEAD_DIM,
-            rotary_dim=HEAD_DIM,
-            is_neox_style=True,
-            cos_sin_cache=torch.cat((angles.cos(), angles.sin()), dim=-1),
-        ),
-        is_draft_enabled=True,
-    )
-    adapter.states[IDENTITY] = MiniCPMOThinkerSessionState(
-        sampling=MiniCPMODuplexSampling(), speech_detector=Mock(spec=StatelessVAD)
-    )
-    return adapter
+from tests.unit_test.fixtures.minicpm_o_sessions import HEAD_DIM, ROPE_THETA
+from tests.unit_test.fixtures.minicpm_o_sessions import WINDOW_IDENTITY as IDENTITY
+from tests.unit_test.fixtures.minicpm_o_sessions import make_adapter
 
 
 def checkpoint_kept_units(

@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import torch
 
 from sglang_omni.models.minicpm_o.components.code2wav import OUTPUT_SAMPLE_RATE
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
@@ -29,87 +28,18 @@ from sglang_omni.models.minicpm_o.native_config import (
 )
 from sglang_omni.models.minicpm_o.native_stages import SpeechHooks
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.scheduling.session import (
-    SessionAppend,
-    SessionContext,
-    SessionScheduler,
+from sglang_omni.scheduling.session import SessionScheduler
+from tests.unit_test.fixtures.minicpm_o_sessions import (
+    OPENED_HISTORY_FRAMES,
+    PRE_LOOKAHEAD,
+    SPEAKING_TOKENS,
+    UP_RATE,
+    FakeCode2Wav,
+    open_runtime,
+    speech_append,
+    speech_hooks,
 )
 from tests.unit_test.scheduling.test_session_batch import message, opens
-
-PRE_LOOKAHEAD = 3
-UP_RATE = 2
-# note (Junnan Li): Large enough that a session's pending-token list is a rounding error next to its caches.
-OPENED_HISTORY_FRAMES = 8192
-SPEAKING_TOKENS = list(range(CODEC_CHUNK_SIZE))
-
-
-class FakeToken2Wav:
-    def __init__(self) -> None:
-        self.flow = SimpleNamespace(pre_lookahead_len=PRE_LOOKAHEAD, up_rate=UP_RATE)
-        self.device = torch.device("cpu")
-        self.forward_sizes: list[int] = []
-        self.captured_graphs: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
-        self.vocoder_warm_ups: list[tuple[int, int]] = []
-
-    def capture_chunk_graphs(
-        self,
-        prompt: None,
-        caches: StreamCaches,
-        *,
-        stream_counts: tuple[int, ...],
-        frame_counts: tuple[int, ...],
-    ) -> None:
-        self.captured_graphs.append((stream_counts, frame_counts))
-
-    def warm_up_vocoder(self, max_rows: int, max_chunk_frames: int) -> None:
-        self.vocoder_warm_ups.append((max_rows, max_chunk_frames))
-
-    def open_stream(self, prompt: object) -> StreamCaches:
-        return {"history": torch.zeros(1, OPENED_HISTORY_FRAMES)}, {
-            "speech": torch.zeros(1, 0)
-        }
-
-    def stream_batch(
-        self, chunks: list[StreamChunk]
-    ) -> list[tuple[bytes, StreamCaches]]:
-        self.forward_sizes.append(len(chunks))
-        results = []
-        for chunk in chunks:
-            flow_cache, hift_cache = chunk.caches
-            history = flow_cache["history"].shape[1]
-            pcm = np.array(
-                chunk.token_ids + [history, int(chunk.is_last_chunk)], dtype="<i2"
-            ).tobytes()
-            results.append(
-                (pcm, ({"history": torch.zeros(1, history + 1)}, hift_cache))
-            )
-        return results
-
-
-class FakeCode2Wav:
-    def __init__(self) -> None:
-        self.token2wav = FakeToken2Wav()
-        self.decode_stream = torch.cpu.Stream()
-
-    def resolve_reference_key(self, reference: bytes) -> tuple[str, bytes]:
-        return reference.decode(), reference
-
-    def prepare_references(self, references: list[bytes]) -> list[None]:
-        return [None for _ in references]
-
-
-def open_runtime(
-    session_ids: list[str],
-    max_state_bytes_per_session: int = DEFAULT_SPEECH_STATE_BYTES_PER_SESSION,
-) -> MiniCPMOVocoderRuntime:
-    runtime = MiniCPMOVocoderRuntime(
-        FakeCode2Wav(),
-        max_state_bytes_per_session=max_state_bytes_per_session,
-        max_open_sessions=DEFAULT_MAX_SESSIONS,
-    )
-    for session_id in session_ids:
-        runtime.open_session(session_id, reference_audio=b"voice")
-    return runtime
 
 
 def request(
@@ -284,53 +214,12 @@ def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
     assert runtime.token2wav.vocoder_warm_ups == []
 
 
-def speech_hooks(runtime: MiniCPMOVocoderRuntime) -> SpeechHooks:
-    return SpeechHooks(
-        runtime, b"voice", gather_window_ms=DEFAULT_SPEECH_SETTINGS.gather_window_ms
-    )
-
-
 def test_speech_hooks_warm_the_vocoder_for_every_reachable_batch() -> None:
     runtime = open_runtime([])
     speech_hooks(runtime).warm_up_serving_thread()
     assert runtime.token2wav.vocoder_warm_ups == [
         (DEFAULT_MAX_SESSIONS, (CODEC_CHUNK_SIZE + PRE_LOOKAHEAD) * UP_RATE)
     ]
-
-
-def speech_append(
-    session_identity: SessionIdentity,
-    emitted: list[TimedChunk],
-    *,
-    codec_tokens: list[int],
-    is_listen: bool,
-    end_of_turn: bool = False,
-    eos: bool = False,
-) -> SessionAppend:
-    return SessionAppend(
-        chunk=TimedChunk("text", 0, 1000, 0, None, eos=eos),
-        payload=SimpleNamespace(
-            data=dict(
-                text="hi",
-                delegates=[],
-                codec_tokens=codec_tokens,
-                talker_conditions=[] if is_listen else [object()],
-                is_listen=is_listen,
-                end_of_turn=end_of_turn,
-                speech_turn_start=True,
-                is_speech_cut=False,
-                ends_previous_turn=False,
-                context_tokens=0,
-                text_tokens=0,
-                audio_tokens=len(codec_tokens),
-            )
-        ),
-        context=SessionContext(
-            session_identity=session_identity,
-            cancelled=threading.Event(),
-            emit=emitted.append,
-        ),
-    )
 
 
 @pytest.mark.parametrize(

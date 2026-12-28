@@ -204,6 +204,9 @@ def test_speech_unit_pcm_and_final_markers(
             "delegates": ["weather in Nanjing"],
             "is_speech_cut": True,
             "is_listen": False,
+            "context_tokens": 40,
+            "text_tokens": 2,
+            "audio_tokens": 2 * CODEC_CHUNK_SIZE,
         },
     )
     append = SessionAppend(
@@ -238,4 +241,8 @@ def test_speech_unit_pcm_and_final_markers(
     assert chunks[-1].eos
     assert chunks[-1].payload["end_of_turn"]
     assert chunks[-1].payload["is_speech_cut"]
+    assert [chunk.payload["usage"] for chunk in chunks] == [
+        *[None] * (len(chunks) - 1),
+        dict(context_tokens=40, text_tokens=2, audio_tokens=2 * CODEC_CHUNK_SIZE),
+    ]
     assert not runtime.sessions["session"].has_pending_turn

@@ -1191,12 +1191,13 @@ def test_a_stop_holds_the_listen_through_silence_until_the_user_speaks(
             is_interrupted=end_of_turn,
             hears_user=hears_user,
             delegates=[],
+            context_tokens=len(unit_request.input_ids),
+            text_tokens=0,
         )
-        for end_of_turn, hears_user in (
-            (True, False),
-            (False, False),
-            (False, True),
-            (False, False),
+        for (unit_request, _), (end_of_turn, hears_user) in zip(
+            finished_units,
+            ((True, False), (False, False), (False, True), (False, False)),
+            strict=True,
         )
     ]
     assert state.is_turn_ended is True
@@ -1264,6 +1265,8 @@ def test_the_input_end_reports_a_stop_no_unit_has_carried(
         is_interrupted=is_interrupted,
         hears_user=False,
         delegates=[],
+        context_tokens=None,
+        text_tokens=0,
     )
 
 
