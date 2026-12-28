@@ -20,6 +20,7 @@ AUTO_MERGE_WORKFLOW_PATH = (
 REVIEW_RELAY_WORKFLOW_PATH = (
     REPO_ROOT / ".github" / "workflows" / "sglive-voxt-auto-merge-review-relay.yaml"
 )
+PLAYGROUND_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "playground-test.yaml"
 HEAD_SHA = "a" * 40
 OLD_SHA = "b" * 40
 MAIN_SHA = "c" * 40
@@ -170,11 +171,13 @@ def load_yaml_mapping(path: Path) -> Mapping[str, object]:
     [
         ["Voxt/app/main.go"],
         ["examples/sglive/client/index.html"],
+        ["examples/sglive/gateway/executor/browser.py"],
         ["examples/sglive/tests/test_client_risk.py"],
         ["sglang_omni_mlx/runtime/asr.py"],
         [
             "Voxt/internal/sglive/risk.go",
             "examples/sglive/client/index.html",
+            "examples/sglive/gateway/server.py",
             "docs/cookbook/sglive.md",
         ],
         [
@@ -231,19 +234,6 @@ def test_find_out_of_scope_paths_accepts_sglive_voxt_and_mlx_files(
             ("sglang_omni/models/streaming_cascade/old.py",),
         ),
         (
-            [ChangedFile(filename="examples/sglive/gateway/executor/browser.py")],
-            ("examples/sglive/gateway/executor/browser.py",),
-        ),
-        (
-            [
-                ChangedFile(
-                    filename="examples/sglive/tests/moved.py",
-                    previous_filename="examples/sglive/gateway/server.py",
-                )
-            ],
-            ("examples/sglive/gateway/server.py",),
-        ),
-        (
             [ChangedFile(filename="Voxt/scripts/release.sh")],
             ("Voxt/scripts/release.sh",),
         ),
@@ -281,7 +271,7 @@ def test_find_out_of_scope_paths_accepts_sglive_voxt_and_mlx_files(
         ),
     ],
 )
-def test_find_out_of_scope_paths_blocks_core_gateway_release_workflow_and_rename_escapes(
+def test_find_out_of_scope_paths_blocks_core_release_workflow_and_rename_escapes(
     changed_files: list[ChangedFile],
     expected_blocked: tuple[str, ...],
 ) -> None:
@@ -388,6 +378,7 @@ def test_process_pull_request_merges_approved_sglive_client_pr_atomically() -> N
             make_check("lint", check_run_id=20, conclusion="success"),
             make_check("description", check_run_id=21, conclusion="success"),
             make_check("playback-test", check_run_id=22, conclusion="success"),
+            make_check("sglive-browser-guards", check_run_id=26, conclusion="success"),
             make_check("build-docs", check_run_id=23, conclusion="success"),
             make_check("doc-style-test", check_run_id=24, conclusion="success"),
             make_check("omni-ci-gate", check_run_id=25, conclusion="failure"),
@@ -598,6 +589,7 @@ def test_process_pull_request_keeps_passed_voxt_shards_after_later_skipped_label
                 make_check("lint", check_run_id=1),
                 make_check("description", check_run_id=2, conclusion="failure"),
                 make_check("playback-test", check_run_id=3),
+                make_check("sglive-browser-guards", check_run_id=6),
                 make_check("build-docs", check_run_id=4),
                 make_check("doc-style-test", check_run_id=5),
             ],
@@ -610,6 +602,7 @@ def test_process_pull_request_keeps_passed_voxt_shards_after_later_skipped_label
                 make_check("lint", check_run_id=1),
                 make_check("description", check_run_id=2),
                 make_check("playback-test", check_run_id=3),
+                make_check("sglive-browser-guards", check_run_id=6),
                 make_check("build-docs", check_run_id=4, conclusion="failure"),
                 make_check("doc-style-test", check_run_id=5),
             ],
@@ -727,10 +720,6 @@ def test_process_pull_request_enforces_mlx_metal_suite_when_labeled() -> None:
                 ChangedFile(filename="sglang_omni/models/streaming_cascade/session.py"),
             ],
             ("sglang_omni/models/streaming_cascade/session.py",),
-        ),
-        (
-            [ChangedFile(filename="examples/sglive/gateway/server.py")],
-            ("examples/sglive/gateway/server.py",),
         ),
         (
             [ChangedFile(filename="Voxt/scripts/release.sh")],
@@ -942,3 +931,129 @@ def test_auto_merge_workflows_enforce_trusted_default_branch_boundary() -> None:
     assert checkout_with.get("persist-credentials") == "false"
     assert relay_workflow.get("permissions") == {}
     assert relay_checkout_steps == []
+
+
+def test_process_pull_request_requires_sglive_browser_guards_for_gateway_changes() -> (
+    None
+):
+    gateway_files = [
+        ChangedFile(filename="examples/sglive/gateway/executor/browser.py"),
+        ChangedFile(filename="examples/sglive/tests/test_confirm_guards.py"),
+    ]
+    reviews = [make_review("JiaxinD", "APPROVED", commit_id=HEAD_SHA)]
+    permissions = {"JiaxinD": "write"}
+    stale_playback_only_client = RecordingGitHubClient(
+        pull_request=make_pull_request(
+            pull_number=7005,
+            reported_changed_files=len(gateway_files),
+        ),
+        changed_files=gateway_files,
+        reviews=reviews,
+        check_runs=[
+            make_check("lint", check_run_id=1),
+            make_check("description", check_run_id=2),
+            make_check("build-docs", check_run_id=3),
+            make_check("doc-style-test", check_run_id=4),
+            make_check("playback-test", check_run_id=5),
+        ],
+        permissions=permissions,
+    )
+    ready_client = RecordingGitHubClient(
+        pull_request=make_pull_request(
+            pull_number=7005,
+            reported_changed_files=len(gateway_files),
+        ),
+        changed_files=gateway_files,
+        reviews=reviews,
+        check_runs=[
+            make_check("lint", check_run_id=1),
+            make_check("description", check_run_id=2),
+            make_check("build-docs", check_run_id=3),
+            make_check("doc-style-test", check_run_id=4),
+            make_check("playback-test", check_run_id=5),
+            make_check("sglive-browser-guards", check_run_id=6),
+        ],
+        permissions=permissions,
+    )
+
+    waiting_decision = AUTO_MERGE.process_pull_request(7005, stale_playback_only_client)
+    merged_decision = AUTO_MERGE.process_pull_request(7005, ready_client)
+
+    assert waiting_decision.status == "waiting"
+    assert waiting_decision.missing_checks == ("sglive-browser-guards",)
+    assert stale_playback_only_client.merge_calls == []
+    assert merged_decision.status == "merged"
+    assert ready_client.merge_calls == [
+        (7005, HEAD_SHA, "[Fix][SGLive] Guard browser click (#7005)")
+    ]
+
+
+def test_playground_test_workflow_runs_chromium_browser_guards_for_sglive_changes() -> (
+    None
+):
+    workflow = load_yaml_mapping(PLAYGROUND_WORKFLOW_PATH)
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, Mapping)
+    playback_job = jobs["playback-test"]
+    browser_guards_job = jobs["sglive-browser-guards"]
+    assert isinstance(playback_job, Mapping)
+    assert isinstance(browser_guards_job, Mapping)
+    playback_steps = playback_job["steps"]
+    guard_steps = browser_guards_job["steps"]
+    assert isinstance(playback_steps, list)
+    assert isinstance(guard_steps, list)
+    playback_run_blocks = "\n".join(
+        str(step.get("run", "")) for step in playback_steps if isinstance(step, Mapping)
+    )
+    guard_run_blocks = "\n".join(
+        str(step.get("run", "")) for step in guard_steps if isinstance(step, Mapping)
+    )
+
+    assert (
+        "git diff --quiet HEAD^1 HEAD -- examples/sglive/ .github/workflows/playground-test.yaml"
+        in playback_run_blocks
+    )
+    assert browser_guards_job.get("needs") == ["playback-test"]
+    assert (
+        browser_guards_job.get("if")
+        == "needs.playback-test.outputs.run_browser_guards == 'true'"
+    )
+    assert "playwright install --with-deps chromium" in guard_run_blocks
+    assert "sync_playwright" in guard_run_blocks
+    assert "set -o pipefail" in guard_run_blocks
+    assert "tests/test_confirm_guards.py" in guard_run_blocks
+    assert "tests/test_release_on_stop.py" in guard_run_blocks
+    assert "no Chromium for Playwright" in guard_run_blocks
+    assert "exit 1" in guard_run_blocks
+
+
+def test_process_pull_request_blocks_when_latest_sglive_browser_guards_run_is_skipped() -> (
+    None
+):
+    gateway_files = [
+        ChangedFile(filename="examples/sglive/gateway/executor/browser.py"),
+    ]
+    client = RecordingGitHubClient(
+        pull_request=make_pull_request(
+            pull_number=7006,
+            reported_changed_files=len(gateway_files),
+        ),
+        changed_files=gateway_files,
+        reviews=[make_review("JiaxinD", "APPROVED", commit_id=HEAD_SHA)],
+        check_runs=[
+            make_check("lint", check_run_id=1),
+            make_check("description", check_run_id=2),
+            make_check("build-docs", check_run_id=3),
+            make_check("doc-style-test", check_run_id=4),
+            make_check("playback-test", check_run_id=5),
+            make_check("sglive-browser-guards", check_run_id=6, conclusion="success"),
+            make_check("sglive-browser-guards", check_run_id=7, conclusion="skipped"),
+        ],
+        permissions={"JiaxinD": "write"},
+    )
+
+    decision = AUTO_MERGE.process_pull_request(7006, client)
+
+    assert decision.status == "blocked"
+    assert decision.failed_checks == ("sglive-browser-guards=skipped",)
+    assert client.merge_calls == []

@@ -32,9 +32,6 @@ ALLOWED_EXACT_PATHS = frozenset(
     }
 )
 DISALLOWED_PATH_PREFIXES = (
-    # note (0xtoward): gateway stays manual until playground-test.yaml installs
-    # Chromium and runs test_confirm_guards.py and test_release_on_stop.py.
-    "examples/sglive/gateway/",
     # note (0xtoward): release and packaging scripts execute under voxt-release
     # signing secrets after merge, so they require manual review and merge.
     "Voxt/scripts/release",
@@ -56,6 +53,7 @@ PLAYGROUND_TRIGGER_EXACT_PATHS = frozenset(
     }
 )
 PR_DESCRIPTION_CHECK = "description"
+SGLIVE_BROWSER_GUARDS_CHECK = "sglive-browser-guards"
 VOXT_GO_SHARD_CHECKS = (
     "go (rest)",
     "go (0)",
@@ -82,6 +80,15 @@ IGNORED_CHECK_NAMES = frozenset(
     }
 )
 SKIPPED_CHECK_CONCLUSIONS = frozenset({"skipped", "neutral"})
+SKIPPABLE_LABEL_RETRIGGER_CHECKS = frozenset(
+    (
+        *VOXT_GO_SHARD_CHECKS,
+        MAC_VOXT_HELPER_CHECK,
+        MAC_NATIVE_RUNTIME_CHECK,
+        MAC_METAL_GATE_CHECK,
+        MAC_METAL_SUITE_CHECK,
+    )
+)
 PULL_REQUEST_RUN_TITLE_PATTERN = re.compile(
     r"\(PR #(?P<pull_number>\d+) @ (?P<head_sha>[0-9a-f]{40})\)$",
     re.IGNORECASE,
@@ -330,6 +337,10 @@ def required_check_names_for_pull(
         required.append("playback-test")
     else:
         pass
+    if any(path.startswith("examples/sglive/") for path in all_paths):
+        required.append(SGLIVE_BROWSER_GUARDS_CHECK)
+    else:
+        pass
 
     if touches_non_mac_tree:
         required.extend(DOCS_CHECK_NAMES)
@@ -394,9 +405,13 @@ def latest_check_runs_by_name(
             existing = latest.get(check_run.name)
         if existing is None:
             latest[check_run.name] = check_run
-        elif is_skipped_check_run(check_run) and not is_skipped_check_run(existing):
-            # note (0xtoward): voxtnew-ci creates skipped matrix runs on later unrelated
-            # label events; keep the earlier non-skipped outcome for the same head SHA.
+        elif (
+            check_run.name in SKIPPABLE_LABEL_RETRIGGER_CHECKS
+            and is_skipped_check_run(check_run)
+            and not is_skipped_check_run(existing)
+        ):
+            # note (0xtoward): voxtnew-ci and mac workflows emit skipped runs on later
+            # unrelated label events; keep the earlier non-skipped outcome only for them.
             continue
         else:
             latest[check_run.name] = check_run
