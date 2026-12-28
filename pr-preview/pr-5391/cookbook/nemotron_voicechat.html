@@ -54,7 +54,7 @@
     <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
     <script src="../_static/js/sidebar_company_toggle.js?v=a607c0d6"></script>
     <script src="../_static/js/qwen3_omni_server_generator.js?v=d7738e8a"></script>
-    <script src="../_static/js/ming_omni_server_generator.js?v=7979a72f"></script>
+    <script src="../_static/js/ming_omni_server_generator.js?v=faabc35a"></script>
     <script src="../_static/js/voxt_anim.js?v=29b2ca9c"></script>
     <link rel="icon" href="../_static/logo.ico"/>
     <link rel="index" title="Index" href="../genindex.html" />
@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 22, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 28, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5391 at commit bbfb646a44e0. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5391 at commit b27a0280bed4. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -270,6 +270,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/adventists_ai.html">Adventists AI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="sophon_realtime.html">Sophon-Realtime</a></li>
+<li class="toctree-l2"><a class="reference internal" href="sophon_realtime_v2.html">Sophon-Realtime v2</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/fireredteam.html">FireRedTeam</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -304,6 +305,10 @@
 <li class="toctree-l2"><a class="reference internal" href="ming_tts.html">Ming-Omni-TTS</a></li>
 </ul>
 </details></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="companies/kyutai.html">Kyutai</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="moshi.html">Moshi</a></li>
+</ul>
+</details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/map.html">M·A·P</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="yue2.html">YuE2</a></li>
 </ul>
@@ -331,6 +336,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openmoss.html">OpenMOSS</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -663,6 +669,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-codec-chunk-sizes">Streaming codec chunk sizes</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-conversation">Realtime conversation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#offline-request-parameters">Offline request parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tool-calling">Tool calling</a></li>
@@ -713,7 +720,7 @@
 <li><p>Leave trailing silence after the caller’s last words. The model answers only while it hears silence, so a clip that ends immediately after the question yields a short or empty reply.</p></li>
 </ul>
 <p>The reply text is the thinker’s spoken tokens only; frames where the model is listening carry a marker token and are dropped from the text.</p>
-<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-voicechat-speech-to-speech-two-xpus"><span class="std std-ref">Nemotron VoiceChat XPU recipe</span></a>.</p>
+<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-voicechat-speech-to-speech-two-xpus"><span class="std std-ref">Nemotron VoiceChat XPU recipe</span></a>. For Intel CPUs, see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>.</p>
 <section id="streaming-codec-chunk-sizes">
 <h3>Streaming codec chunk sizes<a class="headerlink" href="#streaming-codec-chunk-sizes" title="Link to this heading">#</a></h3>
 <p>The offline pipeline enables the <code class="docutils literal notranslate"><span class="pre">(1,</span> <span class="pre">1,</span> <span class="pre">1,</span> <span class="pre">1,</span> <span class="pre">2,</span> <span class="pre">2,</span> <span class="pre">4)</span></code> chunk ramp by default to reduce decoder calls and audio transfers. To disable the ramp and decode one codec frame at a time, set the code2wav factory’s <code class="docutils literal notranslate"><span class="pre">chunk_frames</span></code>:</p>
@@ -743,6 +750,54 @@ sgl-omni<span class="w"> </span>config<span class="w"> </span>explain<span class
 <p>Each entry is the number of <strong>new</strong> codec frames to collect for a decode; the last entry repeats for the rest of the request. The default ramp emits four small chunks before growing to two frames and then four (320 ms of audio per steady chunk). <code class="docutils literal notranslate"><span class="pre">(1,)</span></code> restores the previous single-frame cadence. The schedule restarts for each request, and end-of-stream flushes a partially filled chunk.</p>
 <p>Larger chunks trade playback arrival frequency for fewer decoder calls. Measure both first-chunk latency and playback underruns with the intended client buffer when choosing a schedule. This setting does not control the native realtime duplex pipeline. Chunk sizes must be positive integers and leave enough history in the 16-frame decode window for the checkpoint’s causal decoder and held-back tail; empty or null schedules and non-positive or non-integer entries fail during configuration resolution. The decoder-dependent window limit is checked when the code2wav scheduler is created.</p>
 </section>
+</section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> as in the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>; VoiceChat needs no extra packages on CPU. It needs an Intel Xeon with AMX and refuses to start without it, or with <code class="docutils literal notranslate"><span class="pre">float32</span></code> engines. Download the files in <a class="reference internal" href="#prerequisites"><span class="std std-ref">Prerequisites</span></a>, then run the offline example with the CPU engine:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>examples/run_nemotron_voicechat.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>/path/to/NVIDIA-NemotronLabs-VoiceChat-11B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--audio<span class="w"> </span>/path/to/NVIDIA-NemotronLabs-VoiceChat-11B/turn_taking.wav<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--out<span class="w"> </span>reply.wav
+</pre></div>
+</div>
+<p>The thinker and talker backbones run in bf16, without graphs; perception, the talker’s sampling head and the codec stay in fp32. In the <code class="docutils literal notranslate"><span class="pre">session</span></code> and tool-calling variants the thinker’s linear layers run in INT8 instead, converted from the checkpoint at startup, because a live frame leaves no time to read the bf16 weights from memory. <code class="docutils literal notranslate"><span class="pre">--thinker.engine.quantization</span> <span class="pre">unquant</span></code> restores bf16 there, and <code class="docutils literal notranslate"><span class="pre">--thinker.engine.quantization</span> <span class="pre">w8a8_int8</span></code> selects INT8 for offline runs.</p>
+<p>Each stage runs in its own process with a quarter of a NUMA node’s cores as OpenMP threads, at most 32. Set <code class="docutils literal notranslate"><span class="pre">--thinker.env.OMP_NUM_THREADS</span></code>, or the same flag for <code class="docutils literal notranslate"><span class="pre">perception</span></code>, <code class="docutils literal notranslate"><span class="pre">talker</span></code> or <code class="docutils literal notranslate"><span class="pre">code2wav</span></code>, to change it. An engine runs two OpenMP pools, so keep its thread count at no more than half of the cores it may use: beyond that OpenMP threads sleep at every barrier, and a 14 s clip took 82 s with 96 thinker threads against 24 s with 32. The same limit applies to a core list you set in <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code>.</p>
+<p>Only <code class="docutils literal notranslate"><span class="pre">tp_size=1</span></code> is supported, on every device.</p>
+<p>The KV pools hold <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> contexts of 6144 tokens rather than a share of host memory. An explicit <code class="docutils literal notranslate"><span class="pre">--talker.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--talker.engine.kv_cache_bytes</span></code> takes precedence, and the same flags work for <code class="docutils literal notranslate"><span class="pre">thinker</span></code>.</p>
+<p>Measured on an Intel Xeon 6980P (2 sockets, 256 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0, on an otherwise idle host. Offline values cover three runs each of <code class="docutils literal notranslate"><span class="pre">interruptions.wav</span></code> (30 s) and <code class="docutils literal notranslate"><span class="pre">turn_taking.wav</span></code> (41 s):</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head text-right"><p>bf16 thinker</p></th>
+<th class="head text-right"><p>INT8 thinker</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Offline RTF</p></td>
+<td class="text-right"><p>1.62-1.68</p></td>
+<td class="text-right"><p>1.17-1.22</p></td>
+</tr>
+<tr class="row-odd"><td><p>Offline time to first audio, 30 s clip</p></td>
+<td class="text-right"><p>14.2-15.3 s</p></td>
+<td class="text-right"><p>13.1-14.3 s</p></td>
+</tr>
+<tr class="row-even"><td><p>Offline time to first audio, 41 s clip</p></td>
+<td class="text-right"><p>18.9-20.6 s</p></td>
+<td class="text-right"><p>17.4-18.7 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Realtime session, time per 80 ms unit</p></td>
+<td class="text-right"><p>104 ms</p></td>
+<td class="text-right"><p>71 ms</p></td>
+</tr>
+<tr class="row-even"><td><p>Resident memory while serving</p></td>
+<td class="text-right"><p>30 GiB</p></td>
+<td class="text-right"><p>23 GiB</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>With the INT8 thinker one live conversation keeps up on this host: over recordings of 14 to 84 s the reply stayed about 285 ms behind the input. It uses about 75 cores. Two conversations at once take 1.7 times as long as the speech they cover, and one conversation with the server limited to 48 cores 1.4 times, so both fall steadily behind.</p>
+<p>INT8 changes the reply where bf16 has two nearly equal choices for the next token: given the same history, the two differ on 9 of 875 frames, all with bf16 logits at most 0.25 apart. The replies are then worded differently.</p>
 </section>
 <section id="realtime-conversation">
 <h2>Realtime conversation<a class="headerlink" href="#realtime-conversation" title="Link to this heading">#</a></h2>
@@ -854,6 +909,7 @@ sgl-omni<span class="w"> </span>config<span class="w"> </span>explain<span class
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-codec-chunk-sizes">Streaming codec chunk sizes</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-conversation">Realtime conversation</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#offline-request-parameters">Offline request parameters</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#tool-calling">Tool calling</a></li>
@@ -892,7 +948,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 22, 2026.
+  Last updated on Dec 28, 2026.
   <br/>
 </p>
   </div>
