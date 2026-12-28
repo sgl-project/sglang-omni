@@ -79,6 +79,8 @@ func TestHomeReadiness(t *testing.T) {
 	if a.shownPath() != remotePath || !a.provDlg.open || a.provDlg.id != "custom" {
 		t.Fatalf("Home LLM setup opened %q on %s, dialog %v", a.provDlg.id, a.shownPath(), a.provDlg.open)
 	}
+	a.provDlg = providerDialog{}
+	frames(tt)
 	a.navigate("/home")
 
 	// A speech model only: the language model is missing.
