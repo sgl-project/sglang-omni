@@ -16,6 +16,7 @@ from sglang_omni.config.schema import (
 )
 from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import effective_cpu_count
 
 PACKAGE = "sglang_omni.models.fishaudio_drama3"
 DEFAULT_CONTEXT_LENGTH = 16384
@@ -54,6 +55,9 @@ DEFAULT_DECODE_DTYPE: Literal["float32", "float16"] = (
     "float32" if current_platform.is_cpu() else "float16"
 )
 DEFAULT_WINDOW_CUDA_GRAPHS = not current_platform.is_cpu()
+# The engine process runs three OpenMP teams (main, engine and vocoder threads). When they total more threads than its NUMA node has cores, libgomp sleeps at every barrier and generation slows about tenfold.
+CPU_OPENMP_TEAMS = 3
+CPU_MAX_OPENMP_THREADS = 32
 VOCODER_WINDOW_FIELDS = (
     "stream_stride",
     "stream_followup_stride_ramp",
@@ -346,6 +350,17 @@ class Drama3PipelineConfig(PipelineConfig):
             }
         else:
             return {}
+
+    def resolved_env_defaults(self) -> dict[str, str]:
+        if current_platform.is_cpu():
+            cores = min(
+                effective_cpu_count(),
+                current_platform.get_process_thread_budget() or CPU_MAX_OPENMP_THREADS,
+            )
+            threads = min(max(cores // CPU_OPENMP_TEAMS, 1), CPU_MAX_OPENMP_THREADS)
+            return {"OMP_NUM_THREADS": str(threads), **self.env_defaults}
+        else:
+            return dict(self.env_defaults)
 
     def supports_uploaded_voice_references(self) -> bool:
         return True

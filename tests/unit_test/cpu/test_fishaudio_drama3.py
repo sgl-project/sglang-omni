@@ -14,6 +14,7 @@ from sglang.srt.layers.moe.fused_moe_triton import FusedMoE
 from sglang.srt.layers.quantization import CPU_QUANTIZATION_METHODS
 from sglang.srt.utils import cpu_has_amx_support
 
+from sglang_omni.models.fishaudio_drama3 import config as drama3_config
 from sglang_omni.models.fishaudio_drama3 import engine_builder, quantization
 from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.fishaudio_drama3.engine_builder import Drama3EngineBuilder
@@ -229,3 +230,37 @@ def test_default_pipeline_needs_no_accelerator() -> None:
     assert config.stage_named("vocoder").factory.decode_dtype == "float32"
     assert config.stage_named("vocoder").factory.window_cuda_graphs is False
     assert engine_defaults["attention_backend"] == "intel_amx"
+
+
+@pytest.mark.parametrize(
+    ("is_cpu", "node_cores", "allowed_cores", "written", "expected"),
+    [
+        (True, 128, 512, {}, "32"),
+        (True, 48, 192, {}, "16"),
+        (True, 128, 12, {}, "4"),
+        (True, 2, 2, {}, "1"),
+        (True, 128, 512, {"OMP_NUM_THREADS": "7"}, "7"),
+        (False, None, 512, {}, None),
+    ],
+)
+def test_the_engine_process_openmp_teams_fit_one_numa_node(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cpu: bool,
+    node_cores: int | None,
+    allowed_cores: int,
+    written: dict[str, str],
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(
+        drama3_config,
+        "current_platform",
+        SimpleNamespace(
+            is_cpu=lambda: is_cpu, get_process_thread_budget=lambda: node_cores
+        ),
+    )
+    monkeypatch.setattr(drama3_config, "effective_cpu_count", lambda: allowed_cores)
+    config = Drama3PipelineConfig(model_path="unused", env_defaults=written)
+
+    defaults = config.resolved_env_defaults()
+
+    assert defaults.get("OMP_NUM_THREADS") == expected
