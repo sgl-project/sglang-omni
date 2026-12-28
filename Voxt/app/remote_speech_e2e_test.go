@@ -7,7 +7,6 @@ package main
 // setup and its key.
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -156,11 +155,11 @@ func TestRemoteSpeechFlashDialog(t *testing.T) {
 	})
 	a.navigate(modelsPath)
 	a.openProviderDialog(local.ASR, "doubao")
-	if !has(tt, "Remote speech recognition · the recording, once you stop") || has(tt, "Remote speech recognition · realtime, while you speak") {
+	if !has(tt, "Online speech recognition once you stop") || has(tt, "Online speech recognition while you speak") {
 		t.Fatalf("the flash recognition's dialog: %q", firstTexts(tt))
 	}
 	a.provDlg.model = doubao.ModelV2
-	if !has(tt, "Remote speech recognition · realtime, while you speak") {
+	if !has(tt, "Online speech recognition while you speak") {
 		t.Errorf("the streaming model's dialog: %q", firstTexts(tt))
 	}
 }
@@ -251,10 +250,10 @@ func TestRemoteSpeechPage(t *testing.T) {
 	keys := &memKeys{m: map[string]string{}}
 	useKeys(t, keys)
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
 	a.navigate(modelsPath)
-	frames(tt)
 	if !has(tt, "Online services") || hasExact(tt, "Set up") || !has(tt, "OpenAI Transcribe") {
-		t.Fatal("no speech services in Settings → Speech models, or a Set up group with none set up")
+		t.Fatal("no speech services in Settings › Models, or a Set up group with none set up")
 	}
 	// A service that takes no key from a server on this Mac says so.
 	keyless := platformText("Optional for a server on this Mac. Saved in this Mac's Keychain.")
@@ -287,26 +286,26 @@ func TestRemoteSpeechPage(t *testing.T) {
 	if strings.Contains(string(raw), "token-0123") {
 		t.Fatal("the key is in the settings")
 	}
-	if !hasExact(tt, "Set up") || !has(tt, "Used by Transcribe · Translate · Rewrite") {
+	if !has(tt, "Used by Transcribe, Translate, Rewrite") {
 		t.Errorf("the card does not say where Doubao is used: %q", tt.Texts())
 	}
 	if before != "both" || a.problemCode[problemModels] != "llm" {
 		t.Errorf("the sidebar's card: %q, then %q", before, a.problemCode[problemModels])
 	}
 	m, ok := a.featureModel(local.ASR, hotkey.Transcribe)
-	if !ok || m.ID != "doubao" || m.Name != "Doubao (Volcengine) · volc.seedasr.sauc.duration" {
+	if !ok || m.ID != "doubao" || m.Name != "Doubao (Volcengine)" {
 		t.Fatalf("Transcribe's speech model %+v %v", m, ok)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.ASR = "doubao" })
-	a.navigate("/transcribe")
+	a.navigate("/settings/transcribe")
 	frames(tt)
-	if !has(tt, "Doubao (Volcengine) · volc.seedasr.sauc.duration") {
+	if !has(tt, "Doubao (Volcengine)") {
 		t.Error("Transcribe's speech menu does not show the remote service")
 	}
 	a.navigate(modelsPath)
 	frames(tt)
 	scrollToText(tt, "Doubao (Volcengine)")
-	click(t, tt, "Doubao (Volcengine)")
+	clickControl(t, tt, "Doubao (Volcengine)") // the row, not the menus that show its name
 	frames(tt)
 	click(t, tt, "Remove Doubao (Volcengine)")
 	frames(tt)
@@ -338,14 +337,14 @@ func TestMuseSpeechSetup(t *testing.T) {
 	keys := &memKeys{m: map[string]string{}}
 	useKeys(t, keys)
 	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
 	a.navigate(modelsPath)
-	frames(tt)
-	scrollToText(tt, "Meta Muse Voice")
+	scrollSettingsToText(tt, "Meta Muse Voice")
 	click(t, tt, "Meta Muse Voice")
 	frames(tt)
 	d := &a.provDlg
 	if d.model != "muse-voice-transcribe-1.0" || d.kind != local.ASR || hasExact(tt, "Recognition prompt") ||
-		!has(tt, "Remote speech recognition · realtime, while you speak") {
+		!has(tt, "Online speech recognition while you speak") {
 		t.Fatalf("Muse setup: %q, %q", d.model, tt.Texts())
 	}
 	d.key = "mock-muse-key"
@@ -373,7 +372,7 @@ func TestMuseSpeechSetup(t *testing.T) {
 		c.WriteText(`{"type":"transcript","transcript":"","final":true,"audioProcessedMs":1000}`)
 	})
 	click(t, tt, "Test connection")
-	if d.test.res.Err != nil || !hasPrefix(tt, "Connection OK") {
+	if d.test.res.Err != nil || !hasPrefix(tt, "Connected, replied in") {
 		t.Fatalf("test connection: %v, %q", d.test.res.Err, firstTexts(tt))
 	}
 	click(t, tt, "Save")
@@ -381,121 +380,5 @@ func TestMuseSpeechSetup(t *testing.T) {
 	model, ok := a.featureModel(local.ASR, hotkey.Transcribe)
 	if !ok || model.ID != "muse" || !model.Stream || keys.m["asr.muse"] != "mock-muse-key" || len(a.installed(local.LLM)) != 0 {
 		t.Fatalf("Transcribe's speech model: %+v, ready %v", model, ok)
-	}
-}
-
-// No preview means a silent connection check. With a preview and no
-// final text, the socket drops after the commit acknowledgment.
-func openAILiveServer(t *testing.T, key, preview, transcript string) string {
-	t.Helper()
-	return asrtest.WSServer(t, "/v1/realtime", func(c *asrtest.Conn) {
-		if c.Req.URL.Query().Get("intent") != "transcription" || c.Req.Header.Get("Authorization") != "Bearer "+key {
-			t.Error("wrong live endpoint or key")
-		}
-		var languages []string
-		if preview != "" {
-			languages = []string{"zh", "en"}
-		}
-		c.CheckOpenAISetup("", nil, languages)
-		c.WriteText(asrtest.OpenAILiveSession)
-		var pcm []byte
-		if !c.ReadOpenAIAudio(func(frame []byte) {
-			if len(pcm) == 0 && preview != "" {
-				c.WriteText(fmt.Sprintf(`{"type":"conversation.item.input_audio_transcription.delta","item_id":"1","delta":%q}`, preview))
-			}
-			pcm = append(pcm, frame...)
-		}) {
-			return
-		}
-		if preview == "" && !bytes.Equal(pcm, make([]byte, 24000*2)) {
-			t.Error("connection check should send one second of silence")
-		}
-		c.WriteText(`{"type":"input_audio_buffer.committed","item_id":"1"}`)
-		if preview != "" && transcript == "" {
-			return
-		}
-		c.WriteText(fmt.Sprintf(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"1","transcript":%q}`, transcript))
-	})
-}
-
-func TestRemoteSpeechOpenAILive(t *testing.T) {
-	for _, tc := range []struct{ name, final, want string }{
-		{"corrected", "你好，Voxt。", "你好，Voxt。"},
-		{"disconnected after stop", "", "你好"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			url := openAILiveServer(t, "live-test-key", "你好", tc.final)
-			useKeys(t, &memKeys{m: map[string]string{"asr.openai-live": "live-test-key", "asr.openai": "file-test-key"}})
-			ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(600, "transcribe/0", proto.PhaseTrigger))
-			a := newSessionApp(t, ev, func(s *settings.Settings) {
-				s.Features.Transcribe.Enhance = false
-				s.Features.Transcribe.ASR = "openai-live"
-				s.General.MainLanguage = "zh"
-				s.General.OtherLanguages = []string{"en"}
-				s.Providers.ASR = []settings.Provider{{ID: "openai", Endpoint: "http://127.0.0.1:1"}, {ID: "openai-live", Endpoint: url}}
-			}, local.NotInstalled{})
-			sawLive := false
-			a.pump("the end", func() bool {
-				sawLive = sawLive || a.sess.Partial == "你好"
-				return a.sess.State.Ended()
-			})
-			if end := a.sess; !sawLive || end.State != session.Done || end.Result != tc.want || !end.Inserted || end.ASR.ID != "openai-live" {
-				t.Fatalf("preview %v, end %+v", sawLive, end)
-			}
-			if got := a.pasted(); len(got) != 1 || got[0].Text != tc.want {
-				t.Fatalf("expected one paste of %q, got %+v", tc.want, got)
-			}
-			// Voxt's recovery policy (behavior.md 5.5a) flags a rescued preview.
-			problem := a.sess.Problem
-			if tc.final == "" {
-				if problem == nil || problem.Code != session.ProblemASR || !problem.Degraded {
-					t.Fatalf("missing recovery warning: %+v", problem)
-				}
-			} else if problem != nil {
-				t.Fatalf("unexpected warning: %+v", problem)
-			}
-		})
-	}
-}
-
-// Adding and removing live dictation must preserve the user's configured
-// upload service, including its custom endpoint and Keychain entry.
-func TestOpenAILiveSpeechSetup(t *testing.T) {
-	keys := &memKeys{m: map[string]string{"asr.openai": "file-key"}}
-	useKeys(t, keys)
-	a, _, tt := newTestApp(t)
-	file := settings.Provider{ID: "openai", Endpoint: "https://files.example.com/v1", Model: "whisper-1"}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Providers.ASR = []settings.Provider{file}
-		s.Features.Transcribe.ASR = file.ID
-	})
-	a.navigate(modelsPath)
-	frames(tt)
-	scrollSettingsToText(tt, "OpenAI Live Transcribe")
-	clickControl(t, tt, "OpenAI Live Transcribe")
-	if a.provDlg.model != "gpt-live-transcribe" || a.provDlg.key != "" || !has(tt, platformText("Saved in this Mac's Keychain.")) || !has(tt, "Remote speech recognition · realtime, while you speak") {
-		t.Fatalf("live settings: %s, %q", a.provDlg.model, firstTexts(tt))
-	}
-	a.provDlg.key = "live-key"
-	a.provDlg.endpoint = openAILiveServer(t, "live-key", "", "")
-	click(t, tt, "Test connection")
-	if err := a.provDlg.test.res.Err; err != nil || !hasPrefix(tt, "Connection OK") {
-		t.Fatalf("live connection test: %v, %q", err, firstTexts(tt))
-	}
-	click(t, tt, "Save")
-	frames(tt)
-	if _, ok := a.setupOf(local.ASR, "openai-live"); !ok || keys.m["asr.openai-live"] != "live-key" || keys.m["asr.openai"] != "file-key" {
-		t.Fatal("the two services did not retain separate credentials")
-	}
-	tt.Advance(10 * time.Second) // let the saved notification leave the dialog's footer
-	frames(tt)
-	a.openProviderDialog(local.ASR, "openai-live")
-	clickControl(t, tt, "Remove OpenAI Live Transcribe")
-	frames(tt)
-	saved := a.lib.settings.Get()
-	if len(saved.Providers.ASR) != 1 || saved.Providers.ASR[0].Endpoint != file.Endpoint ||
-		saved.Providers.ASR[0].Model != file.Model || saved.Features.Transcribe.ASR != file.ID ||
-		keys.m["asr.openai"] != "file-key" || keys.m["asr.openai-live"] != "" {
-		t.Fatalf("after remove: %d services, selected=%q, file key preserved=%v, live key removed=%v", len(saved.Providers.ASR), saved.Features.Transcribe.ASR, keys.m["asr.openai"] == "file-key", keys.m["asr.openai-live"] == "")
 	}
 }

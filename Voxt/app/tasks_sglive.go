@@ -41,6 +41,7 @@ const (
 	reasonSGLiveInUse  harness.Reason = "sglive-in-use" // another client has its desktop
 	reasonSGLiveModel  harness.Reason = "sglive-model"  // the gateway did not reach its model
 	reasonSGLiveScreen harness.Reason = "sglive-screen" // it could not read or use the screen
+	reasonSGLiveUnseen harness.Reason = "sglive-unseen" // Voxt, which looks for it, may not record the screen
 	reasonSGLiveError  harness.Reason = "sglive-error"  // any other error of the gateway
 	reasonSGLiveMoved  harness.Reason = "sglive-moved"  // another app is in front than the one the user spoke in
 	reasonSGLivePrompt harness.Reason = "sglive-prompt" // macOS asks the user something in a system dialog
@@ -75,7 +76,7 @@ func (a *app) useSGLive(endpoint string) {
 	a.tasks.sglive, a.tellComposing, a.sgliveTypes, a.sgliveSends = true, link.compose, link.typesHere, link.sends
 	a.findHarness = func() (string, error) { return "sglive", nil }
 	a.newTaskRun = func(cfg harness.Config) taskRun {
-		return &sgliveRun{link: link, changes: make(chan struct{}, 1), snap: harness.Snapshot{ID: cfg.ID, State: harness.Waiting}}
+		return &sgliveRun{link: link, conversation: rand.Text(), changes: make(chan struct{}, 1), snap: harness.Snapshot{ID: cfg.ID, State: harness.Waiting}}
 	}
 }
 
@@ -120,6 +121,7 @@ type sgliveLink struct {
 	endpoint string
 	turned   func(harness.Snapshot) // a task took words, or ended; called with mu held
 	joined   func()                 // a gateway was reached; may be nil
+	maySee   func() bool            // whether Voxt may record the screen, which it asks macOS for; may be nil
 	wire     sync.Mutex             // keeps dialing and messages in order; taken before mu
 
 	mu        sync.Mutex // guards the rest, and every run
@@ -143,13 +145,15 @@ type sgliveLink struct {
 type sgliveRun struct {
 	link    *sgliveLink
 	changes chan struct{}
-	snap    harness.Snapshot
-	turn    sglive.Turn
-	sent    map[string]*sgliveScreen // the requests of turn
-	screen  sgliveScreen             // where the next words were said
-	blocked harness.Reason           // why Voxt did not look or type: reasonSGLiveMoved, reasonSGLivePrompt or none
-	press   *sglivePress             // the click that waits for the user's yes
-	replied sgliveScreen             // the last answer, and where the user was; needs link.mu
+	// All tasks share the connection. This keeps the words of one out of the memory of another.
+	conversation string
+	snap         harness.Snapshot
+	turn         sglive.Turn
+	sent         map[string]*sgliveScreen // the requests of turn
+	screen       sgliveScreen             // where the next words were said
+	blocked      harness.Reason           // why Voxt did not look or type: reasonSGLiveMoved, reasonSGLivePrompt or none
+	press        *sglivePress             // the click that waits for the user's yes
+	replied      sgliveScreen             // the last answer, and where the user was; needs link.mu
 }
 
 func (r *sgliveRun) Start()                               {}
@@ -167,7 +171,7 @@ func (r *sgliveRun) Snapshot() harness.Snapshot {
 // SayWithBackup sends words as a request, which replaces the running one. The
 // selected text stays here: the gateway sees the screen, and would obey a
 // stop word in it.
-func (r *sgliveRun) SayWithBackup(words, _, _ string) error {
+func (r *sgliveRun) SayWithBackup(words, _, _ string, _ harness.ResumeFrom) error {
 	l := r.link
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -217,10 +221,14 @@ func (l *sgliveLink) send(r *sgliveRun, id, words, app string, stops bool) {
 	defer l.wire.Unlock()
 	defer l.sent()
 	client, err := l.connect()
+	unseen := err == nil && l.typesHere() && l.maySee != nil && !l.maySee()
 	l.mu.Lock()
 	wanted := l.run == r && r.snap.State.Busy() && r.snap.State != harness.Stopping && r.turn.Live(id)
 	if wanted && err != nil {
 		r.fail(sgliveDialReason(err), err)
+	} else if wanted && unseen {
+		r.fail(reasonSGLiveUnseen, nil)
+		wanted = false
 	}
 	l.mu.Unlock()
 	if err != nil {
@@ -231,7 +239,7 @@ func (l *sgliveLink) send(r *sgliveRun, id, words, app string, stops bool) {
 		err = client.Stop(context.Background())
 	}
 	if wanted && err == nil {
-		err = client.SendText(context.Background(), id, words, app)
+		err = client.SendText(context.Background(), id, words, app, r.conversation)
 	}
 	if err != nil {
 		l.drop(client, reasonSGLiveAway, err)

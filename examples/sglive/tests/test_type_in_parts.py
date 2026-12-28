@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -237,6 +238,58 @@ def test_a_field_that_stops_answering_is_reported(
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
 
 
+def test_maxlength_rejects_the_first_part_and_allows_a_shorter_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        assert "FAILED:" in texts[1] and "maxlength" in texts[1]
+        assert "key Tab" not in texts[1]
+        assert "inserted" not in runner.metrics[1].action
+        assert await page.input_value("textarea") == "A😀B"
+        assert await page.input_value("input") == ""
+
+    pieces = ["click 500 125 Body\n", 'type_json "' + FIRST, REST + '"\nkey Tab\n']
+    html = FIELDS.replace("<textarea ", "<textarea maxlength=4 ")
+    replies = [pieces, ['type_json "A😀B"\n'], ["done Written"]]
+    run_typing(monkeypatch, replies, AsyncMock(), check, html)
+
+
+def test_maxlength_preserves_the_parts_already_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prefix = ""
+
+    async def between(page: Page, runner: Executor) -> None:
+        nonlocal prefix
+        prefix = await page.input_value("textarea")
+        assert len(prefix) > len(FIRST) and (FIRST + REST).startswith(prefix)
+        await page.locator("textarea").evaluate(
+            "field=>field.maxLength=field.value.length+1"
+        )
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        assert await page.input_value("textarea") == prefix
+        assert await page.evaluate("document.activeElement.matches('textarea')")
+        assert runner.metrics[-1].action["text"] == prefix
+        assert prefix in texts[1] and "maxlength" in texts[1]
+        assert "Thursday" not in texts[1] and "key Tab" not in texts[1]
+        feedback = next(event for event in events if event["type"] == "action_feedback")
+        assert feedback["status"] == "failed" and "maxlength" in feedback["message"]
+
+    pieces = ["click 500 125 Body\n", 'type_json "' + FIRST, REST, '"\nkey Tab\n']
+    run_typing(monkeypatch, [pieces, ["done Checked"]], between, check)
+
+
 def test_the_rest_never_goes_into_another_field(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -251,6 +304,53 @@ def test_the_rest_never_goes_into_another_field(
 
     pieces = ["click 500 125 Body\n", "type " + FIRST, REST + "\nkey Tab\n"]
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
+
+
+@pytest.mark.parametrize("move_to", [None, "inside", "outside"])
+def test_typing_stays_in_the_original_field_in_a_frame(
+    monkeypatch: pytest.MonkeyPatch, move_to: Literal["inside", "outside"] | None
+) -> None:
+    """The rest of a message went to a different field when the first was in a frame."""
+    on_input = (
+        "oninput='this.nextElementSibling.focus()'" if move_to == "inside" else ""
+    )
+    content = f"""<iframe sandbox="allow-scripts" style="width:100%;height:300px"
+srcdoc="<textarea {on_input} style='width:100%;height:200px'></textarea><input value=Keep>"></iframe>
+<input value=Keep>"""
+    prefix = ""
+
+    async def between(page: Page, runner: Executor) -> None:
+        nonlocal prefix
+        frame = page.frames[1]
+        prefix = await frame.input_value("textarea")
+        assert prefix and FIRST.startswith(prefix)
+        if move_to == "inside":
+            assert await frame.evaluate("document.activeElement.matches('input')")
+        elif move_to == "outside":
+            await page.focus("input")
+        else:
+            pass
+
+    async def check(
+        page: Page,
+        runner: Executor,
+        texts: list[str],
+        events: list[Mapping[str, object]],
+    ) -> None:
+        frame = page.frames[1]
+        assert await frame.input_value("input") == "Keep"
+        assert await page.input_value("input") == "Keep"
+        assert await frame.input_value("textarea") == (
+            prefix if move_to else FIRST + REST
+        )
+        assert ("the rest of the text was not typed" in texts[1]) == bool(move_to)
+        assert ("key Tab" in texts[1]) == (not move_to)
+        assert any(event.get("status") == "skipped" for event in events) == bool(
+            move_to
+        )
+
+    pieces = ["click 500 125 Body\n", 'type_json "' + FIRST, REST + '"\nkey Tab\n']
+    run_typing(monkeypatch, [pieces, ["done Written"]], between, check, content)
 
 
 def test_a_stop_ends_the_typing(monkeypatch: pytest.MonkeyPatch) -> None:

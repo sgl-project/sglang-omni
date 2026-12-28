@@ -64,6 +64,37 @@ This path was validated on a MacBook Air with an M4 and 16 GB of unified
 memory using the official checkpoint and `tests/data/query_to_cars.wav`. The
 server returned the expected transcript through `/v1/audio/transcriptions`.
 
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then serve with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path AutoArk-AI/ARK-ASR-3B \
+  --port 8000
+```
+
+On CPU the engine runs eager with no decode, prefill, or encoder graphs, serves no DFlash draft, keeps async decode, and uses the `intel_amx` attention backend. The ASR stage defaults to 64 running requests, and the engine caps the KV pool at one full 1,764-token context for each: 112,896 tokens, or 3.9 GiB of host RAM, where the uncapped pool was sized from free host RAM and took 404 GiB and 456 GiB in two launches on a 1 TB host. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+This has been validated on two Intel Xeon 6980P (256 physical cores, 512 logical CPUs, AMX BF16/INT8/tile, 1 TB RAM) with Ubuntu 25.04, kernel 6.17, PyTorch 2.14.0+cpu and SGLang 1.0.0, running the model in BF16. Transcripts of 31 test clips and of FLAC, MP3, OGG, M4A and 48 kHz stereo MP3 uploads are byte-identical to an Intel XPU server, and JSON, text, verbose JSON and streamed responses work unchanged.
+
+The engine used only 64 physical cores of NUMA node 1 (`SGLANG_CPU_OMP_THREADS_BIND=128-191`), so these numbers describe that slice and not the whole machine:
+
+| Measure | Main | With the cap |
+|---|---:|---:|
+| Ready time | 102 s | 26-39 s |
+| Process memory | 464.9 GiB | 12.4 GiB |
+| Latency, 4 s clip | 1.48 s | 1.43-1.51 s |
+| Latency, 29 s clip | 3.77 s | 3.84-4.43 s |
+| Decode speed | 28.0 tok/s | 28.3 tok/s |
+| Two concurrent requests | 15-19.5 s | 15-19 s |
+
+Each run used a fresh server on a host checked to be quiet, with an external thread-widening workaround that [#4733](https://github.com/sgl-project/sglang-omni/pull/4733) has since replaced, and counted ready time from launch to the first HTTP 200 from `/health`, Python imports included. A streaming client sent one cold request and then clips of 3.9, 4.2, 7.7, 19.1 and 29.3 s three times each, calling `/flush_cache` before every request, and counted decoded tokens with the checkpoint tokenizer. It then sent two concurrent pairs twice each. Runs with async decode on and off were interleaved against an unmodified main, and transcripts were identical across repeats and runs.
+
+The cap removes 97% of the process memory and leaves single-request latency where it was. With two rounds per configuration, small differences are not conclusive. The table measures one request at a time: throughput under high concurrency has not been validated, and two overlapping requests are already far slower than two sequential ones, on main as with the cap, so send requests one at a time.
+
+The table predates #4733, which keeps stage threads from collapsing onto one core, so a launch needs no workaround now. One launch on a base that includes it, with the same binding and no workaround, held the same 12.4 GiB and returned identical transcripts, but was slower: a 4 s clip took 7.0 s and a 29 s clip 25.3 s, decoding about 3.3 tokens/s. The cap does not change decode speed, so that difference comes from the base and not from the cap.
+
 ### Ascend NPU
 
 ARK-ASR-3B runs on Ascend 910 with the provided NPU configuration:

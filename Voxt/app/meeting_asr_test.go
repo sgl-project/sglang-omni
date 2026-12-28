@@ -385,7 +385,7 @@ func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
 	checkDefault := func() {
 		t.Helper()
 		track, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem)
-		if err != nil || track.StreamReq.LiveResult {
+		if err != nil || track.StreamReq.LiveResult || !track.StreamReq.NoPauseFinal {
 			t.Errorf("inactive speaker model changed stream finalization: %+v %v", track.StreamReq, err)
 		}
 	}
@@ -404,7 +404,7 @@ func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
 			t.Fatalf("%s replaced ASR or reran the full stream: %s %+v", source, backend.opened, track.StreamReq)
 		}
 	}
-	a.setMeetingLiveSpeakers(false)
+	a.setMeetingSpeakers(speakersOff)
 	if a.prefs.Features.Meeting.LiveSpeakers || a.prefs.Features.Meeting.ASR != models.ASRAccurate {
 		t.Fatal("speaker toggle changed ASR")
 	}

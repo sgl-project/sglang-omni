@@ -20,6 +20,7 @@ const (
 	taskFixCompatible  = "compatible"
 	taskFixCancelSetup = "cancel-setup" // stop the download
 	taskFixModel       = "model"
+	taskFixBrowser     = "browser"
 	taskFixService     = "service"
 	taskFixKey         = "key"      // Models → DeepSeek
 	taskFixTold        = "told"     // Got it
@@ -108,9 +109,9 @@ func taskBlocks(translator *i18n.Translator, input tasksViewStateInput) []taskFi
 		if destination == "" {
 			destination = "DeepSeek"
 		}
-		notice := translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete any file without asking. You can turn on approvals in Settings.")
+		notice := translator.T("Vocode can read files and use the web. What they read goes to this model.\nVocode can change files in task and temporary folders and may write documents in your home folder without asking. Review Vocode permissions in Settings.")
 		if input.Ask {
-			notice = translator.T("Tasks can read files and use the web. What they read goes to this model.\nTasks can edit or delete files in the task and temporary folders without asking. Other changes need your approval.")
+			notice = translator.T("Vocode can read files and use the web. What they read goes to this model.\nVocode can edit or delete files in the task and temporary folders without asking. Other changes need your approval.")
 		}
 		blocks = append(blocks, taskFixViewState{Model: destination, Address: input.Address, Text: notice,
 			Button: translator.T("Got it"), Action: taskFixTold, Progress: -1})

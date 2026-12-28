@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+func (c Config) others() []string {
+	if c.Others == nil {
+		return nil
+	}
+	return c.Others()
+}
+
 func (m *Manager) initTranslator() {
 	if m.translator != nil {
 		m.translator.Reset()
@@ -14,7 +21,7 @@ func (m *Manager) initTranslator() {
 	if m.cfg.LLM == nil {
 		return
 	}
-	tr := &LiveTranslator{input: m.speechInput}
+	tr := &LiveTranslator{Others: m.cfg.others, input: m.speechInput}
 	tr.OnDone = func(gen uint64, segIdx int, text string) { m.applyTranslation(tr, gen, segIdx, text) }
 	m.translator = tr
 	tr.Reset()

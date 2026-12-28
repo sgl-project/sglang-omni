@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -166,7 +168,11 @@ func TestHTTPErrorKinds(t *testing.T) {
 }
 
 // fakeStreamer echoes how many bytes it got as partials.
-type fakeStreamer struct{ fail error }
+type fakeStreamer struct {
+	fail  error
+	sent  func()        // called on every Send
+	think time.Duration // from Finish to the Final
+}
 
 func (fakeStreamer) Caps() asr.Caps { return asr.Caps{Stream: true} }
 
@@ -174,23 +180,29 @@ func (f fakeStreamer) Open(ctx context.Context, req asr.StreamRequest) (asr.Stre
 	if f.fail != nil {
 		return nil, f.fail
 	}
-	s := &fakeStream{ev: make(chan asr.Event, 100)}
+	s := &fakeStream{f: f, ev: make(chan asr.Event, 100)}
 	return s, nil
 }
 
 type fakeStream struct {
+	f  fakeStreamer
 	ev chan asr.Event
 	n  int
 }
 
 func (s *fakeStream) Send(p []byte) error {
+	if s.f.sent != nil {
+		s.f.sent()
+	}
 	s.n += len(p)
 	s.ev <- asr.Event{Kind: asr.EventPartial, Text: strings.Repeat("a", s.n/3200)}
 	return nil
 }
 func (s *fakeStream) Finish() error {
-	s.ev <- asr.Event{Kind: asr.EventFinal, Text: "done", Result: asr.Result{Model: "m"}}
-	close(s.ev)
+	time.AfterFunc(s.f.think, func() {
+		s.ev <- asr.Event{Kind: asr.EventFinal, Text: "done", Result: asr.Result{Model: "m"}}
+		close(s.ev)
+	})
 	return nil
 }
 func (s *fakeStream) Close()                   {}
@@ -211,9 +223,30 @@ func TestStreamAll(t *testing.T) {
 		t.Errorf("paced feed took %v", d)
 	}
 	want := &asr.Error{Kind: asr.KindAuth}
-	if _, err := asr.Recognize(context.Background(), fakeStreamer{fail: want}, nil, asr.StreamRequest{}, asr.Feed{}); err != want {
+	if _, err := asr.Recognize(context.Background(), fakeStreamer{fail: want}, nil, "", nil, "", asr.Feed{}); err != want {
 		t.Errorf("open error %v", err)
 	}
+}
+
+// TestStreamAllTiming sends four 100 ms frames, the last two at real time,
+// and counts the wait for the Final from Finish.
+func TestStreamAllTiming(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var sent []time.Duration
+		var wait time.Duration
+		f := fakeStreamer{sent: func() { sent = append(sent, time.Since(start)) }, think: 30 * time.Millisecond}
+		if _, err := asr.StreamAll(t.Context(), f, asr.StreamRequest{}, asr.Silence(400*time.Millisecond),
+			asr.Feed{Pace: 100, RealTimeTail: 200 * time.Millisecond, OnFinal: func(d time.Duration) { wait = d }}); err != nil {
+			t.Fatal(err)
+		}
+		if want := []time.Duration{time.Millisecond, 2 * time.Millisecond, 102 * time.Millisecond, 202 * time.Millisecond}; !slices.Equal(sent, want) {
+			t.Errorf("frames sent at %v, want %v", sent, want)
+		}
+		if wait != f.think {
+			t.Errorf("waited %v for the Final, want %v", wait, f.think)
+		}
+	})
 }
 
 func TestNoSpeech(t *testing.T) {

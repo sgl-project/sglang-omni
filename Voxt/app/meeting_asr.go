@@ -171,14 +171,18 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 	prompt := session.SpeechContext(a.prefs, i18n.Locale(), info.ID, hints)
 	// The pieces dictation cuts a long recording into, with the same rows.
 	pieces := session.PieceTuning(a.prefs.Tuning.ASR)
-	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}
+	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, NoPauseFinal: true, PieceTuning: pieces}}
 	if pc, ok := p.(asr.PieceCutter); ok {
 		if policy, ok := pc.Pieces(pieces); ok {
 			ta.Pieces = policy
 		}
 	}
 	ta.Script = meetingScript(a.prefs, i18n.Locale(), readingLanguages())
-	if caps.Stream && a.liveMeetingSpeakers(meetingModeFrom(a.prefs.Features.Meeting)) {
+	mode := meetingModeFrom(meeting.Mode(a.prefs.Features.Meeting.Mode))
+	if a.meetMgr != nil { // the meeting's own, which may not be the one last picked
+		mode = cmp.Or(a.meetMgr.Current().Mode, mode)
+	}
+	if caps.Stream && a.liveMeetingSpeakers(mode) {
 		// Meeting finalization owns the full pass. Stream shutdown drains
 		// live words instead of re-decoding an entire meeting at each pause.
 		ta.StreamReq.LiveResult = true

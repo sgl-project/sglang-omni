@@ -250,9 +250,8 @@ func TestOmniSharedDraftOldProviderDoesNotUseDeletedDraft(t *testing.T) {
 	}
 }
 
-// TestOmniSharedDraftUnload: the 1.7B draft serves both 1.7B quants,
-// the 6bit's only once its switch is on (the download said yes for the
-// 8bit, not for it); deleting the draft unloads both speech models,
+// TestOmniSharedDraftUnload: the 1.7B draft serves both 1.7B quants
+// once downloaded, unless models.faster turns it off; deleting the draft unloads both speech models,
 // which then start and run without it.
 func TestOmniSharedDraftUnload(t *testing.T) {
 	log := fakeOmni(t, omnitest.Opts{})
@@ -265,16 +264,19 @@ func TestOmniSharedDraftUnload(t *testing.T) {
 	if a.omniDraft(models.ASRAccurate) != draft {
 		t.Errorf("the 8bit keeps the old default: omniDraft %q", a.omniDraft(models.ASRAccurate))
 	}
-	if a.omniDraft(models.ASRQwen6bit) != "" {
-		t.Errorf("the shared draft turned the 6bit on without its switch: omniDraft %q", a.omniDraft(models.ASRQwen6bit))
+	if a.omniDraft(models.ASRQwen6bit) != draft {
+		t.Errorf("the downloaded draft is not used for the 6bit: omniDraft %q", a.omniDraft(models.ASRQwen6bit))
 	}
 	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
-		s.Models.Faster = map[string]bool{models.ASRQwen6bit: true}
+		s.Models.Faster = map[string]bool{models.ASRQwen6bit: false}
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if a.omniDraft(models.ASRQwen6bit) != draft {
-		t.Fatalf("switched on: omniDraft %q", a.omniDraft(models.ASRQwen6bit))
+	if a.omniDraft(models.ASRQwen6bit) != "" {
+		t.Fatalf("switched off in the settings file: omniDraft %q", a.omniDraft(models.ASRQwen6bit))
+	}
+	if err := a.settings.Update(context.Background(), func(s *settings.Settings) { s.Models.Faster = nil }); err != nil {
+		t.Fatal(err)
 	}
 	launches := func() []omnitest.Record { return omnitest.Of(omnitest.Records(log), "launch") }
 	// One speech server at a time (the runtime retires a sibling's): open
@@ -433,11 +435,11 @@ func TestWarmSpeech(t *testing.T) {
 	}
 }
 
-// TestOmniWarmOnInstall: where omni.WarmOnInstall (Windows), the
+// TestOmniWarmOnInstall: where omni.WarmOnInstall (CUDA), the
 // Transcribe speech model starts loading once its download ends, not at its
 // first session; elsewhere a download loads nothing.
 func TestOmniWarmOnInstall(t *testing.T) {
-	t.Cleanup(func() { omniWarmOnInstall = omni.WarmOnInstall })
+	t.Cleanup(func() { omniWarmOnInstall = false })
 	fakeOmni(t, omnitest.Opts{})
 	events := omniEvents(t)
 	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.ASRFast}})
@@ -461,6 +463,7 @@ func TestOmniWarmOnInstall(t *testing.T) {
 	if a.meetMgr == nil {
 		t.Fatal("no meeting manager")
 	}
+	omniWarmOnInstall = true
 	a.meetSnap.State = meeting.StateRecording  // its model is not retired
 	a.modelStatus = map[string]models.Status{} // before: nothing installed
 	a.modelsChanged()

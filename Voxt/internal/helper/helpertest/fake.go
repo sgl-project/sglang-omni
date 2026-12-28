@@ -100,6 +100,7 @@ package helpertest
 //	no-screen        no Screen Recording until permissions.request asks for it:
 //	                 screen.window fails with permission_denied (else it answers
 //	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
+//	deny-screen      the same, and permissions.request does not change it
 //	screen-act=R     screen.act comes to R (default done): user_input (the user's input
 //	                 comes first, with screen.userInput) or hang (until job.cancel)
 //	screen-page=URL  a click on any control of the look presses the button Start of
@@ -222,6 +223,7 @@ type fake struct {
 	speechPerm string
 	trusted    bool
 	screen     bool // Screen Recording
+	listens    bool // Input Monitoring
 	// sysAudio is the System Audio Recording self-test's answer (system-audio=).
 	sysAudio   string
 	bindings   int
@@ -266,7 +268,7 @@ func Run(optString string) {
 	if v, ok := opts["speech-perm"]; ok {
 		f.speechPerm = v
 	}
-	if f.has("no-screen") {
+	if f.has("no-screen") || f.has("deny-screen") {
 		f.screen = false
 	}
 	if v, ok := opts["system-audio"]; ok {
@@ -441,7 +443,7 @@ func (f *fake) serve(m proto.Message) {
 		f.result(m.ID, f.hotkeyStatus())
 	case proto.MethodHotkeyRecord:
 		f.hotkeyRecord(m)
-	case proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
+	case proto.MethodHotkeyPause, proto.MethodHotkeyCancelRecord, proto.MethodTextWaitForRestore:
 		f.result(m.ID, proto.Empty{})
 	case proto.MethodAppFrontmost:
 		f.result(m.ID, f.front())
@@ -508,7 +510,7 @@ func (f *fake) serve(m proto.Message) {
 		}
 	case proto.MethodScreenLook:
 		f.screenLook(m)
-	case proto.MethodScreenWatch, proto.MethodScreenTarget, proto.MethodScreenAct:
+	case proto.MethodScreenWatch, proto.MethodScreenFollow, proto.MethodScreenTarget, proto.MethodScreenAct:
 		f.screenPress(m)
 	case proto.MethodClipboardImage:
 		if f.has("clipboard-error") {

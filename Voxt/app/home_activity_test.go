@@ -136,6 +136,35 @@ func TestHomeUsageNumbersAndHeatmap(t *testing.T) {
 	}
 }
 
+func TestHomeStatsPeriods(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 3, 10, 0, 30, 0, 0, zone)
+	var log activity.Log
+	for _, ago := range []int{-1, 0, 6, 7, 29, 30, 89, 90} {
+		log.Add(now.AddDate(0, 0, -ago), activity.Result{Chars: 120, Spoken: 120, Audio: time.Minute})
+	}
+	for _, tc := range []struct{ period, count, label, menuPeriod string }{
+		{"1d", "120", "1 day", "1d"},
+		{"1w", "240", "Last week", "1w"},
+		{"7d", "240", "Last week", "1w"}, // a value saved by the previous picker
+		{"", "480", "30 days", ""},
+		{"30d", "480", "30 days", "30d"},
+		{"1y", "840", "Last year", "1y"},
+		{"all", "840", "All time", "all"},
+		{"90d", "720", "90 days", "90d"}, // a value saved by the previous picker
+		{"unknown", "480", "30 days", ""},
+	} {
+		state := buildHomeViewState(i18n.NewTranslator("en"), homeViewStateInput{Activity: log, ActivityRead: true, Now: now, StatsRange: tc.period})
+		stats := state.Activity.Stats
+		if stats[1].Value != tc.count || stats[1].Label != tc.label || stats[1].Period != tc.menuPeriod || stats[0].Value != "120" || stats[2].Value != "120" {
+			t.Errorf("%q: %+v", tc.period, stats)
+		}
+	}
+}
+
 func TestHomeActivityShowsCharacters(t *testing.T) {
 	a, tester := homeTester(t)
 	untilActivity(t, tester, "log read", func() bool { return a.act.loaded })
@@ -143,6 +172,8 @@ func TestHomeActivityShowsCharacters(t *testing.T) {
 	a.act.gen++
 	frames(tester)
 	translator := i18n.CurrentTranslator()
+	tester = calendarTester(a)
+	frames(tester)
 	tip := homeActivityDate(translator, time.Now()) + " 1 result 12 characters"
 	square, ok := tester.Find(tip)
 	if !ok {
@@ -166,7 +197,7 @@ func TestHomeActivityViewState(t *testing.T) {
 	}
 	log.Add(now.AddDate(0, -9, 0), activity.Result{}) // before this page
 	tr := i18n.NewTranslator("en")
-	state := buildHomeActivityViewState(tr, log, 0, now, homeUsage{})
+	state := buildHomeActivityViewState(tr, log, 0, now, homeUsage{}, "")
 	if len(state.Weeks) != homeActivityWeeks || !state.CanBack || state.CanForward || state.Levels != activity.Levels {
 		t.Fatalf("%d weeks, back %v forward %v", len(state.Weeks), state.CanBack, state.CanForward)
 	}
@@ -186,28 +217,74 @@ func TestHomeActivityViewState(t *testing.T) {
 	if n := len(state.Months); n < 5 || state.Months[n-1].Label != "Nov" {
 		t.Fatalf("months %+v", state.Months)
 	}
-	zh := buildHomeActivityViewState(i18n.NewTranslator("zh-Hans"), log, 0, now, homeUsage{})
+	zh := buildHomeActivityViewState(i18n.NewTranslator("zh-Hans"), log, 0, now, homeUsage{}, "")
 	if day := zh.Weeks[len(zh.Weeks)-1][5]; day.Date != "2026年11月20日" || day.Count != "1 次" || zh.Weekdays[1] != "一" {
 		tip := day.Date + " " + day.Count
 		t.Fatalf("zh-Hans: %q %q", tip, zh.Weekdays)
 	}
-	older := buildHomeActivityViewState(tr, log, 1, now, homeUsage{})
+	older := buildHomeActivityViewState(tr, log, 1, now, homeUsage{}, "")
 	if !older.CanForward || older.Weeks[len(older.Weeks)-1][5].Date != "Jun 19, 2026" {
 		t.Fatalf("a page back: forward %v, %q", older.CanForward, older.Weeks[len(older.Weeks)-1][5].Date)
 	}
 }
 
-// TestHomeActivityShows: Home shows the numbers, a day's square names it
-// and its results, and the arrows page.
+// Exercise the calendar controls separately from the embedded share card.
+func calendarTester(a *app) *ui.Tester {
+	return ui.NewTester(func(c *ui.Context) {
+		act := buildHomeActivityViewState(i18n.CurrentTranslator(), a.act.log, a.act.page, a.now(), a.hm.usage, a.prefs.Appearance.HomeStatsRange)
+		ui.Column(c).Width(620).Children(func() {
+			homeActivityCalendar(c, &act, a)
+			ui.Row(c).Children(func() { homeActivityNumbers(c, act.Stats, a) })
+		})
+	}, 760, 600)
+}
+
 func TestHomeActivityShows(t *testing.T) {
 	a, tt := homeTester(t)
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
 	a.act.log.Add(time.Now(), activity.Result{})
 	a.act.gen++
 	frames(tt)
-	for _, s := range []string{"Activity", "Less often", "More often"} {
+	heading, hasActivity := tt.Find("Activity")
+	models, hasModels := tt.Find("Models")
+	if !hasActivity || !hasModels || heading.Y <= models.Y {
+		t.Fatal("expected Activity below Models")
+	}
+	title := a.insightsFaceOf(0, a.now()).Title
+	if !hasExact(tt, title) || hasExact(tt, "Less often") {
+		t.Fatal("expected only the first share card on Home")
+	}
+	if !hasExact(tt, "Share") || hasExact(tt, "View activity details") || hasExact(tt, "Show overview") {
+		t.Fatal("Home should offer only Share beside Activity")
+	}
+}
+
+func TestHomeCalendarControls(t *testing.T) {
+	a, home := homeTester(t)
+	untilActivity(t, home, "log read", func() bool { return a.act.loaded })
+	a.act.log.Add(time.Now(), activity.Result{})
+	tt := calendarTester(a)
+	frames(tt)
+	for _, s := range []string{"Less often", "More often"} {
 		if !hasExact(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
+		}
+	}
+	for _, period := range []struct{ before, after, setting string }{
+		{"30 days", "1 day", "1d"},
+		{"1 day", "Last week", "1w"},
+		{"Last week", "30 days", ""},
+		{"30 days", "Last year", "1y"},
+		{"Last year", "All time", "all"},
+		{"All time", "30 days", ""},
+	} {
+		clickControl(t, tt, period.before)
+		if err := tt.ChooseMenuItem(period.after); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		if !hasExact(tt, period.after) || a.settings.Get().Appearance.HomeStatsRange != period.setting {
+			t.Fatalf("range did not change to %s", period.after)
 		}
 	}
 	tr := i18n.CurrentTranslator()
@@ -224,6 +301,19 @@ func TestHomeActivityShows(t *testing.T) {
 	click(t, tt, "Later weeks")
 	if a.act.page != 0 {
 		t.Fatalf("back to today: page %d", a.act.page)
+	}
+
+}
+
+func TestHomeShowsSharedInsightsWithoutShareClick(t *testing.T) {
+	a, tt := homeTester(t)
+	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
+	frames(tt)
+	if a.share.insights.open {
+		t.Fatal("the share deck was opened to render Home")
+	}
+	if !hasExact(tt, "Me and Voxt, lately") {
+		t.Fatalf("Home does not show the shared insights card: %q", tt.Texts())
 	}
 }
 

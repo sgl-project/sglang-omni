@@ -30,6 +30,6 @@
     "edit_open": true,
     "trigger": "sign off",
     "text": "Cheers,",
-    "error": "已设置过这个触发词。"
+    "error": "这个触发词已被使用"
   }
 }

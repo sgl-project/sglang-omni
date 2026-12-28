@@ -26,7 +26,7 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
         )
         emit = AsyncMock()
         agent = Executor(
-            "https://example.org/v1", "test", Tabs([page]), emit, AsyncMock()
+            "http://127.0.0.1:30000/v1", "test", Tabs([page]), emit, AsyncMock()
         )
         agent.may_act.set()
         usage = {
@@ -48,6 +48,7 @@ class ExecutorUsageTest(unittest.IsolatedAsyncioTestCase):
         with (
             patched("executor", "STYLE", "line"),
             patched("executor", "DESKTOP", False),
+            patched("executor", "DRAFT_STEPS", False),
             patch.object(httpx, "AsyncClient", return_value=client),
             patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
             patched("executor", "looks_same", return_value=False),

@@ -8,6 +8,7 @@ redraw, before rejection sampling against the draft.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -15,13 +16,21 @@ import torch
 
 from sglang_omni.models.fun_cosyvoice3.model_runner import COSYVOICE3_RAS_WINDOW_SIZE
 from sglang_omni.models.fun_cosyvoice3.sglang_model import TOTAL_VOCAB_SIZE, VOCAB_SIZE
-from sglang_omni.speculative.dspark_sampling import verify_draft_block
+from sglang_omni.speculative.dspark_sampling import (
+    draw_draft_tokens,
+    verify_draft_block,
+)
 
 # Pads a request's repetition window before it has that many output tokens.
 EMPTY_HISTORY_TOKEN = -1
 # note (YifanLi3): covers the stage default top_k of 20 and the SpeechSpec 15; a batch
 # with a larger top_k or a seed sorts the whole vocabulary.
 TOP_K_BOUND = 64
+
+
+def recent_token_window(output_ids: Sequence[int]) -> list[int]:
+    tokens = list(output_ids[-COSYVOICE3_RAS_WINDOW_SIZE:])
+    return [EMPTY_HISTORY_TOKEN] * (COSYVOICE3_RAS_WINDOW_SIZE - len(tokens)) + tokens
 
 
 @dataclass(kw_only=True)
@@ -112,12 +121,9 @@ def sample_draft_block(
             stop_suppressed=(output_lengths + step_index) < min_new_tokens,
             repetition_penalties=repetition_penalties,
         )
-        sampled = torch.argmax(
-            step_logits / temperatures.unsqueeze(1)
-            - torch.log(exponential_noise[:, step_index]),
-            dim=1,
+        next_tokens = draw_draft_tokens(
+            step_logits, temperatures, greedy, exponential_noise[:, step_index]
         )
-        next_tokens = torch.where(greedy, torch.argmax(step_logits, dim=1), sampled)
         draft_tokens.append(next_tokens)
         shaped_logits.append(step_logits)
         presence_mask = presence_mask.scatter(1, next_tokens.unsqueeze(1), True)

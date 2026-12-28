@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import VoxtKit
 
@@ -8,18 +9,17 @@ import Testing
         let core = VoxtCore()
         let presets = try await core.presets()
         #expect(presets.contains { $0.id == "openai" })
-        #expect(!presets.contains { $0.id == "codex" })
+        #expect(presets.contains { $0.id == "codex" && $0.signIn == true })
         let speechPresets = try await core.speechPresets()
-        let upload = try #require(speechPresets.first { $0.id == "openai" })
-        let live = try #require(speechPresets.first { $0.id == "openai-live" })
-        #expect(upload.keyOptional == true)
-        #expect(live.keyOptional != true)
-        #expect(upload.models?.contains("gpt-live-transcribe") == false)
-        #expect(live.models == ["gpt-live-transcribe"])
-        #expect(live.name == "OpenAI Live Transcribe")
-        #expect(live.defaultModel == "gpt-live-transcribe")
-        #expect(live.endpoint == "wss://api.openai.com/v1/realtime?intent=transcription")
+        #expect(speechPresets.first { $0.id == "openai" }?.models?.contains("gpt-live-transcribe") == true)
+        #expect(speechPresets.first { $0.id == "soniox" }?.models?.contains("stt-rt-v6") == true)
         #expect(speechPresets.first { $0.id == "aliyun" }?.models?.contains("qwen3-asr-flash-realtime") == true)
+        #expect(speechPresets.first { $0.id == "aliyun" }?.models?.contains("qwen3-asr-flash") == true)
+        #expect(speechPresets.first { $0.id == "minimax" }?.defaultModel == "asr-1.0")
+        #expect(speechPresets.first { $0.id == "moss" }?.defaultModel == "moss-transcribe-diarize-pro")
+        #expect(speechPresets.first { $0.id == "siliconflow" }?.defaultModel == "Qwen/Qwen3-ASR-1.7B")
+        #expect(speechPresets.first { $0.id == "openrouter" }?.defaultModel == "qwen/qwen3-asr-1.7b")
+        #expect(speechPresets.contains { $0.id == "custom" })
         let muse = try #require(speechPresets.first { $0.id == "muse" })
         #expect(muse.name == "Meta Muse Voice")
         #expect(muse.defaultModel == "muse-voice-transcribe-1.0")
@@ -55,5 +55,39 @@ import Testing
         await #expect(throws: CancellationError.self) {
             _ = try await task.value
         }
+    }
+
+    @Test func cancelRPCsExecuteInsideAlreadyCancelledTaskWithoutThrowingCancellationError() async throws {
+        let core = VoxtCore()
+        let task = Task<Bool, Error> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            #expect(Task.isCancelled)
+            let streamRes = try await core.streamCancel(StreamCancelRequest(streamID: "nonexistent-stream"))
+            let summaryRes = try await core.meetingSummarizeCancel(MeetingSummaryCancelRequest(jobID: "nonexistent-job"))
+            try await core.codexAuthCancel(CodexAuthCancelRequest(sessionID: "nonexistent-codex"))
+            try await core.providerAuthCancel(ProviderAuthCancelRequest(sessionID: "nonexistent-provider"))
+            try await core.mcpOAuthCancel(MCPOAuthCancelRequest(sessionID: "nonexistent-mcp"))
+            return !streamRes.closed && !summaryRes.cancelled
+        }
+        let reachedGo = try await task.value
+        #expect(reachedGo)
+    }
+
+    @Test func wireReplyDecodesRotatedKeyOnErrorAndSuccessEnvelopes() throws {
+        let errJSON = Data(#"{"error":{"code":"language_model","message":"upstream 500"},"rotatedKey":"rotated-blob-r2"}"#.utf8)
+        let decodedErr = try JSONDecoder().decode(VoxtCore.WireReply<VoxtCore.Done>.self, from: errJSON)
+        #expect(decodedErr.result == nil)
+        #expect(decodedErr.error?.code == CoreError.languageModel)
+        #expect(decodedErr.error?.message == "upstream 500")
+        #expect(decodedErr.rotatedKey == "rotated-blob-r2")
+
+        let okJSON = Data(#"{"result":{},"rotatedKey":"rotated-blob-r3"}"#.utf8)
+        let decodedOK = try JSONDecoder().decode(VoxtCore.WireReply<VoxtCore.Done>.self, from: okJSON)
+        #expect(decodedOK.error == nil)
+        #expect(decodedOK.result != nil)
+        #expect(decodedOK.rotatedKey == "rotated-blob-r3")
+
+        let errWithKey = CoreError(code: CoreError.languageModel, message: "upstream 500", rotatedKey: decodedErr.rotatedKey)
+        #expect(errWithKey.rotatedKey == "rotated-blob-r2")
     }
 }

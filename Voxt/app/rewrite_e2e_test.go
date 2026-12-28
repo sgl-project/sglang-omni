@@ -80,7 +80,7 @@ func TestRewriteShortAnswerInCard(t *testing.T) {
 	}
 	a.insertAnswer()
 	a.pump("the insert", func() bool { return !a.answer.open })
-	if p := a.pasted(); len(p) != 1 || p[0].Text != "Sure: tell me the problem." || a.ov.shown {
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "Sure: tell me the problem." || a.ov.mode != ovHidden {
 		t.Errorf("pasted %+v", p)
 	}
 	a.pump("the history", func() bool { es := a.history(); return len(es) == 1 && es[0].Delivery == "insert" })
@@ -131,7 +131,7 @@ func TestRewriteConversation(t *testing.T) {
 	}
 	a.recordFollowUp(t, tr, "shorter")
 	v := a.cachedCard()
-	if !v.Conversation || len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].text != "write that I am late" || cardBubblesForTest(v)[1].title != "Late" ||
+	if !v.Conversation || len(cardBubblesForTest(v)) != 4 || cardBubblesForTest(v)[0].text != "write that I am late" || cardBubblesForTest(v)[1].title != "" ||
 		cardBubblesForTest(v)[2].text != "shorter" || cardBubblesForTest(v)[3].text != "Running late." || !v.CanFollowUp || v.Recording {
 		t.Errorf("conversation %+v", v)
 	}
