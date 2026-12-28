@@ -10,8 +10,8 @@ import pytest
 from gateway.desktop.window_list import (
     MAX_HIDDEN_APPS,
     MAX_WINDOWS,
+    OpenApps,
     describe_windows,
-    read_apps,
 )
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
@@ -101,37 +101,61 @@ def test_the_list_has_a_limit() -> None:
 REGULAR, ACCESSORY = 0, 1
 
 
-def running_app(pid: int, name: str, policy: int = REGULAR) -> Mock:
-    app = Mock()
-    app.processIdentifier.return_value = pid
-    app.localizedName.return_value = name
-    app.activationPolicy.return_value = policy
-    return app
+class App:
+    """Like the real ones in Python, where all have the same hash, so a dict would compare them one by one."""
+
+    def __init__(self, pid: int, name: str, policy: int = REGULAR) -> None:
+        self.pid, self.name, self.policy, self.asked = pid, name, policy, 0
+
+    def __hash__(self) -> int:
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        raise AssertionError("applications are compared in Python")
+
+    def processIdentifier(self) -> int:
+        return self.pid
+
+    def localizedName(self) -> str:
+        return self.name
+
+    def activationPolicy(self) -> int:
+        self.asked += 1
+        return self.policy
 
 
-def test_only_new_applications_are_asked_for_their_name() -> None:
-    notes, helper = running_app(1, "Notes"), running_app(9, "Helper", ACCESSORY)
-    known = read_apps([notes, helper], {}, [FRONT], REGULAR)
-    mail = running_app(3, "Mail")
-    known = read_apps([notes, helper, mail], known, [FRONT], REGULAR)
-    assert list(known.values()) == [(1, "Notes"), (9, None), (3, "Mail")]
-    for app in (notes, helper, mail):
-        app.activationPolicy.assert_called_once_with()
+class Running(list):
+    """An NSArray of applications."""
+
+    def isEqualToArray_(self, other: Running) -> bool:
+        return [id(app) for app in self] == [id(app) for app in other]
 
 
-def test_an_application_that_quit_is_forgotten_and_its_process_number_can_return() -> (
-    None
-):
-    notes, mail = running_app(1, "Notes"), running_app(1, "Mail")
-    known = read_apps([notes], {}, [], REGULAR)
-    assert read_apps([mail], known, [], REGULAR) == {mail: (1, "Mail")}
+def read_apps(apps: OpenApps, *running: App, windows: tuple[dict, ...] = ()):
+    find = {app.pid: app for app in running}.get
+    return apps.read(Running(running), windows, REGULAR, find)
+
+
+def test_applications_are_asked_again_only_when_their_list_changes() -> None:
+    apps, notes, helper = OpenApps(), App(1, "Notes"), App(9, "Helper", ACCESSORY)
+    for _ in range(3):
+        assert read_apps(apps, notes, helper, windows=(UNDER,)) == {1: "Notes"}
+    assert (notes.asked, helper.asked) == (1, 1)
+    assert read_apps(apps, notes, helper, App(3, "Mail")) == {1: "Notes", 3: "Mail"}
+
+
+def test_a_process_number_that_returns_belongs_to_the_new_application() -> None:
+    apps = OpenApps()
+    assert read_apps(apps, App(1, "Notes")) == {1: "Notes"}
+    assert read_apps(apps, App(1, "Mail")) == {1: "Mail"}
 
 
 def test_an_application_that_gets_its_dock_icon_late_is_found_with_its_window() -> None:
-    app = running_app(1, "Notes", ACCESSORY)
-    known = read_apps([app], {}, [], REGULAR)
-    app.activationPolicy.return_value = REGULAR
-    assert read_apps([app], known, [UNDER], REGULAR) == {app: (1, "Notes")}
+    apps, notes, helper = OpenApps(), App(1, "Notes", ACCESSORY), App(9, "", ACCESSORY)
+    assert read_apps(apps, notes, helper) == {}
+    notes.policy = REGULAR
+    assert read_apps(apps, notes, helper, windows=(UNDER,)) == {1: "Notes"}
+    assert helper.asked == 1
 
 
 @pytest.mark.parametrize(
@@ -154,17 +178,12 @@ def test_a_step_on_a_mac_names_the_windows(model: str, size: tuple[int, int]) ->
 def test_the_list_needs_no_read_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     from gateway.desktop import macos
 
-    apps = []
-    for pid, name in APPS.items():
-        app = Mock()
-        app.processIdentifier.return_value = pid
-        app.localizedName.return_value = name
-        app.activationPolicy.return_value = (
-            macos.AppKit.NSApplicationActivationPolicyRegular
-        )
-        apps.append(app)
+    apps = Running(App(pid, name) for pid, name in APPS.items())
     workspace = Mock()
     workspace.sharedWorkspace.return_value.runningApplications.return_value = apps
+    monkeypatch.setattr(
+        macos.AppKit, "NSArray", Mock(arrayWithArray_=lambda array: array)
+    )
     read = Mock(return_value=[FRONT, UNDER])
     monkeypatch.setattr(macos.AppKit, "NSWorkspace", workspace)
     monkeypatch.setattr(macos, "front_app", lambda: apps[1])
@@ -174,10 +193,11 @@ def test_the_list_needs_no_read_of_its_own(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(macos, "on_screen_windows", read)
     page = object.__new__(macos.DesktopPage)
     page.monitor, page.asked, page.building = Mock(generation=0), set(), set()
+    page.open_apps = OpenApps()
     page.foreground()
     text = page.windows_on_screen(GRID)
     assert page.windows_on_screen(GRID) == text
-    apps[0].activationPolicy.assert_called_once_with()
+    assert [app.asked for app in apps] == [1, 1, 1]
     assert "TextEdit: 100 100 600 900 (active)\nNotes:" in text
     assert text.endswith("no window on screen: Mail")
     read.assert_called_once_with()

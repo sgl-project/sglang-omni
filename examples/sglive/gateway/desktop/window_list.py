@@ -3,11 +3,11 @@ application, nor what is under another window."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from AppKit import NSRunningApplication
+    from AppKit import NSArray, NSRunningApplication
 
 Rectangle = tuple[float, float, float, float]
 
@@ -18,34 +18,40 @@ MIN_SIDE = 40
 SAMPLES = 10
 
 
-def read_apps(
-    running: Iterable[NSRunningApplication],
-    known: dict[NSRunningApplication, tuple[int, str | None]],
-    windows: Iterable[dict],
-    regular: int,
-) -> dict[NSRunningApplication, tuple[int, str | None]]:
-    """The process and name of each running application; the name is None without a Dock icon.
+class OpenApps:
+    """The running applications, which macOS is asked about again only when their list changes."""
 
-    known is the last result. Asking macOS about every application took 9 ms per step, so only new ones are asked.
-    """
-    # Note (Jiaxin Deng): an application can get its Dock icon after its start, so one without it is asked again once
-    # it has a window. The key is the application, not its process number, which macOS gives to another one later.
-    with_window = {
-        window["kCGWindowOwnerPID"]
-        for window in windows
-        if window["kCGWindowLayer"] == 0
-    }
-    apps = {}
-    for app in running:
-        pid, name = known.get(app, (None, None))
-        if pid is None or (name is None and pid in with_window):
-            is_regular = app.activationPolicy() == regular
-            pid, name = (
-                app.processIdentifier(),
-                app.localizedName() if is_regular else None,
-            )
-        apps[app] = pid, name
-    return apps
+    def __init__(self) -> None:
+        self.running: NSArray | None = None
+        # By process; None for an application without a Dock icon.
+        self.names: dict[int, str | None] = {}
+
+    def read(
+        self,
+        running: NSArray,
+        windows: Iterable[dict],
+        regular: int,
+        find: Callable[[int], NSRunningApplication | None],
+    ) -> dict[int, str]:
+        """The names of the applications with a Dock icon, by process."""
+
+        def name(app: NSRunningApplication) -> str | None:
+            return app.localizedName() if app.activationPolicy() == regular else None
+
+        # Note (Jiaxin Deng): one native comparison, because a call per application took 9 ms on an M4, and as keys of
+        # a dict they took 72 ms: their Python hashes are all the same.
+        if self.running is None or not running.isEqualToArray_(self.running):
+            self.names = {app.processIdentifier(): name(app) for app in running}
+            self.running = running
+        # An application can get its Dock icon after its start, which does not change the list.
+        for pid in {
+            window["kCGWindowOwnerPID"]
+            for window in windows
+            if window["kCGWindowLayer"] == 0
+        }:
+            if self.names.get(pid, "") is None and (app := find(pid)):
+                self.names[pid] = name(app)
+        return {pid: name for pid, name in self.names.items() if name}
 
 
 def inside(window: dict, display: Rectangle) -> Rectangle | None:
