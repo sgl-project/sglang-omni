@@ -107,6 +107,27 @@ def line_executor(
     return agent, prompts, closed
 
 
+def show_action_changes(agent: Executor) -> None:
+    """Make a scripted successful action visible to the next screen observation."""
+    current = agent.screenshot.return_value
+
+    async def screenshot() -> bytes:
+        return current
+
+    original_execute = agent.execute
+
+    async def execute(action: dict[str, object]):
+        nonlocal current
+        result = await original_execute(action)
+        changed = io.BytesIO()
+        Image.new("RGB", (16, 10), (80, 120, 160)).save(changed, "PNG")
+        current = changed.getvalue()
+        return result
+
+    agent.screenshot = AsyncMock(side_effect=screenshot)
+    agent.execute = AsyncMock(side_effect=execute)
+
+
 def fake_browser_executor(
     monkeypatch: pytest.MonkeyPatch, replies: list[str]
 ) -> tuple[Executor, list[str], list[asyncio.Event]]:
@@ -224,6 +245,7 @@ def test_failed_attempt_does_not_make_a_sent_claim_valid(
                 "click 500 600 #5\n",
                 "click 500 600 Reply\n",
                 f"done {answer}\n",
+                "done 这次请求还没有动作成功，所以没有发送。\n",
                 "done 这次请求还没有动作成功，所以没有发送。\n",
             ],
         )
@@ -703,6 +725,7 @@ def test_communication_words_inside_typed_text_remain_literal(
             monkeypatch, [f"{action} {literal}", "done Finished\n"], ask
         )
         agent.may_act.set()
+        show_action_changes(agent)
         assert await agent.run("Write the supplied text") == "Finished"
         agent.execute.assert_awaited_once_with({"action": action, "text": literal})
         ask.assert_not_awaited()
@@ -1007,7 +1030,7 @@ def test_failed_navigation_restarts_count_on_a_changed_screen(
 
     async def run() -> None:
         agent, prompts, _ = fake_browser_executor(
-            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 3 + ["done Finished\n"]
+            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 3 + ["done Finished\n"] * 3
         )
         agent.execute = AsyncMock(
             side_effect=PlaywrightError("net::ERR_CONNECTION_REFUSED")
@@ -1122,6 +1145,7 @@ def test_communication_after_held_text_never_enters_the_user_document(
             ask,
         )
         agent.may_act.set()
+        show_action_changes(agent)
         assert await agent.run("Write the report") == "Finished"
         agent.execute.assert_awaited_once_with(
             {"action": action, "text": "Written document text"}
@@ -1197,6 +1221,8 @@ def test_progress_does_not_remove_nonexecuted_action_review_barriers(
                 f"click 500 500 Left\nprogress Checked the target\n{last}\n",
                 "click 500 500 Left\n",
                 "done Finished\n",
+                "done Finished\n",
+                "done Finished\n",
             ],
         )
         monkeypatch.setattr(executor, "REVIEW_REPEAT", True)
@@ -1207,7 +1233,7 @@ def test_progress_does_not_remove_nonexecuted_action_review_barriers(
         agent.may_act.set()
         assert await agent.run("Check the target") == "Finished"
         assert agent.execute.await_count == 2
-        assert len(prompts) == 3 and "NOT been executed" not in prompts[-1]
+        assert len(prompts) == 5 and "NOT been executed" not in prompts[-1]
 
     asyncio.run(run())
 
@@ -1261,6 +1287,7 @@ def test_encoded_text_preserves_literal_command_lines_and_unicode(
             monkeypatch, [wire, "done Finished\n"], ask
         )
         agent.may_act.set()
+        show_action_changes(agent)
         assert await agent.run("Enter the supplied document") == "Finished"
         agent.execute.assert_awaited_once_with({"action": kind, "text": literal})
         history_line = next(
@@ -1388,6 +1415,7 @@ def test_encoded_multiline_text_counts_as_one_action_at_the_line_limit(
         )
         monkeypatch.setattr(model, "MAX_LINES", 1)
         agent.may_act.set()
+        show_action_changes(agent)
         assert await agent.run("Enter the document") == "Finished"
         agent.execute.assert_awaited_once_with({"action": "type", "text": literal})
 
@@ -1432,6 +1460,7 @@ def test_a_follow_up_is_adopted_before_its_progress_and_action(
 
         adoption = AsyncMock(side_effect=accept)
         agent.accept_request = adoption
+        show_action_changes(agent)
         assert await asyncio.wait_for(agent.run("Open the report"), 2) == "Opened"
         adoption.assert_awaited_once()
         agent.execute.assert_awaited_once()
@@ -1552,3 +1581,46 @@ def test_a_normal_answer_is_not_retried(
     assert asyncio.run(agent.run("Do it")) == answer
     assert len(prompts) == 1
     assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_a_no_effect_done_gives_up_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 500 Continue",
+            "done 做不成",
+            "done 已重试",
+            "done 已重试",
+        ],
+    )
+    agent.may_act.set()
+    unchanged = io.BytesIO()
+    Image.new("RGB", (16, 10)).save(unchanged, "PNG")
+    agent.screenshot = AsyncMock(return_value=unchanged.getvalue())
+
+    assert asyncio.run(agent.run("继续")) == "已重试"
+    assert len(prompts) == 4
+    assert any("上一次失败" in prompt and "换办法" in prompt for prompt in prompts)
+
+
+def test_a_failed_click_followed_by_a_successful_alternative_ends_normally(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 500 Continue",
+            "click 600 600 Other\ndone 已完成",
+            "done 已完成",
+        ],
+    )
+    agent.may_act.set()
+    agent.execute = AsyncMock(
+        side_effect=[PlaywrightError("not visible"), {"execution_method": "pointer"}]
+    )
+    show_action_changes(agent)
+
+    assert asyncio.run(agent.run("继续")) == "已完成"
+    assert len(prompts) == 3
