@@ -1,6 +1,7 @@
 """Behavior of native capture leases and shared speculative observation scheduling."""
 
 import asyncio
+import io
 import sys
 import time
 from types import SimpleNamespace
@@ -10,8 +11,9 @@ import httpx
 import pytest
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.screen import ScreenSample
+from gateway.executor.screen import ScreenSample, comparable_previous
 from gateway.executor.tabs import Tabs
+from PIL import Image
 
 native_only = pytest.mark.skipif(
     sys.platform != "darwin", reason="PyObjC capture adapter"
@@ -64,10 +66,35 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     assert timings["stream_frame_hit"] == 1
     assert timings["stream_initializations"] == 1
     assert capture.frame((1,), discover, 0, deadline, generation)[0] == "frame"
+    waits = []
+    real_wait = capture.condition.wait
+
+    def wait(timeout):
+        waits.append(timeout)
+        return real_wait(timeout)
+
+    monkeypatch.setattr(capture.condition, "wait", wait)
+    fence = time.monotonic() + 1
     with pytest.raises(TimeoutError):
         capture.frame(
-            (1,), discover, time.monotonic() + 1, time.monotonic() + 0.005, generation
+            (1,), discover, fence, time.monotonic() + 0.005, generation, timings
         )
+    assert waits and timings["stream_outcome"] == "miss_waited"
+    count = len(waits)
+    with pytest.raises(TimeoutError):
+        capture.frame((1,), discover, fence, deadline, generation, timings)
+    assert len(waits) == count and timings["stream_outcome"] == "miss_skipped"
+    output.latest = ("fresh", fence)
+    assert (
+        capture.frame((1,), discover, fence, deadline, generation, timings)[0]
+        == "fresh"
+    )
+    assert timings["stream_outcome"] == "hit_immediate"
+    with pytest.raises(TimeoutError):
+        capture.frame(
+            (1,), discover, fence + 1, time.monotonic() + 0.005, generation, timings
+        )
+    assert len(waits) > count and timings["stream_outcome"] == "miss_waited"
     expired = capture.invalidate()
     assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] == "frame"
     capture.close(expired)
@@ -130,6 +157,44 @@ def test_short_native_settle_does_not_probe():
     asyncio.run(run())
 
 
+def test_one_shot_preview_keeps_only_the_release_probe(monkeypatch):
+    from gateway.executor import browser
+
+    async def run():
+        monkeypatch.setattr(browser, "ANSWERED_AT_S", 0.03)
+        monkeypatch.setattr(browser, "ordinary_settle_ready", lambda *args: True)
+        agent = Executor(
+            "http://localhost/v1", "test", Tabs([Mock()]), AsyncMock(), AsyncMock()
+        )
+        agent.prefill = SimpleNamespace(
+            frames_at_s=(0, 0.01, 0.02, 0.04), waits_for_still_page=True
+        )
+        sample = ScreenSample(b"one shot")
+        sample.timestamp_kind = "capture_started"
+        capture = SimpleNamespace(
+            capture=AsyncMock(return_value=sample), started_at=0, published_at=0
+        )
+        started = time.monotonic()
+        result = await agent.native_settle(
+            capture,
+            object(),
+            None,
+            started,
+            started + 0.3,
+            "task",
+            [],
+            None,
+            None,
+            [],
+            0,
+            [],
+        )
+        assert result is sample
+        assert capture.capture.await_count == 2
+
+    asyncio.run(run())
+
+
 @native_only
 def test_failed_native_dispatch_invalidates_an_accepted_observation():
     from gateway.desktop.macos import DesktopPage, NativeCapture
@@ -181,37 +246,65 @@ def test_native_preview_sends_and_only_exact_request_can_adopt(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             events = AsyncMock()
             owner = FramePrefill("http://localhost/v1", client, events)
-            owner.frames_at_s = (0,)
+            owner.frames_at_s = (0, 0.001)
+            owner.waits_for_still_page = True
             owner.busy = AsyncMock(return_value=False)
             agent = Executor(
                 "http://localhost/v1", "test", Tabs([Mock()]), AsyncMock(), AsyncMock()
             )
             agent.prefill = owner
-            body = {
-                "model": "test",
-                "messages": [{"role": "user", "content": "exact"}],
-                "stream": True,
-            }
-            monkeypatch.setattr(agent, "screen_note", AsyncMock(return_value=""))
-            monkeypatch.setattr(agent, "read_page_lines", AsyncMock(return_value=None))
-            monkeypatch.setattr(agent, "step_request", AsyncMock(return_value=body))
+            buffer = io.BytesIO()
+            Image.new("RGB", (128, 80), "black").save(buffer, "JPEG")
+            shot = buffer.getvalue()
+            previous = ScreenSample(shot + b" ")
+            old_controls = [{"role": "button", "name": "Start"}]
+            controls = [{"role": "button", "name": "Stop"}]
+            agent.table = old_controls
+            agent.tabs.describe_for_executor = AsyncMock(return_value="Browser")
+            agent.offers = AsyncMock(return_value=("", ""))
             capture = SimpleNamespace(
                 target=object(),
                 permission=1,
-                controls=[{"name": "Advance"}],
-                capture=AsyncMock(return_value=ScreenSample(b"frame")),
+                controls=controls,
+                capture=AsyncMock(return_value=ScreenSample(shot)),
                 reusable=lambda *args: True,
             )
+            history = ["click 10 10"]
             now = time.monotonic()
-            await agent.prefill_previews(
-                "task", [], None, None, [], 0, now, capture=capture, deadline=now + 1
+            await agent.native_settle(
+                capture,
+                None,
+                None,
+                now,
+                now + 1,
+                "task",
+                history,
+                previous,
+                None,
+                [],
+                0,
+                [],
+                old_controls,
+                capture.target,
             )
+            comparison, relisted = comparable_previous(
+                previous, ScreenSample(shot), old_controls, controls, True
+            )
+            assert comparison is None and not relisted
+            note = await agent.screen_note(
+                ScreenSample(shot), comparison, history, None, [], 0
+            )
+            seen = history.copy()
+            if seen and note:
+                seen[-1] += f"   {note}"
+            body = await agent.step_request("task", seen, shot, controls=controls)
+            assert "NO EFFECT" not in str(body)
+            assert agent.table is old_controls and history == ["click 10 10"]
             for _ in range(10):
                 if "POST" in requests:
                     break
                 await asyncio.sleep(0)
             assert "POST" in requests
-            owner.warm(body)
             for _ in range(10):
                 await asyncio.sleep(0)
             assert await owner.claim(body)

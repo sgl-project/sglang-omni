@@ -41,6 +41,7 @@ from gateway.executor.screen import (
     WAITED_NOTE,
     NormalizedRegion,
     ScreenSample,
+    comparable_previous,
     looks_same,
     no_effect,
     ordinary_settle_ready,
@@ -562,6 +563,10 @@ class BrowserActions:
         last_batch,
         repetitions,
         trailing_history,
+        previous_controls=None,
+        last_fence=None,
+        observed_wait=False,
+        held_proposal=False,
     ) -> ScreenSample | None:
         """Share each native observation between release detection and draft admission."""
         probe = started + ANSWERED_AT_S
@@ -581,7 +586,12 @@ class BrowserActions:
             )
         previous_preview = None
         hosted_sent = False
+        speculative_disabled = False
         for at in sorted(times):
+            if (hosted_sent or speculative_disabled) and (
+                origin is None or at != probe
+            ):
+                continue
             await asyncio.sleep(max(0, at - time.monotonic()))
             if time.monotonic() >= deadline - 0.05:
                 break
@@ -592,6 +602,8 @@ class BrowserActions:
                 )
                 break
             sample.inherit_features_from(previous_preview)
+            if getattr(sample, "timestamp_kind", None) == "capture_started":
+                speculative_disabled = True
             if (
                 origin is not None
                 and at >= probe
@@ -606,7 +618,12 @@ class BrowserActions:
                     }
                 )
                 return sample
-            if self.prefill and not hosted_sent and deadline - time.monotonic() >= 0.05:
+            if (
+                self.prefill
+                and not hosted_sent
+                and not speculative_disabled
+                and deadline - time.monotonic() >= 0.05
+            ):
                 stable = (
                     previous_shot is not None
                     and previous_shot.data != sample.data
@@ -614,13 +631,21 @@ class BrowserActions:
                     and previous_preview.data == sample.data
                 )
                 if not self.prefill.waits_for_still_page or stable:
+                    comparison, _ = comparable_previous(
+                        previous_shot,
+                        ScreenSample(sample.data),
+                        previous_controls,
+                        capture.controls,
+                        capture.target == last_fence,
+                    )
                     note = await self.screen_note(
                         sample,
-                        previous_shot,
+                        comparison,
                         history,
                         clicked_at,
                         last_batch,
-                        repetitions,
+                        0 if held_proposal else repetitions,
+                        observed_wait=observed_wait,
                     )
                     seen = history.copy()
                     if seen and note:

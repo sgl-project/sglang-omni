@@ -77,11 +77,11 @@ from gateway.executor.screen import (
     WAITED_NOTE,
     ScreenSample,
     VisualChange,
+    comparable_previous,
     history_parts,
     looks_same,
     no_effect,
     screen_change,
-    small_change,
 )
 from gateway.executor.tabs import Tabs
 from gateway.executor.targets import control_key
@@ -553,6 +553,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 last_batch,
                                 repetitions,
                                 trailing_history,
+                                self.table,
+                                last_fence,
+                                observed_wait_index is not None
+                                and observed_wait_index == last_screen_history_index,
+                                bool(review and review.proposal),
                             )
                         else:
                             preview_sample = None
@@ -608,6 +613,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 last_batch,
                                 repetitions,
                                 trailing_history,
+                                self.table,
+                                last_fence,
+                                observed_wait_index is not None
+                                and observed_wait_index == last_screen_history_index,
+                                bool(review and review.proposal),
                             )
                             if released is not None:
                                 pending_frame = capture, released
@@ -831,18 +841,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 noted_result = None
                 if MACOS or CLIENT:
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
-                    if controls != self.table:
-                        if (
-                            previous_shot is not None
-                            and fence == last_fence
-                            and shot != previous_shot.data
-                            and small_change(ScreenSample(shot), previous_shot)
-                        ):
-                            relisted.add(last_screen_history_index)
-                        else:
-                            previous_shot = None
-                    else:
-                        pass
+                    previous_shot, was_relisted = comparable_previous(
+                        previous_shot,
+                        ScreenSample(shot),
+                        self.table,
+                        controls,
+                        fence == last_fence,
+                    )
+                    if was_relisted:
+                        relisted.add(last_screen_history_index)
                     self.table = controls
                 if (
                     self.click_count

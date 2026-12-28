@@ -75,6 +75,26 @@ SMALL_CHANGE_REPEATS = 10
 SCROLL_WAIT_S = 10
 
 
+def comparable_previous(
+    previous: ScreenSample | None,
+    current: ScreenSample,
+    previous_controls,
+    current_controls,
+    same_target: bool,
+) -> tuple[ScreenSample | None, bool]:
+    """Keep a changed accessibility listing comparable only for a small screen change."""
+    if previous_controls == current_controls:
+        return previous, False
+    if (
+        previous is not None
+        and same_target
+        and current.data != previous.data
+        and small_change(current, previous)
+    ):
+        return previous, True
+    return None, False
+
+
 def screen_change(a: ScreenSample, b: ScreenSample) -> float:
     difference = ImageChops.difference(a.thumbnail, b.thumbnail)
     return ImageStat.Stat(difference).mean[0]

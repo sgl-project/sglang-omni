@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
 from concurrent.futures import Future, TimeoutError
 
 import AppKit
@@ -15,6 +16,14 @@ import ScreenCaptureKit as SC
 
 FRAME_WAIT_S = 0.05
 STREAM_FPS = 30
+FRAME_STATUS_NAMES = {
+    SC.SCFrameStatusComplete: "complete",
+    SC.SCFrameStatusIdle: "idle",
+    SC.SCFrameStatusBlank: "blank",
+    SC.SCFrameStatusSuspended: "suspended",
+    SC.SCFrameStatusStarted: "started",
+    SC.SCFrameStatusStopped: "stopped",
+}
 
 
 class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutput")]):
@@ -24,11 +33,10 @@ class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutpu
         ):
             return
         attachments = CM.CMSampleBufferGetSampleAttachmentsArray(sample, False)
-        if (
-            not attachments
-            or attachments[0].get(SC.SCStreamFrameInfoStatus)
-            != SC.SCFrameStatusComplete
-        ):
+        status = attachments[0].get(SC.SCStreamFrameInfoStatus) if attachments else None
+        with self.condition:
+            self.status_counts[FRAME_STATUS_NAMES.get(status, "unknown")] += 1
+        if status != SC.SCFrameStatusComplete:
             return
         image = CM.CMSampleBufferGetImageBuffer(sample)
         if image is None:
@@ -54,12 +62,14 @@ class ScreenStream:
         self.queue = libdispatch.dispatch_queue_create(b"sglive.capture", None)
         self.generation = 0
         self.stream_generation = None
+        self.missed_fence = None
         self.starts = self.stops = self.reads = 0
 
     def _stop(self, deadline: float) -> None:
         stream = self.stream
         self.stream = self.output = self.key = self.configuration = None
         self.stream_generation = None
+        self.missed_fence = None
         if stream is not None:
             self.stops += 1
             stopped = Future()
@@ -126,6 +136,7 @@ class ScreenStream:
                 )
                 output = ScreenOutput.alloc().init()
                 output.condition, output.latest = self.condition, None
+                output.status_counts = Counter()
                 added, error = stream.addStreamOutput_type_sampleHandlerQueue_error_(
                     output, SC.SCStreamOutputTypeScreen, self.queue, None
                 )
@@ -155,22 +166,39 @@ class ScreenStream:
             output = self.output
             waiting = time.monotonic()
             with self.condition:
+                waited = False
+
+                def report(outcome):
+                    if timings is not None:
+                        timings["stream_outcome"] = outcome
+                        timings["not_before"] = not_before
+                        timings["latest_complete"] = (
+                            output.latest[1] if output.latest else None
+                        )
+                        timings["frame_status_counts"] = dict(output.status_counts)
+                        timings["stream_wait_ms"] = (time.monotonic() - waiting) * 1000
+
                 until = min(deadline, time.monotonic() + FRAME_WAIT_S)
                 while output.latest is None or output.latest[1] < not_before:
-                    remaining = until - time.monotonic()
-                    if remaining <= 0 or generation != self.generation:
-                        if timings is not None:
-                            timings["stream_wait_ms"] = (
-                                time.monotonic() - waiting
-                            ) * 1000
+                    if generation != self.generation:
+                        raise TimeoutError("Capture session ended")
+                    if self.missed_fence == not_before:
+                        report("miss_skipped")
                         raise TimeoutError("No fresh complete screen frame")
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        self.missed_fence = not_before
+                        report("miss_waited")
+                        raise TimeoutError("No fresh complete screen frame")
+                    waited = True
                     self.condition.wait(remaining)
                 if generation != self.generation:
                     raise TimeoutError("Capture session ended")
                 self.reads += 1
+                self.missed_fence = None
+                report("hit_waited" if waited else "hit_immediate")
                 if timings is not None:
                     timings["stream_frame_hit"] = 1
-                    timings["stream_wait_ms"] = (time.monotonic() - waiting) * 1000
                 return output.latest
         finally:
             self.lock.release()

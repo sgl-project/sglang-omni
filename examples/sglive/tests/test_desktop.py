@@ -10489,3 +10489,32 @@ def test_desktop_does_not_recapture_when_focus_is_stable(
     runner.may_act.set()
     assert asyncio.run(runner.run("check screen")) == "ok"
     assert shots_at_first_turn == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="ScreenCaptureKit adapter")
+def test_stream_ignores_incomplete_frame_statuses(monkeypatch):
+    from collections import Counter
+    from threading import Condition
+
+    from gateway.desktop import screen_stream as native
+
+    output = native.ScreenOutput.alloc().init()
+    output.condition = Condition()
+    output.latest = ("previous", 1)
+    output.status_counts = Counter()
+    monkeypatch.setattr(native.CM, "CMSampleBufferIsValid", lambda sample: True)
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetSampleAttachmentsArray",
+        lambda sample, _: [{native.SC.SCStreamFrameInfoStatus: sample}],
+    )
+    for status in (
+        native.SC.SCFrameStatusIdle,
+        native.SC.SCFrameStatusBlank,
+        native.SC.SCFrameStatusSuspended,
+    ):
+        output.stream_didOutputSampleBuffer_ofType_(
+            None, status, native.SC.SCStreamOutputTypeScreen
+        )
+    assert output.latest == ("previous", 1)
+    assert output.status_counts == {"idle": 1, "blank": 1, "suspended": 1}

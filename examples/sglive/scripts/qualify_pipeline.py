@@ -95,6 +95,53 @@ if hasattr(server.gateway, "observer"):
             diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),
                 "turn": event.get("turn") or (turn.id if turn else None), "event": event}) + "\\n")
     server.gateway.observer = observe
+    from gateway.executor.prefill import FramePrefill
+    import hashlib
+    warm = FramePrefill.warm
+    claim = FramePrefill.claim
+
+    def request_parts(body):
+        messages = body.get("messages", [])
+        images, controls, history, remaining = [], [], [], []
+        for message in messages:
+            content = message.get("content")
+            if message.get("role") != "user" or not isinstance(content, list):
+                remaining.append(message)
+                continue
+            for part in content:
+                if part.get("type") == "image_url":
+                    images.append(part)
+                elif part.get("type") == "text":
+                    prefix, marker, actions = part["text"].partition("Actions already done for what the user now says:\\n")
+                    lines = prefix.splitlines(keepends=True)
+                    controls.extend(line for line in lines if line.startswith("#"))
+                    history.append(actions)
+                    remaining.append("".join(line for line in lines if not line.startswith("#")) + marker)
+                else:
+                    remaining.append(part)
+        remaining.append({key: value for key, value in body.items() if key != "messages"})
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).digest()
+        return tuple(map(digest, (images, controls, history, remaining))), "NO EFFECT:" in json.dumps(history)
+
+    def measured_warm(self, body, *args, **kwargs):
+        self.qualification_draft_parts = request_parts(body)
+        return warm(self, body, *args, **kwargs)
+
+    async def measured_claim(self, body, *args, **kwargs):
+        previous = getattr(self, "qualification_draft_parts", None)
+        if previous is not None:
+            current = request_parts(body)
+            changes = [a != b for a, b in zip(previous[0], current[0])]
+            turn = TURN.get()
+            diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),
+                "turn": turn.id if turn else None, "event": {"type": "draft_comparison",
+                **dict(zip(("screenshot_changed", "controls_changed", "history_changed", "context_changed"), changes)),
+                "no_effect_changed": previous[1] != current[1]}}) + "\\n")
+        return await claim(self, body, *args, **kwargs)
+
+    FramePrefill.warm = measured_warm
+    FramePrefill.claim = measured_claim
 from gateway.desktop.macos import DesktopPage
 from gateway.executor.requests import TURN
 import Quartz as Q
@@ -829,6 +876,11 @@ async def trial(
                             "stream_starts",
                             "stream_stops",
                             "stream_reads",
+                            "stream_outcome",
+                            "not_before",
+                            "latest_complete",
+                            "frame_status_counts",
+                            "capture_source",
                             "encoding_count",
                             "count",
                             "stage",
