@@ -1036,6 +1036,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     if needs_settle:
                                         settle_until = monotonic() + browser.SETTLE_S
                                 if same_action(action, done):
+                                    if timing.begin_action(action_id, action["action"]):
+                                        timing.mark(
+                                            "first_action",
+                                            started,
+                                            at=started + model_ms / 1000,
+                                        )
+                                    else:
+                                        pass
                                     history.append(line)
                                     results.append(f"{line}   ok")
                                     if done["action"] not in ("wait", "note"):

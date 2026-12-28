@@ -9,6 +9,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ from bench.timing_report import by_task, exclusive, report
 from gateway import timing
 from gateway.session import options
 from patching import patched
+from test_executor_dialogue import line_executor
 
 FIELDS = {"t", "name", "ms", "task", "step", "action", "kind", "ok", "bytes", "count", "characters"}  # fmt: skip
 SECRET = "xylophone"
@@ -116,6 +118,33 @@ def test_requests_keep_their_own_ids_and_no_words(
         assert (dispatch["step"], dispatch["action"], dispatch["kind"]) == (0, 1, "type")  # fmt: skip
     assert len(by_task(found)) == 2
     assert "2 requests with steps" in report(found)
+
+
+def test_a_draft_that_was_right_is_the_first_action(
+    monkeypatch: pytest.MonkeyPatch, writer: timing.Writer
+) -> None:
+    """The action after it was counted from a later start, so the step looked faster than it was."""
+    agent, _, _ = line_executor(
+        monkeypatch, ["click 500 600 Next\nscroll 3\n", "done Finished.\n"]
+    )
+    agent.may_act.set()
+    monkeypatch.setattr(agent, "snap", AsyncMock())
+
+    async def run() -> None:
+        agent.drafted = asyncio.get_running_loop().create_future()
+        agent.drafted.set_result(
+            {"action": "click", "x": 500, "y": 600, "element": "Next"}
+        )
+        await agent.run("Go to the next page")
+
+    asyncio.run(run())
+    drain(writer)
+    firsts = [
+        row["kind"]
+        for row in rows(writer.path.parent)
+        if row["name"] == "first_action" and row["step"] == 0
+    ]
+    assert firsts == ["click"]
 
 
 def test_only_listed_names_kinds_and_sizes_are_written(writer: timing.Writer) -> None:
