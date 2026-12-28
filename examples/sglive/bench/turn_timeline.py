@@ -5,7 +5,7 @@
 The session log holds a model_call record for every request the gateway sent: its id, turn and wall-clock send and end times. The servers record the same requests under the same ids, in wall-clock time:
 
 - --events: the events_<stage>_<pid>.jsonl files of a sglang-omni server started with POST /start_request_profile. A call that the server split up (an id with -chunk-N or -lang after it) gets the events of every part.
-- --sglang-log: the output of an SGLang server started with --log-requests --log-requests-format json --enable-metrics. Its request.finished records carry the rid the gateway sent and the times of the request. SGLang writes no request.finished for a call stopped before it ended, so such a call shows "received, no times logged": the server's work on it is unknown, not zero.
+- --sglang-log: the output of an SGLang server started with --log-requests --log-requests-format json --enable-metrics. Add --enable-request-time-stats-logging to see the unified scheduler's forward duration for cancelled calls missing request.finished. The duration beyond the possible overlap with the gateway wait gives a lower bound on elapsed time after cancellation. It includes scheduling delays and cannot measure GPU time.
 
 A server's clock can differ from the gateway's. Each call gives the gateway's send and end and the server's arrival and answer, so the call with the shortest round trip gives the difference, as NTP does, and each server's events are moved onto the gateway's clock. Pass --same-clock when they all run on one machine.
 """
@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import defaultdict
+import math
+import re
+from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 
 # The parts of a call, in milliseconds. after_gateway_ms is how long the server went on after the gateway stopped waiting, as for an early transcript that newer speech replaced.
@@ -28,8 +31,13 @@ SPANS = (
     "back_ms",
     "after_gateway_ms",
 )
-SGLANG_RECEIVED = '"event": "request.received"'
-SGLANG_FINISHED = '"event": "request.finished"'
+# SGLang logs the duration rounded to 0.01 ms.
+SCHEDULER_RESOLUTION_NS = 10_000
+SCHEDULER_DURATION = re.compile(
+    r"ReqTimeStats\(rid=([^,\s]+), input_len=\d+, cached_input_len=\d+, "
+    r"output_len=\d+, (?:attempts=\d+, )?type=unified\): queue_duration=\d+\.\d{2}ms, "
+    r"forward_duration=(\d+\.\d{2})ms,"
+)
 
 
 @dataclass(frozen=True)
@@ -173,26 +181,55 @@ def sglang_events(request_id: str, meta_info: dict[str, object]) -> list[ServerE
     ]
 
 
-def read_sglang_log(sglang_log: Path) -> dict[str, list[ServerEvent]]:
+def read_sglang_log(
+    sglang_log: Path,
+    *,
+    scheduler_forward_ms: dict[str, float | None] | None = None,
+    received_ns: dict[str, int | None] | None = None,
+) -> dict[str, list[ServerEvent]]:
     by_request: dict[str, list[ServerEvent]] = defaultdict(list)
     with sglang_log.open(encoding="utf-8") as source:
         for line in source:
-            if SGLANG_RECEIVED in line:
-                record = json.loads(line[line.index("{") :])
-                if isinstance(record.get("rid"), str):
-                    # The record's time is the server's local time without a zone, so it only says the call arrived.
-                    by_request.setdefault(record["rid"], [])
+            # A JSON request body can contain a pasted scheduler log.
+            json_start = line.find("{")
+            if (
+                json_start < 0
+                and scheduler_forward_ms is not None
+                and (match := SCHEDULER_DURATION.search(line))
+            ):
+                request_id, duration_ms = match.groups()
+                scheduler_forward_ms[request_id] = (
+                    None if request_id in scheduler_forward_ms else float(duration_ms)
+                )
+                continue
+            elif json_start >= 0 and (
+                '"request.received"' in line or '"request.finished"' in line
+            ):
+                record = json.loads(line[json_start:])
+            else:
+                continue
+            request_id = record.get("rid")
+            if not isinstance(request_id, str):
+                continue
+            elif record.get("event") == "request.received":
+                by_request.setdefault(request_id, [])
+                timestamp = record.get("timestamp")
+                if received_ns is None:
+                    continue
+                elif request_id in received_ns or not isinstance(timestamp, str):
+                    received_ns[request_id] = None
                 else:
-                    pass
-            elif SGLANG_FINISHED in line:
-                # The logger may put its own time in front of the record.
-                record = json.loads(line[line.index("{") :])
+                    try:
+                        received_s = datetime.fromisoformat(timestamp).timestamp()
+                    except (ValueError, OverflowError, OSError):
+                        received_ns[request_id] = None
+                    else:
+                        received_ns[request_id] = round(received_s * 1e6) * 1000
+            elif record.get("event") == "request.finished":
                 out = record.get("out")
                 meta_info = out.get("meta_info") if isinstance(out, dict) else None
-                if isinstance(record.get("rid"), str) and isinstance(meta_info, dict):
-                    by_request[record["rid"]].extend(
-                        sglang_events(record["rid"], meta_info)
-                    )
+                if isinstance(meta_info, dict):
+                    by_request[request_id].extend(sglang_events(request_id, meta_info))
                 else:
                     pass
             else:
@@ -279,7 +316,12 @@ def on_gateway_clock(
         }
 
 
-def line_up(call: ModelCall, by_request: dict[str, list[ServerEvent]]) -> CallTimeline:
+def line_up(
+    call: ModelCall,
+    by_request: dict[str, list[ServerEvent]],
+    scheduler_forward_ms: float | None = None,
+    received_ns: int | None = None,
+) -> CallTimeline:
     events = events_of(call, by_request)
     times_ns: dict[str, list[int]] = defaultdict(list)
     for event in events:
@@ -326,16 +368,51 @@ def line_up(call: ModelCall, by_request: dict[str, list[ServerEvent]]) -> CallTi
         span: None if span_ns is None else round(span_ns / 1e6, 2)
         for span, span_ns in spans_ns.items()
     }
-    return CallTimeline(call, events, spans_ms, logged(call, by_request))
+    if (
+        call.outcome == "cancelled"
+        and not events
+        and scheduler_forward_ms is not None
+        and scheduler_forward_ms > 0
+        and math.isfinite(scheduler_forward_ms * 1e6)
+        and call.ended_ns >= call.sent_ns
+    ):
+        # Requeueing can move entry_time past the first forward, so use the receipt or send time.
+        forward_ns = round(scheduler_forward_ms * 1e6)
+        if received_ns is not None and call.sent_ns <= received_ns <= call.ended_ns:
+            # Allow one microsecond for the receipt timestamp.
+            earliest_ns = max(call.sent_ns, received_ns - 1000)
+        else:
+            earliest_ns = call.sent_ns
+        overlap_ns = call.ended_ns - earliest_ns
+        minimum_ns = forward_ns - overlap_ns - SCHEDULER_RESOLUTION_NS // 2
+        minimum_ns -= minimum_ns % SCHEDULER_RESOLUTION_NS
+        spans_ms["scheduler_forward_ms"] = scheduler_forward_ms
+        spans_ms["scheduler_after_gateway_min_ms"] = (
+            minimum_ns / 1e6 if minimum_ns > 0 else None
+        )
+        return CallTimeline(call, events, spans_ms, True)
+    else:
+        return CallTimeline(call, events, spans_ms, logged(call, by_request))
 
 
 def timelines(
-    session_log: Path, by_request: dict[str, list[ServerEvent]]
+    session_log: Path | list[ModelCall],
+    by_request: dict[str, list[ServerEvent]],
+    scheduler_forward_ms: dict[str, float | None] | None = None,
+    received_ns: dict[str, int | None] | None = None,
 ) -> dict[str, list[CallTimeline]]:
     """The calls of each turn in the order they were sent."""
     by_turn: dict[str, list[CallTimeline]] = defaultdict(list)
-    for call in sorted(read_calls(session_log), key=lambda call: call.sent_ns):
-        by_turn[call.turn].append(line_up(call, by_request))
+    calls = session_log if isinstance(session_log, list) else read_calls(session_log)
+    counts = Counter(call.call_id for call in calls)
+    for call in sorted(calls, key=lambda call: call.sent_ns):
+        forward_ms = (
+            scheduler_forward_ms.get(call.call_id)
+            if scheduler_forward_ms and counts[call.call_id] == 1
+            else None
+        )
+        receipt_ns = received_ns.get(call.call_id) if received_ns else None
+        by_turn[call.turn].append(line_up(call, by_request, forward_ms, receipt_ns))
     return dict(by_turn)
 
 
@@ -360,11 +437,17 @@ def table(by_turn: dict[str, list[CallTimeline]]) -> str:
                     )
                 )
             else:
-                note = (
-                    "received, no times logged"
-                    if timeline.logged
-                    else "no server events"
-                )
+                if forward_ms := timeline.spans_ms.get("scheduler_forward_ms"):
+                    minimum_ms = timeline.spans_ms["scheduler_after_gateway_min_ms"]
+                    note = f"forward {forward_ms:.2f} ms, after "
+                    if minimum_ms is None:
+                        note += "unknown"
+                    else:
+                        note += f">={minimum_ms:.2f} ms"
+                elif timeline.logged:
+                    note = "received, no times logged"
+                else:
+                    note = "no server events"
                 parts = f"{note:>{sum(widths) + len(widths) - 1}}"
             kind = (
                 call.kind
@@ -378,7 +461,7 @@ def table(by_turn: dict[str, list[CallTimeline]]) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session_log", type=Path)
     parser.add_argument(
@@ -388,30 +471,29 @@ def main() -> None:
     parser.add_argument(
         "--same-clock",
         action="store_true",
-        help="the servers run on the gateway's machine, so their times are taken as they are",
+        help="the servers share the gateway's clock. Read SGLang receipt timestamps without a zone in the server's local time zone",
     )
     parser.add_argument("--format", choices=("table", "json"), default="table")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     calls = read_calls(args.session_log)
-    sources = {
-        "sglang-omni": (args.events, read_events),
-        "sglang": (args.sglang_log, read_sglang_log),
-    }
+    scheduler_forward_ms: dict[str, float | None] = {}
+    received_ns: dict[str, int | None] | None = {} if args.same_clock else None
     by_request: dict[str, list[ServerEvent]] = defaultdict(list)
     offsets: dict[str, ClockOffset | None] = {}
-    for server, (path, read) in sources.items():
-        if path is not None:
-            server_events = read(path)
-            offsets[server] = (
-                None if args.same_clock else clock_offset(calls, server_events)
+    for server, path in (("sglang-omni", args.events), ("sglang", args.sglang_log)):
+        if path is None:
+            continue
+        elif server == "sglang":
+            server_events = read_sglang_log(
+                path, scheduler_forward_ms=scheduler_forward_ms, received_ns=received_ns
             )
-            for request_id, events in on_gateway_clock(
-                server_events, offsets[server]
-            ).items():
-                by_request[request_id].extend(events)
         else:
-            pass
-    by_turn = timelines(args.session_log, by_request)
+            server_events = read_events(path)
+        offset = None if args.same_clock else clock_offset(calls, server_events)
+        offsets[server] = offset
+        for request_id, events in on_gateway_clock(server_events, offset).items():
+            by_request[request_id].extend(events)
+    by_turn = timelines(calls, by_request, scheduler_forward_ms, received_ns)
     if args.format == "json":
         print(
             json.dumps(
