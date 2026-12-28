@@ -19,7 +19,10 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
 )
-from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
+from sglang_omni.models.minicpm_o.session_adapters import (
+    BargeInDetector,
+    ThinkerAdapter,
+)
 from sglang_omni.models.minicpm_o.special_tokens import (
     FC_SPECIAL_TOKENS,
     REQUIRED_SPECIAL_TOKENS,
@@ -523,3 +526,15 @@ def test_fc_tool_call_survives_non_spoken_budget_reached_across_units() -> None:
     calls = adapter.parse_fc_tool_calls(SESSION, state)
     assert [call["arguments"] for call in calls] == [{"city": "Paris"}]
     assert state.fc_in_tool_call is False
+
+
+def test_barge_in_detector_requires_sustained_speech_and_resets_on_silence() -> None:
+    frame = b"\x00\x40" * 512
+    detector = BargeInDetector(model=VoiceFrameModel(), min_frames=4)
+    assert detector.hears_user(frame * 3, 0) is False
+    assert detector.speech_frames == 3
+    assert detector.hears_user(bytes(512 * 2), 512 * 3) is False
+    assert detector.speech_frames == 0
+    assert detector.hears_user(frame * 4, 0) is True
+    detector.reset()
+    assert detector.speech_frames == 0

@@ -21,9 +21,6 @@ const STOPPED_HOLD_MS = 2000;
 // Speech has gaps between syllables; a mood holds this long after the last loud frame.
 const MODEL_HOLD_MS = 700;
 const MIC_HOLD_MS = 400;
-// Sustained microphone speech during an open reply sends response.cancel so a native
-// full-duplex turn can barge in without waiting for the model to finish its turn.
-const BARGE_IN_FRAMES = 3;
 
 const ids = ["brandName", "statusPill", "statusText", "transcriptBtn", "traceBtn", "themeBtn", "warning", "selfView", "cameraPreview", "frameCount", "orb", "orbCanvas", "statusLine", "caption", "note", "startBtn", "dock", "cameraBtn", "cameraOn", "cameraOff", "muteBtn", "micOn", "micOff", "interruptBtn", "endBtn", "hint", "sheet", "sheetClose", "transcript", "settingsBtn", "settingsPanel", "settingsClose", "settingsForm", "settingsLocked", "presetRow", "setPreset", "setPrompt", "voiceRow", "setVoice", "voicePreview", "voiceInfo", "voiceFile", "voiceNameRow", "setVoiceName", "outputRow", "setOutput", "setMic", "turnRow", "setTurnType", "silenceRow", "setSilence", "eagernessRow", "setEagerness", "setThreshold", "thresholdHint", "setMinSpeech", "minSpeechHint", "advanced", "greedyRow", "setGreedy", "samplingFields", "sliceRow", "setSlices", "stackRow", "setStack", "stackHint", "settingsReset", "skeletonView"];
 const ui = Object.fromEntries(ids.map((id) => [id, document.getElementById(id)]));
@@ -80,8 +77,6 @@ let stoppedAt = -Infinity;
 let lastSpokeAt = 0;
 let lastModelLoudAt = -Infinity;
 let lastMicLoudAt = -Infinity;
-let micLoudFrames = 0;
-let bargeInResponseId = null;
 let warnTimer = null;
 // The camera is offered only when the server declares image input in
 // session.updated; window.DEMO_CAMERA = false hides it even then.
@@ -517,8 +512,6 @@ async function connect() {
   mutedResponse = false;
   mutedAt = -Infinity;
   stoppedAt = -Infinity;
-  micLoudFrames = 0;
-  bargeInResponseId = null;
   session = null;
   skeleton.reset();
   ui.skeletonView.hidden = true;
@@ -633,7 +626,7 @@ async function startMic() {
     pendingContext = null;
     pendingNode.port.onmessage = ({ data }) => {
       if (data.type !== "frame" || captureNode !== pendingNode) return;
-      noteMicFrame(data.rms);
+      if (!muted && levelOfRms(data.rms) > MIC_TALK_LEVEL) lastInputSpeechAt = performance.now();
       feedInput(new Int16Array(data.frame));
     };
   } finally {
@@ -682,40 +675,7 @@ async function closeNow() {
   setButtons();
 }
 
-function bargeIn() {
-  if (!session || !session.cancellable || !session.responseOpen || session.stopPending) return;
-  session.cancelReply();
-  if (playbackNode) playbackNode.port.postMessage({ type: "clear" });
-  setButtons();
-}
-
-function noteMicFrame(rms) {
-  if (muted || levelOfRms(rms) <= MIC_TALK_LEVEL) {
-    micLoudFrames = 0;
-    bargeInResponseId = null;
-    return;
-  }
-  lastInputSpeechAt = performance.now();
-  if (!session || !session.cancellable || !session.responseOpen || session.stopPending || mutedResponse) {
-    micLoudFrames = 0;
-    bargeInResponseId = null;
-    return;
-  }
-  if (bargeInResponseId !== session.responseId) {
-    bargeInResponseId = session.responseId;
-    micLoudFrames = 0;
-  }
-  micLoudFrames += 1;
-  if (micLoudFrames >= BARGE_IN_FRAMES) {
-    micLoudFrames = 0;
-    bargeInResponseId = null;
-    bargeIn();
-  }
-}
-
 function interrupt() {
-  micLoudFrames = 0;
-  bargeInResponseId = null;
   if (session && session.controlledPlayback) {
     const responseId = session.responseId || lastResponseId;
     if (responseId) {

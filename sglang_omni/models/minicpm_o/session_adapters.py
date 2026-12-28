@@ -19,7 +19,7 @@ from sglang.srt.managers.schedule_batch import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
-from sglang_omni.audio.vad import StatelessVAD
+from sglang_omni.audio.vad import StatelessVAD, VADConfig
 from sglang_omni.client.client import Client
 from sglang_omni.models.minicpm_o.canvas_positions import (
     CanvasSpecialTokens,
@@ -114,6 +114,8 @@ MAX_CALL_OUTPUT_CHARS = 3000
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
+BARGE_IN_VAD_THRESHOLD = 0.6
+BARGE_IN_VAD_MIN_FRAMES = 8
 
 
 def sanitize_protocol_text(text: str) -> str:
@@ -182,6 +184,43 @@ def keep_through_unit_of(event: TimedChunk) -> int | None:
         return keep_through_unit
     else:
         return None
+
+
+class BargeInDetector:
+    """Detect sustained user speech while an FC reply is open for automatic barge-in."""
+
+    def __init__(
+        self,
+        *,
+        threshold: float = BARGE_IN_VAD_THRESHOLD,
+        min_frames: int = BARGE_IN_VAD_MIN_FRAMES,
+        model: object | None = None,
+    ) -> None:
+        self.vad = StatelessVAD(
+            VADConfig(
+                threshold=threshold,
+                prefix_padding_ms=0,
+                silence_duration_ms=0,
+            ),
+            model=model,
+        )
+        self.threshold = threshold
+        self.min_frames = min_frames
+        self.speech_frames = 0
+
+    def hears_user(self, pcm_bytes: bytes, start_sample: int) -> bool:
+        for frame in self.vad.score(pcm_bytes, start_sample):
+            if frame.probability >= self.threshold:
+                self.speech_frames += 1
+                if self.speech_frames >= self.min_frames:
+                    return True
+            else:
+                self.speech_frames = 0
+        return False
+
+    def reset(self) -> None:
+        self.vad.reset()
+        self.speech_frames = 0
 
 
 class ThinkerAdapter(ARSessionAdapter):
@@ -1662,6 +1701,21 @@ class RealtimeAdapter(CoordinatorAdapter):
 
     output_converter: OutputConverter
     has_pending_injection: bool = False
+    barge_in_detector: BargeInDetector | None = None
+
+    async def process(self, unit: Unit) -> int:
+        detector = self.barge_in_detector
+        if detector is not None and unit.real_samples > 0 and not unit.eos:
+            reply = self.output_converter.reply
+            if reply is not None and reply.is_open and not reply.is_cancelled:
+                if detector.hears_user(unit.pcm, unit.start_sample):
+                    detector.reset()
+                    await self.cancel()
+            else:
+                detector.reset()
+        else:
+            pass
+        return await super().process(unit)
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""
@@ -1897,7 +1951,7 @@ def build_realtime_deployment(
     )
 
     def factory(session_limits: SessionLimits | None = None) -> RealtimeAdapter:
-        return RealtimeAdapter(
+        adapter = RealtimeAdapter(
             client,
             request_builder=lambda session: OmniRequest(
                 None,
@@ -1939,6 +1993,11 @@ def build_realtime_deployment(
             atomic_consumption=True,
             limits=session_limits,
         )
+        if config.sampling.duplex_protocol == "fc":
+            adapter.barge_in_detector = BargeInDetector()
+        else:
+            pass
+        return adapter
 
     image_frames_per_unit = tuple(
         min(

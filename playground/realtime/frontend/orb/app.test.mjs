@@ -900,39 +900,6 @@ test("the muted line clears as soon as the user speaks after a stop, before the 
   }
 });
 
-test("sustained microphone speech cancels an open native reply for barge-in", async () => {
-  const speech = Buffer.alloc(48000, 32).toString("base64");
-  const elements = new Map();
-  const app = createApp({ elements, microphone: true });
-  await app.connect();
-  const socket = app.sockets.at(-1);
-  socket.open({ supports_cancel: true });
-  grant(socket, 1000, 24000, "native", { granted: { supports_cancel: true } });
-  await app.settled();
-  await app.captureReady;
-  const capture = app.nodes.find((node) => node.name === "capture-processor");
-  const playback = app.nodes[0];
-  const cancels = () => socket.sent.filter((event) => event.type === "response.cancel").length;
-  const microphone = (rms) => capture.port.onmessage({ data: { type: "frame", frame: new Int16Array(1280).buffer, rms } });
-
-  socket.receive({ type: "response.created", response: { id: "first" } });
-  socket.receive({ type: "response.output_audio.delta", response_id: "first", delta: speech });
-  await app.settled();
-  microphone(0.3);
-  microphone(0.3);
-  assert.equal(cancels(), 0);
-  microphone(0.3);
-  assert.equal(cancels(), 1);
-  assert.ok(playback.messages.some((message) => message.type === "clear"));
-  microphone(0.3);
-  assert.equal(cancels(), 1);
-  socket.receive({ type: "response.done", response: { id: "first", status: "cancelled" } });
-  await app.settled();
-  assert.equal(app.session.responseOpen, false);
-  assert.equal(app.session.stopPending, false);
-  await socket.close();
-});
-
 test("a stop's mute does not carry into the next session", async () => {
   const speech = Buffer.alloc(48000, 32).toString("base64");
   const elements = new Map();
