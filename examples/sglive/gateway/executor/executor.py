@@ -1184,6 +1184,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 )
                                 started = time.perf_counter()
                                 continue
+                        elif (
+                            action["action"] == "type"
+                            and "inserted" not in action
+                            and calls
+                            and calls[-1].startswith(("type ", "type_json "))
+                            and STYLE == "line"
+                            and not DESKTOP
+                        ):
+                            # Note (Jiaxin Deng): type replaces the focused field, so this one would erase the text before it.
+                            break
                         else:
                             calls.append(call)
                             # Only the first part of a long text says how it is entered.
@@ -1382,7 +1392,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if action["action"] == "unreadable":
                             explanation = action.get(
                                 "message",
-                                "not a valid command, write it exactly in one of the forms above",
+                                (
+                                    "a click needs coordinates: find the target on this screen and write click X Y NAME, "
+                                    "or scroll if it is out of view"
+                                    if line.startswith("click ")
+                                    else "not a valid command, write it exactly in one of the forms above"
+                                ),
                             )
                             history.append(f"{line}   FAILED: {explanation}")
                             results.append(history[-1])
