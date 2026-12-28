@@ -6991,7 +6991,11 @@ def settings_page(quartz_page, monkeypatch: pytest.MonkeyPatch):
             else:
                 return SETTINGS_TREE[element][keys[name]] if name in keys else None
 
-        running = Mock(localizedName=lambda: app, bundleIdentifier=lambda: bundle)
+        running = Mock(
+            localizedName=lambda: app,
+            bundleIdentifier=lambda: bundle,
+            bundleURL=lambda: None,
+        )
         monkeypatch.setattr(
             macos.AppKit,
             "NSRunningApplication",
@@ -7831,6 +7835,108 @@ def test_chromium_page_button_uses_one_pointer_click(
     assert result["execution_method"] == method
     assert app_control["presses"] == (method == "accessibility")
     assert log.count("down") == log.count("up") == (method == "pointer")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("browser", ["is_chromium", "is_electron"])
+@pytest.mark.parametrize("role", ["button", "link", "radio", "checkbox", "menu", "row"])
+@pytest.mark.parametrize(
+    "at,in_page,group_actions,method",
+    [
+        ("control", True, [], "pointer"),
+        ("text", True, [], "pointer"),
+        ("nested", True, [], "pointer"),
+        ("nested", True, ["AXPress"], "accessibility"),
+        ("close_text", True, [], "accessibility"),
+        ("control", False, [], "accessibility"),
+    ],
+)
+def test_any_pressed_control_of_a_chromium_page_gets_one_pointer_click(
+    quartz_page,
+    app_control,
+    monkeypatch: pytest.MonkeyPatch,
+    browser: str,
+    role: str,
+    at: str,
+    in_page: bool,
+    group_actions: list[str],
+    method: str,
+) -> None:
+    page, target, log = quartz_page
+    for name in ("is_chromium", "is_electron"):
+        monkeypatch.setattr(macos, name, lambda pid, name=name: name == browser)
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyActionNames",
+        lambda element, out: (0, group_actions if element == "label" else ["AXPress"]),
+    )
+    if role == "row" and at == "nested":
+        # A row can have its click handler on a part inside it.
+        method = "pointer"
+    app_control.update(name="Requests", at=at)
+    control = app_entry(role, "Requests")
+    control["in_page"] = in_page
+    result = asyncio.run(
+        page.act(target, {"action": "click", "x": 500, "y": 500}, control)
+    )
+    assert result["execution_method"] == method
+    assert app_control["presses"] == (method == "accessibility")
+    assert log.count("down") == log.count("up") == (method == "pointer")
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("browser", ["is_chromium", "is_electron"])
+@pytest.mark.parametrize("role", ["link", "row"])
+def test_a_button_that_the_hover_shows_in_a_control_is_not_pressed(
+    quartz_page,
+    app_control,
+    monkeypatch: pytest.MonkeyPatch,
+    browser: str,
+    role: str,
+) -> None:
+    page, target, log = quartz_page
+    for name in ("is_chromium", "is_electron"):
+        monkeypatch.setattr(macos, name, lambda pid, name=name: name == browser)
+    monkeypatch.setattr(
+        ax,
+        "hit",
+        lambda x, y: "close_text" if "move" in log else "text",
+    )
+    app_control.update(name="Blue shirt")
+    control = app_entry(role, "Blue shirt")
+    control["in_page"] = True
+    with pytest.raises(PlaywrightError, match="Another control"):
+        asyncio.run(page.act(target, {"action": "click", "x": 500, "y": 500}, control))
+    assert app_control["presses"] == log.count("down") == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("browser", ["is_chromium", "is_electron"])
+def test_a_page_control_that_moved_gets_its_click_at_the_new_place(
+    quartz_page, app_control, monkeypatch: pytest.MonkeyPatch, browser: str
+) -> None:
+    page, target, log = quartz_page
+    for name in ("is_chromium", "is_electron"):
+        monkeypatch.setattr(macos, name, lambda pid, name=name: name == browser)
+    app_control.update(name="Requests")
+    monkeypatch.setattr(ax, "hit", lambda x, y: "text" if y > 60 else "close_text")
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, key, read=ax.attribute: (
+            "window" if (element, key) == ("close", "AXParent") else read(element, key)
+        ),
+    )
+    control = app_entry("radio", "Requests")
+    control["in_page"] = True
+    moved = {**control, "rect": (40, 70, 60, 90)}
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [moved])
+    action = {"action": "click", "x": 500, "y": 500}
+    before = tuple(page.hit(target, entry) for entry in (action,))
+    result = asyncio.run(page.act(target, action, control, expected_hits=before))
+    assert result["execution_method"] == "pointer"
+    assert (action["x"], action["y"]) == (500, 800)
+    assert app_control["presses"] == 0 and log.count("down") == 1
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

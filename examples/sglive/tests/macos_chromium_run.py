@@ -37,13 +37,16 @@ HTML = """
 <button id="green">Green</button>
 <span id="blank"></span>
 <button id="board">Whiteboard</button>
+<div role="tablist"><div id="requests" role="tab" tabindex="0" onclick=""><span>Requests</span></div></div>
+<a id="account" href="#account"><span>Second account</span></a>
+<div role="tree"><div id="channel" role="treeitem" tabindex="0" aria-label="general"><div onclick=""><span>general</span></div></div></div>
 <output id="count">0</output>
 <textarea id="note" aria-label="Note"></textarea>
 <canvas id="canvas">Whiteboard content</canvas>
 <script>
   window.clicks = [];
   document.addEventListener("click", event => {
-    const target = event.target.closest("button") || event.target;
+    const target = event.target.closest("button, [role=tab], [role=treeitem], a") || event.target;
     clicks.push(target.id);
     if (target.id === "green") document.querySelector("#count").textContent++;
   });
@@ -51,7 +54,9 @@ HTML = """
 """
 
 
-async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) -> None:
+async def exercise(
+    tab: Page, page: DesktopPage, target: Target, by_id: bool, first_click: str
+) -> None:
     await page.page_ready(target)
     controls = await page.elements(target)
     boxes = {item["name"]: item["rect"] for item in controls}
@@ -116,9 +121,10 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
                 page.check(target)
                 if self.metrics:
                     yield "done inspected\n"
-                elif command == "click #Green":
+                elif command.startswith("click #"):
+                    name = command.removeprefix("click #")
                     number = next(
-                        i for i, c in enumerate(self.table, 1) if c["name"] == "Green"
+                        i for i, c in enumerate(self.table, 1) if c["name"] == name
                     )
                     yield f"click #{number}\n"
                 else:
@@ -142,6 +148,17 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
         return events
 
     # The first click must run before anything else activates the web content.
+    if first_click != "green":
+        label = {
+            "requests": "Requests",
+            "account": "Second account",
+            "channel": "general",
+        }[first_click]
+        print([item for item in controls if item["name"] == label])
+        await perform(
+            f"click #{label}" if by_id else click(first_click, label), [first_click]
+        )
+        return
     first = "click #Green" if by_id else click("green", "Green")
     events = await perform(first, ["green"])
     assert await tab.locator("#count").inner_text() == "1"
@@ -211,7 +228,7 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
         await gateway.http.aclose()
 
 
-async def run(executable: str | None, by_id: bool) -> None:
+async def run(executable: str | None, by_id: bool, first_click: str) -> None:
     if not __debug__:
         raise RuntimeError("Run without -O so the acceptance assertions are enabled")
     previous = front_app()
@@ -254,7 +271,7 @@ async def run(executable: str | None, by_id: bool) -> None:
                 if not target.window or title not in await page.title():
                     raise RuntimeError("Chromium test window is not in front")
                 print("Chromium", browser.version)
-                await exercise(tab, page, target, by_id)
+                await exercise(tab, page, target, by_id, first_click)
             finally:
                 await browser.close()
     finally:
@@ -272,5 +289,11 @@ if __name__ == "__main__":
         action="store_true",
         help="Make the first click by control ID instead of coordinates",
     )
+    parser.add_argument(
+        "--first",
+        choices=["green", "requests", "account", "channel"],
+        default="green",
+        help="The first control to click; any other than green ends the run after it",
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.executable, args.by_id))
+    asyncio.run(run(args.executable, args.by_id, args.first))

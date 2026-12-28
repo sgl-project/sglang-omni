@@ -102,7 +102,7 @@ func meetingOverlayView(
 		local.keyed = false
 		face.Children(func() {
 			meetingCardRow(c, state, model, actions, local, animation, over)
-			if state.Problem != nil && !row {
+			if state.Problem != nil && (!row || model.MemoLines) {
 				meetingCardNotice(c, state.Problem, model.NoticeH, actions)
 			}
 			switch {
@@ -318,7 +318,14 @@ func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height i
 				allow.Background(k.Ink(.06))
 			}
 			if allow.Children(func() { cardNote(c, problem.Action).TextColor(k.AccentInk).SingleLine() }).Clicked() {
-				actions.allowMeetingSystemAudio()
+				switch problem.ActionKind {
+				case meetingProblemActionMode:
+					actions.meetingSetModeID(problem.ActionID)
+				case meetingProblemActionResume:
+					actions.meetingPauseResume()
+				default:
+					actions.allowMeetingSystemAudio()
+				}
 			}
 		}
 	})

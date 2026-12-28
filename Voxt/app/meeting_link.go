@@ -33,9 +33,11 @@ type meetingState struct {
 	voiceModel atomic.Pointer[meeting.VoiceModel]
 	voiceSetup int
 	// speakersWanted is the speaker model the user asked for, until it is installed.
-	speakersWanted     string
-	meetMgr            *meeting.Manager
-	meetSnap           meeting.Snapshot
+	speakersWanted string
+	meetMgr        *meeting.Manager
+	meetSnap       meeting.Snapshot
+	// meetAction is the failed mode change or Resume the card is still saying.
+	meetAction         *meetingActionError
 	meetSummarizing    func(id string) (time.Time, bool)          // meetMgr.Summarizing; tests set their own
 	meetFinishing      func(id string) (time.Time, float64, bool) // meetMgr.Finishing; tests set their own
 	meetingUI          *meetingSettingsUI                         // settings_meeting.go
@@ -169,6 +171,9 @@ func (a *app) meetingActive() bool {
 func (a *app) meetingChanged(s meeting.Snapshot) {
 	prev := a.meetSnap
 	a.meetSnap = s
+	if s.ID != prev.ID {
+		a.meetAction = nil // another meeting's failure is not this card's
+	}
 	if s.ID != prev.ID || s.State != prev.State {
 		a.meetOvUI.menu = meetingMenuNone // a menu for the state it opened in
 		a.meetOvUI.question = ""          // and a question
@@ -338,10 +343,13 @@ func (a *app) meetingPauseResume() {
 		}
 		a.post(func() {
 			a.meetOvPending = "" // the manager's state has come (or the press failed)
-			a.syncMeetingOverlay()
 			if err != nil {
-				a.meetingFailed("pause", i18n.T("Could not pause or resume the meeting: %v", err), err)
+				a.meetAction = &meetingActionError{err: err, resume: true}
+				a.meetingLog(core.SeverityWarning, "pause: "+err.Error())
+			} else {
+				a.meetAction = nil
 			}
+			a.syncMeetingOverlay()
 		})
 	})
 }
@@ -469,8 +477,10 @@ func (a *app) meetingSetMode(mode meeting.Mode, done func(err error)) {
 		err := a.meetMgr.SetMode(context.Background(), id, mode)
 		a.post(func() {
 			if err != nil {
-				a.showNotice(sessionNotice{text: meetingStartProblem(err), action: meetingStartAction(err)})
+				a.meetAction = &meetingActionError{err: err, mode: mode}
 				a.meetingLog(core.SeverityWarning, "mode: "+err.Error())
+			} else {
+				a.meetAction = nil
 			}
 			done(err)
 			a.syncMeetingOverlay()

@@ -170,16 +170,14 @@ def test_an_answer_about_the_progress_repeats_no_line_and_does_not_get_old() -> 
     # Closed by hand, the lines open again.
     assert view.assistant_revision > before.assistant_revision
     for text in (
-        "已汇报：甲：好了；乙：检查中。当前尝试：第 3 步 · 点击 · 还没确认结果",
-        "Reported: 甲：好了; 乙：检查中. Current attempt: 第 3 步 · 点击 · 还没确认结果",
+        "已汇报：甲：好了；乙：检查中。当前尝试：第 3 步 · 点击 · 结果待确认",
+        "Reported: 甲：好了; 乙：检查中. Current attempt: 第 3 步 · 点击 · 结果待确认",
     ):
         view = bar.apply(answer(text))
-        assert box_content(view).text.endswith(
-            "检查中\n\n第 3 步 · 点击 · 还没确认结果"
-        )
+        assert box_content(view).text.endswith("检查中\n\n第 3 步 · 点击 · 结果待确认")
     view = bar.apply({"type": "action_started", "step": 3, "action": SEND})
     assert box_content(view) == box_content(before)
-    bar.apply(answer("还在查看屏幕，暂时没有操作结果。"))
+    bar.apply(answer("正在查看屏幕，暂无操作结果。"))
     assert box_content(bar.apply(progress("乙：好了"))).text == "甲：好了。\n乙：好了"
     # A line that is not on the screen is kept.
     assert follow(TASK, answer("丙：好了"))[1].assistant_text == "丙：好了"
