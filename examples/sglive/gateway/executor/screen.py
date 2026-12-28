@@ -35,6 +35,13 @@ class ScreenSample:
 
     data: bytes
 
+    def same_image(self, other: ScreenSample) -> bool:
+        return self.data == other.data
+
+    @cached_property
+    def gray_image(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("L")
+
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
 
@@ -68,6 +75,26 @@ SMALL_CHANGE_REPEATS = 10
 SCROLL_WAIT_S = 10
 
 
+def comparable_previous(
+    previous: ScreenSample | None,
+    current: ScreenSample,
+    previous_controls,
+    current_controls,
+    same_target: bool,
+) -> tuple[ScreenSample | None, bool]:
+    """Keep a changed accessibility listing comparable only for a small screen change."""
+    if previous_controls == current_controls:
+        return previous, False
+    if (
+        previous is not None
+        and same_target
+        and current.data != previous.data
+        and small_change(current, previous)
+    ):
+        return previous, True
+    return None, False
+
+
 def screen_change(a: ScreenSample, b: ScreenSample) -> float:
     difference = ImageChops.difference(a.thumbnail, b.thumbnail)
     return ImageStat.Stat(difference).mean[0]
@@ -81,9 +108,7 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
 
 def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
     """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
-    first, second = (
-        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
-    )
+    first, second = a.gray_image, b.gray_image
     if first.size != second.size:
         return ""
     changed = ImageChops.difference(first, second).point(
@@ -108,7 +133,7 @@ def rgb_mean_difference(difference: Image.Image) -> float:
 def classify_wait_change(
     before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
 ) -> VisualChange:
-    if before.data == after.data:
+    if before.same_image(after):
         return VisualChange.UNCHANGED
     elif (
         not looks_same(before, after)
@@ -129,7 +154,7 @@ def action_visual_effect(
     after: ScreenSample,
     region: NormalizedRegion | None,
 ) -> bool:
-    if before.data == after.data or region is None:
+    if region is None or before.same_image(after):
         return False
     else:
         difference = ImageChops.difference(
@@ -153,7 +178,7 @@ def action_visual_effect(
 
 
 def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
-    if before.data == after.data:
+    if before.same_image(after):
         return False
     else:
         pass
@@ -228,7 +253,7 @@ def ordinary_settle_ready(
 
 def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     """Detect localized structural or chromatic visual progress."""
-    if before.data == after.data:
+    if before.same_image(after):
         return False
     elif localized_visual_change(before, after):
         return True

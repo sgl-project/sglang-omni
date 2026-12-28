@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 
@@ -46,7 +47,9 @@ from gateway.executor.prompts import (
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
     LOG_PREFIX,
+    MODEL_TIMING,
     REASONING_TOKENS,
+    TURN,
     LineImages,
     data_url,
     executor_headers,
@@ -275,6 +278,7 @@ class ModelCalls:
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
+    first_prefill = None
 
     @asynccontextmanager
     async def visual_request(self):
@@ -302,6 +306,9 @@ class ModelCalls:
                 run.finish(usage, result)
 
     def observe_usage(self, data: dict) -> None:
+        timing = MODEL_TIMING.get()
+        if timing is not None and data.get("usage"):
+            timing.usage = data["usage"]
         self.usage = data.get("usage") or self.usage
         if self.speculative_usage is not None:
             self.speculative_usage.observe(data)
@@ -536,6 +543,40 @@ class ModelCalls:
             pass
 
     async def ask_model(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+        note: str = "",
+        in_parts: bool = False,
+    ):
+        started = time.monotonic()
+        first_action = True
+        async with aclosing(
+            self.model_actions(
+                client, task, history, outcome, shot, review, note, in_parts
+            )
+        ) as actions:
+            async for action, call in actions:
+                if first_action and action["action"] != "unreadable":
+                    first_action = False
+                    turn = TURN.get()
+                    if turn is not None:
+                        await turn.emit(
+                            {
+                                "type": "decision_timing",
+                                "turn": turn.id,
+                                "source": ("draft" if self.used_draft else "request"),
+                                "first_action_ms": (time.monotonic() - started) * 1000,
+                                "actionable_ns": time.monotonic_ns(),
+                            }
+                        )
+                yield action, call
+
+    async def model_actions(
         self,
         client: httpx.AsyncClient,
         task: str,
@@ -928,10 +969,11 @@ class ModelCalls:
             offered,
         )
 
-    async def step_text(self, task: str, history: list[str]) -> str:
+    async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
+        table = self.table if controls is None else controls
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
+            for number, entry in enumerate(table, 1)
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
@@ -975,9 +1017,15 @@ class ModelCalls:
             + ("\n".join(shown[-12:]) or "none")
         )
 
-    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+    async def step_request(
+        self, task: str, history: list[str], shot: bytes, *, controls=None
+    ) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        text = await self.step_text(task, history)
+        text = (
+            await self.step_text(task, history)
+            if controls is None
+            else await self.step_text(task, history, controls=controls)
+        )
         return self.request(
             line_body(self.model, data_url(shot), text, self.line_system_prompt())
         )
@@ -1030,6 +1078,9 @@ class ModelCalls:
                         self.claude.messages.stream(**params) as stream,
                     ):
                         async for delta in stream.text_stream:
+                            timing = MODEL_TIMING.get()
+                            if delta and timing is not None:
+                                timing.text_received()
                             started = True
                             yield delta
                         final = await stream.get_final_message()
@@ -1057,14 +1108,22 @@ class ModelCalls:
                         raise
                     await asyncio.sleep(0.5)
         body = self.request(line_body(self.model, image, text, system, max_tokens))
-        if self.prefill:
-            draft = self.prefill.take(body)
+        owner = self.first_prefill or self.prefill
+        if owner:
+            first = self.first_prefill is owner
+            draft = owner.take(body)
+            if first:
+                self.first_prefill = None
             self.used_draft = draft is not None
             if draft is not None:
-                async with aclosing(draft.read()) as lines:
-                    async for raw in lines:
-                        for content in self.read_chunk(raw):
-                            yield content
+                try:
+                    async with aclosing(draft.read()) as lines:
+                        async for raw in lines:
+                            for content in self.read_chunk(raw):
+                                yield content
+                finally:
+                    if first:
+                        owner.close()
                 return
             else:
                 pass
@@ -1081,6 +1140,9 @@ class ModelCalls:
             reply.raise_for_status()
             async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
+                    timing = MODEL_TIMING.get()
+                    if content and timing is not None:
+                        timing.text_received()
                     yield content
 
     async def drawing_path(

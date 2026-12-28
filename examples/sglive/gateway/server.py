@@ -116,6 +116,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     native_client: asyncio.Task[None] | None = None
     playwright = None
     context = None
+    native_page = None
     started = False
     try:
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
@@ -141,6 +142,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 page = DesktopPage(
                     monitor, gateway.bar.process.pid if gateway.bar else None
                 )
+                native_page = page
                 page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
             else:
@@ -245,6 +247,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             cleanup.callback(setattr, gateway, "ready_models", ())
             cleanup.callback(setattr, gateway, "loading_models", ())
             cleanup.push_async_callback(cancel_task, warming)
+            if native_page is not None:
+                cleanup.push_async_callback(native_page.stop_capture)
+            else:
+                pass
             for listener in reversed(listeners):
                 cleanup.callback(listener.stop)
 

@@ -20,7 +20,7 @@ from gateway.executor import prompts as executor_prompts
 from gateway.executor import screen, targets
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
-from patching import patch_all
+from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
@@ -3653,6 +3653,20 @@ def test_blink_keeps_the_small_change_note(monkeypatch, enabled):
     run_script(monkeypatch, [batch] * 4 + ["done"], check, html)
 
 
+def native_observation_for(page):
+    page.screen_stream = Mock(generation=0)
+    page.stop_capture = AsyncMock()
+    page.observation = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
+
+
+def blank_jpeg():
+    output = io.BytesIO()
+    Image.new("RGB", (1280, 800)).save(output, "JPEG")
+    return output.getvalue()
+
+
 @pytest.mark.parametrize("switch_window", [False, True])
 def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     monkeypatch.setattr(executor, "REVIEW_REPEAT", False)
@@ -3661,13 +3675,14 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     patch_all(monkeypatch, "executor", "MACOS", True)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page = Mock()
+    native_observation_for(page)
     original = Mock(size=(1280, 800), image_size=(1280, 800))
     other = Mock(size=(1280, 800), image_size=(1280, 800))
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
-    page.screenshot = AsyncMock(return_value=b"same")
+    page.screenshot = AsyncMock(return_value=blank_jpeg())
     control = {"role": "button", "name": "Other", "rect": (0, 0, 50, 50)}
     page.page_ready = AsyncMock(return_value=False)
     page.elements = AsyncMock(
@@ -3704,6 +3719,7 @@ def two_acts_on_a_mac(
     patch_all(monkeypatch, "executor", "MACOS", True)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page, prompts = Mock(), []
+    native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Mail")
@@ -3847,11 +3863,12 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     patch_all(monkeypatch, "executor", "MACOS", True)
     built, prompts = [], []
     page = Mock()
+    native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
-    page.screenshot = AsyncMock(return_value=b"same")
+    page.screenshot = AsyncMock(return_value=blank_jpeg())
     page.page_ready = AsyncMock(side_effect=lambda target: built.append(1))
     page.focus.side_effect = lambda target: "field" if built else None
     page.elements = AsyncMock(
@@ -4997,14 +5014,13 @@ def test_no_command_logs_claude_stop_reason(
 
         @property
         async def text_stream(self) -> AsyncIterator[str]:
-            if False:
-                yield ""
-            else:
-                pass
+            yield ""
 
         async def get_final_message(self) -> Mock:
             return Mock(stop_reason=self.reason)
 
+    timing = Mock()
+    monkeypatch.setattr(model, "MODEL_TIMING", Mock(get=Mock(return_value=timing)))
     reasons = iter(["max_tokens", "refusal"])
 
     async def read() -> list[tuple[dict[str, str | int], str]]:
@@ -5022,6 +5038,7 @@ def test_no_command_logs_claude_stop_reason(
         actions = asyncio.run(read())
 
     assert actions == []
+    timing.text_received.assert_not_called()
     warnings = [
         record.getMessage()
         for record in caplog.records

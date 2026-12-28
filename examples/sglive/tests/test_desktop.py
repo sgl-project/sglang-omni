@@ -44,7 +44,7 @@ from gateway.session import bar_control, failures
 from gateway.session import options as session_options
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patch_all
+from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -64,6 +64,26 @@ elif sys.platform == "win32":
 FieldValue = str | bool | None | tuple[int, int, int, int]
 
 
+@pytest.fixture(autouse=True)
+def batch_accessibility_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "darwin":
+
+        def read_multiple(
+            element: str, names: tuple[str, ...], options: int, out: None
+        ):
+            values = []
+            for name in names:
+                value = ax.attribute(element, name)
+                values.append(AppKit.NSNull.null() if value is None else value)
+            return ax.AX.kAXErrorSuccess, values
+
+        monkeypatch.setattr(
+            ax.AX, "AXUIElementCopyMultipleAttributeValues", read_multiple
+        )
+    else:
+        pass
+
+
 @dataclass
 class Desktop:
     window: int = 1
@@ -71,6 +91,8 @@ class Desktop:
     editable_focus: bool = False
     actions: list[str] = field(default_factory=list)
     monitor: Mock = field(default_factory=lambda: Mock(generation=0))
+    dispatch_timing: dict = field(default_factory=dict)
+    screen_stream: Mock = field(default_factory=lambda: Mock(generation=0))
 
     def presses_checkout(self, hit, enter: bool = False) -> bool:
         return False
@@ -89,6 +111,15 @@ class Desktop:
 
     def foreground(self) -> int:
         return self.window
+
+    def dispatched(self) -> None:
+        pass
+
+    async def stop_capture(self, generation=None) -> None:
+        pass
+
+    def observation(self, target: int, permission: int, is_current):
+        return FakeObservation(self, target, permission)
 
     def initial_pointer(self) -> dict[str, tuple[float, float]]:
         return {"desktop_point": (20, 50), "px": (32, 80)}
@@ -609,18 +640,20 @@ def test_capture_shares_timeout_between_callbacks(
     status_bar = Mock()
     status_bar.owningApplication.return_value.processID.return_value = 42
     shareable = Mock(displays=lambda: [display], windows=lambda: [status_bar])
-    content.result.return_value = (shareable, None)
+    clock = [0]
+
+    def discovered(timeout):
+        clock[0] = 0.75
+        return shareable, None
+
+    content.result.side_effect = discovered
     image.result.side_effect = TimeoutError
     monkeypatch.setattr(macos, "SC", Mock())
     monkeypatch.setattr(macos, "Future", Mock(side_effect=[content, image]))
-    monkeypatch.setattr(macos, "time", Mock(monotonic=Mock(side_effect=[0, 0, 0.75])))
+    monkeypatch.setattr(macos, "time", Mock(monotonic=lambda: clock[0]))
 
     with pytest.raises(PlaywrightError, match="timed out"):
-        asyncio.run(
-            macos.DesktopPage.screenshot(
-                Mock(hidden_process_id=42), target=target, timeout=1000
-            )
-        )
+        macos.screenshot(target, 70, hidden_process_id=42, timeout=1000)
     macos.SC.SCContentFilter.alloc.return_value.initWithDisplay_excludingWindows_.assert_called_once_with(
         display, [status_bar]
     )
@@ -743,6 +776,18 @@ def test_dual_display_window_owner(window, display) -> None:
     assert macos.display_for_window(window, dict(DUAL)) == display
 
 
+def empty_macos_page():
+    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.action_generation = 0
+    page.dispatching = False
+    page.dispatch_timing = {}
+    page.last_dispatch = 0
+    page.controls_work = None
+    page.building = set()
+    page.screen_stream = Mock(generation=0, close=Mock())
+    return page
+
+
 def page_on_fake_displays(monkeypatch: pytest.MonkeyPatch, state: dict):
     """A page whose front app has the window in state, or none, on the displays in state."""
 
@@ -767,6 +812,9 @@ def page_on_fake_displays(monkeypatch: pytest.MonkeyPatch, state: dict):
 
     app = Mock(processIdentifier=lambda: 5, localizedName=lambda: "Finder")
     monkeypatch.setattr(macos, "front_app", lambda: app)
+    monkeypatch.setattr(macos.Q, "CGEventTapIsEnabled", lambda tap: True)
+    monkeypatch.setattr(macos.AX, "AXIsProcessTrusted", lambda: True)
+    monkeypatch.setattr(macos.Q, "CGPreflightScreenCaptureAccess", lambda: True)
     monkeypatch.setattr(macos.Q, "CGWindowListCopyWindowInfo", windows)
     monkeypatch.setattr(
         macos.Q,
@@ -777,8 +825,11 @@ def page_on_fake_displays(monkeypatch: pytest.MonkeyPatch, state: dict):
         macos.Q, "CGDisplayBounds", lambda i: Rect(state["displays"][i])
     )
     monkeypatch.setattr(macos.ax, "attribute", lambda element, name: None)
-    page = object.__new__(macos.DesktopPage)
+    page = empty_macos_page()
     page.monitor, page.asked = Mock(generation=0), {5}
+    page.observation = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
     return page
 
 
@@ -1001,7 +1052,7 @@ def test_only_applications_on_a_display_out_of_view_are_named(
     monkeypatch.setattr(macos.AppKit, "NSRunningApplication", running)
     monkeypatch.setattr(macos, "active_displays", lambda: dict(displays))
     monkeypatch.setattr(macos, "on_screen_windows", lambda: windows)
-    page = object.__new__(macos.DesktopPage)
+    page = empty_macos_page()
     target = macos.Target(5, 11, (100, 100, 600, 600), 1, DUAL[1], 0)
     monkeypatch.setattr(page, "foreground", lambda: target)
     assert page.apps_on_other_screens() == expected
@@ -1017,8 +1068,11 @@ def test_a_step_waits_for_a_new_window_to_land_on_a_display(
     landed = macos.Target(5, 11, (-1200, 300, -500, 748), 2, DUAL[2], 0)
     reads, shots = [], []
 
-    class Page:
+    class Page(Desktop):
         url = "desktop://"
+
+        async def stop_capture(self, generation=None):
+            pass
 
         def foreground(self):
             reads.append(1)
@@ -2131,6 +2185,7 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
     assert clipboard.contents() == {windows_desktop.UNICODE_TEXT: previous_bytes}
 
 
+# Win32 clipboard format IDs must be available during collection on every platform.
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "initial, expected_after",
@@ -2138,11 +2193,11 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
         pytest.param(
             {
                 2: b"opaque-hbitmap",
-                windows_desktop.CF_DIB: b"BM-fake-dib",
+                8: b"BM-fake-dib",
                 0xC0A3: b"\x89PNG-fake",
             },
             {
-                windows_desktop.CF_DIB: b"BM-fake-dib",
+                8: b"BM-fake-dib",
                 0xC0A3: b"\x89PNG-fake",
             },
             id="screenshot-dib-png-and-synthesized-bitmap",
@@ -2152,54 +2207,52 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
                 3: b"opaque-metafilepict",
                 14: b"opaque-enhmetafile",
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                13: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             {
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                13: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             id="office-copy-skips-metafiles-and-keeps-rtf-text",
         ),
         pytest.param(
-            {windows_desktop.CF_HDROP: b"DROPFILES-fake C:\\report.docx\x00\x00"},
-            {windows_desktop.CF_HDROP: b"DROPFILES-fake C:\\report.docx\x00\x00"},
+            {15: b"DROPFILES-fake C:\\report.docx\x00\x00"},
+            {15: b"DROPFILES-fake C:\\report.docx\x00\x00"},
             id="explorer-file-list",
         ),
         pytest.param(
             {
                 0xC0A1: b"Version:0.9 <b>bold</b>",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
-                windows_desktop.CF_TEXT: b"bold\x00",
-                windows_desktop.CF_LOCALE: b"\x09\x04\x00\x00",
+                13: "bold".encode("utf-16-le") + b"\x00\x00",
+                1: b"bold\x00",
+                16: b"\x09\x04\x00\x00",
             },
             {
                 0xC0A1: b"Version:0.9 <b>bold</b>",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
-                windows_desktop.CF_TEXT: b"bold\x00",
-                windows_desktop.CF_LOCALE: b"\x09\x04\x00\x00",
+                13: "bold".encode("utf-16-le") + b"\x00\x00",
+                1: b"bold\x00",
+                16: b"\x09\x04\x00\x00",
             },
             id="browser-html-and-text",
         ),
         pytest.param(
             {
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                13: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             {
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                13: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             id="word-rtf-and-text",
         ),
         pytest.param(
             {
-                windows_desktop.UNICODE_TEXT: "secret".encode("utf-16-le")
-                + b"\x00\x00",
+                13: "secret".encode("utf-16-le") + b"\x00\x00",
                 0xC0A4: b"\x00\x00\x00\x00",
             },
             {
-                windows_desktop.UNICODE_TEXT: "secret".encode("utf-16-le")
-                + b"\x00\x00",
+                13: "secret".encode("utf-16-le") + b"\x00\x00",
                 0xC0A4: b"\x00\x00\x00\x00",
             },
             id="protected-text-with-dword-marker",
@@ -3880,7 +3933,7 @@ def test_input_monitor_reenables_event_tap_only_after_timeout(
     assert monitor.generation == 1
     monitor.callback.assert_called_once_with(True)
     assert tap_enabled is reenabled
-    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page = empty_macos_page()
     page.monitor = monitor
     target = macos.Target(1, 2, (0, 0, 100, 100), 1, (0, 0, 100, 100), 1)
     monkeypatch.setattr(page, "foreground", lambda: target)
@@ -4619,6 +4672,7 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
         monkeypatch.setattr(subprocess, "Popen", start_bar)
 
         async with server.lifespan(server.app):
+            bar_process = gateway.bar
             client = Mock(
                 client=Mock(host="127.0.0.1"),
                 headers={},
@@ -4686,6 +4740,8 @@ def test_desktop_lifetime_stops_listener_and_releases_client(
                 cwd=session_options.ROOT,
             )
             bar.wait.assert_called_once()
+            bar_process.writer.join(timeout=1)
+            assert not bar_process.writer.is_alive()
             lines = bar.stdin.__enter__.return_value.write.call_args_list
             events = [json.loads(call.args[0]) for call in lines]
             assert [event for event in events if event["type"] == "language"] == [
@@ -4856,7 +4912,10 @@ def test_macos_plus_and_numpad_enter_settle_pacing(
     """Single plus settles like a fast key, while Command++ and NumpadEnter wait for the screen."""
     page, target, log = quartz_page
     asyncio.run(page.act(target, {"action": "key", "key": key}))
-    assert log[-1] == getattr(macos, settle)
+    assert log[-1] == "release"
+    assert executor.settle_seconds({"action": "key", "key": key}) == (
+        executor.KEY_SETTLE_S if settle == "KEY_SETTLE_S" else browser.SETTLE_S
+    )
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -5058,10 +5117,13 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
         elements_cancelled = asyncio.Event()
 
         @dataclass
-        class RendezvousMacPage:
+        class RendezvousMacPage(Desktop):
             image_size: tuple[int, int] = (1280, 800)
             size: tuple[int, int] = (1280, 800)
             display_id: int = 1
+
+            async def stop_capture(self, generation=None):
+                pass
 
             def foreground(self) -> "RendezvousMacPage":
                 return self
@@ -5303,7 +5365,7 @@ def test_macos_drag_maps_control_center_and_aborts_on_user_takeover(
 
     monkeypatch.setattr(macos, "drag", fake_drag)
     monitor = Mock(generation=3)
-    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page = empty_macos_page()
     page.clicked = {}
     page.monitor = monitor
     page.hidden_process_id = None
@@ -5446,6 +5508,105 @@ class ListDesktop(ButtonDesktop):
     ) -> None:
         await super().act(target, action, control)
         self.moved = True
+
+
+@pytest.mark.parametrize(
+    "failure", ["speech", "timeout", "persistent_timeout", "new_owner"]
+)
+def test_native_observation_recovers_without_spending_a_step(monkeypatch, failure):
+    async def run():
+        page = ButtonDesktop()
+        runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+        runner.may_act.set()
+        entered, released = asyncio.Event(), asyncio.Event()
+        captures, replies, stopped = [], [], []
+
+        class Observation(FakeObservation):
+            async def capture(self, deadline, *, required=False):
+                captures.append(page.screen_stream.generation)
+                if failure == "speech" and len(captures) == 1:
+                    entered.set()
+                    await released.wait()
+                    return None
+                if failure == "persistent_timeout" or (
+                    failure == "timeout" and len(captures) == 1
+                ):
+                    raise TimeoutError("capture timed out")
+                return await super().capture(deadline, required=required)
+
+        page.observation = lambda target, permission, current: Observation(
+            page, target, permission
+        )
+
+        async def stop(generation):
+            stopped.append(generation)
+            if generation == page.screen_stream.generation:
+                page.screen_stream.generation += 1
+
+        page.stop_capture = stop
+
+        async def deltas(*args):
+            replies.append("done")
+            if failure == "new_owner":
+                page.screen_stream.generation += 1
+            yield "done ok"
+
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        patch_all(monkeypatch, "executor", "STYLE", "line")
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", True)
+        task = asyncio.create_task(runner.run("inspect"))
+        if failure == "speech":
+            await entered.wait()
+            runner.may_act.clear()
+            page.screen_stream.generation += 1
+            released.set()
+            await asyncio.sleep(0)
+            assert not replies and len(captures) == 1
+            runner.may_act.set()
+        if failure == "persistent_timeout":
+            with pytest.raises(TimeoutError):
+                await task
+            assert len(captures) == 3 and not replies
+            assert stopped == [0] and page.screen_stream.generation == 1
+        else:
+            assert await task == "ok"
+            assert len(captures) == (1 if failure == "new_owner" else 2)
+            assert replies == ["done"]
+            if failure == "new_owner":
+                assert stopped == [page.screen_stream.generation - 1]
+                assert page.screen_stream.generation == 1
+            else:
+                assert stopped == [page.screen_stream.generation - 1]
+
+    asyncio.run(run())
+
+
+def test_native_multi_action_drafts_without_an_origin(monkeypatch):
+    async def run():
+        page = ButtonDesktop()
+        runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+        runner.may_act.set()
+        runner.prefill = Mock(waits_for_still_page=False, frames_at_s=(0,))
+        runner.prefill.claim = AsyncMock(return_value=False)
+        settle = AsyncMock(side_effect=AssertionError("No action origin"))
+        monkeypatch.setattr(runner, "observe_settle", settle)
+        monkeypatch.setattr(FakeObservation, "reusable", lambda *args: True)
+        replies = iter(("click 100 100 blank\nclick 200 200 blank\n", "done ok"))
+
+        async def deltas(*args):
+            yield next(replies)
+
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        monkeypatch.setattr(executor, "settle_seconds", lambda action: 0.4)
+        patch_all(monkeypatch, "executor", "STYLE", "line")
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "MACOS", True)
+        assert await runner.run("click twice") == "ok"
+        runner.prefill.warm.assert_called_once()
+        settle.assert_not_awaited()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(
@@ -5813,7 +5974,12 @@ def test_typing_after_an_app_drops_the_write(
     """Numbers accepted the write but left the cell unchanged. A late write must not be pasted twice."""
     page, target, events = quartz_page
     paste = MagicMock()
-    write = Mock(return_value=0)
+
+    def write_selected_text(*args):
+        assert macos_input.NATIVE_DISPATCH.get()
+        return 0
+
+    write = Mock(side_effect=write_selected_text)
     press = Mock(wraps=macos.keypress)
 
     def read(element: int, name: str, out: None) -> tuple[int, str | int | None]:
@@ -7382,7 +7548,7 @@ def quartz_page(monkeypatch: pytest.MonkeyPatch):
     """A desktop page whose events, sleeps and lookups are recorded in order; nothing reaches the real desktop."""
     log = []
     target = macos.Target(1, 2, (0, 0, 100, 100), 3, (0, 0, 100, 100), 0)
-    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page = empty_macos_page()
     page.monitor = Mock(generation=0)
     page.focused_fields = deque(maxlen=macos.FOCUSED_FIELDS)
     page.clicked = {}
@@ -8577,7 +8743,6 @@ def test_a_drag_hovers_holds_and_paces_steps(quartz_page) -> None:
         macos_input.HOLD_S,
         *["drag", macos_input.DRAG_STEP_S] * macos_input.DRAG_STEP_COUNT,
         "up",
-        macos.SETTLE_S,
     ]
 
 
@@ -8731,12 +8896,45 @@ def test_a_change_during_drag_hover_prevents_the_press(
         ({"action": "drag", "x": 1, "y": 1, "to_x": 9, "to_y": 9}, "SETTLE_S"),
     ],
 )
-def test_an_action_waits_for_the_screen_to_follow(
+def test_dispatch_leaves_screen_settling_to_the_executor(
     quartz_page, action: dict, settle: str
 ) -> None:
     page, target, log = quartz_page
     asyncio.run(page.act(target, action))
-    assert log[-1] == getattr(macos, settle)
+    assert log[-1] in ("release", "wheel", "up")
+    assert macos.SETTLE_S not in log
+    assert executor.settle_seconds(action) == (
+        executor.KEY_SETTLE_S if settle == "KEY_SETTLE_S" else browser.SETTLE_S
+    )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS capture contract")
+def test_native_observation_belongs_to_its_target_and_permission(
+    quartz_page, monkeypatch
+):
+    page, target, _ = quartz_page
+    current = [True]
+    screenshot = AsyncMock(
+        return_value=Mock(data=b"frame", acquired_at=time.monotonic())
+    )
+    controls = AsyncMock(return_value=["control"])
+    monkeypatch.setattr(page, "capture_sample", screenshot)
+    monkeypatch.setattr(page, "capture_controls", controls)
+    capture = page.observation(target, 7, lambda: current[0])
+
+    async def run():
+        sample = await capture.capture(time.monotonic() + 1)
+        assert sample.data == b"frame"
+        assert capture.controls == ["control"]
+        assert capture.reusable(target, 7)
+        assert not capture.reusable(target, 8)
+        current[0] = False
+        assert not capture.reusable(target, 7)
+        assert await capture.capture(time.monotonic() + 1) is None
+
+    asyncio.run(run())
+    screenshot.assert_awaited_once()
+    controls.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -8782,7 +8980,7 @@ def test_a_scroll_moves_the_pointer_to_its_place_without_a_click(
     monkeypatch.setattr(quartz, "CGEventPost", record)
     action = {"action": "scroll", "x": 900, "y": 500, "dy": 300}
     result = asyncio.run(page.act(target, action))
-    assert log == ["move", macos_input.HOVER_S, "wheel", macos.SETTLE_S]
+    assert log == ["move", macos_input.HOVER_S, "wheel"]
     assert tuple(quartz.CGEventGetLocation(posted[0])) == (90, 50)
     assert result["desktop_point"] == (90, 50)
     monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
@@ -8950,7 +9148,7 @@ def test_a_moved_control_is_read_again_once(
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 @pytest.mark.parametrize("role,closing", [("menu", True), ("button", False)])
 @pytest.mark.parametrize("pressed", [True, False])
-def test_the_next_click_waits_until_a_chosen_menu_has_closed(
+def test_menu_dispatch_leaves_settling_to_the_executor(
     quartz_page,
     monkeypatch: pytest.MonkeyPatch,
     role: str,
@@ -8970,7 +9168,8 @@ def test_the_next_click_waits_until_a_chosen_menu_has_closed(
         element=1, role=role, name="Dark", rect=(10, 10, 20, 20), state=""
     )
     asyncio.run(page.act(target, {"action": "click", "x": 150, "y": 150}, control))
-    assert (sum(waits) >= 0.35) is closing
+    assert sum(waits) < 0.35
+    assert executor.settle_seconds({"action": "click"}) >= 0.35
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -9515,10 +9714,14 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
     buffer = io.BytesIO()
     Image.new("RGB", target.image_size, "white").save(buffer, "JPEG")
     monkeypatch.setattr(page, "foreground", lambda: target)
+    monkeypatch.setattr(page, "apps_on_other_screens", lambda: [])
     monkeypatch.setattr(page, "page_ready", AsyncMock(return_value=False))
     monkeypatch.setattr(page, "focus", lambda target: None)
     monkeypatch.setattr(page, "elements", AsyncMock(return_value=[control]))
     monkeypatch.setattr(page, "screenshot", AsyncMock(return_value=buffer.getvalue()))
+    page.observation = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
     monkeypatch.setattr(page, "title", AsyncMock(return_value="B2 fixture"))
     monkeypatch.setattr(page, "hit", lambda target, action: (2, ""))
 
@@ -9946,7 +10149,7 @@ def test_macos_modified_space_on_focused_risky_control_asks_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """macOS desktop confirmation checks must inspect focused controls on modified Space."""
-    page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page = empty_macos_page()
     monkeypatch.setattr(macos.ax, "focus", lambda pid: "focused-delete-element")
     monkeypatch.setattr(macos.ax, "pressed_labels", lambda element: ["Delete"])
     target = macos.Target(7, 9, (0, 0, 1470, 956), 1, (0, 0, 1470, 956), 1)
@@ -10288,3 +10491,46 @@ def test_desktop_does_not_recapture_when_focus_is_stable(
     runner.may_act.set()
     assert asyncio.run(runner.run("check screen")) == "ok"
     assert shots_at_first_turn == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="ScreenCaptureKit adapter")
+def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
+    from collections import Counter
+    from threading import Condition
+
+    from gateway.desktop import screen_stream as native
+
+    output = native.ScreenOutput.alloc().init()
+    output.condition = Condition()
+    output.latest = ("previous", 1)
+    output.latest_idle_at = None
+    output.status_counts = Counter()
+    output.raw_callbacks = output.valid_complete_callbacks = 0
+    output.discontinuities = 0
+    monkeypatch.setattr(native.CM, "CMSampleBufferIsValid", lambda sample: True)
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetSampleAttachmentsArray",
+        lambda sample, _: [{native.SC.SCStreamFrameInfoStatus: sample}],
+    )
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetPresentationTimeStamp",
+        lambda sample: native.CM.CMTimeMake(1, 1),
+    )
+    output.stream_didOutputSampleBuffer_ofType_(
+        None, native.SC.SCFrameStatusIdle, native.SC.SCStreamOutputTypeScreen
+    )
+    assert output.latest == ("previous", 1)
+    assert output.latest_idle_at is not None
+    for status in (
+        native.SC.SCFrameStatusBlank,
+        native.SC.SCFrameStatusSuspended,
+        native.SC.SCFrameStatusStopped,
+    ):
+        output.stream_didOutputSampleBuffer_ofType_(
+            None, status, native.SC.SCStreamOutputTypeScreen
+        )
+    assert output.latest is None
+    assert output.latest_idle_at is None
+    assert output.status_counts == {"idle": 1, "blank": 1, "suspended": 1, "stopped": 1}
