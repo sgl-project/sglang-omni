@@ -172,8 +172,10 @@ func TestHomeInsightsUsesAppPalette(t *testing.T) {
 			if dark {
 				panel = k.Ink(.035).Over(k.Bg)
 			}
-			if got := img.RGBAAt(50, 90); !colorNear(got, rgbaOf(panel)) {
-				t.Errorf("dark=%v: tile %v, want app panel %v", dark, got, rgbaOf(panel))
+			// The tile's text can land on a fixed pixel with a different font
+			// rasterizer. Scan the tile's face instead of sampling one glyph.
+			if !imageHasNearColor(img, image.Rect(32, 66, 120, 134), rgbaOf(panel)) {
+				t.Errorf("dark=%v: no tile pixels use app panel %v", dark, rgbaOf(panel))
 			}
 			if !imageHasColor(img, rgbaOf(k.Accent)) {
 				t.Errorf("dark=%v: the active heatmap square is not the app accent %v", dark, rgbaOf(k.Accent))
@@ -244,6 +246,17 @@ func imageHasColor(img *image.RGBA, want color.RGBA) bool {
 	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
 		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
 			if img.RGBAAt(x, y) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func imageHasNearColor(img *image.RGBA, area image.Rectangle, want color.RGBA) bool {
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
+			if colorNear(img.RGBAAt(x, y), want) {
 				return true
 			}
 		}
