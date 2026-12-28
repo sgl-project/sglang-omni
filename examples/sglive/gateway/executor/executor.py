@@ -1611,13 +1611,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             failure = f"{line}   FAILED: {explanation}"
                             results.append(failure)
-                            # A specific error can report a partially dispatched command.
+                            # Other specific errors can report a partially dispatched command.
+                            off_grid = action.pop("off_grid", False)
                             if (
                                 not DESKTOP
                                 and STYLE == "line"
-                                and "message" not in action
+                                and (off_grid or "message" not in action)
                             ):
                                 failure = RejectedLine(failure)
+                                if not off_grid and line.startswith("click "):
+                                    failure.malformed_click = line
+                                else:
+                                    pass
                             history.append(failure)
                             action_id += 1
                             await self.emit(

@@ -124,6 +124,8 @@ def test_malformed_line_is_a_failed_step(
     "invalid",
     [
         "click [324, 522] Open review",
+        "click 1160 224 Chart",
+        "drag 173 299 1107 299 Card",
         "scroll DY",
         "tab two",
         "select 10 20",
@@ -144,7 +146,11 @@ def test_invalid_click_retries_keep_the_previous_click(
         assert await page.title() == "1"
         assert valid in texts[-1]
         assert texts[-1].count(invalid) == 1
-        if invalid.startswith("click "):
+        if invalid in ("click 1160 224 Chart", "drag 173 299 1107 299 Card"):
+            assert "Outside the 0-1000 grid" in texts[-1]
+            assert "rejected 12 times" in texts[-1]
+            assert "click X Y NAME" not in texts[-1]
+        elif invalid.startswith("click "):
             assert "rejected 12 times without clicking" in texts[-1]
             assert "click X Y NAME" in texts[-1]
         else:
@@ -206,19 +212,27 @@ def test_a_progress_message_can_match_a_rejected_line(
     )
 
 
-def test_a_wait_separates_identical_click_errors(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "invalid,separator",
+    [
+        ("click [324, 522] Open review", "wait"),
+        ("click 1160 224 Chart", "wait"),
+        ("click 1160 224 Chart", "click 1161 224 Chart"),
+    ],
+)
+def test_separate_runs_of_identical_click_errors(
+    monkeypatch: pytest.MonkeyPatch, invalid: str, separator: str
 ) -> None:
-    invalid = "click [324, 522] Open review"
-
     async def check(page, runner, answer, texts) -> None:
         assert texts[-1].count(invalid) == 2
         assert texts[-1].count("rejected 2 times") == 2
-        assert "wait" in texts[-1]
+        assert separator in texts[-1]
         assert answer == "Finished"
 
     misses = [invalid + "\n"] * 2
-    run_script(monkeypatch, [*misses, "wait\n", *misses, "done Finished"], check)
+    run_script(
+        monkeypatch, [*misses, separator + "\n", *misses, "done Finished"], check
+    )
 
 
 def test_only_adjacent_rejected_clicks_are_grouped(

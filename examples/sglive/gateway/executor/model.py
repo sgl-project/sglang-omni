@@ -182,6 +182,8 @@ SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 class RejectedLine(str):
     """A history entry for a command the parser rejected before dispatch."""
 
+    malformed_click: str = ""
+
 
 class BrokenReply(ValueError):
     """The server ended a reply with an error; what came before it was acted on, and asking again can help."""
@@ -1033,10 +1035,9 @@ class ModelCalls:
                 count = len(list(group))
                 if count == 1:
                     compact.append(line)
-                elif line.startswith("click "):
-                    command = line.removesuffix(f"   FAILED: {CLICK_FORMAT}")
+                elif line.malformed_click:
                     compact.append(
-                        f"{command}   FAILED: rejected {count} times without clicking. "
+                        f"{line.malformed_click}   FAILED: rejected {count} times without clicking. "
                         "Write click X Y NAME with spaces, without brackets or commas."
                     )
                 else:
@@ -1343,6 +1344,7 @@ class ModelCalls:
         ):
             return {
                 "action": "unreadable",
+                **({"off_grid": True} if STYLE == "line" else {}),
                 "message": "Outside the 0-1000 grid. This action did not run. Use coordinates relative to the screenshot.",
             }
         else:
