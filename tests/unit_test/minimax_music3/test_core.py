@@ -829,6 +829,7 @@ def music3_runner_for(
         music3_runner.MiniMaxMusic3ModelRunner
     )
     runner.model = model
+    runner.device = model.c0_logit_ids.device
     runner.forced_codes_dir = None
     runner.dump_dir = None
     runner.request_data = {}

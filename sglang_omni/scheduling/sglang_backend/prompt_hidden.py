@@ -16,7 +16,7 @@ from sglang.srt.mem_cache.pool_host.common import (  # noqa: leading-underscore 
     _cuda_host_unregister,
     alloc_with_host_register,
 )
-from sglang.srt.utils.common import is_pin_memory_available
+from sglang.srt.utils import is_pin_memory_available
 
 logger = logging.getLogger(__name__)
 

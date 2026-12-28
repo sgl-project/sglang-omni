@@ -64,7 +64,10 @@ def test_a_cpu_store_writes_staged_rows_straight_into_its_slots(
     req_to_token[0, :2] = torch.tensor([3, 5], dtype=torch.int32)
 
     assert not store.staged
-    assert store.read(0, torch.tensor([0, 1])).tolist() == [[0.0, 1.0], [2.0, 3.0]]
+    assert store.read(store.prompt_slot_ids(0, torch.tensor([0, 1]))).tolist() == [
+        [0.0, 1.0],
+        [2.0, 3.0],
+    ]
     assert "pageable" in caplog.text
     assert "pinned" not in caplog.text
     store.destroy()
