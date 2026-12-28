@@ -1,0 +1,31 @@
+:root { color-scheme: dark; --panel: #161b22; --line: #30363d; --dim: #9aa4af; --good: #3fb950; --busy: #d29922; --bad: #f85149; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 12px; font: 14px/1.45 system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+h1 { font-size: 18px; margin: 0; }
+h1 small { color: var(--dim); font-weight: 400; }
+h2 { font-size: 13px; color: var(--dim); margin: 0 0 8px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; align-items: start; }
+aside { display: grid; gap: 12px; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+img { display: block; width: 100%; margin-bottom: 8px; }
+button, input, select, .button { font: inherit; color: inherit; background: #21262d; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+button, .button { cursor: pointer; }
+button:disabled, select:disabled { opacity: .5; cursor: default; }
+input[type="checkbox"] { padding: 0; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row input, .row select { flex: 1; min-width: 0; }
+.note { color: var(--dim); font-size: 12px; margin: 8px 0; }
+.pill { border: 1px solid var(--line); border-radius: 99px; padding: 2px 10px; font-size: 12px; font-weight: 400; color: var(--dim); }
+.pill[data-state="good"] { color: var(--good); }
+.pill[data-state="busy"] { color: var(--busy); }
+.pill[data-state="bad"] { color: var(--bad); }
+#tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+#captions { max-height: 240px; overflow-y: auto; }
+#captions p { margin: 0 0 6px; overflow-wrap: anywhere; }
+#captions .partial { color: var(--dim); font-style: italic; }
+#captions .error { color: var(--bad); }
+#actions { max-height: 200px; overflow-y: auto; margin: 0; padding-left: 22px; }
+#timing { font-size: 12px; margin-top: 8px; }
+#timing td { padding-right: 14px; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }

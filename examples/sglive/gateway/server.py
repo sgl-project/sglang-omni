@@ -27,6 +27,7 @@ from gateway.session.gateway import Gateway, ModelClient
 from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
 from gateway.session.phrases import is_stop
 from gateway.warmup import warm_up
+from gateway.xpu import add_xpu_client
 from playwright.async_api import async_playwright
 
 if MACOS:
@@ -321,6 +322,10 @@ def local_client(socket: WebSocket) -> bool:
 
 
 DUPLICATE_PAGE = 4001
+
+
+if not NATIVE_CLIENT:
+    add_xpu_client(app, gateway, own_page)
 
 
 @app.websocket("/ws")

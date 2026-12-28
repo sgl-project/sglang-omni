@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SGLive on Intel XPU</title>
+<link rel="stylesheet" href="css/client.css">
+<header>
+  <h1>SGLive <small>Intel XPU</small></h1>
+  <span class="pill" id="connection">Connecting</span>
+  <button id="connect">Disconnect</button>
+  <span class="pill" id="backend" title="Reported by the router's SGLang server">Backend: checking</span>
+  <span class="pill" id="front">Voice replies: checking</span>
+</header>
+<main>
+  <section id="screenPanel">
+    <div id="tabs"></div>
+    <p id="screenPlaceholder">Waiting for the screen</p>
+    <img id="screen" alt="The screen the agent operates" hidden>
+    <button id="preview">Pause preview</button>
+  </section>
+  <aside>
+    <section>
+      <h2>Talk</h2>
+      <div class="row"><button id="microphone">Start talking</button><button id="stop">Stop</button><meter id="level" max="0.3"></meter></div>
+      <p id="microphoneState" class="note">The microphone is off.</p>
+      <label><input type="checkbox" id="liveSubtitles"> Live subtitles while speaking</label>
+      <form id="textForm" class="row"><input id="text" autocomplete="off" placeholder="Or type a request"><button>Send</button></form>
+    </section>
+    <section id="confirmPanel" hidden>
+      <h2>Confirm</h2>
+      <p id="confirmText"></p>
+      <div class="row"><button id="yes">Confirm</button><button id="no">Cancel</button></div>
+    </section>
+    <section>
+      <h2>Voice</h2>
+      <div class="row"><select id="voice" aria-label="Voice of the replies"></select><label class="button">Use a recording<input type="file" id="recording" accept="audio/*" hidden></label></div>
+      <p id="voiceState" class="note"></p>
+    </section>
+    <section>
+      <h2>Conversation</h2>
+      <div id="captions" aria-live="polite"></div>
+    </section>
+    <section>
+      <h2>Task <span class="pill" id="taskState" data-state="">Idle</span></h2>
+      <ol id="actions"></ol>
+      <table id="timing"></table>
+      <p class="note">Seconds after the gateway detected the end of speech, which takes 0.6 s of silence, or after a typed request was sent.</p>
+    </section>
+  </aside>
+</main>
+<script type="module" src="js/app.js"></script>
+</html>
