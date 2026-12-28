@@ -1959,7 +1959,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await self.snap(action)
                         if action["action"] == "draw":
                             action["path"] = await self.drawing_path(
-                                client, task, action["element"]
+                                client, task, action["element"], self.pixel(action)
                             )
                         await accept()
                         action_id += 1

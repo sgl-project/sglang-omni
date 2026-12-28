@@ -49,6 +49,7 @@ from gateway.executor.screen import (
     ScreenSample,
     comparable_previous,
     history_parts,
+    left_line,
     looks_same,
     no_effect,
     ordinary_settle_ready,
@@ -1074,6 +1075,7 @@ class BrowserActions:
             )
 
     async def draw_strokes(self, path: str, missing: str) -> bool:
+        """Draws a part of the path if it may be drawn there; whether it had any line."""
         strokes = await self.page.evaluate(STROKES_JS, path)
         width, height = self.image_size
         if not all(
@@ -1089,7 +1091,8 @@ class BrowserActions:
             raise PlaywrightError(
                 f"a line starts on a button or outside the drawing area, so {missing}"
             )
-        if self.drawing_place is None and strokes:
+        is_first = self.drawing_place is None and bool(strokes)
+        if is_first:
             start = strokes[0][0]
             page, places = await self.page.evaluate(AREA_PLACES_JS, start)
             self.drawing_place = start, page, places[0]
@@ -1107,7 +1110,21 @@ class BrowserActions:
             async with self.button_down():
                 for point in points:
                     await self.page.mouse.move(*point)
-        return bool(strokes)
+        if is_first and not await self.shows_line(strokes):
+            raise PlaywrightError(
+                "there is no line where the pen went, so the drawing was stopped; "
+                "look at the screenshot, and choose the pen tool if it is not chosen"
+            )
+        else:
+            return bool(strokes)
+
+    async def shows_line(self, strokes: list) -> bool:
+        if left_line(self.before_drawing, await self.screenshot(), strokes):
+            return True
+        else:
+            # Some pages show a stroke only a moment after the button is released.
+            await asyncio.sleep(0.3)
+            return left_line(self.before_drawing, await self.screenshot(), strokes)
 
     async def execute(self, action: dict) -> None:
         kind = action["action"]
