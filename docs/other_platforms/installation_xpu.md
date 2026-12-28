@@ -1184,7 +1184,7 @@ curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
 
 **Expected result:** The response contains `"plugin_output_ports":[{"modality":"motion","format":"smplx_motion","params":{"fps":25}}]`, and the realtime playground in the [cookbook](../cookbook/miburi.md#talk-to-miburi) draws the body. At 0.70 the card held the 14.57 GiB of weights and a 4437-token KV cache (K and V 1.08 GB each), and the gesture stage added 0.86 GiB of weights, 0.91 GiB reserved once its frame graph is captured; the server was ready 37 to 45 s after launch over three starts.
 
-Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. The conversation does not keep up with its 80 ms frame clock on this card. Mimi encode, the speech LM and gesture run as three processes that time-slice the card: the gesture frame, 12 ms on an idle card, took 272 to 280 ms beside the other two, and consecutive reply frames arrived a median 390 to 451 ms apart over six sessions. Running Mimi encode and gesture in the speech LM's process brought the median to 134 to 147 ms (p95 144 to 161 ms) over four sessions, with a motion chunk on every reply frame and a 4203-token KV cache:
+Streaming a 10 s recording through `benchmarks/eval/miburi_gesture_session.py` returned a motion chunk on every one of its 126 reply frames and 252 SMPL-X frames of 271 features against 10.08 s of reply audio, exactly 25 fps, on each of three starts. In that layout the conversation does not keep up with its 80 ms frame clock: Mimi encode, the speech LM and gesture run as three processes that time-slice the card, and reply frames arrived a median of more than 300 ms apart. For live conversation, run Mimi encode and gesture in the speech LM's process:
 
 ```bash
 python -m sglang_omni.cli serve \
@@ -1194,7 +1194,7 @@ python -m sglang_omni.cli serve \
   --mimi_encode.process lm --gesture.process lm
 ```
 
-That is still slower than the frame clock, so the client's units are refused and resent until the session catches up. Treat MIBURI on XPU as usable for offline motion generation rather than live conversation.
+Reply frames then arrived a median 75 to 78 ms apart (p95 81 to 88 ms) over two sessions, each with its motion chunk, and none of the client's units were refused. That is only just inside the frame clock, so keep other work off the card.
 
 ### ELLSA 2 (body and face motion stage, single XPU)
 
