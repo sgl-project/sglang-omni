@@ -49,6 +49,7 @@ append_json JSON_STRING  adds one complete decoded JSON string at the end, prese
 enter
 select X Y OPTION    for a dropdown; never click its options
 scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+annotate KIND TEXT   only when asked to mark visible page text. Use highlight, circle (word), ring (passage) or arrow and copy the exact text. Add a short label after " | ", e.g. annotate arrow HTTP | protocol. Use annotate clear to remove all marks.
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
@@ -220,6 +221,10 @@ DRAW_PROMPT = (
 )
 if not CLIENT:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
+# Outside the command list, like the held click.
+SWITCH_RULE = "If the window you need is covered or not on the screen, bring its application to the front with {command} first."
+if MACOS:
+    SYSTEM_PROMPT += "\n" + SWITCH_RULE.format(command="open NAME")
 if not CLIENT:
     # With a client screen the client asks the user, and it does not get the mark.
     SYSTEM_PROMPT += ASK_RULE
@@ -366,6 +371,8 @@ if DESKTOP:
             )
         )
     TOOLS_PROMPT = DESKTOP_PROMPT
+    if MACOS:
+        TOOLS_PROMPT += " " + SWITCH_RULE.format(command="open_app")
 TOOLS.extend(
     tool(name, description, {"text": {"type": "string"}})
     for name, description in (

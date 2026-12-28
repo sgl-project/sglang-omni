@@ -335,6 +335,29 @@
                 ]
               }
             ]
+          },
+          {
+            "key": "model-asr.xasr",
+            "rows": [
+              {
+                "id": "asr.xasr",
+                "kind": "asr",
+                "name": "X-ASR Zipformer (int8, CPU)",
+                "default": false,
+                "installed": false,
+                "size_text": "173.6 MB download",
+                "status_text": "Not downloaded",
+                "languages": "Chinese and English · CPU only, no custom vocabulary",
+                "actions": [
+                  {
+                    "kind": "download",
+                    "model_id": "asr.xasr",
+                    "label": "Download",
+                    "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
+                  }
+                ]
+              }
+            ]
           }
         ],
         "llm": null,
@@ -670,6 +693,20 @@
             "cards": [
               {
                 "kind": "llm",
+                "id": "custom",
+                "account": "llm.custom",
+                "name": "Custom (OpenAI-compatible)",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
                 "id": "anthropic",
                 "account": "llm.anthropic",
                 "name": "Anthropic",
@@ -943,20 +980,6 @@
                 "where": "",
                 "configured": false,
                 "missing": "key",
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "custom",
-                "account": "llm.custom",
-                "name": "Custom (OpenAI-compatible)",
-                "model": "Model not chosen",
-                "where": "",
-                "configured": false,
-                "missing": "endpoint",
                 "status": "neutral",
                 "status_text": "Not set up",
                 "key_text": "…",

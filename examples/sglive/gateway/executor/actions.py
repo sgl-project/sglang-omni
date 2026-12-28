@@ -23,6 +23,7 @@ ENDS_STEP = (
     "drag",
     "hold",
     "draw",
+    "annotate",
     "long_press",
     "open_app",
     "wait",
@@ -131,6 +132,7 @@ LINE_COMMANDS = (
     "double",
     "drag",
     "draw",
+    "annotate",
     "open",
     "type",
     "append",
@@ -208,6 +210,8 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return bool(
             DRAG_CONTROL_LINE.match(arguments) or DRAG_COORDINATES_LINE.match(arguments)
         )
+    elif kind == "annotate":
+        return not DESKTOP and not in_text
     elif kind == "draw":
         return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
@@ -299,6 +303,25 @@ def parse_action(line: str) -> dict:
             "to_y": int(coordinates_match.group(4)),
             "element": (coordinates_match.group(5) or "").strip(),
         }
+    elif kind == "annotate" and not DESKTOP:
+        if rest == "clear":
+            return {"action": kind, "kind": "clear"}
+        shape, _, target = rest.partition(" ")
+        text, _, note = target.partition(" | ")
+        if shape not in ("highlight", "circle", "ring", "arrow") or not text.strip():
+            raise ValueError(
+                "Expected annotate highlight/circle/ring/arrow TEXT or annotate clear"
+            )
+        if len(text) > 512 or len(note) > 80:
+            raise ValueError(
+                "Use up to 512 characters of page text and 80 characters for the label"
+            )
+        return {
+            "action": kind,
+            "kind": shape,
+            "text": text.strip(),
+            "note": note.strip(),
+        }
     elif kind == "draw" and (drawing := DRAW_LINE.match(rest)):
         return {
             "action": "draw",
@@ -372,7 +395,7 @@ def parse_action(line: str) -> dict:
 
 def extract_kimi_tool_lines(reply: str) -> list[str]:
     """Extract complete line commands wrapped in Kimi's native tool-call markup."""
-    visible = after_thinking(reply)
+    visible = ActionText().feed(after_thinking(reply))
     tools_start = visible.find(KIMI_TOOLS_OPEN)
     if tools_start < 0:
         return []
@@ -442,9 +465,15 @@ TRANSACTION = re.compile(
     r"(?:删除|清除)(?:全部|所有)(?:文件|数据)|(?:注销|註銷|删除|刪除)(?:账号|账户|帳號|帳戶)|清空(?:废纸篓|垃圾箱|回收站)",
     re.I,
 )
+# Note (if212): The range holds €, ₩ and most other currency signs. Many pages write the sign after the amount.
 PRICE = re.compile(
-    r"[$€£¥￥₹]\s*\d|\d[\d,.]*\s*(?:USD|EUR|GBP|CNY|RMB|BTC|ETH|USDT|dollars?|元|美元|人民币)\b|\b(?:USD|EUR|GBP|CNY|BTC|ETH)\s*\d",
-    re.I,
+    r"[$£¥￥￦฿\u20a0-\u20cf]\s*\d|\b(?:USD|EUR|GBP|CNY|RMB|BTC|ETH)\s*\d"
+    r"|\d[,.]*\s*(?:[\u20a0-\u20cf]|(?:USD|EUR|GBP|CNY|RMB|BTC|ETH|USDT|dollars?|元|美元|人民币|円|원)\b)"
+    # Note (if212): A word can follow at once, as in 9元起 (from 9 yuan), but 元 also begins tuple, element, metadata and New Year's Day. 円 and 원 also mean circle, so they need three digits.
+    r"|\d ?美?元(?![组組素件数數类類编編旦])|\d{3}[円원]"
+    # Note (if212): In code a name or a command follows $, as in kill -9 $PID.
+    r"|\d[ \xa0]\$(?=US\b|/|$)",
+    re.I | re.M,
 )
 PLAN = re.compile(
     r"^(?:subscribe\b|upgrade\b|start (?:a )?(?:free )?trial\b|(?:立即)?(?:订阅|訂閱|升级|升級|免费试用))",
@@ -524,6 +553,13 @@ def opens_only(name: str, shown: str) -> bool:
     )
 
 
+# In an editor the same verb only changes how text or cells look ("Format cells", "Reformat code").
+FORMATS_STORAGE = re.compile(
+    r"(?:re)?format(?:\W*$|\b.*\b(?:(?:disk|drive|volume|partition|card|device)s?|usb|storage|[a-z]:(?!\w)))",
+    re.I,
+)
+
+
 def risky_control(name: str, *, content: bool = False) -> bool:
     """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
     name = one_word(" ".join(name.split()).strip(" .!。！"))
@@ -554,8 +590,9 @@ def risky_control(name: str, *, content: bool = False) -> bool:
         return True
     return bool(
         TRANSACTION.search(name)
+        or FORMATS_STORAGE.match(name)
         or re.match(
-            r"^(?:uninstall|format|reformat|shut ?down|卸载|关机|解除安裝|關機)",
+            r"^(?:uninstall|shut ?down|卸载|关机|解除安裝|關機)",
             name,
             re.I,
         )
