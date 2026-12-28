@@ -1027,6 +1027,54 @@ async def test_unit_failure_closes_session_and_logs_once(
     assert bool(runtime_records[0].exc_info) == has_traceback
 
 
+@pytest.mark.asyncio
+async def test_sglive_front_negotiates_before_first_microphone_packet(
+    fake_clock: FakeClock,
+) -> None:
+    """A timeout during negotiation prevented SGLive from starting its microphone."""
+    transport = GatedWebSocketTransport(set())
+    websocket = WebSocket(
+        {"type": "websocket"}, receive=transport.receive, send=transport.send
+    )
+    await websocket.accept()
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    runtime = SessionRuntime(
+        MODEL_NAME, capabilities, lambda: GatedAdapter([]), ACTIVITY_LIMITS
+    )
+    session = SharedRealtimeSession(websocket, runtime)
+    async with running_runtime(runtime):
+        deadline = asyncio.create_task(fake_clock.advance(ACTIVITY_TIMEOUT_SECONDS))
+        await session.dispatch(
+            {
+                "type": "session.update",
+                "event_id": "gw-cfg",
+                "session": {
+                    "sglang": {"max_slice_nums": 1},
+                    "instructions": "Describe the screen.",
+                },
+            }
+        )
+        await deadline
+        assert runtime.state == "OPEN"
+        sender = asyncio.create_task(session.send())
+        try:
+            updated = await transport.wait_for_event("session.updated")
+            assert updated["client_event_id"] == "gw-cfg"
+            assert updated["session"]["sglang"]["max_slice_nums"] == 1
+            await session.dispatch(
+                {
+                    "type": "input_audio_buffer.append",
+                    "event_id": "gw-1",
+                    "audio": "AQI=",
+                    "sglang": {"seq": 0},
+                }
+            )
+            assert runtime.accepted_samples == 1
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
+
 @pytest.mark.parametrize("is_valid", [True, False])
 @pytest.mark.asyncio
 async def test_update_deadline_during_initial_negotiation(
