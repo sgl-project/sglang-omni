@@ -71,6 +71,7 @@ from gateway.executor.screen import (
     history_parts,
     looks_same,
     no_effect,
+    reacted_to_send,
     screen_change,
     small_change,
 )
@@ -2118,22 +2119,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if (
                             status == "succeeded"
                             and action["action"] == "click"
-                            and execution_method == "accessibility"
+                            and execution_method in ("accessibility", "pointer")
                             and SENDS.fullmatch(one_word(action.get("element") or ""))
                         ):
-                            # An accessibility press can report success without the
+                            # A press can report success without the
                             # page receiving it. Check before claiming anything about it.
                             deadline = monotonic() + 2.0
                             while True:
                                 after = await self.screenshot()
-                                if not looks_same(
-                                    ScreenSample(after), ScreenSample(shot)
-                                ):
-                                    break
-                                if monotonic() >= deadline:
+                                reacted = reacted_to_send(
+                                    ScreenSample(shot), ScreenSample(after), pixel
+                                )
+                                if reacted or monotonic() >= deadline:
                                     break
                                 await asyncio.sleep(0.05)
-                            if looks_same(ScreenSample(after), ScreenSample(shot)):
+                            if not reacted:
                                 status = "failed"
                                 message = (
                                     "没看到发出去，请核对"

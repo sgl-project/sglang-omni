@@ -64,6 +64,8 @@ CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
+BUTTON_REACH = (120, 80)
+SEND_REACTION_PIXELS = 300
 # Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
 SCROLL_WAIT_S = 10
 
@@ -77,6 +79,34 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     return screen_change(a, b) < limit
+
+
+def reacted_to_send(
+    before: ScreenSample, after: ScreenSample, button: tuple[float, float] | None
+) -> bool:
+    """Whether the page changed after a press on Send, other than the button itself.
+
+    A one-word chat message moves the mean by only 0.2, so a solid patch away from the button counts too.
+    """
+    if not looks_same(before, after):
+        return True
+    if button is None:
+        return False
+    first, second = (
+        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (before, after)
+    )
+    if first.size != second.size:
+        return True
+    changed = ImageChops.difference(first, second).point(
+        lambda level: 255 if level >= CHANGED_LEVELS else 0
+    )
+    (x, y), (reach_x, reach_y) = map(round, button), BUTTON_REACH
+    changed.paste(0, (x - reach_x, y - reach_y, x + reach_x, y + reach_y))
+    # Note (Jiaxin Deng): the filter drops thin lines, so a caret or a focus ring that goes away does not count.
+    return (
+        changed.filter(ImageFilter.MinFilter(5)).histogram()[255]
+        >= SEND_REACTION_PIXELS
+    )
 
 
 def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
