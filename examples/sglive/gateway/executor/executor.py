@@ -49,6 +49,7 @@ from gateway.executor.checks import (
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import (
     CLICK_FORMAT,
+    COMMAND_FORMAT,
     REQUEST,
     ModelCalls,
     list_rows,
@@ -1604,7 +1605,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 (
                                     CLICK_FORMAT
                                     if line.startswith("click ")
-                                    else "not a valid command, write it exactly in one of the forms above"
+                                    else COMMAND_FORMAT
                                 ),
                             )
                             history.append(f"{line}   FAILED: {explanation}")
