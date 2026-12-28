@@ -63,6 +63,11 @@ def test_tool_prompt_and_response_text() -> None:
         )
         == '<TOOL_RESPONSE>[{"x": 1}, {"y": 2}]</TOOL_RESPONSE>'
     )
+    for non_finite in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            format_tool_response(
+                [{"id": "call_1_0", "name": "a", "response": non_finite}]
+            )
 
 
 def test_tool_variant_stage_factories_and_tools_resolve() -> None:

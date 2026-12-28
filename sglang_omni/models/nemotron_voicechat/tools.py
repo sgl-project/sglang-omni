@@ -149,5 +149,7 @@ def parse_tool_calls(call_text: str) -> list[SpokenToolCall]:
 
 def format_tool_response(responses: list[Mapping[str, object]]) -> str:
     """Function-channel text for a tool_response chunk's responses, in call order."""
-    body = ", ".join(json.dumps(response["response"]) for response in responses)
+    body = ", ".join(
+        json.dumps(response["response"], allow_nan=False) for response in responses
+    )
     return f"<TOOL_RESPONSE>[{body}]</TOOL_RESPONSE>"
