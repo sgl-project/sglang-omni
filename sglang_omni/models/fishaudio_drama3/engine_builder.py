@@ -13,7 +13,10 @@ from sglang.srt.environ import envs
 from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
     HybridLinearAttnBackend,
 )
-from sglang.srt.layers.quantization import QUANTIZATION_METHODS
+from sglang.srt.layers.quantization import (
+    CPU_QUANTIZATION_METHODS,
+    QUANTIZATION_METHODS,
+)
 from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.models.registry import ModelRegistry
@@ -165,8 +168,9 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
         """Register the classes the checkpoint names; the directory is the contract."""
         AutoConfig.register(FishOmniConfig.model_type, FishOmniConfig, exist_ok=True)
         ModelRegistry.models[FISH_OMNI_ARCHITECTURE] = Drama3ForCausalLM
-        QUANTIZATION_METHODS[QUANTIZATION_METHOD] = ExpertFp8Config
-        QUANTIZATION_METHODS[INT4_QUANTIZATION_METHOD] = ExpertDenseInt4Config
+        for quantization_methods in (QUANTIZATION_METHODS, CPU_QUANTIZATION_METHODS):
+            quantization_methods[QUANTIZATION_METHOD] = ExpertFp8Config
+            quantization_methods[INT4_QUANTIZATION_METHOD] = ExpertDenseInt4Config
         install_tuned_moe_configs()
         # note (ratish): the linear backend reads both when the stage builds it; the flag is written even when off because its default follows another flag.
         envs.SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND.set(
