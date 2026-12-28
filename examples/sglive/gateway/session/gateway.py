@@ -725,7 +725,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if event["type"] != "frame":
             await self.broadcast(event)
 
-    async def stop(self, reason: str, since: float | None = None) -> None:
+    async def stop(
+        self,
+        reason: str,
+        since: float | None = None,
+        *,
+        typed_stop: str | None = None,
+    ) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         first = self.running_stop
         if reason == "superseded":
@@ -747,7 +753,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 reason=reason, executor=self.executor
             )
             try:
-                await self.stop_now(reason, since, running=running)
+                await self.stop_now(
+                    reason, since, running=running, typed_stop=typed_stop
+                )
             finally:
                 running.finished.set()
                 if self.running_stop is running:
@@ -762,6 +770,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         *,
         running: RunningStop | None = None,
         first: RunningStop | None = None,
+        typed_stop: str | None = None,
     ) -> None:
         started = time.perf_counter()
         self.cancel_question()
@@ -836,6 +845,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if active in interrupted and reason != "disconnect":
             # note (XinhhD): A new request can start during cleanup and would inherit the old task's interruption.
             self.memory.record(EventKind.INTERRUPTION, reason)
+        else:
+            pass
+        if typed_stop is not None:
+            # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
+            await self.broadcast(
+                {"type": "user_text", "text": typed_stop, "partial": False}
+            )
         else:
             pass
         if cancel_front and self.front is front:

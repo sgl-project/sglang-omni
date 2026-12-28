@@ -480,7 +480,7 @@ class Speech:
 
     async def on_mic(self, pcm: bytes) -> None:
         # Note (guoeho): Give a scheduled stop a turn before a buffered microphone packet can replace it in hold.
-        if not DESKTOP and self.pending_text and is_stop(self.pending_text):
+        if self.pending_text and is_stop(self.pending_text):
             await asyncio.sleep(0)
         else:
             pass
