@@ -179,6 +179,12 @@
         "can_rerun_failed_ci": true,
         "reason": "custom override"
     },
+    "shichangs": {
+        "can_tag_run_ci_label": true,
+        "can_approve_ci": true,
+        "can_rerun_failed_ci": true,
+        "reason": "custom override"
+    },
     "siju-samuel": {
         "can_tag_run_ci_label": true,
         "can_approve_ci": true,
