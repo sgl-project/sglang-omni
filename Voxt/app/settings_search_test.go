@@ -60,7 +60,7 @@ func TestSettingsSearchFindsGroups(t *testing.T) {
 		t.Fatalf("missing sidebar search result in %q", tt.Texts())
 	}
 	clickControl(t, tt, "全部显示")
-	for _, want := range []string{"笔记", "会议", "转录", "翻译", "改写", "任务", "SGLive", "词典", "片段"} {
+	for _, want := range []string{"笔记", "会议", "转录", "翻译", "改写", "Vocode", "SGLive", "词典", "片段"} {
 		if !has(tt, "在侧边栏显示"+want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}

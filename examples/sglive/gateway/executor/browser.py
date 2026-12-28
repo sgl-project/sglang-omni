@@ -121,6 +121,8 @@ NOT_TYPED = "nothing was typed"
 REACTION_S = 0.6
 # How long a number field stays read-only for a scroll when the page does not hear the wheel.
 WHEEL_WAIT_MS = 300
+# Note (Jiaxin Deng): macOS springs a page back after a scroll past its end, for about 0.3 s, and scrollY does not show it.
+EDGE_BOUNCE_S = 0.35 if sys.platform == "darwin" else 0
 # Whether the wheel would step the focused field: Chromium does that to a number field under the pointer and leaves the page where it is.
 TAKES_WHEEL_JS = "e=>e.matches('input[type=number]:hover:read-write')"
 # Makes it read-only, which the wheel leaves alone, and listens for the wheel in its window.
@@ -1147,12 +1149,18 @@ class BrowserActions:
         # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
         # is shifted or blank. The second callback comes after a drawn frame.
         try:
-            await self.answered(
+            at_edge = await self.answered(
                 self.page.evaluate(
-                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())))"
+                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{"
+                    "const last=document.documentElement.scrollHeight-innerHeight;"
+                    "r(last>1&&(scrollY<=0||scrollY>=last-1))})))"
                 )
             )
         except PlaywrightError:
+            return
+        if at_edge:
+            await asyncio.sleep(EDGE_BOUNCE_S)
+        else:
             pass
 
     async def hold(self, keys: list[str], ms: int) -> None:

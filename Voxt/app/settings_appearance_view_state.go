@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -44,17 +45,19 @@ type settingsAppearanceFeatureViewState struct {
 }
 
 func sidebarFeatureStates(translator *i18n.Translator, features settings.Features) []settingsAppearanceFeatureViewState {
-	ids := []string{"notes", "meetings", "tasks", "sglive"}
-	out := make([]settingsAppearanceFeatureViewState, 0, len(ids))
-	for _, id := range ids {
-		on := !slices.Contains(features.Hidden, id)
-		switch id {
-		case "tasks":
-			on = features.TasksOn
-		case "sglive":
-			on = features.SGLive.On
+	var out []settingsAppearanceFeatureViewState
+	for _, group := range navGroups {
+		if group.id != "Features" {
+			continue
 		}
-		out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, "/"+id), On: on})
+		for _, page := range group.pages {
+			id := strings.TrimPrefix(page.path, "/")
+			on := !features.IsHidden(id)
+			if id == "sglive" {
+				on = features.SGLive.On
+			}
+			out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, page.path), On: on})
+		}
 	}
 	return out
 }

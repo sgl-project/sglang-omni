@@ -49,7 +49,7 @@ func TestTaskBrowserSettingsFromSpokenDraft(t *testing.T) {
 	if a.tasks.problem == nil {
 		t.Fatal("missing bridge did not block the inbox request")
 	}
-	click(t, r.tt, "Task settings")
+	click(t, r.tt, "Vocode settings")
 	if a.shownPath() != tasksSettingsPath || a.panel.open {
 		t.Fatal("did not reach task settings")
 	}

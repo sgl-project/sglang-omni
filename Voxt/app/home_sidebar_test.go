@@ -53,9 +53,9 @@ func TestSettingsSidebarVisibility(t *testing.T) {
 	if !slices.Equal(a.prefs.Features.Hidden, []string{"meetings"}) || a.prefs.Features.TasksOn {
 		t.Fatal("restoring Notes changed other disabled features")
 	}
-	clickControl(t, tt, "Show Tasks in sidebar")
+	clickControl(t, tt, "Show Vocode in sidebar")
 	if !a.prefs.Features.TasksOn {
-		t.Fatal("could not restore Tasks")
+		t.Fatal("could not restore Vocode")
 	}
 }
 

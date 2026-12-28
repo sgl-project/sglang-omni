@@ -180,7 +180,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		}
 		if d.taskKeyOnly {
 			state.TaskKey = true
-			state.Subtitle = translator.T("For Tasks")
+			state.Subtitle = translator.T("For Vocode")
 			state.What = translator.T("Save your DeepSeek key to return to your draft.")
 			if d.endpoint != "" {
 				state.What = translator.T("DeepSeek in Models shares this key. Check its custom address before replacing the key.")

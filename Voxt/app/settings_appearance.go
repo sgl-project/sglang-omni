@@ -102,6 +102,11 @@ func sidebarSettings(c *ui.Context, state settingsAppearanceViewState, actions s
 func featureSwitches(c *ui.Context, features []settingsAppearanceFeatureViewState, actions settingsAppearanceActions) {
 	t := c.Theme()
 	for _, feature := range features {
+		// Voice tools can be unpinned, but have no feature-wide off switch.
+		switch feature.ID {
+		case "transcribe", "translate", "rewrite":
+			continue
+		}
 		on := feature.On
 		ui.Row(c.Key("power-" + feature.ID)).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, feature.Title).Grow(1)
