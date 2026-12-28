@@ -35,13 +35,14 @@ from common_tasks.report import (  # noqa: E402
     show_step_tokens,
 )
 from common_tasks.run import (  # noqa: E402
+    NO_MORE,
     MeteredStream,
     action_lines,
     main,
     note_usage,
     parse_arguments,
 )
-from common_tasks.session import RECALL, plan, remember  # noqa: E402
+from common_tasks.session import CLARIFY, RECALL, plan, remember  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
     HISTORY_LINES,
     ROUTE_S,
@@ -405,7 +406,9 @@ def test_the_session_holds_every_earlier_request(
         assert len(places) == 18 and places == sorted(places)
 
 
-def test_recall_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_recall_and_clarify_run_only_when_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     planned = []
 
     def note_plan(tasks: list[Task], *_: int) -> None:
@@ -413,18 +416,27 @@ def test_recall_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None:
         raise SystemExit
 
     monkeypatch.setattr("common_tasks.run.plan", note_plan)
-    for options in ([], ["--family", RECALL]):
+    for options in ([], ["--family", RECALL], ["--family", CLARIFY]):
         monkeypatch.setattr(sys, "argv", ["run.py", *options])
         with pytest.raises(SystemExit):
             asyncio.run(main(*parse_arguments()))
-    default, named = planned
+    default, recall_tasks, clarify_tasks = planned
     assert Counter(task.family == "sample" for task in default) == {False: 72, True: 5}
-    assert {task.family for task in named} == {RECALL} and len(named) == 22
+    assert {task.family for task in recall_tasks} == {RECALL} and len(
+        recall_tasks
+    ) == 22
+    assert {task.family for task in clarify_tasks} == {CLARIFY} and len(
+        clarify_tasks
+    ) == 8
 
 
 def test_quick_covers_every_family_length_and_tag() -> None:
     tasks = select_tasks("", "quick")
-    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample", "recall"}
+    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {
+        "sample",
+        RECALL,
+        CLARIFY,
+    }
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
         for family in families
@@ -437,10 +449,148 @@ def test_quick_covers_every_family_length_and_tag() -> None:
 
 
 def test_every_request_is_said_in_one_task_only() -> None:
-    for is_recall in (False, True):
-        tasks = [task for task in load_tasks() if (task.family == RECALL) == is_recall]
+    all_tasks = load_tasks()
+    groups = (
+        [task for task in all_tasks if task.family not in (RECALL, CLARIFY)],
+        [task for task in all_tasks if task.family == RECALL],
+        [task for task in all_tasks if task.family == CLARIFY],
+    )
+    for tasks in groups:
         said = Counter(words.text for task in tasks for words in task.utterances)
         assert max(said.values()) == 1
+
+
+def test_unnecessary_question_on_standard_task_is_logged_and_reported(
+    tmp_path: Path,
+) -> None:
+    add = lines_of_oracle("sample.add_errand")
+    question_text = "Which list should I add this errand to?"
+    server = ModelServer(
+        {
+            words("sample.add_errand"): [
+                f"question {question_text}",
+                *add,
+                "done Added and starred.",
+            ],
+        }
+    )
+    out = tmp_path / "rows.jsonl"
+    (row,), finished = run(server, out, "--tasks", "sample.add_errand")
+    assert row["ok"], finished.stdout
+    assert row["questions_unexpected"] == 1
+    assert row["questions"] == [
+        {
+            "text": question_text,
+            "reply": NO_MORE,
+            "expected": False,
+            "before_action": True,
+        }
+    ]
+    assert any(NO_MORE in prompt for prompt in server.step_prompts)
+
+    reported = subprocess.run(
+        [sys.executable, str(HERE / "report.py"), str(out)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    assert "| an unnecessary clarification question | 1 |" in reported
+    assert "## Unnecessary clarification questions" in reported
+    assert f"| base | sample.add_errand | yes | {question_text} |" in reported
+
+
+def test_clarify_tasks_answer_first_question_and_log_extra_questions(
+    tmp_path: Path,
+) -> None:
+    move_task, dim_task = select_tasks("", "clarify.move_visit,clarify.dim_screen")
+    move_lines = lines_of_oracle("clarify.move_visit")
+    dim_lines = lines_of_oracle("clarify.dim_screen")
+    move_question = "Which date should I move the repair visit to?"
+    dim_first = "你想把屏幕亮度调到多少？"
+    dim_extra = "需要同时打开护眼模式吗？"
+    server = ModelServer(
+        {
+            move_task.utterances[0].text: [
+                f"question {move_question}",
+                *move_lines,
+                "done Moved.",
+            ],
+            dim_task.utterances[0].text: [
+                f"question {dim_first}",
+                dim_lines[0],
+                f"question {dim_extra}",
+                *dim_lines[1:],
+                "done 调好了。",
+            ],
+        }
+    )
+    out = tmp_path / "clarify.jsonl"
+    rows, finished = run(
+        server,
+        out,
+        "--tasks",
+        "clarify.move_visit,clarify.dim_screen",
+    )
+    assert finished.returncode == 0, finished.stderr
+    by_task = {row["task"]: row for row in rows}
+    move_row = by_task["clarify.move_visit"]
+    dim_row = by_task["clarify.dim_screen"]
+    assert move_row["ok"] and dim_row["ok"], finished.stdout
+    assert move_row["questions_unexpected"] == 0
+    assert move_row["questions"] == [
+        {
+            "text": move_question,
+            "reply": move_task.clarification_reply,
+            "expected": True,
+            "before_action": True,
+        }
+    ]
+    assert dim_row["questions_unexpected"] == 1
+    assert dim_row["questions"] == [
+        {
+            "text": dim_first,
+            "reply": dim_task.clarification_reply,
+            "expected": True,
+            "before_action": True,
+        },
+        {
+            "text": dim_extra,
+            "reply": NO_MORE,
+            "expected": False,
+            "before_action": False,
+        },
+    ]
+    assert any(
+        move_task.clarification_reply in prompt for prompt in server.step_prompts
+    )
+    assert any(dim_task.clarification_reply in prompt for prompt in server.step_prompts)
+
+    clarify_report = subprocess.run(
+        [sys.executable, str(HERE / "report.py"), str(out), "--clarify"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    assert "## Clarification questions" in clarify_report
+    assert "| asked a question | 2/2 (100.0%) |" in clarify_report
+    assert "| asked before first action | 2/2 (100.0%) |" in clarify_report
+    assert "| passed after asking | 2/2 (100.0%) |" in clarify_report
+    assert "| guessed without asking | 0/2 (0.0%) |" in clarify_report
+    assert "| runs with an extra question | 1/2 (50.0%) |" in clarify_report
+    assert move_question in clarify_report
+    assert dim_first in clarify_report
+    assert dim_extra in clarify_report
+
+    both_flags = subprocess.run(
+        [sys.executable, str(HERE / "report.py"), str(out), "--recall", "--clarify"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert both_flags.returncode == 2
+    assert "choose at most one of --recall and --clarify" in both_flags.stderr
 
 
 ANSWERS = [
@@ -872,6 +1022,39 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
     shown = report([*rows, *recall], "--recall")
     assert "| **all** | 1/1 (100%) | 1/1 (100%) |" in shown
+
+    clarify = [
+        row(
+            side,
+            "clarify.move_visit",
+            side == "new",
+            100,
+            questions=(
+                [
+                    {
+                        "text": "Which date?",
+                        "reply": "Move it to June 18.",
+                        "expected": True,
+                        "before_action": True,
+                    }
+                ]
+                if side == "new"
+                else []
+            ),
+            questions_unexpected=0,
+        )
+        for side in ("old", "new")
+    ]
+    shown = report([*rows, *clarify])
+    assert "Without the 2 runs of recall or clarify" in shown
+    assert "| an unnecessary clarification question | 0 | 0 |" in shown
+    assert "## Unnecessary clarification questions" not in shown
+    assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
+    shown = report([*rows, *clarify], "--clarify")
+    assert "| **all** | 0/1 (0%) | 1/1 (100%) |" in shown
+    assert "| asked a question | 0/1 (0.0%) | 1/1 (100.0%) |" in shown
+    assert "| guessed without asking | 1/1 (100.0%) | 0/1 (0.0%) |" in shown
+    assert "| new | clarify.move_visit | yes | Which date? |" in shown
 
     shown = report([*rows[:3], row("new", "shop.order", True, 100, session="0.0")])
     assert "tasks that shared a session are set against tasks that did not" in shown
