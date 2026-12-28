@@ -12,6 +12,8 @@ REQUIREMENTS = ROOT.parents[1] / "Voxt/scripts/sglive/requirements.in"
 PACKAGES = {
     "AppKit": "pyobjc-framework-Cocoa",
     "ApplicationServices": "pyobjc-framework-ApplicationServices",
+    "CoreMedia": "pyobjc-framework-CoreMedia",
+    "libdispatch": "pyobjc-framework-libdispatch",
     "Foundation": "pyobjc-framework-Cocoa",
     "PIL": "pillow",
     "Quartz": "pyobjc-framework-Quartz",

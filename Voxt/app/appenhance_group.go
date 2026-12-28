@@ -97,7 +97,7 @@ func appEnhancementWriteRows(c *ui.Context, state *appEnhancementEditorState, ac
 	t := c.Theme()
 	navRow(c, "ae-instruction", i18n.T("Instruction"), i18n.T("Added after your instructions"), state.Facts[0].Text, func() { local.instruction.edit(state.ID) })
 	if state.TranscribeCleanup != "" {
-		title := i18n.T("AI polish in these apps")
+		title := i18n.T("LLM polish in these apps")
 		settingRowNote(c, "ae-cleanup", title, i18n.T("Transcribe only"), func() {
 			choices := []string{i18n.T("Same as Transcribe"), i18n.T("Always"), i18n.T("Never")}
 			values := []string{"default", "on", "off"}

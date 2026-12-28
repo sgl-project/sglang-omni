@@ -16,6 +16,7 @@ type homeActions interface {
 	activityForward()
 	navigate(path string)
 	copyHistoryText(text string)
+	openHistoryDetail(id string)
 	openMeetingDetail(id string)
 	startHomeStep(id string)
 	setHomeStatsRange(period string)

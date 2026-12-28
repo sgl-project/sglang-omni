@@ -219,6 +219,7 @@ def test_the_tick_policy_is_warmed_with_requests_of_its_own_shape(
 def test_both_routing_prompts_start_as_the_users_does(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
+    page.title.return_value = ""
     """With a session of any content, a prompt has to share more than the two warm-up prompts share with each other."""
     arguments = {"press_key": '{"key": "Enter"}', "dictate": '{"skip": ""}'}
 
@@ -241,7 +242,10 @@ def test_both_routing_prompts_start_as_the_users_does(
                 await until(lambda: gateway.pending is None and gateway.task.done())
         warm, users = models.routes[:4], models.routes[4:]
         assert len(users) == 4
-        assert "far:\n  you: " in users[3]["messages"][1]["content"]
+        assert "you: type_text And the third" in users[3]["messages"][1]["content"]
+        assert (
+            'The user now says: "Then the fourth"' in users[3]["messages"][1]["content"]
+        )
         # The last two are spoken while a dictation runs, which has a prompt of its own.
         for (first, second), pair in ((warm[:2], users[:2]), (warm[2:], users[2:])):
             shared = os.path.commonprefix(

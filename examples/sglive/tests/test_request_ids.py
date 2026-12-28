@@ -203,10 +203,16 @@ def test_events_name_their_request(
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path, speculate) as (session, socket):
+            diagnostics = []
+            session.gateway.observer = diagnostics.append
             for request in ("a", "b"):
                 socket.send(text("open the form", request))
                 await until(lambda: request in socket.ended())
             types = ["user_text", "phase", "task", "phase", "done", "ended"]
+            timings = [
+                event for event in diagnostics if event["type"] == "routing_timing"
+            ]
+            assert [event.get("request") for event in timings] == ["a", "b"]
             assert [(event["type"], event.get("request")) for event in socket.events] == [
                 ("ready", None),
                 *((kind, request) for request in ("a", "b") for kind in types),
