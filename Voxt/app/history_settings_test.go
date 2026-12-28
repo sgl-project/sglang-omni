@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
@@ -53,7 +52,7 @@ func openHistSettings(t *testing.T, a *app, tt *ui.Tester) {
 	t.Helper()
 	tt.SetSize(windowWidth, 1000)
 	a.navigate("/history")
-	click(t, tt, "History settings")
+	chooseHistorySettings(t, tt)
 	if !a.histSetUI.open || !hasExact(tt, "Storage location") {
 		t.Fatalf("the dialog did not open: %q", firstTexts(tt))
 	}
@@ -66,43 +65,40 @@ func TestHistorySettingsDialog(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	seedAged(t, a, 1, 2)
 	openHistSettings(t, a, tt)
-	for _, s := range []string{"History settings", "Recordings", "Saved recordings", "2 recordings · 22 B",
-		"Export recordings", "Automatic clean-up", "Clean up automatically", "Keep entries for", "3 months", "Keep at most", "No limit"} {
+	for _, s := range []string{"History settings", "Recordings", "Saved recordings", "2 recordings, 22 B",
+		"Export recordings"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
 		}
 	}
-	if has(tt, "Keep recordings") || has(tt, "Save each recording") {
+	if has(tt, "Keep recordings") || has(tt, "Keep for") || has(tt, "Save each recording") {
 		t.Error("the dialog repeats Privacy's Keep recordings")
 	}
 	click(t, tt, "Done")
 	if a.histSetUI.open {
 		t.Error("Done did not close it")
 	}
-	// Settings → Privacy has the switch, and opens the dialog. Scroll
+	// Settings → History and storage has the switch, and opens the dialog. Scroll
 	// like openPrivacy: the rows sit under the fold where the lines
 	// measure taller (Linux CI), and a click there lands elsewhere.
-	openPrivacy(t, a, tt)
-	click(t, tt, "Save each recording")
+	tt.SetSize(windowWidth, 1800)
+	a.navigate("/settings/storage")
+	clickControl(t, tt, "Keep recordings")
 	if !a.prefs.Privacy.KeepAudio || !a.settings.Get().Privacy.KeepAudio {
 		t.Error("Keep recordings did not turn on")
 	}
-	click(t, tt, "Open…")
-	if !a.histSetUI.open || a.currentPage() != "history" || a.settingsOpen {
-		t.Errorf("Privacy's link: open %v, page %s, settings %v", a.histSetUI.open, a.currentPage(), a.settingsOpen)
-	}
 }
 
-// TestHistoryCleanupAsks: a shorter period that deletes entries asks
-// with their number; Cancel keeps the setting, Delete saves it and
-// deletes them with their recordings; one that deletes none saves at
-// once; off saves at once, and on again asks.
+// TestHistoryCleanupAsks: a shorter Keep for that deletes entries asks
+// with their number; Cancel keeps the setting, Delete saves it and deletes
+// them with their recordings; one that deletes none saves at once.
 func TestHistoryCleanupAsks(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	seedAged(t, a, 1, 10, 40, 60)
-	openHistSettings(t, a, tt)
-	click(t, tt, "3 months")
-	click(t, tt, "1 week")
+	tt.SetSize(windowWidth, 1800)
+	a.navigate("/settings/storage")
+	frames(tt)
+	chooseOption(t, tt, "Keep for", "1 week")
 	if !a.histSetUI.pruneAsk || !has(tt, "Delete 3 entries now?") {
 		t.Fatalf("no question: %q", firstTexts(tt))
 	}
@@ -110,8 +106,7 @@ func TestHistoryCleanupAsks(t *testing.T) {
 	if a.prefs.History.KeepDays != 0 || len(entryIDs(t, a)) != 4 || !hasExact(tt, "3 months") {
 		t.Errorf("cancelled: %+v %v", a.prefs.History, entryIDs(t, a))
 	}
-	click(t, tt, "3 months")
-	click(t, tt, "30 days")
+	chooseOption(t, tt, "Keep for", "30 days")
 	if !has(tt, "Delete 2 entries now?") {
 		t.Fatalf("no question: %q", firstTexts(tt))
 	}
@@ -125,45 +120,14 @@ func TestHistoryCleanupAsks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(a.lib.store.History().AudioDir(), "aged-40.wav")); !os.IsNotExist(err) {
 		t.Errorf("the recording stayed: %v", err)
 	}
-	if len(a.hist.list) != 2 || !hasExact(tt, "30 days") {
-		t.Errorf("the page: %d entries, %q", len(a.hist.list), firstTexts(tt))
-	}
-	// 100 a feature deletes none: saved without a question.
-	click(t, tt, "No limit")
-	click(t, tt, "100")
-	if a.histSetUI.pruneAsk || a.settings.Get().History.KeepCount != 100 {
-		t.Errorf("100: asked %v, %+v", a.histSetUI.pruneAsk, a.settings.Get().History)
-	}
-	click(t, tt, "Clean up history")
-	if !a.settings.Get().History.CleanupOff || has(tt, "Keep entries for") {
-		t.Errorf("off: %+v %q", a.settings.Get().History, firstTexts(tt))
+	chooseOption(t, tt, "Keep for", "Forever")
+	if a.histSetUI.pruneAsk || !a.settings.Get().History.CleanupOff {
+		t.Errorf("for ever: asked %v, %+v", a.histSetUI.pruneAsk, a.settings.Get().History)
 	}
 	seedAged(t, a, 50)
-	a.historyChanged() // off: nothing goes
+	a.historyChanged() // for ever: nothing goes
 	if len(entryIDs(t, a)) != 3 {
-		t.Fatalf("cleaned while off: %v", entryIDs(t, a))
-	}
-	click(t, tt, "Clean up history")
-	if !has(tt, "Delete 1 entry now?") {
-		t.Fatalf("on again: %q", firstTexts(tt))
-	}
-	tt.KeyDown(ui.KeyEscape)
-	frames(tt)
-	if a.histSetUI.pruneAsk || !a.settings.Get().History.CleanupOff || a.histSetUI.cleanOn {
-		t.Errorf("escape: ask %v, %+v, switch %v", a.histSetUI.pruneAsk, a.settings.Get().History, a.histSetUI.cleanOn)
-	}
-}
-
-func TestHistoryCleanupSwitchKeepsPendingLimits(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.updateSettings(func(s *settings.Settings) {
-		s.History.CleanupOff, s.History.KeepDays, s.History.KeepCount = false, 90, 0
-	})
-	a.histSetUI.cleanOn = false
-	a.histSetUI.daysSel = "1 week"
-	a.setHistoryCleanup(false)
-	if got := a.settings.Get().History; !got.CleanupOff || got.KeepDays != 90 || got.KeepCount != 0 {
-		t.Fatalf("cleanup switch saved pending limits: %+v", got)
+		t.Fatalf("cleaned while kept for ever: %v", entryIDs(t, a))
 	}
 }
 
@@ -243,7 +207,7 @@ func TestHistoryRecordingsFolder(t *testing.T) {
 	}
 	// It comes back: opening the dialog finds it.
 	os.Rename(ext+"-away", ext)
-	click(t, tt, "History settings")
+	chooseHistorySettings(t, tt)
 	if b.lib.store.History().AudioDir() != ext || b.histSet.audioMissing != "" {
 		t.Errorf("back: %s %q", b.lib.store.History().AudioDir(), b.histSet.audioMissing)
 	}
@@ -266,7 +230,7 @@ func TestHistoryExportAndDelete(t *testing.T) {
 	chooseFolder = func(_ *app, _, _ string, then func(string)) { then(out) }
 	t.Cleanup(func() { chooseFolder = old })
 	openHistSettings(t, a, tt)
-	click(t, tt, "Export…")
+	clickControl(t, tt, "Export…")
 	got, _ := os.ReadDir(filepath.Join(out, "transcription"))
 	if len(got) != 2 {
 		t.Fatalf("exported %v", got)
@@ -275,7 +239,7 @@ func TestHistoryExportAndDelete(t *testing.T) {
 		t.Errorf("toast %q", a.toasts)
 	}
 	// The Translate tab's: none.
-	a.histUI.tab = 1
+	a.histUI.tab = 2
 	frames(tt)
 	click(t, tt, "All recordings")
 	click(t, tt, "Translate only")
@@ -284,7 +248,7 @@ func TestHistoryExportAndDelete(t *testing.T) {
 	if got, _ := os.ReadDir(out); len(got) != 0 {
 		t.Errorf("the tab's: %v", got)
 	}
-	click(t, tt, "Delete all…")
+	clickControl(t, tt, "Delete all…")
 	if !has(tt, "Delete every recording?") {
 		t.Fatalf("no question: %q", firstTexts(tt))
 	}
@@ -295,7 +259,7 @@ func TestHistoryExportAndDelete(t *testing.T) {
 	if got := entryIDs(t, a); len(got) != 2 {
 		t.Errorf("entries %v", got)
 	}
-	if !has(tt, "0 recordings · 0 B") {
+	if !has(tt, "0 recordings, 0 B") {
 		t.Errorf("usage: %q", firstTexts(tt))
 	}
 }
@@ -311,8 +275,17 @@ func historySettingsShots(a *app, save func(string)) {
 	a.openHistorySettingsDialog()
 	save("history-settings")
 	hs := &a.histSetUI
-	hs.formFor, hs.daysSel = "asking", historyKeepDayOptions(i18n.CurrentTranslator())[4].Label
 	hs.pruneAsk, hs.pruneN = true, 12
 	save("history-settings-ask")
-	hs.pruneAsk, hs.open, hs.formFor = false, false, ""
+	hs.pruneAsk, hs.open = false, false
+}
+
+// chooseHistorySettings opens the dialog from History's ⋯ menu.
+func chooseHistorySettings(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	clickControl(t, tt, "More actions")
+	if err := tt.ChooseMenuItem("History settings…"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
 }

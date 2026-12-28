@@ -23,9 +23,9 @@ type settingsAboutCheckViewState struct {
 type settingsAboutViewState struct {
 	Rows         []settingsAboutRowViewState `json:"rows"`
 	SelfChecking bool                        `json:"self_checking"`
-	// WhatsNew titles the "What's new" row when this version's announcement is known.
-	WhatsNew string                        `json:"whats_new,omitempty"`
-	Checks   []settingsAboutCheckViewState `json:"checks"`
+	// Report is what a problem report would send, while its preview is open.
+	Report string                        `json:"report,omitempty"`
+	Checks []settingsAboutCheckViewState `json:"checks"`
 }
 
 type settingsAboutStateInput struct {
@@ -33,9 +33,8 @@ type settingsAboutStateInput struct {
 	HelperVersion string
 	SystemInfo    *sysInfo
 	SelfChecking  bool
+	Report        string
 	Checks        []selfCheck
-	// Announced is the version of the announcement Voxt has, "" for none.
-	Announced string
 }
 
 func buildSettingsAboutViewState(translator *i18n.Translator, input settingsAboutStateInput) settingsAboutViewState {
@@ -49,10 +48,7 @@ func buildSettingsAboutViewState(translator *i18n.Translator, input settingsAbou
 			{Title: translator.T("Helper"), Value: input.HelperVersion},
 			{Title: translator.T("Helper protocol"), Value: fmt.Sprint(proto.Version)},
 		},
-		SelfChecking: input.SelfChecking,
-	}
-	if input.Announced != "" && input.Announced == input.Version {
-		state.WhatsNew = translator.T("What's new in %s", input.Announced)
+		SelfChecking: input.SelfChecking, Report: input.Report,
 	}
 	if system := input.SystemInfo; system != nil {
 		state.Rows = append(state.Rows,

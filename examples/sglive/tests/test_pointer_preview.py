@@ -40,7 +40,8 @@ class FakeWebSocket {
   close(code = 1000) { this.readyState = 3; this.onclose({ code }); }
 }
 const sandbox = {
-  document: { getElementById: element, createElement: () => element(Symbol()) },
+  document: { documentElement: {}, getElementById: element, createElement: () => element(Symbol()), querySelectorAll: () => [] },
+  navigator: { language: "zh-CN" },
   location: { host: "localhost:8900" },
   localStorage: {},
   WebSocket: FakeWebSocket,

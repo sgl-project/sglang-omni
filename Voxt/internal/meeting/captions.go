@@ -3,8 +3,8 @@ package meeting
 import (
 	"cmp"
 	"context"
-
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,7 +13,9 @@ import (
 
 var ErrCaptionModel = errors.New("meeting: presentation captions need a language model")
 
-// Caption is a published pair, separate from the recording's transcript.
+// Caption is a line said and its translation, separate from the recording's
+// transcript. It shows as it was heard at once; its edit and Translation
+// ("" until then) follow.
 type Caption struct {
 	ID          string `json:"-"`
 	Text        string `json:"text"`
@@ -75,7 +77,7 @@ func (m *Manager) startCaptionsLocked(ctx context.Context, chat TranslationChat)
 					gen := m.captionGen
 					job.target = m.snap.Translate
 					if job.target != "" && m.translateMain != "" {
-						job.target = compose.TranslateInto(job.target, m.translateMain, job.text)
+						job.target = compose.TranslateInto(job.target, m.translateMain, job.text, m.cfg.others()...)
 					}
 					m.mu.Unlock()
 					pair, ok = job.render(ctx, chat)
@@ -105,9 +107,9 @@ func (m *Manager) startCaptionsLocked(ctx context.Context, chat TranslationChat)
 					m.diag.returned++
 					m.diag.failed++
 				}
-				if ok {
-					lines := append(m.snap.Captions, pair)
-					m.snap.Captions = lines[max(0, len(lines)-maxSnapshotSegments):]
+				if i := slices.IndexFunc(m.snap.Captions, func(c Caption) bool { return c.ID == pair.ID }); ok && i >= 0 {
+					m.snap.Captions = slices.Clone(m.snap.Captions) // snapshots handed out keep theirs
+					m.snap.Captions[i] = pair
 				}
 				s := m.snap
 				m.mu.Unlock()
@@ -119,6 +121,7 @@ func (m *Manager) startCaptionsLocked(ctx context.Context, chat TranslationChat)
 
 // Queue under the commit lock: concurrent database writes can finish out of order.
 func (m *Manager) queueCaption(seg Segment) {
+	m.addCaption(Caption{ID: seg.ID, Text: strings.Join(strings.Fields(seg.Text), " ")})
 	// Time spent waiting counts too: don't replay stale subtitles after an outage.
 	job := captionJob{id: seg.ID, text: seg.Text, deadline: time.Now().Add(maximumLiveSegment)}
 	select {
@@ -127,6 +130,28 @@ func (m *Manager) queueCaption(seg Segment) {
 	default:
 		m.diag.dropped++
 		m.snap.CaptionMissed = true
+	}
+}
+
+func (m *Manager) addCaption(c Caption) {
+	lines := append(slices.Clone(m.snap.Captions), c)
+	m.snap.Captions = lines[max(0, len(lines)-maxSnapshotSegments):]
+}
+
+// captionLastLine opens captions with the last line said, not an empty
+// strip: with its translation when the transcript has it. Called with m.mu
+// held.
+func (m *Manager) captionLastLine() {
+	for _, seg := range slices.Backward(m.snap.Segments) {
+		if strings.TrimSpace(seg.Text) == "" {
+			continue
+		}
+		if seg.Translation != "" && m.snap.Translate != "" {
+			m.addCaption(Caption{ID: seg.ID, Text: seg.Text, Translation: seg.Translation})
+		} else {
+			m.queueCaption(seg)
+		}
+		return
 	}
 }
 
@@ -196,6 +221,7 @@ func (m *Manager) commitModeLocked(mode Mode, chat TranslationChat) {
 		if presenting {
 			m.translator = nil
 			m.startCaptionsLocked(m.runCtx, chat)
+			m.captionLastLine()
 			return
 		}
 		m.captionStop()

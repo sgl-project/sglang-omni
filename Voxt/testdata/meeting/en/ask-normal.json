@@ -3,30 +3,22 @@
   "kind": "meeting-ask",
   "ask": {
     "visible": true,
-    "title": "Meeting detected",
-    "app": "Zoom",
-    "start_label": "Start recording",
-    "menu_label": "More options",
-    "close_label": "Dismiss",
-    "compact": false,
+    "title": "Record this meeting?",
+    "detail": "Zoom is using your microphone",
+    "start": "Record",
     "menu_open": false,
     "menu": [
       {
-        "id": "snooze",
-        "label": "Ask again in 2 minutes",
-        "rule": true
-      },
-      {
         "id": "auto",
-        "label": "Start recording automatically"
+        "label": "Record calls without asking"
       },
       {
         "id": "disable",
-        "label": "Don't remind me again"
+        "label": "Don’t ask again"
       },
       {
         "id": "settings",
-        "label": "Detection settings"
+        "label": "Meeting settings…"
       }
     ]
   }

@@ -36,7 +36,7 @@ struct LocalSetupCard: View {
                 }
                 ForEach(setup.actions, id: \.self) { action in
                     Button(action.title) { model.perform(action) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.voxt(.primary, fullWidth: true))
                         .accessibilityIdentifier("localSetup.\(action)")
                 }
             }
@@ -106,12 +106,12 @@ struct LocalSetup: Equatable {
         return out.lines.isEmpty && out.actions.isEmpty ? nil : out
     }
 
-    /// The user asked for a download without the 4B: its size, and its risk on this iPhone, need their tap. nil while
+    /// The user asked for a download without the clean-up: its size, and its risk on this iPhone, need their tap. nil while
     /// there is none to add or the recognition is not downloaded yet.
     static func cleanupOffer(_ download: DownloadState, installed: Bool, readiness: LocalReadiness) -> LocalSetup? {
         guard download.cleanupBytes > 0, installed || download.phase == .ready, readiness.cleanup == .notInstalled else { return nil }
-        return LocalSetup(lines: [L("You can add the 4B cleanup. Download: %@.", bytes(download.cleanupBytes))]
-                              + (LocalEngines.oneModelAtATime ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: it starts after you stop speaking, and iOS may close Voxt while it runs.")] : []),
+        return LocalSetup(lines: [L("You can add cleanup with %@. Download: %@.", download.cleanupModel.name, bytes(download.cleanupBytes))]
+                              + (LocalEngines.littleMemory ? [L("This iPhone gives Voxt little memory, so the cleanup is a trial here: iOS may close Voxt while it runs.")] : []),
                           network: true, actions: [.prepare])
     }
 
@@ -125,9 +125,8 @@ struct LocalSetup: Equatable {
                    network: true, actions: [.prepare])
     }
 
-    private static func progress(_ d: DownloadState, _ phase: DownloadState.Phase) -> LocalSetup {
-        var out = LocalSetup()
-        let state: String? = switch phase {
+    static func text(_ phase: DownloadState.Phase) -> String? {
+        switch phase {
         case .downloading: L("Downloading")
         case .waitingForWiFi: L("Waiting for Wi-Fi")
         case .waitingForNetwork: L("Waiting for the network")
@@ -136,7 +135,11 @@ struct LocalSetup: Equatable {
         case .failed(let failure): failure.message
         case .idle, .ready: nil
         }
-        guard let state else { return out }
+    }
+
+    private static func progress(_ d: DownloadState, _ phase: DownloadState.Phase) -> LocalSetup {
+        var out = LocalSetup()
+        guard let state = text(phase) else { return out }
         out.lines = [state]
         if case .failed = phase {
             out.actions = [.retryDownload]
@@ -152,7 +155,7 @@ struct LocalSetup: Equatable {
     /// The models once they are on the iPhone: preparing recognition, then the 4B; a failure says which and offers a retry.
     /// `downloaded`: every part is downloaded, so a 4B still not installed waits for the strain to pass or is stalled.
     private static func models(_ r: LocalReadiness, cleanup: Bool, downloaded: Bool, into out: inout LocalSetup) {
-        if let stage = SpeechSettings.stage(r), stage.step < 4 {
+        if let stage = LocalModelStatus.stage(r), stage.step < 4 {
             // the download's share is already shown: it still runs beside the step, so the step says so
             out.lines.append(out.fraction == nil ? L("Step %d of 4: %@", stage.step, stage.text)
                                                  : L("Step %d of 4: %@, while the download continues", stage.step, stage.text))
@@ -168,16 +171,21 @@ struct LocalSetup: Equatable {
             }
         }
         if r.asr == .ready && r.cleanup != .ready && cleanup {
-            out.lines.append(L("You can dictate; recordings are typed as recognised until the 4B cleanup is ready."))
+            out.lines.append(L("You can dictate; recordings are typed as recognised until the cleanup is ready."))
         }
         if downloaded, cleanup, r.asr == .ready, r.cleanup == .notInstalled {
-            out.lines.append(L("The 4B cleanup has not started installing."))
+            out.lines.append(L("The cleanup has not started installing."))
             failed = true
         }
         if failed { out.actions.append(.retryModels) }
     }
 
-    static func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+    static func bytes(_ n: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false  // "0 bytes", not "Zero KB"
+        return formatter.string(fromByteCount: n)
+    }
 }
 
 extension DownloadFailure {

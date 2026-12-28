@@ -1,145 +1,129 @@
 package main
 
-// Settings → Shortcuts (/settings/shortcuts): the feature shortcuts
-// in one table (Transcribe's, Translate's and Rewrite's, Paste the
-// last result, Cancel transcription and Notes'), with their trigger and what
-// hotkey.Check finds wrong:
-// clashes, keys macOS uses, keys that need Accessibility while the event
-// tap is missing, keys another ActNow app uses too. A row opens its
-// feature's page, where it changes. Above it, the preset sets several at
-// once (internal/settings' Presets), and Strict shortcuts; under it,
-// whether Return finishes a recording.
+// Settings → Shortcuts (/settings/shortcuts): the shortcut set, which changes
+// several at once (internal/settings' Presets), every feature's shortcuts,
+// and the keys while you record, with what hotkey.Check finds wrong: clashes,
+// keys macOS uses, keys that need Accessibility while the event tap is
+// missing, keys another ActNow app uses too. Every key changes here, under
+// its row.
 
 import (
-	"strconv"
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
 type settingsShortcutsLocalUI struct {
-	strictShortcuts, returnFinishes bool
+	second bool // Second keys and press style shows them
 }
 
-// shortcutsSettings is the Shortcuts section of the settings dialog.
+// shortcutsSettings is the Shortcuts section of the settings.
 func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions settingsShortcutsActions, local *settingsShortcutsLocalUI) {
-	t := c.Theme()
-	k := tok(t)
-	caption(c, i18n.T("Click a shortcut to change it on its feature's page."))
 	if !state.AccessibilityInstalled {
-		notice(c, "sc-no-tap", noticeWarn, state.NoTapNotice,
-			"", func() {
-				if ui.Button(c.Key("sc-open-perms"), i18n.T("Open Permissions")).Clicked() {
-					actions.openShortcutPermissions()
-				}
-			}, nil)
-	}
-	shortcutPresetPicker(c, "sc", state.Preset, actions)
-	// Above the table, which fills the default window (#3916).
-	settingRow(c, "sc-strict", i18n.T("Strict shortcuts"), i18n.T("While recording, only the shortcut that started it stops it. Off: any feature's shortcut stops."), func() {
-		if ui.Switch(c.Key("sc-strict-switch"), &local.strictShortcuts).Label(i18n.T("Strict shortcuts")).Changed() {
-			actions.setStrictShortcuts(local.strictShortcuts)
-		}
-	})
-	keysWidth := px(t, 96)
-	card(c.Key("sc-table")).Gap(0).Padding(px(t, sp2)).Children(func() {
-		// The head.
-		ui.Row(c).Gap(px(t, sp2)).Padding(px(t, sp1), px(t, sp2)).AlignItems(ui.Center).Children(func() {
-			head := func(text string) ui.Element {
-				return ui.Text(c, text).FontSize(px(t, fsMicro)).FontWeight(600).TextColor(k.Text3).SingleLine().Ellipsis("…").MinWidth(0)
+		pageNotice(c, "sc-no-tap", noticeWarn, i18n.T("Some shortcuts don’t work yet"), state.NoTapNotice, func() {
+			if ui.Button(c.Key("sc-open-perms"), i18n.T("Open Permissions")).Clicked() {
+				actions.openShortcutPermissions()
 			}
-			head(i18n.T("Feature")).Grow(1)
-			head(i18n.T("Shortcut")).Width(keysWidth).Shrink(0)
-			ui.Box(c).Width(px(t, shortcutMarksW+14+sp2)).Shrink(0) // the marks and the chevron
 		})
-		for _, row := range state.Rows {
-			shortcutRow(c, row, actions, state.AccessibilityInstalled, keysWidth)
+	}
+	settingGroup(c, "", func() { shortcutPresetPicker(c, "sc", state.Preset, actions) })
+	rows := func(recording bool) {
+		for i := 0; i < len(state.Rows); {
+			n := i + 1
+			for n < len(state.Rows) && state.Rows[n].Feature == state.Rows[i].Feature {
+				n++
+			}
+			if state.Rows[i].WhileRecording == recording {
+				shortcutRow(c, state.Rows[i:n], state.AccessibilityInstalled, actions)
+			}
+			i = n
+		}
+	}
+	settingGroup(c, i18n.T("Features"), func() {
+		rows(false)
+		title := i18n.T("Second keys and press style")
+		navRow(c, "sc-second", title, i18n.T("Another shortcut, a double tap or a long press"), "", func() { local.second = !local.second })
+		if local.second && settingsTextMatches(settingsSearchQuery, title) {
+			secondKeys(c, state, actions)
 		}
 	})
-	settingRow(c, "sc-return", i18n.T("Return finishes a recording"), i18n.T("Press Return to stop recording in Transcribe, Translate, Rewrite or Tasks. The key goes nowhere else. Off: Return reaches the app as usual."), func() {
-		if ui.Switch(c.Key("sc-return-switch"), &local.returnFinishes).Label(i18n.T("Return finishes a recording")).Changed() {
-			actions.setReturnFinishes(local.returnFinishes)
-		}
+	settingGroup(c, i18n.T("While you record"), func() {
+		rows(true)
 	})
 }
 
-// shortcutMarksW is the room of a row's marks (Accessibility, a problem).
-const shortcutMarksW = 16 + sp2 + 16
-
-// shortcutRow is a row of the table: its keys over its trigger, its
-// problems under it; a click opens the feature's page.
-func shortcutRow(c *ui.Context, row settingsShortcutRowViewState, actions settingsShortcutsActions, accessibilityInstalled bool, keysWidth float32) {
+// shortcutRow is a feature's shortcuts and their problems. A click on one opens its editor under the row.
+func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibilityInstalled bool, actions settingsShortcutsActions) {
 	t := c.Theme()
-	k := tok(t)
-	button := ui.ButtonBase(c.Key("sc-"+row.Feature+"-"+strconv.Itoa(row.Index))).Padding(px(t, 6), px(t, sp2)).Radius(px(t, radiusControl)).
-		AlignItems(ui.Stretch).Label(row.Title + " " + row.KeyText).Tooltip(i18n.T("Change on the %s page", row.PageTitle))
-	if button.Hovered() {
-		button.Background(k.Hover)
+	first := keys[0]
+	var problems []string
+	note, needsAccess := "", false
+	for _, key := range keys {
+		problems = append(problems, key.Problems...)
+		needsAccess = needsAccess || key.NeedsAccessibility
+		if key.Triggered {
+			note = key.TriggerText
+		}
 	}
-	button.Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(px(t, 4)).Children(func() {
+	settingRowWith(c, "sc-"+first.Feature, first.Title, "", note, func() {
+		if len(problems) > 0 {
+			problemLines(c, problems) // feature_keys.go
+		}
+	}, func() {
+		if needsAccess && !accessibilityInstalled {
+			iconMark(c, icons.Accessibility, tok(t).Warning, i18n.T("Works only with Accessibility access."))
+		}
+		for _, key := range keys {
+			keyButton(c, key.Key, actions)
+		}
+	})
+}
+
+// secondKeys are the features' shortcuts with their press styles: another
+// can be added, and removed.
+func secondKeys(c *ui.Context, state settingsShortcutsViewState, actions settingsShortcutsActions) {
+	t := c.Theme()
+	for i := 0; i < len(state.Rows); {
+		n := i + 1
+		for n < len(state.Rows) && state.Rows[n].Feature == state.Rows[i].Feature {
+			n++
+		}
+		keys := state.Rows[i:n]
+		i = n
+		added, more := state.Added[keys[0].Feature]
+		if !more && !keys[0].Triggers {
+			continue
+		}
+		groupBlock(c.Key("second-"+keys[0].Feature), func() {
 			ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Children(func() {
-					if row.Index == 0 {
-						ui.Icon(c, shortcutIcon(row.Icon).Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Text2).Shrink(0)
-						truncText(c, row.Title)
-					}
-				})
-				ui.Column(c).Width(keysWidth).Shrink(0).Gap(px(t, 2)).AlignItems(ui.Start).Children(func() {
-					if !row.HasShortcut {
-						ui.Text(c, row.KeyText).FontSize(px(t, fsCaption)).TextColor(k.Text3).SingleLine()
-						return
-					}
-					kbd(c, row.KeyText).MinWidth(0).Ellipsis("…") // shell_commands.go
-					ui.Text(c, row.TriggerText).FontSize(px(t, fsMicro)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
-				})
-				ui.Row(c).Width(px(t, shortcutMarksW)).Shrink(0).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
-					if row.NeedsAccessibility {
-						color := k.Text3
-						if !accessibilityInstalled {
-							color = k.Warning
-						}
-						iconMark(c, icons.Accessibility, color, i18n.T("Works only with Accessibility access."))
-					}
-					if len(row.Problems) > 0 {
-						iconMark(c, icons.DangerTriangle, k.Warning, strings.Join(row.Problems, "\n"))
-					}
-				})
-				ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text3).Shrink(0)
+				ui.Text(c, keys[0].Title).FontWeight(500).Grow(1)
+				if more && ghostButton(c.Key("add"), i18n.T("Add a shortcut")).Label(i18n.T("Add a shortcut")+": "+keys[0].Title).Clicked() {
+					actions.recordKeys(added.ID)
+				}
 			})
-			if len(row.Problems) > 0 {
-				ui.Column(c).Padding(0, 0, 0, px(t, 16+sp2)).Gap(px(t, 2)).Children(func() {
-					problemLines(c, row.Problems) // feature_keys.go
+			for _, key := range keys {
+				if !key.HasShortcut {
+					continue
+				}
+				ui.Row(c.Key(key.Second.ID)).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+					keyButton(c, key.Second, actions)
+					trigger := key.Trigger
+					if shortcutTrigger(c.Key("trig"), &trigger).Label(i18n.T("Trigger of shortcut %d", key.Index+1)).Changed() {
+						actions.setShortcutTrigger(key.Second.ID, trigger)
+					}
+					ui.Spacer(c)
+					if iconButton(c.Key("remove"), icons.TrashBinMinimalistic, i18n.T("Remove shortcut %d", key.Index+1)).Clicked() {
+						actions.removeShortcut(key.Second.ID)
+					}
 				})
 			}
+			if added.Listening {
+				ui.Row(c.Key("added")).Children(func() { keyButton(c, added, actions) })
+			}
 		})
-	})
-	if button.Clicked() {
-		actions.openShortcutFeature(row.Path)
 	}
 }
 
-func shortcutIcon(code string) icons.Icon {
-	switch code {
-	case "paste":
-		return icons.Copy
-	case "cancel":
-		return icons.CloseCircle
-	case "note":
-		return icons.Notes
-	case "translate":
-		return icons.Global
-	case "rewrite":
-		return icons.PenNewRound
-	default:
-		return transcribeIcon
-	}
-}
-
-// shortcutPresetPicker is the preset dropdown and warnings (settings and
-// the setup guide). key prefixes control ids ("sc" or "ob").
 func shortcutPresetPicker(c *ui.Context, key string, state shortcutPresetPickerViewState, actions shortcutPresetActions) {
 	t := c.Theme()
 	selected := state.Selected
@@ -151,8 +135,8 @@ func shortcutPresetPicker(c *ui.Context, key string, state shortcutPresetPickerV
 			selectedAbout = option.About
 		}
 	}
-	settingRow(c, key+"-preset", i18n.T("Preset"), state.About, func() {
-		if ui.Select(c.Key(key+"-preset-sel"), &selected, options).Label(i18n.T("Shortcut preset")).Width(px(t, 220)).Changed() {
+	settingRow(c, key+"-preset", i18n.T("Shortcut set"), state.About, func() {
+		if ui.Select(c.Key(key+"-preset-sel"), &selected, options).Label(i18n.T("Shortcut set")).Width(px(t, 220)).Changed() {
 			for _, option := range state.Options {
 				if option.ID != "" && option.Title == selected {
 					actions.applyShortcutPreset(option.ID)
