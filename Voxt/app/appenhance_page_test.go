@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -487,5 +488,38 @@ func TestAppRuleStartsWithLastApp(t *testing.T) {
 	click(t, tt, "Add rule")
 	if g := storedRules(t, a).Groups[0]; g.Name != "Slack" || !g.HasApp(slackApp.BundleID) {
 		t.Errorf("stored %+v", g)
+	}
+}
+
+// Windows has no Command key: the menu must not offer Win+Enter, but a rule
+// that saved Command+Return still shows what it presses.
+func TestAppEnhancementAutoKeysOnWindows(t *testing.T) {
+	if slices.Contains(autoKeysOn("windows"), "Command+Return") {
+		t.Errorf("windows offers Command+Return: %v", autoKeysOn("windows"))
+	}
+	if !slices.Contains(autoKeysOn("windows"), "Control+Return") {
+		t.Errorf("windows does not offer Control+Return: %v", autoKeysOn("windows"))
+	}
+	if !slices.Equal(autoKeysOn("darwin"), autoKeys) {
+		t.Errorf("darwin offers %v, want %v", autoKeysOn("darwin"), autoKeys)
+	}
+	if !slices.Contains(autoKeys, "Command+Return") {
+		t.Errorf("autoKeysOn changed the Mac list: %v", autoKeys)
+	}
+	translator := i18n.NewTranslator("en")
+	values := func(current string) []string {
+		var got []string
+		for _, option := range buildAppEnhancementAutoKey(translator, current, appEnhancementViewStateInput{}).Options {
+			got = append(got, option.Value)
+		}
+		return got
+	}
+	if runtime.GOOS == "windows" {
+		if got := values("Return"); slices.Contains(got, "Command+Return") {
+			t.Errorf("menu offers Command+Return on windows: %v", got)
+		}
+	}
+	if got := values("Command+Return"); !slices.Contains(got, "Command+Return") {
+		t.Errorf("a saved Command+Return is not in the menu: %v", got)
 	}
 }

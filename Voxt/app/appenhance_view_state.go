@@ -182,6 +182,16 @@ type appEnhancementViewStateInput struct {
 
 var autoKeys = []string{"Return", "Command+Return", "Shift+Return", "Control+Return", "Option+Return"}
 
+// autoKeysOn is the keys the menu offers on goos. Windows has no Command
+// key: Command+Return would press the Windows key with Enter, and Ctrl+Enter,
+// Windows's send key, is in the list already.
+func autoKeysOn(goos string) []string {
+	if goos != "windows" {
+		return autoKeys
+	}
+	return slices.DeleteFunc(slices.Clone(autoKeys), func(keys string) bool { return keys == "Command+Return" })
+}
+
 func buildAppEnhancementViewState(translator *i18n.Translator, input appEnhancementViewStateInput) appEnhancementViewState {
 	state := appEnhancementViewState{Enabled: input.Enabled, EnabledText: translator.T("Off"), Error: input.Error, Selected: input.SelectedID}
 	if input.Enabled {
@@ -393,11 +403,12 @@ func buildAppEnhancementAutoKey(translator *i18n.Translator, current string, inp
 		state.ErrorCode = "autoKey"
 	}
 	state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: appEnhancementKeyLabel(translator, "")})
-	for _, keys := range autoKeys {
+	offered := autoKeysOn(runtime.GOOS)
+	for _, keys := range offered {
 		state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: appEnhancementKeyLabel(translator, keys), Value: keys})
 	}
 	canonical := appctx.CanonicalAutoKey(current)
-	if canonical != "" && !slices.Contains(autoKeys, canonical) {
+	if canonical != "" && !slices.Contains(offered, canonical) {
 		state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: appEnhancementKeyLabel(translator, canonical), Value: canonical})
 	}
 	state.Options = append(state.Options, appEnhancementAutoKeyOption{Label: state.CustomLabel})
