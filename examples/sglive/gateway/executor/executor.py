@@ -38,7 +38,13 @@ from gateway.executor.browser import (
     released_on_cancel,
     without_page_change,
 )
-from gateway.executor.checks import APPROVE_ALL, NeedlessMark, PageChecks, Unanswered
+from gateway.executor.checks import (
+    APPROVE_ALL,
+    DropdownOpen,
+    NeedlessMark,
+    PageChecks,
+    Unanswered,
+)
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import (
     REQUEST,
@@ -137,7 +143,7 @@ class ScreenPrefill(FramePrefill):
 
     async def bodies(self, shot: bytes, task: str = "") -> list[dict]:
         # Note (Jiaxin Deng): with the help step 0 gets on this page; words that ask to hold come too late for a prefill.
-        self.camera.draw_help, self.camera.hold_help = await self.camera.offers(
+        self.camera.draw_help, self.camera.hold_help, _ = await self.camera.offers(
             task or self.head
         )
         # Note (Jiaxin Deng): sglang may keep its state just past the shared text, where no other text can reuse it;
@@ -1729,8 +1735,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else:
                                     pass
                                 return None
-                        except NeedlessMark as exc:
-                            history.append(f"{line}   SKIPPED: {exc}")
+                        except (DropdownOpen, NeedlessMark) as exc:
+                            if isinstance(exc, DropdownOpen):
+                                self.forget_press(action)
+                                history.append(f"SKIPPED: {planned}. {exc}")
+                                message = str(exc)
+                            else:
+                                history.append(f"{line}   SKIPPED: {exc}")
+                                message = ""
                             results.append(history[-1])
                             await self.emit(
                                 {
@@ -1738,7 +1750,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     "action_id": action_id,
                                     "action": action,
                                     "status": "skipped",
-                                    "message": "",
+                                    "message": message,
                                 }
                             )
                             break

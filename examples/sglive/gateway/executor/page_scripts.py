@@ -341,9 +341,23 @@ ON_AREA_JS = (
     "const area=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).find(n=>n&&big(n));"
     f"return !!area&&!up(e,'{BUTTONS},input,select,textarea,label')&&(area.contains(e)||!made(e))}})}}"
 )
-# Which of draw and hold the page needs. The names of buttons that show only a picture count as its words.
+# note (guoeho): :is() ignores unsupported selectors. A page can shadow CSS.supports.
+OPEN_SELECT_JS = (
+    "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
+    "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+# Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (
-    f"hold=>{{{BIG_JS}return [[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
+    f"([hold,clicked,selected])=>{{{BIG_JS}const e=({INNERMOST_JS})([]);"
+    f"const picker=e?.matches('iframe,frame')||({OPEN_SELECT_JS})(e);"
+    "const menu='select:enabled:not([multiple])',visible=s=>{if(s.size>1||s.closest('[inert],[aria-disabled=true i]')||"
+    "!s.checkVisibility?.({opacityProperty:true,visibilityProperty:true}))return false;"
+    "const r=s.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===s};"
+    "const field=document.activeElement;let count=0;"
+    "return [picker?'picker':(clicked&&field?.matches(menu)&&visible(field)&&"
+    "field.closest('dialog[open],[role=dialog],[role=alertdialog]')||selected&&"
+    "[...document.querySelectorAll(menu)].some(s=>visible(s)&&++count===2))&&'menu',"
+    "[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
     "RegExp(hold,'i').test(document.body?.innerText+' '+[...document.querySelectorAll('[aria-label],[title]')]"
     ".map(e=>(e.ariaLabel||'')+' '+e.title).join(' '))&&'hold']}"
 )

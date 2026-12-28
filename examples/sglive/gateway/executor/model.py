@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
 
 import anthropic
 import httpx
@@ -888,27 +888,29 @@ class ModelCalls:
                 "wrong format": "was a function call, which does not work here",
             }.get(fault, "was empty")
 
-    async def offers(self, task: str) -> tuple[str, str]:
-        """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
+    async def offers(self, task: str, last: str = "") -> tuple[str, str, str]:
+        """Help with drawing, holding and choosing from a dropdown, or the front application on the desktop."""
         if CLIENT:
-            return "", ""
+            return "", "", ""
         elif DESKTOP:
-            return "", app_note(await self.tabs.describe())
+            return "", app_note(await self.tabs.describe()), ""
         else:
             pass
+        flags = [HOLD_WORDS, last.startswith("click "), last.startswith("select ")]
         try:
             offered = str(
                 await asyncio.wait_for(
-                    self.page.evaluate(OFFERS_JS, HOLD_WORDS), timeout=0.5
+                    self.page.evaluate(OFFERS_JS, flags), timeout=0.5
                 )
             )
         except (PlaywrightError, asyncio.TimeoutError, IndexError):
             # An IndexError is the warm-up, which has no page yet.
-            return "", ""
+            return "", "", ""
         holds = "hold" in offered or re.search(HOLD_WORDS, task, re.IGNORECASE)
         return (
             DRAW_LINE_HELP if "draw" in offered else "",
             MOUSE_HOLD_HELP if holds else "",
+            offered,
         )
 
     async def step_text(self, task: str, history: list[str]) -> str:
@@ -931,7 +933,24 @@ class ModelCalls:
                 "This is your last look at the current screen. Write a note with what you see here "
                 "that the next step needs, before leaving. Skip the note if the user already gave you the answer.\n"
             )
-        self.draw_help, self.hold_help = await self.offers(task)
+        self.draw_help, self.hold_help, offered = await self.offers(
+            task, history[-1] if history else ""
+        )
+        if "picker" in offered:
+            with suppress(PlaywrightError, IndexError):
+                if position := await self.open_dropdown_position():
+                    controls += (
+                        f"A dropdown is open. Use select {position} OPTION with the exact option label, "
+                        "or key Escape to close it.\n"
+                    )
+                else:
+                    pass
+        elif "menu" in offered:
+            controls += (
+                "For a dropdown use select X Y OPTION directly without clicking it.\n"
+            )
+        else:
+            pass
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
