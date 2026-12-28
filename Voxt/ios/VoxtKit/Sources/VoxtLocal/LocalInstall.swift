@@ -805,6 +805,7 @@ public enum LocalInstall {
         /// APP-02: the 4B on its own thread, checked against manifest.json and attached only if `models` are still the
         /// ones in use. Call with `lock` held.
         private func startCleanup(_ models: LocalModels, folder: URL, explicit: Bool = false) {
+            let choice = self.choice
             if explicit && cleanup == .unusable { cleanup = .out }
             if cleanup == .attached, !models.cleans {  // taking turns: its load failed in a take
                 cleanup = .out
@@ -847,7 +848,7 @@ public enum LocalInstall {
             cleanup = .loading
             generation += 1
             loadInFlight = true
-            let mine = generation, choice = choice, recognition = recognition
+            let mine = generation, recognition = recognition
             LocalEngines.update { $0.cleanup = .loading; $0.loadedCleanup = choice }
             Thread.detachNewThread { [self] in
                 // how the load ended, traced once the flag is down: a request that follows the trace may load again
