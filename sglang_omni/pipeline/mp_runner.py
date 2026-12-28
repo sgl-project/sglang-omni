@@ -705,6 +705,7 @@ class MultiProcessPipelineRunner:
             None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
         )
         self.started = False
+        self.stop_task: asyncio.Task[None] | None = None
         self.mps: MpsPipelineRuntime | None = None
         self.weight_share: WeightSharePlan | None = None
 
@@ -763,6 +764,8 @@ class MultiProcessPipelineRunner:
     async def start(self, timeout: float = 120.0) -> None:
         if self.started:
             raise RuntimeError("Already started")
+        elif self.stop_task is not None:
+            raise RuntimeError("Runner stop is still in progress")
         else:
             pass
 
@@ -1209,6 +1212,11 @@ class MultiProcessPipelineRunner:
         self.ipc_runtime_dir = None
 
     async def stop(self) -> None:
+        if self.stop_task is not None:
+            await finish_despite_cancellation(self.stop_task)
+            return
+        else:
+            pass
         if not self.started:
             return
         else:
@@ -1225,10 +1233,20 @@ class MultiProcessPipelineRunner:
         else:
             pass
 
+        def clear_stop_task(done_task: asyncio.Task[None]) -> None:
+            if self.stop_task is done_task:
+                self.stop_task = None
+            else:
+                pass
+
+        task = asyncio.create_task(self.teardown())
+        task.add_done_callback(clear_stop_task)
+        self.stop_task = task
+
         # Note (Jiaxin Deng): _started is already false, so a cancellation that
         # lands mid teardown would make every later stop() a no-op and strand
         # the MPS lease, its flock and the state dir for the next serve.
-        await finish_despite_cancellation(self.teardown())
+        await finish_despite_cancellation(task)
 
     async def teardown(self) -> None:
         before_signal = self.retire_mps_clients if self.mps is not None else None
