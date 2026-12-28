@@ -760,7 +760,8 @@ def build_server_warmup_request(
         ref_audio="data:audio/wav;base64," + base64.b64encode(tone).decode("ascii"),
         ref_text="一段提示音。",
         response_format="pcm",
-        max_new_tokens=32,
+        # note (XXXXRT666): 8 tokens give V2 16 frames, below the 32-frame cutoff of its waveform graphs, so this also compiles the kernels that short stream tails run without a graph.
+        max_new_tokens=8,
         seed=0,
     )
 

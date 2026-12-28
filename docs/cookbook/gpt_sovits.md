@@ -87,7 +87,7 @@ The entry's [config.json](https://huggingface.co/XXXXRT/GPT-SoVITS-v2ProPlus/blo
 
 Append `@<revision>` to the entry ID to pin the entire pipeline. A complete local conversion or a complete Hub repository also works directly, with no component manifest. To serve a local conversion, run `sgl-omni serve --model-path /path/to/gpt-sovits-v2ProPlus --port 8000`.
 
-On NVIDIA GPUs the server uses the built-in readiness check to run a short request with a synthetic three-second reference tone. This initializes the reference encoder, AR decoder and vocoder without customer audio. Use `--skip-server-warmup` to serve immediately after model setup and pay the first-use cost on the first request.
+On NVIDIA GPUs the server uses the built-in readiness check to run a short request with a synthetic three-second reference tone. This initializes the reference encoder, AR decoder and vocoder without customer audio. The request stops after eight semantic tokens, so V2 also compiles the kernels for clips that are too short for its CUDA graphs. Use `--skip-server-warmup` to serve immediately after model setup and pay the first-use cost on the first request.
 
 ## Request
 

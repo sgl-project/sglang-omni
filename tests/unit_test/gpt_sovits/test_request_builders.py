@@ -38,7 +38,12 @@ from sglang_omni.models.gpt_sovits.request_builders import (
     build_server_warmup_request,
     parse_request,
 )
-from sglang_omni.models.gpt_sovits.sovits.config import SoVITSVersion
+from sglang_omni.models.gpt_sovits.sovits.config import (
+    SEMANTIC_FRAME_STRIDE,
+    V5_FEATURE_FRAME_STRIDE,
+    SoVITSVersion,
+)
+from sglang_omni.models.gpt_sovits.sovits.decoder import GENERATOR_FRAME_BUCKET
 from sglang_omni.models.gpt_sovits.stages import PreprocessingScheduler
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
@@ -903,7 +908,13 @@ def test_warmup_reference_is_a_supported_synthetic_clip() -> None:
     audio, rate = soundfile.read(io.BytesIO(data))
     assert rate == 16000 and len(audio) == 3 * rate
     assert np.max(np.abs(audio)) > 0
-    assert request.max_new_tokens == 32 and request.seed == 0
+    assert request.seed == 0
+
+
+def test_warmup_leaves_only_v2_below_the_waveform_graph_cutoff() -> None:
+    config = GPTSoVITSPipelineConfig(model_path="/checkpoints/gpt-sovits")
+    frames = build_server_warmup_request(config).max_new_tokens * SEMANTIC_FRAME_STRIDE
+    assert frames < 2 * GENERATOR_FRAME_BUCKET <= frames * V5_FEATURE_FRAME_STRIDE
 
 
 def test_only_native_audio_streams_default_to_pcm() -> None:
