@@ -135,6 +135,9 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		if ask.Op == "read" { // of the page that an open loaded
 			args.Action = "read"
 		}
+		if ask.Control != "" { // the page's own words: the task can leave them out or write them in another way
+			args.Label = ask.Control
+		}
 		view.describeBrowser(translator, step, args)
 		view.describeMailBrowser(translator, ask)
 		if ask.Op == "open" { // the read that follows has no card of its own

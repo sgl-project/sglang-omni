@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { program } from './computer.mjs';
 import { registerBrowser } from './browser.mjs';
+
+// Not the user's own task browser.
+process.env.HOME = realpathSync(mkdtempSync(join(tmpdir(), 'voxt-browser-test-')));
+process.on('exit', () => rmSync(process.env.HOME, { recursive: true, force: true }));
 
 test('browser asks before launch and refuses invalid actions without starting Chrome', async () => {
     const decisions = [], turn = { stopped: false, whys: new Map() };

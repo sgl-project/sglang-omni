@@ -6,6 +6,7 @@
 //   {"method": "status", "sessionId"}         -> {"ok": true, "was": "idle", "subagents": ["idle"], "jobs": ["id"]}
 //   {"method": "more", "words", "selection"}  -> what the user says or attaches in a turn, before the model gets it
 //   {"method": "why", "agent", "call", "text"} -> what the model is told when that call is refused next
+//   {"method": "remember", "agent", "call"}   -> that call may keep its sign-in
 //
 // It also gives a conversation that is opened again the permission mode of this start: its log holds the one it began
 // with, which the runtime would go on with.
@@ -451,8 +452,8 @@ export function guardUsage(ctx) {
 export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
-  // whys tells the model why the app refused one call of a tool.
-  const turn = { known: createKnown(), whys: new Map() };
+  // whys and remembered are the app's answers for one call of a tool.
+  const turn = { known: createKnown(), whys: new Map(), remembered: new Set() };
   // Agents that were told that some originals cannot be kept: 'denied', then 'read' once the model has the reason.
   const told = new Map();
   ctx.inject(['llm'], scope => {
@@ -606,6 +607,7 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
       turn.app = mode === 'safari' ? 'com.apple.Safari' : mode === 'firefox' ? 'org.mozilla.firefox' : undefined;
       turn.stopped = false;
       turn.whys.clear();
+      turn.remembered.clear();
       if (request.resumed) turn.known.saw('earlier');
       turn.known.more(request);
       const current = ctx.agents.get(sessionId);
@@ -618,6 +620,10 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
     }
     if (method === 'why') {
       turn.whys.set(callKey(message.agent, message.call), text);
+      return { ok: true };
+    }
+    if (method === 'remember') {
+      turn.remembered.add(callKey(message.agent, message.call));
       return { ok: true };
     }
     if (method === 'privacy') return { ok: process.platform === 'darwin' };

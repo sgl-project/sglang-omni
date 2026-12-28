@@ -81,7 +81,7 @@ func TestOptionalComputerPatch(t *testing.T) {
 		if strings.Contains(string(raw), "computer:") != enabled || strings.Contains(string(raw), "cua-mcp") {
 			t.Fatalf("unexpected startup dependency: %s", raw)
 		}
-		for _, module := range []string{"computer.mjs", "approval.mjs", "browser.mjs", "browser-profile.mjs", "browser-extension.mjs", "marker.mjs", "browser-pipe.mjs", "browser-page.mjs", "known.mjs"} {
+		for _, module := range []string{"computer.mjs", "approval.mjs", "browser.mjs", "browser-profile.mjs", "browser-extension.mjs", "marker.mjs", "browser-pipe.mjs", "browser-page.mjs", "browser-world.js", "known.mjs"} {
 			data, err := os.ReadFile(dir + "/" + module)
 			if err != nil {
 				t.Fatalf("enabled=%t module=%s: %v", enabled, module, err)

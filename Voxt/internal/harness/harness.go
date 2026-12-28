@@ -171,6 +171,7 @@ type Step struct {
 	Passive   bool `json:",omitempty"` // read/open, retained when history drops Input
 	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
 	Started   time.Time
+	Account   string `json:"-"` // the host whose sign-in it uses, once Voxt has seen what it does
 }
 
 // NeedsReview guards both automatic continuation and the Resume button.
@@ -203,10 +204,12 @@ type Ask struct {
 	Verdict trust.Verdict `json:"-"` // whether an answer can hold for the turn
 
 	// What the plugin saw of the step, checked against its arguments.
-	Op     string      `json:"-"` // "open", "read", "click", "fill", "sign_in", "mail_send" or "app"
-	Origin string      `json:"-"`
-	Stage  string      `json:"-"` // of a sign-in: "ask", "done" once the window is open, "again" if it was not done yet
-	Mail   *MailReview `json:"-"`
+	Op      string      `json:"-"` // "open", "read", "click", "fill", "sign_in", "mail_send" or "app"
+	Origin  string      `json:"-"`
+	Account string      `json:"-"` // the browser profile: "" is signed out, "once:..." is not kept, else the ID of a SavedSite
+	Control string      `json:"-"` // the label of the control as the page shows it
+	Stage   string      `json:"-"` // of a sign-in: "ask", "done" once the window is open, "again" if it was not done yet
+	Mail    *MailReview `json:"-"`
 
 	MailRead        bool   `json:"-"` // an Apple Mail accessibility read
 	ComputerConsent string `json:",omitempty"`

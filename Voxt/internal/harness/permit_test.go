@@ -109,7 +109,7 @@ func TestRefusalIsAboutOneStep(t *testing.T) {
 	f.answer(true, true)
 	element := "3"
 	click := func(call, label string) {
-		reason := strings.Replace(clickFacts(siteA, "", `,"acts":true`), `"Next"`, `"`+label+`"`, 1)
+		reason := strings.NewReplacer(`"Next"`, `"`+label+`"`, `"3"`, `"`+element+`"`).Replace(clickFacts(siteA, "", `,"acts":true`))
 		f.ask("main", call, "voxt_browser", strings.NewReplacer("%", "click", "Next", label, `"3"`, `"`+element+`"`).Replace(page), reason)
 	}
 	click("two", "Buy")
@@ -121,6 +121,13 @@ func TestRefusalIsAboutOneStep(t *testing.T) {
 	click("three", "Buy")
 	if len(f.s.snap.Asks) != 0 || !strings.Contains(f.out.String(), "rejected") {
 		t.Fatal("the same step asked again")
+	}
+	// Also if the task names the control in another way.
+	for i, named := range []string{`"element":"3"`, `"label":"buy"`} {
+		f.ask("main", string(rune('x'+i)), "voxt_browser", `{"action":"click","url":"https://a.example.org/x",`+named+`}`, strings.Replace(clickFacts(siteA, "", `,"acts":true`), "Next", "Buy", 1))
+		if len(f.s.snap.Asks) != 0 || !strings.Contains(f.out.String(), "rejected") {
+			t.Fatalf("asked again for %s", named)
+		}
 	}
 	read("four")
 	if len(f.s.snap.Asks) != 0 || !strings.Contains(f.out.String(), "allowed-once") {
@@ -301,7 +308,7 @@ func TestTaskControlRefusalLastsOneTurn(t *testing.T) {
 		if asks("retry", tc.tool, tc.input, tc.reason) || !strings.Contains(f.out.String(), "rejected") {
 			t.Fatalf("%s asked again: %s", tc.tool, f.out.String())
 		}
-		if !asks("login", "voxt_browser", `{"action":"sign_in","url":"https://a.example.org/"}`, `voxt-facts:{"op":"sign_in","origin":"https://a.example.org","stage":"ask"}`) {
+		if !asks("login", "voxt_browser", `{"action":"sign_in","url":"https://a.example.org/"}`, signInFacts(siteA, "once:1", "ask")) {
 			t.Fatal("login consent must remain separate")
 		}
 		f.answer(true, false)

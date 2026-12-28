@@ -96,7 +96,7 @@ releasing browser changes. The test uses a loopback server, temporary
 profiles and a mock keychain.
 
 ```sh
-HOME="$(mktemp -d)" VOXT_TEST_CHROME=1 node --test internal/harness/plugin/mail.test.mjs
+HOME="$(mktemp -d)" VOXT_TEST_CHROME=1 node --test internal/harness/plugin/mail.test.mjs internal/harness/plugin/browser-signin.test.mjs internal/harness/plugin/browser-world.test.mjs
 ```
 
 ## Environment variables

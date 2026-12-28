@@ -507,7 +507,7 @@ func TestTaskComputerSetting(t *testing.T) {
 			}
 			frames(tt)
 		}
-		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember sign-ins") == enabled {
+		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Saved sign-ins") == enabled {
 			t.Fatalf("extension %v: %v", enabled, tt.Texts())
 		}
 	}
@@ -531,18 +531,7 @@ func TestTaskComputerSetting(t *testing.T) {
 	}
 	a.navigate(tasksPath)
 	frames(tt)
-	if a.tasksSettingsModel().RememberMail {
-		t.Fatal("mailbox storage must be opt-in")
-	}
-	a.setTaskRememberMail(true)
 	item := send(t, a, tt, "read a test control")
-	if (*runs)[0].cfg.BrowserLabels["rememberMail"] != "true" {
-		t.Fatal("missing opt-in")
-	}
-	a.setTaskRememberMail(false)
-	if !a.tasksSettingsModel().RememberMail {
-		t.Fatal("changed mailbox profile during a task")
-	}
 	if !a.tasksSettingsModel().Computer || !(*runs)[0].cfg.Computer || !(*runs)[0].cfg.Approve {
 		t.Fatal("setting was not propagated independently")
 	}

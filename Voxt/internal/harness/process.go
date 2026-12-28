@@ -25,7 +25,7 @@ import (
 // The plugin uses private APIs for interrupting a running turn.
 //
 //go:embed plugin/index.mjs plugin/originals.mjs plugin/approval.mjs plugin/known.mjs plugin/computer.mjs
-//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/marker.mjs
+//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/browser-world.js plugin/marker.mjs
 var plugin embed.FS
 
 const (

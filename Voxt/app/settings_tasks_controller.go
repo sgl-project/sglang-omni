@@ -172,6 +172,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		signIns := loadSignIns()
 		bin, err := a.harnessBinary()
 		var status harness.ComputerAccess
 		if err == nil {
@@ -181,7 +182,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 			if !a.computerSetup.Checking || a.computerSetup.serial != serial {
 				return
 			}
-			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
+			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording, SignIns: signIns}
 			if !interactive || a.shownPath() != tasksSettingsPath {
 				return
 			}
@@ -211,14 +212,6 @@ func (a *app) setTaskExtension(on bool) {
 		return
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskExtension = on })
-	a.closeIdleTaskRuns()
-}
-
-func (a *app) setTaskRememberMail(on bool) {
-	if a.tasksBusy() || a.prefs.Features.TaskRememberMail == on {
-		return
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskRememberMail = on })
 	a.closeIdleTaskRuns()
 }
 

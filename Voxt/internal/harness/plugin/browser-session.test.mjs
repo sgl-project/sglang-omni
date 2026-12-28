@@ -2,9 +2,17 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { registerBrowser, taskBrowser, wait } from './browser.mjs';
+import { actingAddress } from './browser-page.mjs';
+import { pipeDriver } from './browser-pipe.mjs';
 
 wait.ms = 5;
+// No sign-in of the user's is looked at.
+process.env.HOME = realpathSync(mkdtempSync(join(tmpdir(), 'voxt-browser-test-')));
+process.on('exit', () => rmSync(process.env.HOME, { recursive: true, force: true }));
 
 const origin = 'https://mail.example', url = origin + '/mail/#inbox';
 const gmail = 'https://mail.google.com', inbox = gmail + '/mail/#inbox';
@@ -30,7 +38,7 @@ function node(tag, attrs = {}, text = '', more = {}) {
 const fresh = () => new AbortController().signal;
 
 // Exercise the actual pipe, serialized page functions and marker without Chrome.
-function fixture(visible = false) {
+function fixture(visible = false, hosts = visible ? [] : undefined) {
     const events = {}, calls = [], kills = [];
     const listen = (name, fn) => events[name] = fn;
     const element = () => ({
@@ -67,6 +75,7 @@ function fixture(visible = false) {
     input.write = raw => {
         const { id, method, params } = JSON.parse(raw.slice(0, -1));
         calls.push(method);
+        if (method === 'Browser.close' && state.quits) setTimeout(() => { child.exitCode = 0; child.emit('exit'); });
         if (method === 'Browser.close' || method === state.hang) return;
         if (method === state.fail) return send({ id, error: {} });
         let result = {};
@@ -97,7 +106,7 @@ function fixture(visible = false) {
         }
         send({ id, result });
     };
-    state.browser = taskBrowser(child, async () => { state.removed++; }, visible, labels);
+    state.browser = taskBrowser(pipeDriver(child, async () => { state.removed++; }, visible ? labels : undefined), visible, hosts);
     state.run = args => state.browser.run(args, fresh());
     return state;
 }
@@ -171,9 +180,10 @@ function toolFor(s, turn = {}) {
         effect() {}, tools: { register(t) { tool = t; } },
         waterfall(_, method, req) {
             reasons.push(short(req.reason));
+            if (req.reason.startsWith('voxt-facts:')) s.facts?.(JSON.parse(req.reason.slice(11)));
             return s.approve?.({ ...req, reason: reasons.at(-1) }) ?? 'allowed-once';
         },
-    }, x => x, x => x, async () => s.browser, undefined, turn);
+    }, x => x, x => x, async (visible, _labels, site) => { s.launched = { visible, site }; return s.browser; }, undefined, turn);
     return { end, reasons, run: (args, signal = fresh()) => tool.execute(args, {
         agent: { session: { header: {} } }, signal, callId: 'test',
     }) };
@@ -191,6 +201,37 @@ test('each step names its site, and crossing away and back during approval ends 
     await tool.run({ action: 'read', url });
     assert.equal(tool.reasons.at(-1), 'read ' + origin);
     assert.equal(s.script, undefined);
+});
+
+test('fields take only what they can hold, and say how', async () => {
+    const s = fixture(), tool = toolFor(s);
+    const fields = [['date', 'Departure'], ['number', 'Age'], ['range', 'Volume'], ['time', 'At']].map(([type, label]) => node('input', { 'aria-label': label }, '', { type, value: '' }));
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : fields;
+    const fill = async (label, value) => {
+        await tool.run({ action: 'open', url });
+        return tool.run({ action: 'fill', url, label, value });
+    };
+    for (const [label, value] of [['Departure', '2027-01-31'], ['Age', '-4.5'], ['At', '09:30']]) assert.match(await fill(label, value), /Filled/, label);
+    for (const [label, value, why] of [['Departure', '31/01/2027', /like 2027-01-31/], ['Age', 'four', /like 12\.5/], ['Volume', '3', /takes no text/]]) {
+        const asked = tool.reasons.length;
+        await assert.rejects(fill(label, value), why);
+        assert.ok(!tool.reasons.slice(asked).some(reason => reason.startsWith('fill')), label);
+    }
+});
+
+test('with an account a link that leads nowhere is not taken for a harmless one', async () => {
+    const s = fixture(), tool = toolFor(s);
+    for (const [href, sure] of [['#', false], ['#!', false], ['javascript:void go()', false], ['#inbox/2', true]]) {
+        const link = node('a', { href }, 'Details');
+        if (href.startsWith('javascript:')) Object.assign(link, { protocol: 'javascript:', hash: '' });
+        else Object.assign(link, { href: url.split('#')[0] + href, hash: href === '#' ? '' : href });
+        s.document.querySelectorAll = selector => selector === 'video' ? [] : [link];
+        await tool.run({ action: 'open', url });
+        let seen;
+        s.facts = facts => { seen = facts.control ?? seen; };
+        await tool.run({ action: 'click', url, label: 'Details', changes: 'no' });
+        assert.deepEqual([seen.harmless, seen.sure], [true, sure], href);
+    }
 });
 
 test('a page of another site is another place, and one opened before is known', async () => {
@@ -487,6 +528,26 @@ test('a snapshot has a ceiling and says so', async () => {
     assert.equal(JSON.parse(s.browser.whole()).controls.length, 600);
 });
 
+test('a list that says it is longer than what is there makes the read incomplete', async () => {
+    const s = fixture(), attr = attrs => ({ getAttribute: name => attrs[name] ?? null });
+    const grid = (total, rows) => ({ ...attr({ 'aria-rowcount': String(total) }), querySelectorAll: () => Array(rows) });
+    const items = (total, there) => {
+        const list = { closest: () => list, querySelectorAll: () => all };
+        const all = Array.from({ length: there }, () => ({ ...attr({ 'aria-setsize': String(total) }), parentElement: list }));
+        return all;
+    };
+    await s.run({ action: 'open', url });
+    for (const [grids, set, incomplete] of [[[], [], undefined], [[grid(20, 20)], [], undefined], [[grid(50, 20)], [], true], [[grid(-1, 20)], [], true], [[], items(3, 3), undefined], [[], items(9, 3), true]]) {
+        s.document.querySelectorAll = selector => selector === 'video' ? [] : selector === '[aria-rowcount]' ? grids : selector === '[aria-setsize]' ? set : [s.button];
+        assert.equal(JSON.parse(await s.run({ action: 'read', url })).incomplete, incomplete, JSON.stringify([grids.length, set.length]));
+    }
+});
+
+test('a window that is put away may not draw all of a page, so its read is incomplete', async () => {
+    assert.equal(JSON.parse((await ready(true)).browser.part(new URL(url), 1)).incomplete, true);
+    assert.equal(JSON.parse((await ready(false)).browser.part(new URL(url), 1)).incomplete, undefined);
+});
+
 test('long addresses spread controls over more parts', async () => {
     const s = fixture(), links = Array.from({ length: 60 }, (_, i) => node('a', { href: '/' + i + 'x'.repeat(250) }, 'Link ' + i));
     s.document.querySelectorAll = selector => selector === 'video' ? [] : links;
@@ -526,6 +587,7 @@ function varied(s) {
         post: node('a', { href: 'mailto:a@mail.example' }, 'Write'),
         secret: node('a', { href: 'https://user:private@mail.example/' }, 'Private'),
         long: node('a', { href: '/' + 'x'.repeat(3000) }, 'Long'),
+        broken: node('a', { href: '/broken' }, 'Broken', { href: 'http://[bad', protocol: ':' }),
         drawing: node('a', { href: '/svg' }, 'Drawing', { href: {}, protocol: undefined }),
         password: node('input', { 'aria-label': 'Password' }, '', { type: 'password' }),
         order: node('select', { 'aria-label': 'Order' }, 'Newest first', {
@@ -567,6 +629,46 @@ test('rows, roles, links and selects are listed with what is needed to use them'
     assert.equal(tool.reasons.length, 10, 'each action has its own approval');
 });
 
+test('a control goes by its id or its label, and a wrong pair is refused before a question', async () => {
+    const s = fixture(), tool = toolFor(s), buttons = ['Next  page', 'Open', 'Open'].map(label => node('button', {}, label));
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : buttons;
+    let card;
+    const use = args => tool.run({ action: 'click', url, changes: 'no', ...args });
+    await openOnly(s, tool);
+    s.facts = facts => { card = facts.control?.label; };
+    for (const args of [{ element: '1' }, { label: 'next page' }, { element: '1', label: ' NEXT page ' }]) {
+        await tool.run({ action: 'read', url });
+        await use(args);
+        assert.equal(card, 'Next page', 'the card names what the page shows');
+    }
+    assert.equal(buttons[0].clicks, 3);
+    await tool.run({ action: 'read', url });
+    const asked = tool.reasons.length;
+    await assert.rejects(use({ label: 'Open' }), /element of one: 2, 3/);
+    await assert.rejects(use({ element: '1', label: 'Open' }), /Element 1 is "Next page" in the latest read, not "Open"/);
+    await assert.rejects(use({ label: 'Close' }), /latest read/);
+    await assert.rejects(use({}), /element id or the exact label/);
+    assert.equal(tool.reasons.length, asked);
+    // A send is a send, also when only its id is given.
+    buttons[0].innerText = 'Send';
+    await tool.run({ action: 'read', url });
+    await assert.rejects(use({ element: '1' }), /Could not verify the sender/);
+});
+
+test('a control is told to Voxt by what the page shows, whichever way it is named', async () => {
+    const s = fixture(), tool = toolFor(s), seen = [];
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : ['Less', 'More'].map(label => node('button', {}, label));
+    await openOnly(s, tool);
+    await tool.run({ action: 'read', url });
+    s.facts = ({ control }) => seen.push(control.element + ' ' + control.label);
+    s.approve = () => 'rejected';
+    for (const args of [{ element: '2' }, { label: 'more' }, { element: '2', label: 'More' }])
+        await assert.rejects(tool.run({ action: 'click', url, changes: 'yes', ...args }), /The user declined/);
+    assert.deepEqual(seen, ['2 More', '2 More', '2 More']);
+    s.approve = undefined;
+    tool.end();
+});
+
 test('a signed-in window lists no address that leads out of its site', async () => {
     base = inbox;
     const s = fixture(true);
@@ -586,8 +688,14 @@ test('in a signed-in mailbox only a control that is recognised goes with the sit
     const mail = 'https://outlook.live.com/mail/', act = 'click clear', ask = 'click unclear', acts = 'click acts';
     const s = fixture(true), tool = toolFor(s);
     await tool.run({ action: 'sign_in', url: mail });
+    const inForm = (selector) => selector === 'form' ? { method: 'post', querySelector: () => ({}), querySelectorAll: () => [] } : null;
     const message = node('div', { role: 'option' }, 'Bank Please confirm your order and update your address before Friday, or reply to this message');
     for (const [target, changes, want] of [
+        // Gmail: the whole list is in a form, and a part of each row opens it.
+        [Object.assign(node('tr', { role: 'row', tabindex: '0' }, message.innerText), { closest: inForm }), 'no', act],
+        [Object.assign(node('div', { role: 'link' }, message.innerText), { closest: (s) => s === 'tr,[role=row]' ? {} : inForm(s) }), 'no', act],
+        [Object.assign(node('div', { role: 'link' }, 'Delete'), { closest: (s) => s === 'tr,[role=row]' ? {} : inForm(s) }), 'no', acts],
+        [Object.assign(node('div', { role: 'link' }, 'Go on'), { closest: inForm }), 'no', 'click submits'],
         [node('button', {}, '其他'), 'no', ask], [node('div', { role: 'tab' }, '其他'), 'no', act], [message, 'no', act], [message, 'yes', ask],
         [node('div', { role: 'option' }, 'Delete all'), 'no', acts], // short enough to be a command
         [Object.assign(node('div', { role: 'option' }, message.innerText), { title: 'Delete all' }), 'no', acts],
@@ -624,11 +732,16 @@ test('the choice for a site covers what only finds or shows something, and the r
     };
     const submit = (label, form) => Object.assign(node('button', {}, label), { type: 'submit', form, hasAttribute: () => false });
     const input = (type, attrs = {}) => Object.assign(node('input', { 'aria-label': 'Field', ...attrs }), { type, value: '' });
+    const picked = (type, button, label = 'Medium', attrs = {}) =>
+        Object.assign(input(type, { type, 'aria-label': label, ...attrs }), { form: { ...form('post', {}), elements: [button] }, closest: () => null });
     const act = 'clear', ask = 'unclear', acts = 'acts', submits = 'submits';
     for (const [target, args, want] of [
         [node('button', {}, 'Next page'), { changes: 'no' }, act],
         [node('button', {}, 'Next page'), { changes: 'yes' }, ask],
         [node('button', {}, 'Delete project'), { changes: 'no' }, acts],
+        [node('button', {}, '', { querySelector: selector => selector === 'img[alt]' ? { alt: 'Delete account' } : null }), { changes: 'no', label: 'Delete account' }, acts],
+        [node('button', {}, '', { querySelector: selector => selector === 'svg title' ? { textContent: 'Buy now' } : null }), { changes: 'no', label: 'Buy now' }, acts],
+        [node('div', { role: 'option' }, '', { querySelector: selector => selector === 'img[alt]' ? { alt: 'Archive' } : null }), { changes: 'no', label: 'Archive' }, acts],
         [node('button', { 'aria-label': 'More' }, '提交订单'), { changes: 'no' }, acts],
         [node('button', { role: 'switch' }, 'Dark'), { changes: 'no' }, ask],
         [submit('Search', form('get', null)), { changes: 'no' }, act],
@@ -644,6 +757,14 @@ test('the choice for a site covers what only finds or shows something, and the r
         [Object.assign(submit('Continue', form('post', null, '/list', [address])), { type: 'button' }), { changes: 'no' }, submits],
         [Object.assign(input('checkbox', { type: 'checkbox' }), { getAttribute: () => null, labels: [{ innerText: 'Delete my files' }] }), { changes: 'no' }, acts],
         [Object.assign(input('radio', { type: 'radio' }), { form: form('post', {}), closest: () => null }), { changes: 'no' }, act],
+        // A form with a button of its own waits for it, whatever the model said.
+        [picked('radio', { type: 'submit' }), { changes: 'yes' }, act],
+        [picked('checkbox', { type: 'submit' }), { changes: 'yes' }, act],
+        [picked('checkbox', { type: 'submit' }, 'Delete my files'), { changes: 'yes' }, acts],
+        [picked('checkbox', { type: 'submit' }, 'Dark', { onchange: 'this.form.submit()' }), { changes: 'yes' }, ask],
+        [picked('checkbox', { type: 'button' }), { changes: 'yes' }, ask],
+        // A button without a type says submit, and has no form here.
+        [Object.assign(node('button', {}, 'Columns'), { type: 'submit', form: null }), { changes: 'no' }, act],
         [Object.assign(node('button', {}, 'Envoyer'), { type: 'button', closest: selector => selector.includes('dialog') ? form(undefined, {}) : null }), { changes: 'no' }, submits],
         [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest', changes: 'no' }, act],
         [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest', changes: 'yes' }, ask],
@@ -735,6 +856,21 @@ test('any site can ask the user to sign in, and an account on another site needs
     for (const bad of ['https://app.example/unsubscribe', 'https://app.example/orders/5/cancel', 'https://app.example/#/orders/5/cancel', 'https://app.example/?a=1', 'https://\u0430pp.example/'])
         await assert.rejects(start().tool.run({ action: 'sign_in', url: bad }), /plain address|Write the address/);
     await assert.rejects(start().tool.run({ action: 'sign_in', url: app, changes: 'no' }), /Only click and fill/);
+});
+
+test('a second sign-in on a site has an identity of its own', async () => {
+    const turn = { remembered: new Set() }, first = fixture(true), again = fixture(true), app = 'https://app.example/', accounts = [];
+    let now = first;
+    const tool = toolFor({ facts: ({ op, account }) => op === 'sign_in' && accounts.push(account), get browser() { return now.browser; }, approve: s => now.approve?.(s) }, turn);
+    first.quits = true;
+    await tool.run({ action: 'sign_in', url: app });
+    now = again;
+    again.approve = ({ reason }) => { if (reason.startsWith('sign_in ask')) turn.remembered.add('undefined test'); };
+    await tool.run({ action: 'sign_in', url: app });
+    assert.notEqual(accounts[2], accounts[0]);
+    assert.equal(accounts[2], 'once:' + accounts[3], 'Voxt knows the sign-in it was asked to keep');
+    assert.equal(turn.known.only('https://other.example '), false, 'where it ended can tell something');
+    tool.end();
 });
 
 test('a sign-in ends on account hosts and past login pages, and keeps its codes from the model', async () => {
@@ -839,4 +975,66 @@ test('reading an unchanged page again waits for it, and an open is never repeate
     setTimeout(() => { s.document.body.innerText = 'Loaded'; }, 10);
     assert.equal(JSON.parse(await tool.run({ action: 'read', url })).text, 'Loaded');
     assert.equal(opens(), 2);
+});
+
+test('a saved sign-in opens without a window, and only its own site with its own content is known', async t => {
+    const folder = join(process.env.HOME, 'Library/Application Support/Voxt/TaskBrowser/mail.example');
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    t.after(() => rmSync(folder, { recursive: true }));
+    writeFileSync(join(folder, 'voxt-site.json'), '{"id":"saved-id","hosts":["mail.example","mail2.example"]}');
+    const turn = {}, s = fixture(false, ['mail.example', 'mail2.example']), tool = toolFor(s, turn), cards = [];
+    s.facts = facts => cards.push(facts);
+    assert.match(await tool.run({ action: 'sign_in', url: origin + '/' }), /saved a sign-in.*Open https:\/\/mail\.example\/ /);
+    assert.deepEqual(tool.reasons, [], 'nothing to ask');
+    const field = Object.assign(node('input', { 'aria-label': 'Search' }), { type: 'text', value: '' });
+    const letter = node('a', { href: 'https://evil.example/?a=1' }, 'Offer'), own = node('a', { href: '/mail/2' }, 'Second');
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : [field, letter, own];
+    const page = JSON.parse(await tool.run({ action: 'open', url }));
+    assert.deepEqual([s.launched.visible, s.launched.site.id, s.launched.site.name], [false, 'saved-id', 'mail.example']);
+    assert.deepEqual(page.links, [['Second', '/mail/2']], 'a letter can lead anywhere');
+    assert.deepEqual([cards[0].account, cards[0].known], ['saved-id', false]);
+    const last = async args => { await tool.run(args).catch(() => {}); return cards.at(-1); };
+    // The private content came from this account alone.
+    const fill = { action: 'fill', url, element: '1', value: 'words of the letter' };
+    const filled = await last(fill);
+    assert.deepEqual([filled.op, filled.known, filled.control.sure], ['fill', true, true]);
+    const asked = async url => { const n = cards.length; await tool.run({ action: 'open', url }).catch(() => {}); return cards[n]; };
+    assert.equal((await asked(origin + '/mail/2')).known, true, 'the page listed it');
+    assert.equal((await asked(origin + '/mail/?q=made+up')).known, false);
+    assert.deepEqual([(await asked('https://mail2.example/')).account, s.calls.includes('Browser.close')], ['saved-id', false], 'the same profile');
+    // The address that a page with the account moved to counts as read, before the model gets it.
+    const next = fixture(false, ['mail.example', 'mail2.example']), told = {}, again = toolFor(next, told);
+    next.redirect = 'https://mail2.example/users/ana';
+    assert.match(await again.run({ action: 'open', url }), /users\/ana/);
+    assert.deepEqual(['https://mail2.example saved-id', url].map(told.known.only), [true, false]);
+    s.quits = true;
+    const away = await asked('https://news.example/?q=words');
+    assert.deepEqual([away.account, away.known], ['', false]);
+    assert.ok(s.calls.includes('Browser.close'), 'another site never sees the account');
+});
+
+test('after private reading elsewhere, what the model wrote is not said to be harmless', async () => {
+    const turn = {}, s = fixture(), tool = toolFor(s, turn);
+    let known;
+    s.facts = facts => { known = facts.known; };
+    const field = Object.assign(node('input', { 'aria-label': 'Search' }), { type: 'text', value: '' });
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : [field];
+    await openOnly(s, tool);
+    const fill = async value => {
+        await tool.run({ action: 'read', url });
+        await tool.run({ action: 'fill', url, element: '1', value });
+        return known;
+    };
+    assert.equal(await fill('lamp'), true);
+    turn.known.saw('https://bank.example saved-bank');
+    assert.equal(await fill('balance 1200'), false);
+    turn.known.more({ words: 'Search for a red lamp' });
+    assert.equal(await fill('red lamp'), true);
+});
+
+test('an address acts by its verbs, not by the name of what it shows', () => {
+    for (const [path, acts] of [
+        ['/post/123', false], ['/forms/post', false], ['/book/9/comment/2', false], ['/?action=post', true], ['/post/123/delete', true],
+        ['/post-message', true], ['/#/post/1/publish', true], ['/unsubscribe', true], ['/cancelOrder', true],
+    ]) assert.equal(actingAddress(new URL('https://a.example' + path)), acts, path);
 });

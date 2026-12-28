@@ -11,7 +11,7 @@ type MailReview struct {
 	From, To, CC, BCC, Subject, Body string
 }
 
-// Match the single bare sender address accepted by compose in browser-page.mjs.
+// Match the single bare sender address accepted by compose in browser-world.js.
 var reviewSender = regexp.MustCompile(`^[a-zA-Z0-9_+%-]+(?:\.[a-zA-Z0-9_+%-]+)*@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$`)
 
 func (m MailReview) valid() bool {

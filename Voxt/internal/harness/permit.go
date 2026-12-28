@@ -35,6 +35,14 @@ func (s *Session) present(ask Ask, open asked) {
 	if state != Working && state != Asking {
 		return
 	}
+	if ask.Account != "" && ask.Op != "sign_in" {
+		s.update(func(now *Snapshot) {
+			if i := slices.Index(now.Steps, ask.Step); i >= 0 {
+				ask.Step.Account = ask.host()
+				now.Steps[i] = ask.Step
+			}
+		})
+	}
 	ask.Verdict = s.trust.Decide(ask.Facts)
 	if ask.Op == "read" && ask.Verdict.Do != trust.Refuse && s.opened == pageOf(ask) {
 		ask.Verdict.Do = trust.Allow // the card of this open said so
@@ -66,7 +74,8 @@ func (s *Session) refuse(step Step, why string, open asked) {
 func (s *Session) Allow(ask string, yes bool) error { return s.permit(ask, yes, false) }
 
 // AllowMore allows a step and, if that was offered, others: at the same site
-// for the rest of the task, or in the same app until the turn ends.
+// for the rest of the task, or in the same app until the turn ends. For a
+// sign-in it also keeps that on this Mac.
 func (s *Session) AllowMore(ask string) error { return s.permit(ask, true, true) }
 
 func (s *Session) permit(id string, yes, more bool) error {
@@ -97,6 +106,7 @@ func (s *Session) answered(a Ask, yes, more bool, grant func(trust.Place)) {
 		return
 	}
 	decided, why := a.Facts.Step != "", ""
+	keep := more && a.offersToKeep()
 	switch {
 	case !yes && decided:
 		why = whyDeclined
@@ -112,6 +122,9 @@ func (s *Session) answered(a Ask, yes, more bool, grant func(trust.Place)) {
 		if v.Do == trust.Refuse {
 			yes, why = false, whyNot(v)
 		}
+	}
+	if yes && keep && !s.remember(a.Step) {
+		yes, why = false, whyUnclear
 	}
 	if yes && s.cfg.Approve {
 		if err := s.backupApproved(a.Step); err != nil {
@@ -131,8 +144,12 @@ func (s *Session) answered(a Ask, yes, more bool, grant func(trust.Place)) {
 		if a.Op == "open" {
 			s.opened = pageOf(a)
 		}
+		if keep {
+			s.signIn = &signIn{step: a.Step, site: SavedSite{Name: a.host(), ID: strings.TrimPrefix(a.Account, notKept), Hosts: []string{a.host()}}}
+		}
 		if more {
 			grant(a.Facts.Place)
+			s.keepHost(a)
 			s.reconsider()
 		}
 	}

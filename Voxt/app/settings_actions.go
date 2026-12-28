@@ -90,7 +90,7 @@ type settingsTasksActions interface {
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskExtension(on bool)
-	setTaskRememberMail(on bool)
+	forgetTaskSignIn(name string)
 	setTaskComputer(on bool)
 	showTaskComputerHelper()
 	checkTaskComputer(bool)

@@ -22,16 +22,19 @@ type facts struct {
 	Known   bool
 	Stage   string
 	Mail    MailReview
-	Control struct{ Acts, Submits, Secret, Harmless, Sure bool }
+	Control struct {
+		Element, Label                        string // whichever of them the task gave
+		Acts, Submits, Secret, Harmless, Sure bool
+	}
 }
 
 var (
 	factFields = map[string][]string{
 		"open": {"account", "known"}, "read": {"account", "known"},
 		"click": {"account", "known", "control"}, "fill": {"account", "known", "control"},
-		"sign_in": {"stage"}, "mail_send": {"account", "mail"},
+		"sign_in": {"account", "stage"}, "mail_send": {"account", "mail"},
 	}
-	controlFields = []string{"acts", "submits", "secret", "harmless", "sure"}
+	controlFields = []string{"element", "label", "acts", "submits", "secret", "harmless", "sure"}
 	mailFields    = []string{"from", "to", "cc", "bcc", "subject", "body"}
 )
 
@@ -55,7 +58,7 @@ func parseFacts(reason string) (f facts, ok bool) {
 	}
 	switch f.Op {
 	case "click", "fill":
-		return f, nested(fields["control"], controlFields)
+		return f, nested(fields["control"], controlFields) && f.Control.Element != "" && f.Control.Label != ""
 	case "sign_in":
 		return f, slices.Contains([]string{"ask", "done", "again"}, f.Stage)
 	case "mail_send":
@@ -104,7 +107,7 @@ func (a *Ask) takeFacts(reason string) bool {
 	if !ok || f.Op == "sign_in" && (u.Scheme != "https" || u.RawQuery != "") {
 		return false
 	}
-	a.Op, a.Origin, a.Stage = f.Op, f.Origin, f.Stage
+	a.Op, a.Origin, a.Account, a.Control, a.Stage = f.Op, f.Origin, f.Account, f.Control.Label, f.Stage
 	a.Facts = trust.Facts{
 		Verified: a.Matched, Place: trust.Place{Key: site, Account: f.Account}, Whole: public,
 		Reads: f.Op == "open" || f.Op == "read", Clear: true, Known: f.Known,
@@ -115,7 +118,7 @@ func (a *Ask) takeFacts(reason string) bool {
 		c := f.Control
 		a.Facts.Clear = c.Harmless && (f.Account == "" || c.Sure)
 		a.Facts.Line = c.Acts || c.Submits || c.Secret
-		step = append(step, args["element"], args["label"], args["value"])
+		step = append(step, c.Element, c.Label, args["value"])
 	case "sign_in":
 		// Refusing the site signed out says nothing about signing in to it.
 		a.Facts.Line, a.Facts.Place = true, trust.Place{Key: own, Account: "sign-in"}

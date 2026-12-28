@@ -105,9 +105,9 @@ func TestTaskExtensionOptIn(t *testing.T) {
 		t.Fatal("extension setting not saved")
 	}
 	var cfg harness.Config
-	configureTaskBrowser(&cfg, true, true, true)
-	if cfg.BrowserLabels["extension"] != "true" || cfg.BrowserLabels["rememberMail"] != "" {
-		t.Fatal("browser modes overlap")
+	configureTaskBrowser(&cfg, true, true)
+	if cfg.BrowserLabels["extension"] != "true" {
+		t.Fatal("the setting does not reach the task")
 	}
 }
 

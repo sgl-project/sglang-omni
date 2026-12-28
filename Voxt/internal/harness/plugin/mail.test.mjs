@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import childProcess from 'node:child_process';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { launch, registerBrowser } from './browser.mjs';
+
+// Not the user's own task browser.
+process.env.HOME = realpathSync(mkdtempSync(join(tmpdir(), 'voxt-browser-test-')));
+process.on('exit', () => rmSync(process.env.HOME, { recursive: true, force: true }));
 
 // Real-browser fixtures use only disposable profiles and never need macOS credentials.
 function isolateKeychain(t) {
@@ -280,7 +287,7 @@ test('visible task tab pauses on takeover and never moves to a different site', 
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     t.after(() => { server.closeAllConnections(); server.close(); });
     const origin = 'http://127.0.0.1:' + server.address().port, url = origin + '/mail/';
-    const browser = await launch(true, { site: 'Site', paused: 'Paused', active: 'Active', outside: 'Outside' });
+    const browser = await launch(true, { site: 'Site', paused: 'Paused', active: 'Active', outside: 'Outside' }, { id: 'once:test', hosts: [] });
     t.after(browser.close);
     const run = (action, target = url) => browser.run({
         action, url: target, element: '1', label: 'Subject', value: 'test',

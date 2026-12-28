@@ -356,6 +356,7 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 }
 
 func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask harness.Ask) {
+	saved := ask.Account != "" && !strings.HasPrefix(ask.Account, "once:")
 	if ask.Op == "sign_in" {
 		// The window can be on another site by now, such as one that signs in for many.
 		host := ask.Origin
@@ -365,7 +366,7 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		v.SignIn = true
 		v.Sentence = translator.T("Sign in to %s", plainText(host))
 		v.Where = v.Where + "\n" + translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
-		v.Impact = translator.T("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.")
+		v.Impact = translator.T("Uses the sign-in saved on this Mac.")
 		v.Confirm = translator.T("Sign in")
 		if ask.Stage != "ask" {
 			v.Impact = ""
@@ -374,7 +375,13 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 			if ask.Stage == "again" {
 				v.Warning = translator.T("The page still asks to sign in. Finish it in the Chrome window, then try again.")
 			}
+		} else if !saved {
+			v.Impact = translator.T("If you choose to be remembered, later tasks can use this sign-in without this window. They still ask before they use a new site. You can forget it in the settings.") + "\n" +
+				translator.T("If not, the task’s browser opens only this site until the turn ends.")
+			v.OfferMore = translator.T("Sign in and remember on this Mac")
 		}
+	} else if saved && (ask.Op == "open" || ask.Op == "read") {
+		v.Where += "\n" + translator.T("Uses the sign-in saved on this Mac.")
 	} else if m := ask.Mail; m != nil {
 		v.Mail = &taskMailDraft{From: m.From, To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")

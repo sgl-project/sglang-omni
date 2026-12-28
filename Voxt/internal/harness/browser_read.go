@@ -43,10 +43,11 @@ func (a *Ask) browserTarget() (fields map[string]string, u *url.URL) {
 	fields = stringArgs(a.Step.Input, "action", "url", "part", "description", "element", "label", "value", "changes")
 	action := fields["action"]
 	control := action == "click" || action == "fill"
-	if _, ok := fields["element"]; ok != control {
+	// The plugin looks up what is missing. The card names the control by its facts.
+	if control && fields["element"] == "" && fields["label"] == "" {
 		return nil, nil
 	}
-	for _, k := range []string{"label", "value", "changes"} {
+	for _, k := range []string{"element", "label", "value", "changes"} {
 		if _, ok := fields[k]; ok && !control {
 			return nil, nil
 		}

@@ -21,7 +21,11 @@ func openFacts(origin string, known bool) string {
 }
 
 func clickFacts(origin, account, control string) string {
-	return fmt.Sprintf(`voxt-facts:{"op":"click","origin":%q,"account":%q,"known":true,"control":{"acts":false,"submits":false,"secret":false,"harmless":true,"sure":false%s}}`, origin, account, control)
+	return fmt.Sprintf(`voxt-facts:{"op":"click","origin":%q,"account":%q,"known":true,"control":{"acts":false,"submits":false,"secret":false,"harmless":true,"sure":false,"element":"3","label":"Next"%s}}`, origin, account, control)
+}
+
+func signInFacts(origin, account, stage string) string {
+	return fmt.Sprintf(`voxt-facts:{"op":"sign_in","origin":%q,"account":%q,"stage":%q}`, origin, account, stage)
 }
 
 // factsSession is a Session at work whose plugin answers every message, and
@@ -114,11 +118,13 @@ func (f *factsSession) answer(yes, turn bool) {
 	f.wait()
 }
 
-// result ends a call with an error.
-func (f *factsSession) result(call, text string) {
+// result ends a call with an error, done as it says.
+func (f *factsSession) result(call, text string) { f.done(call, text, true) }
+
+func (f *factsSession) done(call, text string, failed bool) {
 	var e event
 	e.SessionID, e.Event.Type = "main", "tool/result"
-	e.Event.Data.Message = words{ToolCallID: call, IsError: true, Content: content(text)}
+	e.Event.Data.Message = words{ToolCallID: call, IsError: failed, Content: content(text)}
 	f.s.take(e)
 }
 
@@ -160,7 +166,8 @@ func TestFactsAreStrict(t *testing.T) {
 		strings.Replace(good, `"known"`, `"Known"`, 1),
 		strings.Replace(good, "example.org", strings.Repeat("a", maxFacts), 1),
 		clickFacts("https://example.org", "", `,"hidden":true`),
-		`voxt-facts:{"op":"sign_in","origin":"https://example.org","stage":"late"}`,
+		clickFacts("https://example.org", "", `,"label":""`),
+		signInFacts("https://example.org", "once:1", "late"),
 		strings.Replace(mail, "a+test@example.invalid", "", 1),
 		strings.Replace(mail, "a+test@example.invalid", "a@x.invalid,b@x.invalid", 1),
 		strings.Replace(mail, "a+test@example.invalid", `a@x.invalid\n`, 1),
@@ -179,9 +186,7 @@ func TestFactsFitTheCall(t *testing.T) {
 	call := func(action, url, more string) string {
 		return `{"action":"` + action + `","url":"` + url + `","description":"x"` + more + `}`
 	}
-	signIn := func(origin, stage string) string {
-		return `voxt-facts:{"op":"sign_in","origin":"` + origin + `","stage":"` + stage + `"}`
-	}
+	signIn := func(origin, stage string) string { return signInFacts(origin, "once:1", stage) }
 	read := strings.Replace(openFacts(site, true), `"open"`, `"read"`, 1)
 	control := `,"element":"3","label":"Next"`
 	mail := `voxt-facts:{"op":"mail_send","origin":"https://example.org","account":"","mail":{"from":"a@example.invalid","to":"a","cc":"","bcc":"","subject":"","body":"Hello"}}`

@@ -16,8 +16,9 @@ const maxRefusals = 3
 type turnUsage struct {
 	reads     map[string][]observation
 	unmetered int
-	refusals  int    // different steps the user refused
-	opened    string // the page (pageOf) whose open the user allowed last: its card covers the read in the same call
+	refusals  int     // different steps the user refused
+	opened    string  // the page (pageOf) whose open the user allowed last: its card covers the read in the same call
+	signIn    *signIn // to be saved when its step ends
 }
 
 func (u *turnUsage) exhausted() bool {

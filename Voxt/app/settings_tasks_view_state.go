@@ -13,13 +13,14 @@ type taskComputerSetup struct {
 	Checked  bool `json:"checked,omitempty"`
 	Access   bool `json:"access,omitempty"`
 	Screen   bool `json:"screen,omitempty"`
+	// SignIns are the sites whose sign-in the task browser keeps.
+	SignIns []settingsSignInViewState `json:"sign_ins,omitempty"`
 }
 
 type settingsTasksViewState struct {
 	Setup          *taskComputerSetup          `json:"setup,omitempty"`
 	Shortcuts      featureShortcutsViewState   `json:"shortcuts"`
 	Extension      bool                        `json:"extension,omitempty"`
-	RememberMail   bool                        `json:"remember_mail,omitempty"`
 	Computer       bool                        `json:"computer,omitempty"`
 	Address        string                      `json:"address,omitempty"`
 	Model          string                      `json:"model,omitempty"`
@@ -35,7 +36,7 @@ type settingsTasksViewState struct {
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
-	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, Extension: f.TaskExtension, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
+	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, Extension: f.TaskExtension, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
 	state.Permissions = []settingsLanguageViewState{
 		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
 		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},

@@ -238,6 +238,7 @@ func (s *Session) take(e event) {
 				}
 			}
 		})
+		s.endSignIn(completed)
 		if !replay && completed.ID != "" && s.repeatedRead(completed, string(data.Message.Content)) {
 			s.mu.Lock()
 			if s.snap.State == Working && len(s.snap.Words) == s.passed {
