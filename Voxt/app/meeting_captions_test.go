@@ -200,8 +200,8 @@ func TestFailedSubtitlesSwitchKeepsTheCapture(t *testing.T) {
 	s.pump("the meeting to record", func() bool { return s.meetSnap.State == meeting.StateRecording })
 	s.meetingSetModeID(string(meeting.ModeCaptions))
 	s.drain(200 * time.Millisecond)
-	if got := s.meetMgr.Current(); got.Mode != meeting.ModeRecording || got.Presenting || s.notice == nil {
-		t.Fatalf("after a failed switch: mode %s, captions %v, notice %v", got.Mode, got.Presenting, s.notice)
+	if got := s.meetMgr.Current(); got.Mode != meeting.ModeRecording || got.Presenting || s.meetOvView.Problem == nil {
+		t.Fatalf("after a failed switch: mode %s, captions %v, card problem %+v", got.Mode, got.Presenting, s.meetOvView.Problem)
 	}
 	s.meetingFinish()
 }
