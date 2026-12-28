@@ -51,9 +51,10 @@ var sgliveShipped = func() bool {
 	return ok && os.Getenv(sgliveEnv) == ""
 }
 
-// sgliveStyle is the colours of the overlays and the reading font, for the bar.
+// sgliveStyle reads the bar size and appearance when SGLive opens.
 func (a *app) sgliveStyle() sglive.BarStyle {
 	style := sglive.BarStyle{Theme: settings.ThemeLight, Font: cmp.Or(settings.NormalizeFont(a.prefs.Appearance.Font), "system")}
+	style.Large = a.prefs.Features.SGLive.LargeBar
 	switch {
 	case a.prefs.Appearance.Theme == settings.ThemeBlack:
 		style.Theme = settings.ThemeBlack
@@ -70,7 +71,7 @@ func (a *app) sgliveStyle() sglive.BarStyle {
 // runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
 func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup, style sglive.BarStyle) error {
 	gateway, _ := gatewayInApp()
-	gateway.MaxSteps, gateway.ApproveAll = setup.steps, setup.approveAll
+	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = setup.steps, setup.approveAll, setup.polish
 	gateway.Style = style
 	gateway.Log = a.logSGLive
 	if a.logDir != "" {
@@ -98,7 +99,7 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	if err != nil {
 		return err
 	}
-	ears, err := sglive.Listen(a.hearOrTell(ctx), a.logSGLive)
+	ears, err := sglive.Listen(a.hearOrTell(ctx), a.polishForSGLive, a.logSGLive)
 	if err != nil {
 		return err
 	}

@@ -24,6 +24,7 @@ type sgliveFixture struct {
 	off, noService, noSpeech bool
 	cloud, chosen, agreed    bool
 	approveAll               bool
+	polish                   bool
 	check                    *pictureCheck
 	view                     sgliveView
 }
@@ -73,7 +74,7 @@ func (f sgliveFixture) apply(t *testing.T, a *app) {
 		}
 	}
 	s := &a.prefs.Features.SGLive
-	s.On, s.ApproveAll = !f.off, f.approveAll
+	s.On, s.ApproveAll, s.Polish = !f.off, f.approveAll, f.polish
 	if f.chosen {
 		s.Model = fixtureOpenAI
 	}
@@ -105,6 +106,7 @@ func sgliveFixtureScenarios() []meetingFixtureScenario {
 	}{
 		{"normal", sgliveFixture{chosen: true, agreed: true}},
 		{"approve-all", sgliveFixture{chosen: true, agreed: true, approveAll: true}},
+		{"polish", sgliveFixture{chosen: true, agreed: true, polish: true}},
 		{"off", sgliveFixture{off: true}},
 		{"no-service", sgliveFixture{noService: true}},
 		{"no-model", sgliveFixture{}},

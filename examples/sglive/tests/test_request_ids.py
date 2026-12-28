@@ -459,6 +459,25 @@ def test_on_a_mac_the_client_window_may_answer_a_question(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("invalid_id", [True, 1.0])
+def test_only_an_integer_id_can_confirm_an_action(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, invalid_id: bool | float
+) -> None:
+    """A JSON boolean or float used to approve the first action before its real reply."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("send", "a"))
+            await until(lambda: socket.of("confirm_request"))
+            socket.send({"type": "confirm", "id": invalid_id, "ok": True})
+            socket.send({"type": "confirm", "id": 1, "ok": False})
+            await until(lambda: "a" in socket.ended())
+            assert session.acted == []
+            assert socket.of("declined")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("request_id", [None, "x" * 65])
 @pytest.mark.parametrize("owner", ["a", None])
 def test_a_reply_starts_no_task_that_its_client_cannot_follow(

@@ -52,7 +52,8 @@ else:
 VAD_EARLY_S = 0.25
 # An utterance that already leads with more carried audio than this carries only that on, without its own sound, so
 # steady noise cannot grow it without end and a long sentence is kept.
-MAX_CARRIED_BYTES = 12 * 16000 * 2
+# Note (Jiaxin Deng): people pause inside long requests, and 12 s dropped what they said after that.
+MAX_CARRIED_BYTES = 60 * 16000 * 2
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
@@ -289,7 +290,7 @@ class Speech:
                 except PlaywrightError:
                     shot = None
                 if shot and self.speech:
-                    screen.head = self.look_head()
+                    screen.head = self.look_head([] if self.may_stand_alone() else None)
                     for body in await screen.bodies(shot):
                         if self.speech and not screen.inflight:
                             screen.warm(body)

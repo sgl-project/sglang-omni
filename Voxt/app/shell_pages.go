@@ -33,6 +33,9 @@ var navGroups = []navGroup{
 	}},
 	{"Features", []navPage{
 		{"/notes", "Notes", notesIcon},
+		{"/transcribe", "Transcribe", transcribeIcon},
+		{"/translate", "Translate", translateIcon},
+		{"/rewrite", "Rewrite", rewriteIcon},
 		{"/meetings", "Meetings", meetingIcon},
 		{tasksPath, "Tasks", tasksIcon},
 		{sglivePath, "SGLive", sgliveIcon},
@@ -65,13 +68,20 @@ func pageHiddenIn(features settings.Features, path string) bool {
 	return features.IsHidden(strings.TrimPrefix(path, "/"))
 }
 
-// pages are every page of the sidebar, in its order: the router's pages,
-// so not Settings, whose item opens its dialog.
+func sidebarOptional(path string) bool {
+	switch path {
+	case "/notes", "/transcribe", "/translate", "/rewrite", "/meetings", tasksPath, sglivePath, "/dictionary", "/snippets":
+		return true
+	}
+	return false
+}
+
+// Settings and its section links open a dialog, not a router page.
 var pages = func() []navPage {
 	var out []navPage
 	for _, g := range navGroups {
 		for _, p := range g.pages {
-			if p.path != settingsPath {
+			if p.path != settingsPath && movedPaths[p.path] == "" {
 				out = append(out, p)
 			}
 		}
@@ -199,22 +209,22 @@ var movedPaths = map[string]string{
 
 // The pages' and shell's icons: the brand microphone and Solar icons.
 var (
-	homeIcon           = icons.LineHome
-	historyIcon        = icons.LineHistory
-	transcribeIcon     = icons.LineMicrophone
-	translateIcon      = icons.LineTranslate
-	rewriteIcon        = icons.LineAsk // the pen is only for editing text
-	appEnhancementIcon = icons.LineApps
-	modelsIcon         = icons.LineStar
-	remoteIcon         = icons.LineSparkles
-	dictionaryIcon     = icons.LineBook
-	snippetsIcon       = icons.LineSnippets
-	notesIcon          = icons.LineNotes
-	tasksIcon          = icons.LineTasks
-	meetingIcon        = icons.LinePeople
-	sgliveIcon         = icons.LineWaveform
-	permissionsIcon    = icons.LineShield
+	homeIcon           = icons.Home2
+	historyIcon        = icons.History
+	transcribeIcon     = icons.VoxtMicrophone
+	translateIcon      = icons.Global
+	rewriteIcon        = icons.PenNewRound
+	appEnhancementIcon = icons.Target
+	modelsIcon         = icons.Soundwave
+	remoteIcon         = icons.Cloud
+	dictionaryIcon     = icons.NotebookBookmark
+	snippetsIcon       = icons.TextSquare
+	notesIcon          = icons.Notes
+	tasksIcon          = icons.Command
+	meetingIcon        = icons.Dialog
+	sgliveIcon         = icons.Soundwave
+	permissionsIcon    = icons.ShieldKeyhole
 	logsIcon           = icons.ClipboardList
-	settingsIcon       = icons.LineGear
-	searchIcon         = icons.LineSearch
+	settingsIcon       = icons.Settings
+	searchIcon         = icons.Magnifer
 )

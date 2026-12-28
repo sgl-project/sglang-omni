@@ -92,6 +92,7 @@ def test_ordinary_settle_handoff(monkeypatch, outcome, drafted):
             runner = runner_for(page)
             captures, probes, frames, observed = [], [], [], []
             previews, warmed, deadlines, opening_waits = [], [], [], []
+            preview_samples = []
             prefill_previews = runner.prefill_previews
             screenshot = page.screenshot
             capture = browser.WaitCapture.capture
@@ -122,10 +123,17 @@ def test_ordinary_settle_handoff(monkeypatch, outcome, drafted):
                     raise TimeoutError
                 return await capture(self, deadline)
 
-            async def observe(capture, origin, region, probe_at, deadline):
+            async def observe(capture, origin, region, probe_at, deadline, **options):
                 nonlocal destination, opening
                 deadlines.append(deadline)
-                sample = await settle(capture, origin, region, probe_at, deadline)
+                sample = await settle(
+                    capture, origin, region, probe_at, deadline, **options
+                )
+                if outcome == "hit" and drafted and sample is not None:
+                    preview_sample = preview_samples[-1]
+                    assert sample is not preview_sample
+                    assert sample.data == preview_sample.data
+                    assert sample.thumbnail is preview_sample.thumbnail
                 probes.append((sample, capture.started_at))
                 if outcome in ("navigation", "permission"):
                     assert sample is not None
@@ -151,6 +159,9 @@ def test_ordinary_settle_handoff(monkeypatch, outcome, drafted):
             async def preview(*args):
                 before = len(captures)
                 last = await prefill_previews(*args)
+                if last is not None:
+                    preview_samples.append(last)
+                    _ = last.thumbnail
                 previews.append(captures[before:])
                 return last
 
@@ -469,9 +480,18 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
 
             async def observe(self, capture):
                 pressure = self.pressure
-                had_evidence = self.action_effect_sample is not None
+                had_evidence = False
+                first_capture = True
                 started = time.monotonic()
-                result = await adaptive(self, capture)
+
+                async def capture_with_evidence(deadline):
+                    nonlocal first_capture, had_evidence
+                    if first_capture:
+                        had_evidence = self.action_effect_sample is not None
+                        first_capture = False
+                    return await capture(deadline)
+
+                result = await adaptive(self, capture_with_evidence)
                 observations.append(
                     (
                         pressure,
@@ -647,8 +667,8 @@ def test_post_wait_repeated_click_revalidates_changed_context(monkeypatch, scena
             misses_at_decision = []
             observe_settle = runner.observe_settle
 
-            async def ordinary_probe(*args):
-                sample = await observe_settle(*args)
+            async def ordinary_probe(*args, **options):
+                sample = await observe_settle(*args, **options)
                 settle_misses.append(sample is None)
                 return sample
 
@@ -1267,6 +1287,22 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 [],
                 [],
             )
+            released_samples = []
+            receipts = []
+            consumed_receipts = []
+            decision = wait.WaitPace.decision
+
+            def decide(self, surface, sample, **options):
+                if invalidation is None and released_samples:
+                    released_sample = released_samples[-1]
+                    assert options["observed_at"] == receipts[-1]
+                    assert sample.data == released_sample.data
+                    assert sample is not released_sample
+                    assert sample.thumbnail is released_sample.thumbnail
+                    consumed_receipts.append(receipts[-1])
+                    released_samples.clear()
+                return decision(self, surface, sample, **options)
+
             claim = create_autospec(FramePrefill.claim, side_effect=FramePrefill.claim)
             warm = create_autospec(FramePrefill.warm, side_effect=FramePrefill.warm)
             adaptive = wait.WaitPace.wait
@@ -1317,6 +1353,9 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                     quiet_capture_counts.append(len(captured))
                     return outcome
                 assert outcome is not None
+                _ = outcome.thumbnail
+                released_samples.append(outcome)
+                receipts.append(capture.__self__.started_at)
                 released.append(outcome.data)
                 if invalidation == "aged":
                     assert self.last_wake_change is (
@@ -1369,6 +1408,7 @@ def test_releasing_frame_is_handed_to_next_decision_once(
 
             monkeypatch.setattr(page, "screenshot", screenshot)
             monkeypatch.setattr(wait.WaitPace, "wait", observe)
+            monkeypatch.setattr(wait.WaitPace, "decision", decide)
             monkeypatch.setattr(Executor, "deltas", deltas)
             if invalidation == "aged":
                 monkeypatch.setattr(wait, "sleep", sleep)
@@ -1398,6 +1438,7 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 assert quiet_capture_counts[0] > len(prefix)
                 assert captured[quiet_capture_counts[0] :] == frames[1:]
             elif invalidation is None:
+                assert consumed_receipts == receipts and len(receipts) == 1
                 assert frames[1] == released[0]
                 assert captured == prefix + [released[0], frames[2]]
             elif invalidation in ("surface", "navigation"):
@@ -1552,5 +1593,60 @@ def test_streaming_log_finishes_before_step_cap(monkeypatch):
             assert len(decisions) < 25
             cap_at = pressure.index(wait.MAX_WAIT_PRESSURE)
             assert all(value == wait.MAX_WAIT_PRESSURE for value in pressure[cap_at:])
+
+    asyncio.run(run())
+
+
+def test_the_screenshot_after_a_scroll_shows_the_page_there():
+    async def run():
+        rows = "".join(
+            f'<div style="height:50px;background:rgb({40 + row % 10 * 20},{40 + row // 10 * 10},90)"></div>'
+            for row in range(200)
+        )
+        async with browser_page(f'<body style="margin:0">{rows}') as page:
+            runner = runner_for(page)
+            await page.mouse.move(600, 400)
+            for dy in (300, 560, 500, -2000, 650, 1200, -600, -2000):
+                await runner.execute({"action": "scroll", "dy": dy})
+                shot = await runner.screenshot()
+                await asyncio.sleep(0.3)
+                assert shot == await runner.screenshot(), f"scroll {dy}"
+
+    asyncio.run(run())
+
+
+def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
+    async def seconds(runner, dy):
+        started = time.perf_counter()
+        await runner.execute({"action": "scroll", "dy": dy})
+        return time.perf_counter() - started
+
+    async def run():
+        async with browser_page('<div style="height:5000px">long') as page:
+            runner = runner_for(page)
+            await page.mouse.move(600, 400)
+            assert await seconds(runner, 500) < 1
+            assert await seconds(runner, -2000) >= 1
+            assert await seconds(runner, 500) < 1
+            assert await seconds(runner, 9000) >= 1
+        async with browser_page(
+            '<div style="height:300px;overflow:auto"><div style="height:5000px">list'
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            assert await seconds(runner, 500) < 1
+
+    monkeypatch.setattr(browser, "EDGE_BOUNCE_S", 1)
+    asyncio.run(run())
+
+
+def test_a_scroll_on_a_page_that_hangs_still_succeeds():
+    async def run():
+        async with browser_page("<p>page") as page:
+            runner = runner_for(page)
+            await page.evaluate("window.requestAnimationFrame = () => 0")
+            started = time.perf_counter()
+            await runner.execute({"action": "scroll", "dy": 300})
+            assert time.perf_counter() - started < 3
 
     asyncio.run(run())

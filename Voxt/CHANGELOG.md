@@ -20,8 +20,11 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Power-saving meeting mode** (experimental, Settings → Experiments → Power-saving meeting mode): meetings are recognised on the Neural Engine with Cohere Transcribe 2 (2B, 2.3 GB, recommended; or Nano, 0.5 GB) instead of the GPU speech model, and Nemotron 3 tells speakers apart in every mode with system audio, keeping their numbers across mode changes, without the dictionary; the switch cannot be changed during a meeting, and Reprocess with the speech model in a meeting's ••• menu recognises it again.
 - **SGLive** (Apple silicon, off by default): turn it on in Settings → SGLive, choose a model that sees pictures, open it from its page in the sidebar, and say what you want done. SGLive does it with the mouse and keyboard in your apps, in its own floating bar with a microphone, typing, Stop and confirmations. Voxt starts and stops it and recognizes what it hears, and macOS asks for the permissions in Voxt's name. The bar is in Chinese or English, like your Mac.
 - **SGLive: ask only about money and permanent deletion**: Settings → SGLive has a switch for it, off by default. SGLive then no longer asks when it is not sure, such as before a message.
+- **SGLive: polish what you say**: Settings → SGLive has a switch for it, off by default. The model for text clean-up then takes fillers and false starts out of a spoken request before SGLive plans it. Stop does not wait for that, and a request with text to type stays as you say it.
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default stays 25.
+- **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
+- **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
@@ -54,12 +57,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
 - SGLive now clears its permission reminder when you grant access or close the bar, even if you pressed the shortcut again while waiting.
 - **Scroll back in the live preview**: the preview starts with one line of space and expands smoothly to eight lines by default. The status above the transcript is centered after you stop recording. Hover over longer text to see and drag the scrollbar. New words wait below while you read earlier lines.
 - **Use transcript is back on the recording bar**: while AI polish runs, the bar offers Use transcript, which uses the recognised words immediately and cancels the in-flight model request. The answer card shares the same action, and the delayed × is unchanged.
 - **The current task stays in view** when you reopen a folded card with more tabs than fit.
 - **The personal dictionary has its place back on the Dictionary page**: Words and Personal dictionary are one switch at the top, there with an empty dictionary too, with the search beside it and a line on what each is for. The instructions call it Personal dictionary as well, not Your instructions, and their Dictionary row says which of the two is in use instead of Off or None, and it opens the Dictionary page, with its large box and its search, instead of a small sheet.
+- **Dictionary suggestions** skip edits across clauses and unrelated spelling changes. On Mac, Voxt checks the pronunciation and word boundaries of Chinese corrections before suggesting a term (#6168).
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
@@ -97,6 +102,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Ending a meeting just after pausing it** (#5474): pressing End while the pause was still stopping the recording failed with “meeting: not found” and left the meeting paused. The meeting now ends.
 - **A meeting summary cut short is still read** (#5339): when the language model stopped at its output limit before the summary ended, the summary showed as raw JSON titled “Transcript Summary”. It now shows the title, the text and the to-dos as far as they came.
 - **Long press stops the recording on release again** (#5274): with "Return finishes a recording" on, letting go of a shortcut set to Long press left the recording running until you pressed it again.
+- **Dvorak and Turkish F keyboard layouts** (#6015): Voxt pressed ⌘V and ⌘C at their places on a U.S. keyboard, where these layouts can have other shortcuts. Dictated text was then not inserted, and reading the selected text could paste over it (Turkish F) or cut it (Dvorak – Right-Handed). Voxt now presses the keys of the layout in use.
 - **Memory in power-saving meetings**: with speaker labels on, Voxt no longer uses more and more memory the longer the meeting lasts.
 - **Switching from a narrow task to a result** no longer widens the window. With sessions on, task and result cards now have the same minimum width.
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
@@ -119,7 +125,10 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **省电会议模式**（实验功能，设置 → 实验 → 省电会议模式）：会议改在神经网络引擎上用 Cohere Transcribe 2 识别（推荐 2B，2.3 GB；或 Nano，0.5 GB），不再在 GPU 上运行语音识别模型，有系统音频的模式都由 Nemotron 3 区分说话人，切换模式后编号不变，不使用词典；会议进行中不能切换，会议 ••• 菜单里的“用语音识别模型重新整理”可以重新识别。
 - **SGLive**（Apple 芯片，默认关闭）：在“设置 → SGLive”里打开，选一个能看图片的模型，再从侧边栏的 SGLive 页面打开它，说出要做的事。SGLive 会用鼠标和键盘在你的 App 里完成，它有自己的悬浮条，可以说话、打字、停止和确认。Voxt 负责启动、关闭它并识别它听到的话，系统权限都以 Voxt 的名义申请。悬浮条跟随系统语言，显示中文或英文。
 - **SGLive：只在花钱和永久删除前问你**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 拿不准时也不再问，例如发消息之前。
+- **SGLive：先整理你说的话**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 规划之前先用整理文字的模型去掉口头语和说错重说的部分。喊停不用等，要输入文字时按你的原话。
 - **SGLive：设置一次任务最多几步**：在“设置 → SGLive → 一次任务最多几步”里选 10、25、50 或 100 步，默认仍是 25 步。
+- 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
+- **SGLive 的停止快捷键可以自己设**：在“设置 → SGLive → 停止”里换掉 Esc，也可以和打开 SGLive 的快捷键相同：有任务时按下就停止，没有任务时开关麦克风。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
@@ -158,6 +167,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **录音条恢复“用识别原文”**：AI 润色时，录音条立即提供“用识别原文”，点击后直接使用识别文字并取消正在进行的模型请求。回答卡使用同一个操作，延迟出现的 × 保持不变。
 - **重新展开任务卡片时，当前任务的标签会回到视野内**，不用再横向滚动找它。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
+- **词典建议**会跳过跨分句的改写和拼写差异过大的替换。在 Mac 上，Voxt 还会根据读音和词界提取中文纠错词条（#6168）。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
 - **卡片开关回来了**：“设置 › 转录、翻译、改写”的预览上方有「在卡片里显示结果」，预览跟着变。从 2.2.0 或更早版本升级，保留原来的选择。
 - **「应用到功能」会写出还不能用的模型叫什么、缺什么**：例如「OpenAI Transcribe，需要 API Key」，以前只显示内部编号。
@@ -187,6 +197,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **暂停后马上结束会议**（#5474）：暂停还在停止录音时点“结束”，会提示“meeting: not found”，会议停在暂停状态。现在会议会正常结束。
 - **被截断的会议摘要也能读出**（#5339）：语言模型写到输出上限、摘要没写完就停下时，摘要会原样显示成 JSON，标题是“Transcript Summary”。现在显示已经写出的标题、正文和待办。
 - **长按快捷键松开后会停止录音**（#5274）：打开“按回车结束录音”时，松开设为“长按”的快捷键后录音不会停，要再按一次才结束。
+- **Dvorak（德沃夏克）、土耳其 F 键盘布局**（#6015）：Voxt 原来总在美式键盘的位置按 ⌘V 和 ⌘C，在这些布局里，那里可能是别的快捷键。这时口述的文字插不进去，读取选中的文字还可能把剪贴板里的内容粘贴上去盖掉它（土耳其 F），或者把它剪切掉（Dvorak 右手布局）。现在会按当前布局里对应的键。
 - **省电会议模式的内存**：打开说话人标注后，会议越长占用内存越多的问题已修复。
 - **从窄任务卡片切到结果卡片时，窗口不再突然变宽**。打开会话后，任务卡片和结果卡片的最小宽度相同。
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。

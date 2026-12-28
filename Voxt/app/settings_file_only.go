@@ -30,7 +30,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"privacy.sendClipboardImageWithSelection", translator.T("Send selected text and a copied picture together"), "", &s.Privacy.SendClipboardImageWithSelection},
 		{"privacy.historySelection", translator.T("Programs that read the history also get the text you selected"), "", &s.Privacy.HistorySelection},
 		{"history.keepCount", translator.T("Most entries kept for each feature"), "", &s.History.KeepCount},
-		{"models.llmWait", translator.T("Longest wait for the AI service"), "", &s.Models.LLMWait},
+		{"models.llmWait", translator.T("Longest wait for the LLM service"), "", &s.Models.LLMWait},
 		{"models.hidden", translator.T("Speech models left out of the menus"), "", &s.Models.Hidden},
 		{"models.faster", translator.T("Speed-up models switched by hand"), "", &s.Models.Faster},
 		{"audio.vad", translator.T("Skip silence"), "", &s.Audio.VAD},

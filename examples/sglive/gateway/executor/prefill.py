@@ -20,6 +20,7 @@ from gateway.executor.requests import (
     sse_payload,
     with_call_id,
 )
+from gateway.tool_calls import action_choices
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
 DRAFT_STEPS = settings.draft_steps
@@ -50,7 +51,8 @@ def carries_text(line: str) -> bool:
         except json.JSONDecodeError:
             return False
     return not data.get("error") and any(
-        (choice.get("delta") or {}).get("content") for choice in data.get("choices", [])
+        (choice.get("delta") or {}).get("content")
+        for choice in action_choices(data.get("choices", []))
     )
 
 
@@ -68,7 +70,7 @@ def finished(lines: list[str]) -> bool:
     reasons = [
         choice.get("finish_reason")
         for data in chunks
-        for choice in data.get("choices", [])
+        for choice in action_choices(data.get("choices", []))
     ]
     return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
 

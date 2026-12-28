@@ -24,13 +24,11 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if appearance := state.Appearance; appearance != nil {
 			host.settingsForm.settingsAppearanceLocalUI = settingsAppearanceLocalUI{
 				theme: appearance.Theme, scale: appearance.Scale, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
-				notes: appearance.Notes, meetings: appearance.Meetings,
 			}
 		}
 		if privacy := state.Privacy; privacy != nil {
 			host.settingsForm.settingsPrivacyLocalUI = settingsPrivacyLocalUI{
-				keepHistory: privacy.KeepHistory, keepAudio: privacy.KeepAudio, logText: privacy.LogText,
-				sendWindow: privacy.SendWindow, sendClipboard: privacy.SendClipboard, sendClipboardWithSelection: privacy.SendClipboardWithSelection, clearHistoryAsk: privacy.ClearHistoryAsk,
+				keepHistory: privacy.KeepHistory, keepAudio: privacy.KeepAudio, logText: privacy.LogText, clearHistoryAsk: privacy.ClearHistoryAsk,
 			}
 			access := privacy.HistoryAccess
 			host.historyAccessUI = historyAccessLocalUI{
@@ -96,6 +94,10 @@ func (host *meetingDemoHost) setTheme(theme string)   { host.record("setTheme %s
 func (host *meetingDemoHost) setReduceMotion(on bool) { host.record("setReduceMotion %t", on) }
 func (host *meetingDemoHost) setNotesOn(on bool)      { host.record("setNotesOn %t", on) }
 func (host *meetingDemoHost) setMeetingsOn(on bool)   { host.record("setMeetingsOn %t", on) }
+func (host *meetingDemoHost) setFeatureOn(id string, on bool) {
+	host.record("setFeatureOn %s %t", id, on)
+}
+func (host *meetingDemoHost) setTasksFeatureOn(on bool) { host.record("setTasksFeatureOn %t", on) }
 func (host *meetingDemoHost) setInterfaceScale(scale float64) {
 	host.record("setInterfaceScale %g", scale)
 }
@@ -155,6 +157,8 @@ func (host *meetingDemoHost) allowSGLiveHearing()         { host.record("allowSG
 func (host *meetingDemoHost) openSGLiveBar()              { host.record("openSGLiveBar") }
 func (host *meetingDemoHost) openSGLiveToSpeak()          { host.record("openSGLiveToSpeak") }
 func (host *meetingDemoHost) closeSGLive()                { host.record("closeSGLive") }
+func (host *meetingDemoHost) setSGLiveLargeBar(on bool)   { host.record("setSGLiveLargeBar %t", on) }
+func (host *meetingDemoHost) setSGLivePolish(on bool)     { host.record("setSGLivePolish %t", on) }
 
 func (host *meetingDemoHost) showTaskBackups(versions bool) {
 	host.record("showTaskBackups %t", versions)
@@ -256,12 +260,6 @@ func (host *meetingDemoHost) setPaletteColor(color string) {
 }
 
 func (host *meetingDemoHost) setMuteOutput(on bool) { host.record("setMuteOutput %t", on) }
-
-func (host *meetingDemoHost) setSendClipboardImage(on bool) {
-	host.record("setSendClipboardImage %t", on)
-}
-
-func (host *meetingDemoHost) setSendWindow(on bool) { host.record("setSendWindow %t", on) }
 
 func (host *meetingDemoHost) setProxyMode(mode int) { host.record("setProxyMode %d", mode) }
 func (host *meetingDemoHost) setDownloadSource(source int) {

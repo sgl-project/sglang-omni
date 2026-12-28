@@ -99,6 +99,12 @@ type tasksLocalUI struct {
 	panelAt                              taskPanelAt
 }
 
+// Scroll again when the active task, approval or turn changes.
+type taskPanelAt struct {
+	task, tone, ask string
+	now             float32
+}
+
 // typedFor is the text typed as the answer of key, to bind a field to.
 func (l *tasksLocalUI) typedFor(key string) *string {
 	if l.typed == nil {
@@ -289,9 +295,14 @@ func tasksExamples(c *ui.Context, state *tasksViewState, actions tasksActions) {
 	t := c.Theme()
 	ui.Column(c.Key("tasks-examples")).Gap(px(t, sp2)).Children(func() {
 		ui.Text(c, i18n.T("Try one")).FontWeight(600)
-		ui.Row(c).Gap(px(t, sp2)).Wrap().Children(func() {
+		ui.Column(c).Gap(px(t, 2)).AlignItems(ui.Start).Children(func() {
 			for _, example := range state.Examples {
-				if ui.Button(c.Key(example), example).Clicked() {
+				b := ghostBase(c.Key(example)).Label(example).MaxWidthPercent(100).Padding(px(t, 6), px(t, 8)).Gap(px(t, sp2)).AlignItems(ui.Center)
+				b.Children(func() {
+					ui.Icon(c, icons.ArrowToDownLeft.Linear).Size(px(t, 14), px(t, 14)).TextColor(tok(t).Text2).Shrink(0)
+					ui.Text(c, example).MinWidth(0).Shrink(1)
+				})
+				if b.Clicked() {
 					actions.chooseTaskExample(example)
 				}
 			}

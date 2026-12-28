@@ -31,7 +31,7 @@ CJK_CHARACTER = re.compile(r"[\u4e00-\u9fff]")
 ASCII_ALPHANUMERIC = string.ascii_letters + string.digits
 FAILURE_DONE_ANSWERS: frozenset[str] = frozenset(
     {
-        "The model wrote no command for this request.",
+        "The model gave no usable step. Say it again, or choose another model.",
         "The action limit was reached before the task was completed.",
         "The model stopped without completing the task.",
     }

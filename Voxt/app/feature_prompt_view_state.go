@@ -109,16 +109,34 @@ func composedPreviewFor(settingsValue settings.Settings, feature, prompt string,
 	return compose.Build(input)
 }
 
-// enabledTerms are the dictionary's words a request carries.
+// enabledDictionaryTerms are the entries the dictionary can use: both the
+// dictionary and the entry itself are on. Hints and the language-model
+// glossary then apply their own switches to this same list.
+func enabledDictionaryTerms(prefs settings.Settings, terms []store.Term) []store.Term {
+	if !prefs.Dictionary.Enabled {
+		return nil
+	}
+	var out []store.Term
+	for _, term := range terms {
+		if term.Enabled {
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
+func dictionaryWordCount(prefs settings.Settings, terms []store.Term) int {
+	return len(enabledDictionaryTerms(prefs, terms))
+}
+
+// enabledTerms are the dictionary's words a language-model request carries.
 func enabledTerms(prefs settings.Settings, terms []store.Term) []compose.Term {
-	if !prefs.Dictionary.Enabled || !prefs.Dictionary.Glossary {
+	if !prefs.Dictionary.Glossary {
 		return nil
 	}
 	var out []compose.Term
-	for _, term := range terms {
-		if term.Enabled {
-			out = append(out, compose.Term{Term: term.Term, Aliases: term.Aliases})
-		}
+	for _, term := range enabledDictionaryTerms(prefs, terms) {
+		out = append(out, compose.Term{Term: term.Term, Aliases: term.Aliases})
 	}
 	return out
 }

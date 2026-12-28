@@ -29,7 +29,7 @@ func TestTranslatePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/translate")
 	for _, s := range []string{
 		"Translate", "Translate can’t hear you yet",
-		"Translate needs an AI service", "Translate into", "Automatic (now: Simplified Chinese)",
+		"Translate needs an LLM service", "Translate into", "Automatic (now: Simplified Chinese)",
 		"Rules for Translate",
 	} {
 		if !has(tt, s) {
@@ -61,7 +61,7 @@ func TestTranslatePage(t *testing.T) {
 	a.navigate("/settings/translate")
 	readyModels(a)
 	frames(tt)
-	if has(tt, "Translate needs an AI service") {
+	if has(tt, "Translate needs an LLM service") {
 		t.Error("notice with a ready model")
 	}
 }
@@ -69,7 +69,7 @@ func TestTranslatePage(t *testing.T) {
 func TestRewritePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/rewrite")
 	for _, s := range []string{
-		"Rewrite", "Rewrite needs a speech model", "Rewrite needs an AI service",
+		"Rewrite", "Rewrite needs a speech model", "Rewrite needs an LLM service",
 		"Rules for Rewrite",
 	} {
 		if !has(tt, s) {

@@ -77,7 +77,7 @@ func meetingSettings(c *ui.Context, state settingsMeetingViewState, choice model
 		featureModelSelectRow(c, "mt-lang", i18n.T("Spoken language"), i18n.T("Spoken language"), &spoken, &state.Spoken, actions.setMeetingLanguage)
 		meetingSpeakers(c, state, actions)
 		service := choice.LLM.Value
-		featureModelSelectRow(c, "choice-llm", i18n.T("AI service"), choice.LLMLabel, &service, &choice.LLM, actions.setMeetingLLM)
+		featureModelSelectRow(c, "choice-llm", i18n.T("LLM service"), choice.LLMLabel, &service, &choice.LLM, actions.setMeetingLLM)
 	})
 }
 

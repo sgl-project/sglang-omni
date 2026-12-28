@@ -71,12 +71,14 @@ def test_the_scroller_is_beside_the_text_whatever_the_mouse(
             assert content.action_view.frame().size.height > 180
 
 
+@pytest.mark.parametrize("scale", [1, 1.25])
 @pytest.mark.parametrize("name", ["serif", "mono", "system"])
 def test_the_letters_keep_the_chosen_font_after_a_chinese_text(
-    monkeypatch: pytest.MonkeyPatch, name: str
+    monkeypatch: pytest.MonkeyPatch, name: str, scale: float
 ) -> None:
     """The next text was all in the font that macOS had put in for the first Chinese letter."""
     monkeypatch.setattr(fonts, "FONT_NAME", name)
+    monkeypatch.setattr(fonts, "BAR_SCALE", scale)
     font = fonts.bar_font(14)
     white = AppKit.NSColor.whiteColor()
     content = ConfirmationContent(
@@ -91,6 +93,7 @@ def test_the_letters_keep_the_chosen_font_after_a_chinese_text(
                 AppKit.NSFontAttributeName, index, None
             )
             assert shown.fontName() == font.fontName(), (title, index)
+            assert shown.pointSize() == 14 * scale
 
 
 def test_every_line_has_the_same_height_in_any_script(

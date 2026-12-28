@@ -49,6 +49,12 @@ def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) ->
     assert "--client-screen requires --executor-style line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("screen", ["--desktop", "--client-screen"])
+def test_the_tick_style_needs_the_browser(screen: str) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line([screen, "--executor-style", "tick"])
+
+
 @pytest.mark.parametrize(
     ("file_value", "argument", "enabled"),
     [

@@ -9,12 +9,20 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from playwright.async_api import Error as PlaywrightError
+from pydantic import ConfigDict, FiniteFloat, PositiveFloat, PositiveInt, TypeAdapter
 
 ACTIONS = {"type_text": "type", "press_key": "key"}
 MAX_APP_CHARACTERS = 100
 LOOK_TIMEOUT_S = 10
 # Why the client did not act, when the reason is the user and not the screen.
 USER_REFUSALS = ("declined", "stopped", "user_input", "user_spoke")
+WINDOW_SIZE = TypeAdapter(
+    tuple[PositiveFloat, PositiveFloat], config=ConfigDict(allow_inf_nan=False)
+)
+IMAGE_SIZE = TypeAdapter(tuple[PositiveInt, PositiveInt])
+CONTROL_RECTANGLE = TypeAdapter(
+    tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
+)
 
 
 def client_result(output: dict) -> tuple[str, str]:
@@ -75,19 +83,19 @@ def read_look(output: dict, image: object) -> ClientLook:
                 "role": str(entry["role"]),
                 "name": str(entry["name"]),
                 "state": f" [{entry['state']}]" if entry.get("state") else "",
-                "rect": tuple(map(float, entry["rect"])),
+                "rect": CONTROL_RECTANGLE.validate_python(entry["rect"]),
             }
             for entry in output["controls"]
         ]
-        width, height = map(float, output["size"])
-        image_width, image_height = map(int, output["image_size"])
         return ClientLook(
             str(output["view"]),
             str(output["app"]),
-            ClientWindow(str(output["window"]), (width, height)),
+            ClientWindow(
+                str(output["window"]), WINDOW_SIZE.validate_python(output["size"])
+            ),
             str(output["title"]),
             base64.b64decode(image, validate=True),
-            (image_width, image_height),
+            IMAGE_SIZE.validate_python(output["image_size"]),
             controls,
         )
     except (KeyError, TypeError, ValueError):
