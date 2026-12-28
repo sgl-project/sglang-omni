@@ -156,4 +156,4 @@ report	fix	symptom	level	check
 #5336	#5933	Meetings capture silence on the system track when the default output exposes input streams (such as BoomAudio)	M	testTapPCMBufferReadsTrailingTapBufferPastSilentSubdeviceInput
 #6605	#6606	Home insights card is narrower than the activity and models cards	L	TestHomeInsightsSharesActivityEdges
 #6605	#6606	Home insights card uses a blue-purple gradient and purple heatmap instead of the app palette	L	TestHomeInsightsUsesAppPalette
-#6605	#6606	Exported insights picture loses the app palette or changes export size	L	TestInsightsExportKeepsAppPaletteAndSize
+#6605	#6606	Exported insights picture loses its gradient or changes size	L	TestInsightsExportMatchesGolden

@@ -36,15 +36,21 @@ func renderInsightsCard(face *insightsFaceViewState) image.Image {
 }
 
 // insightsCardFace draws face as it is elapsed after it came up; rounded
-// for the window, square for a picture.
-func insightsCardFace(c *ui.Context, face *insightsFaceViewState, elapsed time.Duration, rounded bool) {
+// for the window, square for a picture. The optional palette is Home's app
+// theme; without one the face keeps its share-card gradient, including in
+// exported pictures.
+func insightsCardFace(c *ui.Context, face *insightsFaceViewState, elapsed time.Duration, rounded bool, palettes ...insightsCardPalette) {
+	palette := insightsSharePalette(face)
+	if len(palettes) > 0 {
+		palette = palettes[0]
+	}
 	radius := float32(shareCardRadius)
 	if !rounded {
 		radius = 0
 	}
-	inks := insightsThemeInksFor(c, face.Theme)
+	inks := palette.inks
 	ui.Box(c.Key("insights-card")).FillWidth().Height(insightsCardH).Radius(radius).Clip().Children(func() {
-		insightsBackdrop(c, face)
+		insightsBackdrop(c, face, palette)
 		body := ui.Box(c.Key("insights-" + face.Kind)).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH)
 		body.Children(func() {
 			switch face.Kind {

@@ -3,6 +3,8 @@ package main
 import (
 	"image"
 	"image/color"
+	"image/png"
+	"os"
 	"testing"
 	"time"
 
@@ -57,15 +59,23 @@ func absFloat(v float32) float32 {
 	return v
 }
 
-// TestHomeInsightsUsesAppPalette: the default face and its exported picture
-// use the window's tokens, including the activity card's green heatmap.
+// homeShareCardTestFace is one settled home face with a full-strength active
+// day, so the app accent itself appears in the heatmap.
+func homeShareCardTestFace() insightsFaceViewState {
+	now := time.Date(2027, 2, 6, 18, 0, 0, 0, time.Local)
+	var log activity.Log
+	for range 12 {
+		log.Add(now, activity.Result{Chars: 400, Spoken: 400, Audio: 2 * time.Minute})
+	}
+	return buildInsightsFace(i18n.NewTranslator("en"), log, now, insightsCardHighlights, 0)
+}
+
+// TestHomeInsightsUsesAppPalette: the default home face uses the window's
+// tokens, including the activity card's green heatmap. The export has its own
+// test below: it must not follow this palette.
 func TestHomeInsightsUsesAppPalette(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		var log activity.Log
-		for range 12 {
-			log.Add(time.Now(), activity.Result{Chars: 1})
-		}
-		face := buildInsightsFace(i18n.CurrentTranslator(), log, time.Now(), insightsCardHighlights, 0)
+		face := homeShareCardTestFace()
 		img := ui.Render(func(c *ui.Context) {
 			th := ui.LightTheme()
 			if dark {
@@ -73,8 +83,8 @@ func TestHomeInsightsUsesAppPalette(t *testing.T) {
 			}
 			styleTheme(th, "")
 			c.SetTheme(th)
-			insightsCardFace(c, &face, insightsSettled, false)
-		}, insightsCardW, insightsCardH, 1)
+			homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
+		}, 2*insightsCardW, insightsCardH, 1)
 		k := paletteTokens("", dark)
 		if got := img.RGBAAt(4, 4); got != rgbaOf(k.Bg) {
 			t.Errorf("dark=%v: background %v, want app background %v", dark, got, rgbaOf(k.Bg))
@@ -116,13 +126,54 @@ func imageHasColor(img *image.RGBA, want color.RGBA) bool {
 	return false
 }
 
-func TestInsightsExportKeepsAppPaletteAndSize(t *testing.T) {
-	face := buildInsightsFace(i18n.CurrentTranslator(), activity.Log{}, time.Now(), insightsCardHighlights, 0)
-	img := renderInsightsCard(&face)
-	if got := img.Bounds(); got.Dx() != 3*insightsCardW || got.Dy() != 3*insightsCardH {
-		t.Fatalf("export size %v, want %d×%d", got, 3*insightsCardW, 3*insightsCardH)
+// TestInsightsExportMatchesGolden: Home's theme parameter must never reach the
+// picture Copy and Save produce. The golden was rendered from origin/main.
+func TestInsightsExportMatchesGolden(t *testing.T) {
+	face := homeShareCardTestFace()
+	got := renderInsightsCard(&face)
+	if got.Bounds().Dx() != 3*insightsCardW || got.Bounds().Dy() != 3*insightsCardH {
+		t.Fatalf("export size %v, want %d×%d", got.Bounds(), 3*insightsCardW, 3*insightsCardH)
 	}
-	if got := color.RGBAModel.Convert(img.At(12, 12)).(color.RGBA); got != rgbaOf(defaultLightTokens.Bg) {
-		t.Errorf("export background %v, want app background %v", got, rgbaOf(defaultLightTokens.Bg))
+	const golden = "testdata/home-insights-export.png"
+	if os.Getenv("VOXTNEW_UPDATE_GOLDEN") == "1" {
+		out, err := os.Create(golden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(out, got); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	file, err := os.Open(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	want, err := png.Decode(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want.Bounds() != got.Bounds() {
+		t.Fatalf("golden bounds %v, export %v", want.Bounds(), got.Bounds())
+	}
+	differences := 0
+	for y := got.Bounds().Min.Y; y < got.Bounds().Max.Y; y++ {
+		for x := got.Bounds().Min.X; x < got.Bounds().Max.X; x++ {
+			gotColor := color.RGBAModel.Convert(got.At(x, y)).(color.RGBA)
+			wantColor := color.RGBAModel.Convert(want.At(x, y)).(color.RGBA)
+			if gotColor != wantColor {
+				if differences == 0 {
+					t.Errorf("first export difference at (%d,%d): %v, want %v", x, y, gotColor, wantColor)
+				}
+				differences++
+			}
+		}
+	}
+	if differences != 0 {
+		t.Errorf("export differs from origin/main golden at %d pixels", differences)
 	}
 }
