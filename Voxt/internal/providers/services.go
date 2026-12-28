@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -14,8 +15,10 @@ import (
 
 // Services is base (the local models) with the remote language models and
 // speech services that are ready listed after the local ones of their
-// kind: a feature uses one when the user chose it, or when no local model
-// of its kind is installed. Goroutine-safe; the app sets the ready lists
+// kind: a feature uses one when the user chose it, or, left on automatic,
+// when no local model of its kind is installed. A speech model that a
+// feature names is never replaced by a remote speech service (ASR).
+// Goroutine-safe; the app sets the ready lists
 // on the main thread (SetReady).
 type Services struct {
 	base local.Services
@@ -86,6 +89,14 @@ func (s *Services) Installed(kind local.Kind) []local.Model {
 
 func (s *Services) ASR(ctx context.Context, id string) (asr.Provider, local.Model, error) {
 	m, ok := local.Choose(s.Installed(local.ASR), id)
+	// A speech model that is named but not installed is not replaced by a
+	// remote service: the audio would go to a service the user set up for
+	// something else (local.Choose falls back to the first in the list).
+	if strings.TrimSpace(id) != "" && m.ID != strings.TrimSpace(id) {
+		if _, remote := s.remote(local.ASR, m.ID); remote {
+			return s.base.ASR(ctx, id)
+		}
+	}
 	if p, remote := s.remote(local.ASR, m.ID); ok && remote {
 		c, err := s.openASR(ctx, p)
 		return c, m, err
