@@ -54,9 +54,6 @@ func (a *app) remoteDialogStateInput() *remoteDialogStateInput {
 }
 
 func (a *app) remoteDialogModel() *remoteDialogViewState {
-	if !a.settingsOpen || a.shownPath() != remotePath {
-		return nil
-	}
 	a.prepareRemoteDialog()
 	input := a.remoteDialogStateInput()
 	if input == nil {
