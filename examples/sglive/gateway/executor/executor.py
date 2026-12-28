@@ -1697,11 +1697,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                             break
-                        give_up_answer = action.get("answer") or guessed
-                        give_up = action["action"] == "ignore" or (
-                            action["action"] == "done"
-                            and action.get("reason") == "gave_up"
+                        give_up_answer = (
+                            action.get("answer") or action.get("text") or guessed
                         )
+                        give_up = action["action"] in ("ignore", "cannot")
                         if (
                             give_up
                             and give_up_retries < 2
@@ -1714,6 +1713,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             # Re-read the screen and ask for a different approach, without
                             # repeating an irreversible action that already happened.
+                            failure_note = give_up_answer or last_note
                             give_up_retries += 1
                             previous_shot = None
                             needs_settle = False
@@ -1726,7 +1726,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if chinese
                                 else f"progress Retrying {give_up_retries}/2"
                             )
-                            failure_note = give_up_answer or last_note
                             history_note = (
                                 f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。"
                                 if chinese
@@ -1746,6 +1745,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             or (step == 0 and len(calls) == communication_results + 1)
                         ):
                             return IGNORED
+                        if action["action"] == "cannot":
+                            await accept()
+                            answer = (
+                                give_up_answer
+                                or "The model could not complete the task."
+                            )
+                            await self.emit(
+                                {"type": "done", "status": "failed", "answer": answer}
+                            )
+                            return None
                         if (
                             self.accept_request is not None
                             and action["action"] == "wait"

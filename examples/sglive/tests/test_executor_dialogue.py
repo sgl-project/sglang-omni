@@ -1552,3 +1552,40 @@ def test_a_normal_answer_is_not_retried(
     assert asyncio.run(agent.run("Do it")) == answer
     assert len(prompts) == 1
     assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_cannot_is_an_independent_line_and_tool_action() -> None:
+    assert actions.parse_action("cannot 找不到按钮") == {
+        "action": "cannot",
+        "text": "找不到按钮",
+    }
+    assert actions.parse_tool_call(
+        "<function=cannot><parameter=text>找不到按钮</parameter></function>",
+        actions.EXECUTOR_PARAMETERS,
+    ) == {"action": "cannot", "text": "找不到按钮"}
+
+
+def test_cannot_is_retried_twice_and_then_fails_with_the_model_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == 3
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1] == {
+        "type": "done",
+        "status": "failed",
+        "answer": "找不到按钮",
+    }
+
+
+def test_a_normal_done_does_not_ask_the_model_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["done 已完成"])
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) == "已完成"
+    assert len(prompts) == 1

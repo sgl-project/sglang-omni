@@ -55,6 +55,7 @@ progress TEXT        a short, important update for the user, not routine clicks;
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
 done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
 ignore               the user's words are not a request for the browser
+cannot REASON       every method tried still cannot finish the request; REASON is what to tell the user, do not use done
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
     + HOLD_RULE
 )
@@ -233,7 +234,8 @@ TOOLS_PROMPT = (
     + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
     "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
-    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason "
+    "only after trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -249,7 +251,8 @@ DESKTOP_PROMPT = (
     + "Typing goes to the focused window. Call answer "
     "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
-    "remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason only after "
+    "trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -333,6 +336,11 @@ TOOLS = [
         {"content": {"type": "string", "description": "The answer content"}},
     ),
     tool("ignore", "The user's words are not a request for the browser", {}),
+    tool(
+        "cannot",
+        "Every method tried still cannot finish the request; explain why to the user instead of calling answer",
+        {"text": {"type": "string"}},
+    ),
 ]
 if DESKTOP:
     ELEMENT = {
