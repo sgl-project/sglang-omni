@@ -371,7 +371,7 @@ class UMMController(
                 self.emit_error(request_id, error, self.outbox)
             else:
                 pass
-        return None if earliest == math.inf else earliest - now
+        return None if earliest == math.inf else max(0.0, earliest - self.clock())
 
     def next_message(self) -> IncomingMessage | None:
         while True:

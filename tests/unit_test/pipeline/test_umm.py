@@ -25,8 +25,10 @@ from sglang_omni.pipeline.umm import (
     OUTPUT_FACTORY_PATH,
     ROUTE_FN_PATH,
     STREAM_DONE_FN_PATH,
+    CloseReason,
     ContextRef,
     Continuation,
+    UMMContext,
     UMMController,
     UMMDispatch,
     UMMLimits,
@@ -438,6 +440,29 @@ def test_deadline_fails_a_waiting_request_once_and_bounds_adapter_work():
         controller.advance(reply(dispatched, generate("a cat", "late text")))
     assert adapter.closed == ["expired"]
     assert controller.outbox.empty() and not controller.contexts
+
+
+@pytest.mark.parametrize("cleanup_seconds, wait_seconds", [(0.25, 0.25), (0.75, 0.0)])
+def test_deadline_wait_accounts_for_cleanup(
+    cleanup_seconds: float, wait_seconds: float
+) -> None:
+    """Closing an expired request must not extend the wait for the next one."""
+    now = 0.0
+
+    class SlowCleanup(SplitAdapter):
+        def close(self, context: UMMContext, reason: CloseReason) -> None:
+            nonlocal now
+            super().close(context, reason)
+            now += cleanup_seconds
+
+    controller = make_controller(
+        SlowCleanup(), limits=limits(timeout_s=1), clock=lambda: now
+    )
+    controller.advance(initial("first"))
+    now = 0.5
+    controller.advance(initial("second"))
+    now = 1.0
+    assert controller.expire() == wait_seconds
 
 
 @pytest.mark.parametrize("wait", [None, block_on_inbox], ids=["shipped", "blocking"])
