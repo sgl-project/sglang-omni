@@ -228,6 +228,7 @@ class GenerationStageDefaults(TypedDict, total=False):
     disable_cuda_graph: bool
     disable_overlap_schedule: bool
     disable_radix_cache: bool
+    enable_fp32_lm_head: bool
     enable_torch_compile: bool | None
     enable_lean_attention: bool | None
     enable_mixed_chunk: bool
