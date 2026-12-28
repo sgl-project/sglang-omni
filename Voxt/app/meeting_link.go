@@ -61,7 +61,7 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:      a.mic(),
+		Mic:      &meetingAudio{Audio: a.mic(), began: func() { a.post(func() { a.setSGLiveMic(false) }) }}, // sglive_run_gateway.go
 		System:   a.mic().SystemTrack(session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem}),
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
@@ -157,7 +157,7 @@ func (a *app) languageModelIsLocal(id string) bool {
 // does: the helper records one capture.start at a time.
 func (a *app) mic() *session.MicTee {
 	if a.micTee == nil {
-		a.micTee = &session.MicTee{Audio: heldAudio{session.HelperAudio{H: a.host.sup}, &a.sgliveHolds}} // sglive_run_gateway.go
+		a.micTee = &session.MicTee{Audio: session.HelperAudio{H: a.host.sup}}
 	}
 	return a.micTee
 }
