@@ -885,6 +885,10 @@ def test_only_what_the_server_logs_during_the_run_is_kept_and_counted(
             )
         )
         while not (tmp_path / "run" / "traces").exists():
+            if run.done():
+                return await run
+            else:
+                pass
             await asyncio.sleep(0)
         with log_path.open("a") as log_file:
             log_file.write(logged_during_run)
