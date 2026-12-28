@@ -87,7 +87,7 @@ class HYV3SpeechForCausalLM(HYV3ForCausalLM):
             pass
         super().__init__(config, quant_config, prefix)
         if current_platform.is_cpu():
-            # SGLang packs a BF16 head for AMX, which this checkpoint's FP32 logits path then reads as a plain matrix.
+            # note (siju-samuel): SGLang packs a BF16 head for AMX, which this checkpoint's FP32 logits path then reads as a plain matrix.
             self.lm_head = ParallelLMHead(
                 config.vocab_size,
                 config.hidden_size,
