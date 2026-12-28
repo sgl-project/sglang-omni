@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import Future
@@ -6062,7 +6063,6 @@ def test_qwen3_tts_short_request_final_flush_decodes_synchronously() -> None:
 def test_qwen3_tts_handle_retains_exact_decode_input_until_resolve() -> None:
     """The handle keeps the decoder's exact input alive until resolve()."""
     import gc
-    import weakref
 
     class SlowEchoDecoder:
         # Reuse output storage to avoid allocation after delayed CUDA work
@@ -7599,6 +7599,7 @@ def test_qwen3_tts_streaming_fallback_matches_full_decode_reference_trim() -> No
 
 
 def test_qwen3_tts_async_followup_flushes_before_result() -> None:
+    """Idle follow-up workers kept finished streams alive after sending the result."""
     tokenizer = FakeQwen3TTSSpeechTokenizer()
     scheduler = Qwen3TTSStreamingVocoderScheduler(
         tokenizer,
@@ -7628,6 +7629,8 @@ def test_qwen3_tts_async_followup_flushes_before_result() -> None:
             ),
         )
         first = scheduler.outbox.get(timeout=1)
+        released = threading.Event()
+        weakref.finalize(scheduler.stream_states[payload.request_id], released.set)
         scheduler.handle_stream_chunk(
             payload.request_id,
             qwen3_tts_stream_item(all_codes[1:], chunk_id=1),
@@ -7636,6 +7639,7 @@ def test_qwen3_tts_async_followup_flushes_before_result() -> None:
 
         followup = scheduler.outbox.get(timeout=1)
         result = scheduler.outbox.get(timeout=1)
+        assert released.wait(timeout=1)
     finally:
         scheduler.stop()
 

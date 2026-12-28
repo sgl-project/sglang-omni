@@ -3733,6 +3733,8 @@ class Qwen3TTSStreamingVocoderScheduler(
             else:
                 pass
             self.run_followup_batch(batch)
+            # note (shichangs): The next collection can block indefinitely with the previous streams still in scope.
+            del batch
 
     def activate_decode_worker(self, stream: torch.Stream | None) -> None:
         """Set the thread-local NPU device before decoding; workers do not inherit it.
