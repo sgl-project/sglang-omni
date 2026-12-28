@@ -282,6 +282,8 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not paused")
 	}
+	// Start the archive period before any new PCM can arrive: startTracks may
+	// deliver audio before it returns.
 	m.timeline.NoteResume()
 	if m.archive != nil {
 		// The tracks from before the pause have stopped: the files line up again here.
@@ -295,9 +297,28 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	runCtx := m.resumeContextLocked()
 	m.mu.Unlock()
 	if err := m.startTracks(runCtx, sources); err != nil {
+		// A failed Resume is paused again: startTracks stopped what it opened,
+		// and the clock must not run while no track records.
+		m.mu.Lock()
+		rolledBack := m.id == id && m.state == StateRecording
+		if rolledBack {
+			m.state = StatePaused
+			m.snap.State = StatePaused
+			m.timeline.NotePause()
+			m.snap.Elapsed = m.timeline.Elapsed()
+		}
+		s := m.snap
+		m.mu.Unlock()
+		if rolledBack {
+			m.notify(s)
+		}
 		return err
 	}
 	m.mu.Lock()
+	if m.id != id || m.state != StateRecording {
+		m.mu.Unlock()
+		return fmt.Errorf("meeting: not paused")
+	}
 	m.snap.Elapsed = m.timeline.Elapsed()
 	m.mu.Unlock()
 	m.notify(m.Current())

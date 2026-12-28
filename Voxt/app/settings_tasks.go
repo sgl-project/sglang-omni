@@ -64,7 +64,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 	if state.Computer {
 		ext := i18n.T("Read pages in my Chrome (extension)")
-		note := i18n.T("Isolated Chrome opens exact HTTPS links you request. Other links, clicks and typing need approval. You can allow site reads for this turn.")
+		note := i18n.T("Isolated Chrome opens exact HTTPS links you request. You can allow opening, reading, typing and ordinary clicks on a site for this turn. Sending, buying, deleting and signing in always ask.")
 		if state.Extension {
 			note = i18n.T("Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.")
 		}
@@ -74,8 +74,8 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 			}
 		})
 		if !state.Extension {
-			remember := i18n.T("Remember mailbox sign-in")
-			settingRowNote(c, "tasks-remember-mail", remember, i18n.T("Keep sign-in data for Gmail or Outlook in a separate Chrome profile on this Mac. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
+			remember := i18n.T("Remember sign-ins")
+			settingRowNote(c, "tasks-remember-mail", remember, i18n.T("Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
 				if ui.Switch(c.Key("remember-mail"), &state.RememberMail).Label(remember).Disabled(state.Busy).Changed() && !state.Busy {
 					actions.setTaskRememberMail(state.RememberMail)
 				}

@@ -79,6 +79,7 @@ type Segment struct {
 	// rest of a phrase cut at punctuation). Only unsaid reads it. Never persisted.
 	heardEarlier time.Duration
 	mtdAudio     mtdWindow // Actual input, including overlap and padding.
+	polished     bool      // A live correction already replaced Text; never persisted.
 }
 
 // Problem is a user-visible warning during a meeting.
