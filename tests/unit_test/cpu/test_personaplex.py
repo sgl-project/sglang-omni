@@ -4,12 +4,17 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 
 import pytest
+import torch
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.models.personaplex import config as personaplex_config
 from sglang_omni.models.personaplex import engine_builder
+from sglang_omni.models.personaplex.architecture import AUDIO_CARD, DEPFORMER
+from sglang_omni.models.personaplex.components import depformer as depformer_module
+from sglang_omni.models.personaplex.components.depformer import Depformer
 from sglang_omni.models.personaplex.config import (
     PersonaPlexPipelineConfig,
     PersonaPlexSessionPipelineConfig,
@@ -123,3 +128,68 @@ def test_cpu_stage_threads_leave_room_for_every_openmp_pool(
     assert "OMP_NUM_THREADS" not in config.resolved_stage_env_defaults("preprocessing")
     config.stage_named(stage_name).env["OMP_NUM_THREADS"] = "48"
     assert config.resolved_stage_env_defaults(stage_name)["OMP_NUM_THREADS"] == "48"
+
+
+def reference_weights(depformer: Depformer) -> dict[str, torch.Tensor]:
+    spec = depformer.spec
+    dim, ffn = spec.dim, spec.ffn_hidden
+
+    def random(*shape: int) -> torch.Tensor:
+        return (torch.randn(shape) / shape[-1] ** 0.5).to(torch.bfloat16)
+
+    weights = {
+        "depformer_text_emb.weight": random(*depformer.depformer_text_emb.weight.shape)
+    }
+    for step in range(spec.steps):
+        weights[f"depformer_in.{step}.weight"] = random(dim, spec.input_dim)
+        weights[f"linears.{step}.weight"] = random(AUDIO_CARD, dim)
+        weights[f"depformer_emb.{step}.weight"] = random(AUDIO_CARD + 1, dim)
+    for index in range(spec.num_layers):
+        layer = f"depformer.layers.{index}"
+        weights[f"{layer}.self_attn.in_proj_weight"] = random(spec.steps * 3 * dim, dim)
+        weights[f"{layer}.self_attn.out_proj.weight"] = random(spec.steps * dim, dim)
+        for norm in ("norm1", "norm2"):
+            weights[f"{layer}.{norm}.alpha"] = torch.ones(1, 1, dim).to(torch.bfloat16)
+        for step in range(spec.steps):
+            gating = f"{layer}.gating.{step}"
+            weights[f"{gating}.linear_in.weight"] = random(2 * ffn, dim)
+            weights[f"{gating}.linear_out.weight"] = random(dim, ffn)
+    return weights
+
+
+@torch.inference_mode()
+def test_packed_depformer_matches_unpacked_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch.manual_seed(0)
+    spec = replace(
+        DEPFORMER, dim=64, num_heads=4, num_layers=2, ffn_hidden=96, input_dim=128
+    )
+    packed = Depformer(spec).to(torch.bfloat16)
+    unpacked = Depformer(spec).to(torch.bfloat16)
+    weights = reference_weights(packed)
+    packed.load_reference_weights(weights)
+    monkeypatch.setattr(depformer_module.current_platform, "is_cpu", lambda: False)
+    unpacked.load_reference_weights(weights)
+    assert packed.linear is depformer_module.packed_linear
+    assert unpacked.linear is torch.nn.functional.linear
+
+    text_tokens = torch.tensor([3, 5, 7])
+    hidden_states = torch.randn(3, spec.input_dim, dtype=torch.bfloat16)
+    forced_codes = torch.randint(AUDIO_CARD, (3, spec.steps))
+    logits: dict[Depformer, list[torch.Tensor]] = {packed: [], unpacked: []}
+    for depformer, step_logits in logits.items():
+
+        def record(step_logits_BV: torch.Tensor) -> torch.Tensor:
+            step_logits.append(step_logits_BV)
+            return step_logits_BV.argmax(dim=-1)
+
+        depformer.generate(text_tokens, hidden_states, forced_codes, record)
+
+    assert len(logits[packed]) == spec.steps
+    torch.testing.assert_close(
+        torch.stack(logits[packed]),
+        torch.stack(logits[unpacked]),
+        atol=0.05,
+        rtol=0.02,
+    )
