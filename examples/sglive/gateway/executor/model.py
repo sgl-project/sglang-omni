@@ -771,10 +771,7 @@ class ModelCalls:
         elif self.cut_off and not pending.strip(" \t\r`").startswith(
             ("type ", "append ", "type_json ", "append_json ", "done ")
         ):
-            if yielded or not pending.strip():
-                return
-            else:
-                raise ValueError("Screen executor reached the output token limit")
+            return
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
 

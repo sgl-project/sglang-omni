@@ -315,15 +315,10 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         """A truncated coordinate or option could still parse as an executable action."""
         for line in ("click 500 5", "drag 20 30 40 5", "select 10 20 Sm"):
             stream = event({"content": line}) + event({}, "length")
-            with (
-                self.subTest(line=line),
-                self.assertRaisesRegex(ValueError, "output token limit"),
-            ):
-                await anext(self.line_actions(stream))
-
-    async def test_empty_token_limit_reply_can_retry(self) -> None:
-        stream = event({"content": ""}) + event({}, "length")
-        self.assertEqual([action async for action in self.line_actions(stream)], [])
+            with self.subTest(line=line):
+                self.assertEqual(
+                    [action async for action in self.line_actions(stream)], []
+                )
 
     async def test_token_limit_preserves_text_and_answers(self) -> None:
         """Long text can continue with append and long answers keep their last fragment."""
@@ -373,11 +368,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         stream.get_final_message = AsyncMock(
             return_value=MagicMock(stop_reason="max_tokens")
         )
-        with (
-            patched("executor", "STYLE", "line"),
-            self.assertRaisesRegex(ValueError, "output token limit"),
-        ):
-            await anext(agent.ask_model(AsyncMock(), "test", [], "", b"jpeg"))
+        with patched("executor", "STYLE", "line"):
+            actions = agent.ask_model(AsyncMock(), "test", [], "", b"jpeg")
+            self.assertEqual([action async for action in actions], [])
 
     async def route(
         self,

@@ -296,10 +296,12 @@ def test_a_question_in_plain_words_reaches_the_user_after_a_retry(
     ask.assert_awaited_once_with("Which one?")
 
 
+@pytest.mark.parametrize("fragment", ["", "click 500 5"])
 def test_a_cut_off_reply_gets_more_room_and_less_thinking(
     monkeypatch: pytest.MonkeyPatch,
+    fragment: str,
 ) -> None:
-    replies = [reply("", "length"), reply("key a\n"), reply("done Finished\n")]
+    replies = [reply(fragment, "length"), reply("key a\n"), reply("done Finished\n")]
     _, bodies, _, _ = run_task(monkeypatch, replies)
     limits = [body["max_tokens"] for body in bodies]
     assert limits == [LINE_MAX_TOKENS, 2 * LINE_MAX_TOKENS, LINE_MAX_TOKENS]
