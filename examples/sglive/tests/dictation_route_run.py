@@ -35,6 +35,7 @@ EXPECTED_APPS = {
     "切换到 Chrome": CHROME_NAMES,
     "启动浏览器": CHROME_NAMES + EDGE_NAMES + FIREFOX_NAMES,
 }
+EXPECTED_KEYS = {"帮我换一行": "Enter", "保存一下": "Control+s"}
 # (session, words, expected action or tuple of actions, optional expected text)
 CASES = [
     (OPENED, "第一条。", "type_text"),
@@ -183,6 +184,8 @@ async def main() -> int:
                 expected_args = {"text": expected_text[0] if expected_text else text}
             elif expected == "open_app":
                 expected_args = {"name": EXPECTED_APPS[text]}
+            elif expected == "press_key":
+                expected_args = {"key": EXPECTED_KEYS[text]}
             else:
                 expected_args = {}
             if isinstance(expected, tuple):
