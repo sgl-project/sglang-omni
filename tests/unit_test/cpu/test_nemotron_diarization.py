@@ -13,8 +13,12 @@ import torch
 import sglang_omni.platforms as platforms
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateRequest
+from sglang_omni.models.nemotron_diarization import config as config_module
 from sglang_omni.models.nemotron_diarization import stages
 from sglang_omni.models.nemotron_diarization.backend import PROFILES
+from sglang_omni.models.nemotron_diarization.config import (
+    NemotronDiarizationPipelineConfig,
+)
 from sglang_omni.models.nemotron_diarization.model import (
     NemotronDiarizationModel,
     RotaryEmbedding,
@@ -23,6 +27,7 @@ from sglang_omni.models.nemotron_diarization.model import (
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.step_scheduler import StepScheduler
+from sglang_omni.utils import cpu as cpu_utils
 
 SAMPLE_RATE = 16000
 
@@ -143,3 +148,32 @@ def test_cpu_encoder_output_ignores_padded_frames(
         padded = encoder(embeddings, valid_length)[:, :valid_length]
         unpadded = encoder(embeddings[:, :valid_length], valid_length)
     torch.testing.assert_close(padded, unpadded, rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "is_cpu, cpu_count, max_concurrency, env_defaults, expected",
+    [
+        (True, 512, 1, {}, "32"),
+        (True, 512, 4, {}, "8"),
+        (True, 8, 1, {}, "8"),
+        (True, 2, 4, {}, "1"),
+        (True, 512, 1, {"OMP_NUM_THREADS": "64"}, "64"),
+        (False, 512, 1, {}, None),
+    ],
+)
+def test_cpu_stage_thread_default(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cpu: bool,
+    cpu_count: int,
+    max_concurrency: int,
+    env_defaults: dict[str, str],
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(config_module.current_platform, "is_cpu", lambda: is_cpu)
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: cpu_count)
+    config = NemotronDiarizationPipelineConfig(
+        model_path="unused", env_defaults=env_defaults
+    )
+    config.stage_named("diarization").factory.max_concurrency = max_concurrency
+    stage_environment = config.resolved_stage_env_defaults("diarization")
+    assert stage_environment.get("OMP_NUM_THREADS") == expected
