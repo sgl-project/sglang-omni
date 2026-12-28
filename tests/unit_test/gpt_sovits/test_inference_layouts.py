@@ -692,7 +692,11 @@ def test_padded_hubert_batches_match_each_clip_alone(
     reason="NVIDIA HuBERT graphs",
 )
 @torch.inference_mode()
-def test_hubert_graphs_match_the_encoder_for_one_clip_and_a_full_batch() -> None:
+def test_hubert_graphs_match_the_encoder_for_one_clip_and_a_full_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # note (XXXXRT666): cuDNN convolutions round to TF32 by default, which differs with the input length and would hide a leak from the padding.
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     encoder = small_reference_encoder("cuda")
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -714,4 +718,4 @@ def test_hubert_graphs_match_the_encoder_for_one_clip_and_a_full_batch() -> None
             outputs = [encoder.prompt_semantic_ids(clips) for clips in batches]
         for output, reference in zip(outputs, expected, strict=True):
             for row, other in zip(output, reference, strict=True):
-                torch.testing.assert_close(row, other, atol=1e-4, rtol=1e-4)
+                torch.testing.assert_close(row, other, atol=1e-5, rtol=1e-5)
