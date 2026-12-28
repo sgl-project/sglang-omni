@@ -29,7 +29,7 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     for (const url of ['file:///tmp/demo', 'javascript:alert(1)', 'https://name:password@example.invalid/']) {
         await assert.rejects(tool.execute({ ...open, url }, exec), /HTTP/);
     }
-    await assert.rejects(tool.execute({ ...open, action: 'click' }, exec), /labeled/);
+    await assert.rejects(tool.execute({ ...open, action: 'click' }, exec), /exact label/);
     await assert.rejects(tool.execute({ ...open, action: 'fill', element: '3', label: 'Text' }, exec), /Missing/);
     assert.equal(decisions.length, 0);
     await assert.rejects(tool.execute(open, exec), /declined/);
@@ -69,7 +69,7 @@ test('ending a task closes its private browser exactly once and invalidates the 
     await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
 });
 
-test('mailbox clicks review live drafts independently of button language', async () => {
+test('clicks review live drafts independently of button language and site', async () => {
     const turn = {};
     let tool, draft, reason;
     const browser = {
@@ -86,13 +86,16 @@ test('mailbox clicks review live drafts independently of button language', async
         },
     }, x => x, x => x, async () => browser, undefined, turn);
     const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
-    for (const url of ['https://mail.google.com/', 'https://outlook.office.com/mail/']) {
+    for (const url of ['https://mail.google.com/', 'https://mail.example.org/']) {
         await tool.execute({ action: 'open', url }, exec);
         const click = label => tool.execute({ action: 'click', url, element: '1', label }, exec);
         draft = JSON.stringify({ from: 'sender@example.invalid', to: 'test@example.invalid', body: 'test' });
         for (const label of ['傳送', '送信', 'Enviar', 'Send now', 'Send and archive', 'Schedule send', 'Envoyer']) {
             turn.sendAttempted = false; // One approved click per user turn.
             assert.match(await click(label), /Delivery unconfirmed/);
+            assert.equal(reason, 'voxt-mail-send:' + draft);
+            turn.sendAttempted = false; // The model's word does not replace the review.
+            await tool.execute({ action: 'click', url, element: '1', label, changes: 'no' }, exec);
             assert.equal(reason, 'voxt-mail-send:' + draft);
         }
         turn.sendAttempted = false;
@@ -142,8 +145,8 @@ test('approval errors, unavailable Chrome and failed mailbox handoff stop both t
         }, x => x, x => x, async () => {
             if (stage === 'launch') throw Error('No Chrome');
             return {
-                run: async args => args.action === 'open' ? 'Opened' : { login: url },
-                resume: async () => false,
+                run: async args => 'Opened',
+                resume: async () => undefined,
                 close() {},
             };
         }, undefined, turn);
@@ -154,11 +157,11 @@ test('approval errors, unavailable Chrome and failed mailbox handoff stop both t
         else if (stage === 'launch') await assert.rejects(invoke('open'), /No Chrome/);
         else {
             await invoke('open');
-            await assert.rejects(invoke('read'), /Mailbox not found/);
+            await assert.rejects(invoke('sign_in'), /still asks to sign in/);
         }
         await end();
         await assert.rejects(invoke('open'), /new user request/);
         assert.throws(() => program({ action: 'read', app: 'org.example.Mail' }, undefined, turn), /new user request/);
-        assert.equal(asks, stage === 'resume' ? 4 : 1);
+        assert.equal(asks, stage === 'resume' ? 5 : 1);
     }
 });

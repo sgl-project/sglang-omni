@@ -350,10 +350,15 @@ CLICKED_CONTROL_JS = (
     "return null}"
 )
 
-# Note (Jiaxin Deng): each command of the path is sampled on its own, so its corners stay sharp.
-STROKES_JS = """d=>{const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+# Note (Jiaxin Deng): each segment is sampled on its own, so corners stay sharp, also where the letter is not repeated. Lengths start
+# again at each M, as rounding in a longer path moved the points, and a path that came in parts was drawn differently.
+STROKES_JS = r"""d=>{const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+const counts={M:2,L:2,H:1,V:1,C:6,S:4,Q:4,T:2},number=/[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/gi,parts=[];
+for(let [command,name] of d.matchAll(/([a-df-z])[^a-df-z]*/gi)){const count=counts[name.toUpperCase()],values=command.match(number)||[];
+if(!count)parts.push(command);else for(let i=0;i+count<=values.length;i+=count){parts.push(name+values.slice(i,i+count).join(' '));
+name={M:'L',m:'l'}[name]||name}}
 const at=length=>{const p=path.getPointAtLength(length);return [p.x,p.y]};const strokes=[];let data='',from=0;
-for(const part of d.match(/[a-df-z][^a-df-z]*/gi)||[]){data+=part;path.setAttribute('d',data);const to=path.getTotalLength();
+for(const part of parts){if(part[0]==='M'){data='';from=0}data+=part;path.setAttribute('d',data);const to=path.getTotalLength();
 if(/m/i.test(part[0]))strokes.push([]);const stroke=strokes.at(-1);if(to>from){if(!stroke.length)stroke.push(at(from+.01));
 const steps=Math.ceil((to-from)/Math.max(4,Math.min(16,(to-from)/12)));
 for(let i=1;i<=steps;i++)stroke.push(at(from+(to-from)*i/steps));from=to}}return strokes.filter(s=>s.length)}"""
@@ -371,6 +376,12 @@ ON_AREA_JS = (
 OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+# The document and where all such areas under a point are. The page may have moved if the first one is not among them later.
+# Note (Jiaxin Deng): whiteboards change the address and add a layer with each stroke, so neither means that the page moved.
+AREA_PLACES_JS = (
+    f"p=>{{{BIG_JS}const areas=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).filter(n=>n&&big(n));"
+    "return [performance.timeOrigin,areas.map(n=>n.getBoundingClientRect()).map(r=>[r.x,r.y,r.width,r.height])]}"
 )
 # Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (

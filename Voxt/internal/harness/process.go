@@ -27,6 +27,9 @@ import (
 //go:embed plugin/index.mjs
 var plugin []byte
 
+//go:embed plugin/originals.mjs
+var originalsPlugin []byte
+
 //go:embed plugin/computer.mjs
 var computerPlugin []byte
 
@@ -46,6 +49,7 @@ const (
 // process is a running dsh.
 type process struct {
 	*conn
+	id       string // of its conversation: the Snapshot's once dsh took a request, which is when dsh stores it
 	cmd      *exec.Cmd
 	stdin    io.Closer
 	versions bool   // the plugin is waiting for a backup before each edit
@@ -115,8 +119,9 @@ func (s *Session) open() error {
 		// A failed resume must never turn "continue" into a new conversation.
 		err = p.call(ctx, "session/resume", map[string]any{"sessionId": id})
 	}
+	p.id = id
 	_, versionErr := VersionDir(s.cfg.Home, id)
-	s.update(func(now *Snapshot) { now.ID, now.HasVersions = id, versionErr == nil })
+	s.update(func(now *Snapshot) { now.HasVersions = versionErr == nil })
 	if err != nil {
 		err = fmt.Errorf("%w %s", err, p.stderr())
 		if ctx.Err() != nil {
@@ -213,9 +218,14 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 			return dir, patch, err
 		}
 	}
+	// Not in dir, which goes with this process.
+	originals, err := json.Marshal(filepath.Join(cfg.Home, "originals"))
+	if err != nil {
+		return dir, patch, err
+	}
 	code := filepath.Join(dir, "index.mjs")
 	patch = filepath.Join(dir, "patch.yml")
-	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + "}\n"
+	yml := "- insert:\n    - id: voxt-host\n      name: " + code + "\n      config: {socket: " + filepath.Join(dir, "s") + ", home: " + string(originals) + "}\n"
 	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
 		// A missing optional module must not prevent ordinary tasks from starting.
 		if err := os.WriteFile(filepath.Join(dir, "computer.mjs"), computerPlugin, 0600); err == nil {
@@ -257,7 +267,7 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 		}
 		yml += "- id: llm-pi-ai\n  config: " + string(data) + "\n"
 	}
-	return dir, patch, errors.Join(os.WriteFile(code, plugin, 0o600), os.WriteFile(patch, []byte(yml), 0o600))
+	return dir, patch, errors.Join(os.WriteFile(code, plugin, 0o600), os.WriteFile(filepath.Join(dir, "originals.mjs"), originalsPlugin, 0o600), os.WriteFile(patch, []byte(yml), 0o600))
 }
 
 // needed is what stays of the environment when it is Bare.

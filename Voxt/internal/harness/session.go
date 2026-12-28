@@ -64,7 +64,8 @@ type Session struct {
 	// After dsh read what the user said while it worked: owed until it
 	// said something, idle until it used a tool.
 	owed, idle bool
-	nudged     bool // it was asked to go on (goOn), which is done once
+	nudged     bool   // it was asked to go on (goOn), which is done once
+	given      string // the answer before that
 }
 
 // asked is an open ask of dsh's.
@@ -358,7 +359,7 @@ func (s *Session) begin(text, backupDir, mode string) {
 	}
 	// Only a fresh user request can lift a refusal, never an automatic retry.
 	if enabled := backupDir != ""; enabled || s.p.versions {
-		reply, err := s.p.plugin(2*time.Second, "versions", s.Snapshot().ID, strconv.FormatBool(enabled))
+		reply, err := s.p.plugin(2*time.Second, "versions", s.p.id, strconv.FormatBool(enabled))
 		if err != nil || !reply.OK {
 			s.giveUp()
 			s.fail(&turnError{ReasonBackup, "could not configure file backups"})
@@ -403,7 +404,7 @@ func (s *Session) stop(by time.Time, owned map[int]bool, scanErr error, finish f
 		var got status
 		err := error(context.DeadlineExceeded)
 		if left := time.Until(by); left > 0 {
-			got, err = p.plugin(left, "cancel", now.ID, "")
+			got, err = p.plugin(left, "cancel", p.id, "")
 		}
 		cleanedEarly := finish()
 		if err != nil || !got.OK {
@@ -518,7 +519,7 @@ func (s *Session) atRest() {
 		return
 	}
 	if s.idle && !s.nudged && !s.exhausted() {
-		s.nudged = true
+		s.nudged, s.given = true, s.answer
 		s.prompt(goOn)
 		return
 	}

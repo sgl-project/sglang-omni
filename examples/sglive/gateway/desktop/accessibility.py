@@ -52,6 +52,12 @@ PRESSED_ROLES = (
 )
 # Listed roles that do the same wherever they are clicked; in a field the point places the caret.
 SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
+DIALOG_SUBROLES = (
+    "AXDialog",
+    "AXSystemDialog",
+    "AXApplicationDialog",
+    "AXApplicationAlertDialog",
+)
 # Fields of one line, where Enter submits.
 LINE_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
 TEXT_ROLES = (*LINE_ROLES, "AXTextArea")
@@ -260,6 +266,20 @@ def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
         if element is None or role in ROLES or role in PAGE_ROLES:
             break
     return None
+
+
+def is_in_dialog(element: AXUIElementRef | None) -> bool:
+    """Whether an element is in a sheet, an alert or a dialog, of an app or of a page."""
+    for _ in range(MAX_VISITS):
+        if element is None:
+            break
+        elif (
+            attribute(element, "AXRole") == "AXSheet"
+            or attribute(element, "AXSubrole") in DIALOG_SUBROLES
+        ):
+            return True
+        element = attribute(element, "AXParent")
+    return False
 
 
 def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
@@ -571,6 +591,34 @@ def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
     return False
 
 
+def is_control(element: AXUIElementRef) -> bool:
+    role = attribute(element, "AXRole")
+    return role in ROLES or role in PRESSED_ROLES
+
+
+def has_own_press(element: AXUIElementRef) -> bool:
+    if attribute(element, "AXRole") == "AXStaticText":
+        return False
+    error, actions = AX.AXUIElementCopyActionNames(element, None)
+    return bool(error) or "AXPress" in (actions or ())
+
+
+def pressable_parts(
+    element: AXUIElementRef | None, control: AXUIElementRef
+) -> list[AXUIElementRef] | None:
+    """What takes a click of its own between an element and the control around it; None outside of the control."""
+    parts = []
+    for _ in range(MAX_DEPTH):
+        if element is None:
+            return None
+        elif element == control:
+            return parts
+        elif is_control(element) or has_own_press(element):
+            parts.append(element)
+        element = attribute(element, "AXParent")
+    return None
+
+
 def press_control(
     control: Control,
     x: float,
@@ -623,22 +671,18 @@ def press_control(
         raise ControlMoved(f"Control is covered by {cover}; look again")
     # In a fresh Chromium page AXPress can return success without sending a DOM click.
     # Choose the pointer before pressing. Retrying an uncertain press could submit twice.
-    if chromium and direct and control.get("in_page") and control["role"] == "button":
-        if not chain:
-            return False
-        hit_role = attribute(chain[0], "AXRole")
-        if len(chain) == 1 and hit_role in ("AXStaticText", "AXImage"):
-            return False
-        # A text span can have its own group inside the button. Avoid clicking
-        # through a nested control or a group whose actions we cannot read.
-        if (
-            len(chain) == 2
-            and hit_role == "AXStaticText"
-            and attribute(chain[1], "AXRole") == "AXGroup"
-        ):
-            error, actions = AX.AXUIElementCopyActionNames(chain[1], None)
-            if not error and actions is not None and "AXPress" not in actions:
-                return False
+    if (
+        chromium
+        and direct
+        and control.get("in_page")
+        and control["role"] in (*SAME_ANYWHERE, "row")
+        # Note (Jiaxin Deng): a click handler inside a list row, as in Slack, does not hear a press of the row itself.
+        and not any(
+            is_control(item) or (control["role"] != "row" and has_own_press(item))
+            for item in chain
+        )
+    ):
+        return False
     if held and not double:
         # An accessibility press cannot carry a held key. A click on the label of a web control does.
         return False

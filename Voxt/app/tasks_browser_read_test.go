@@ -48,7 +48,7 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 			if item.permissions.browser != "" || slices.Contains(run.did, "allow grant") {
 				t.Fatal("stale button granted a different read")
 			}
-			click(t, r.tt, "Allow reads for this turn")
+			click(t, r.tt, "Allow this site for this turn")
 			if !r.a.tasksSettingsModel().CanRevoke {
 				t.Fatal("cannot revoke")
 			}
@@ -83,8 +83,8 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 			for _, id := range []string{"login", "resume", "click", "fill", "send"} {
 				ask := harness.Ask{ID: id, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","label":"Send"}`}}
 				if id == "login" || id == "resume" {
-					ask.MailProvider = "Gmail"
-					ask.MailResume = id == "resume"
+					ask.SignIn = "mail.google.com"
+					ask.SignedIn = id == "resume"
 				}
 				if id == "fill" {
 					ask.Step.Input = `{"action":"fill"}`
@@ -94,7 +94,7 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 				}
 				r.change(item, func(s *harness.Snapshot) { s.Asks = []harness.Ask{ask} })
 				r.a.allowTaskReads(item.id, id)
-				if slices.Contains(run.did, "allow "+id) || r.has("Allow reads for this turn") {
+				if slices.Contains(run.did, "allow "+id) || r.has("Allow this site for this turn") {
 					t.Fatal(id, run.did)
 				}
 				read("after-"+id, site, false)
@@ -207,6 +207,109 @@ func TestTaskOpenAndReadPage(t *testing.T) {
 	}
 }
 
+// One choice covers the pages of a site, also when the task opens the next one
+// or the user allows a click there. Leaving the site or a refusal ends it.
+func TestTaskSiteGrant(t *testing.T) {
+	const site = "https://example.org"
+	r := newPanelRig(t)
+	item := r.begin("count the reports")
+	run := item.run.(*fakeTask)
+	step := func(id, action, page string) harness.Ask {
+		ask := harness.Ask{ID: id, Matched: true, Step: harness.Step{ID: id, Tool: "voxt_browser", Input: `{"action":"` + action + `","url":"` + page + `"}`}}
+		switch action {
+		case "open":
+			ask.BrowserPage = page
+		case "read":
+			ask.BrowserOrigin = siteOf(page)
+		}
+		return ask
+	}
+	show := func(ask harness.Ask, auto bool) {
+		t.Helper()
+		r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
+		if slices.Contains(run.did, "allow "+ask.ID) != auto || item.needsTaskReply(ask.ID) == auto {
+			t.Fatalf("%s: %v", ask.ID, run.did)
+		}
+		if asks := item.snap.State == harness.Asking; asks == auto {
+			t.Fatalf("%s: the card asks: %v", ask.ID, asks)
+		}
+	}
+	grant := func(id string) {
+		t.Helper()
+		show(step(id, "open", site+"/page/1"), false)
+		click(t, r.tt, "Allow this site for this turn")
+	}
+	grant("first")
+	if !r.a.tasksSettingsModel().CanRevoke {
+		t.Fatal("cannot revoke")
+	}
+	show(step("read 1", "read", site+"/page/1"), true)
+	show(step("open 2", "open", site+"/page/2"), true)
+	show(step("read 2", "read", site+"/page/2"), true)
+	show(step("click", "click", site+"/page/2"), false)
+	r.a.replyTask(item.id, "click", true)
+	show(step("read 3", "read", site+"/page/2"), true)
+	show(step("fill", "fill", site+"/page/2"), false)
+	r.a.replyTask(item.id, "fill", false)
+	show(step("refused", "read", site+"/page/2"), false)
+
+	grant("before query")
+	query := step("query", "open", site+"/list?p=2")
+	query.BrowserPage = "" // the harness offers no reuse for it
+	show(query, false)
+	r.a.replyTask(item.id, "query", true)
+	show(step("read query", "read", site+"/list?p=2"), true)
+	r.a.revokeTaskPermissions()
+
+	// An open asks for its page in the same step, and the card says so.
+	again := step("same step", "open", site+"/page/1")
+	again.BrowserPage, again.BrowserOrigin, again.BrowserRead = "", site, true
+	show(again, false)
+	if !r.has("Share this page’s text and controls with your task model?") {
+		t.Fatal(r.tt.Texts())
+	}
+	click(t, r.tt, "Allow this site for this turn")
+	show(step("read again", "read", site+"/page/1"), true)
+	r.a.revokeTaskPermissions()
+
+	send := step("send", "click", site+"/")
+	send.Mail = &harness.MailReview{To: "qa@example.invalid", Body: "test"}
+	for _, ask := range []harness.Ask{
+		step("other site", "open", "https://example.com/"), step("subdomain", "open", "https://a.example.org/"),
+		step("suffix", "open", site+".example.com/"), step("click elsewhere", "click", "https://example.com/"), send,
+	} {
+		grant("before " + ask.ID)
+		show(ask, false)
+		r.a.replyTask(item.id, ask.ID, true)
+		show(step("after "+ask.ID, "read", site+"/page/1"), false)
+	}
+	// An address with a port asks, but the default one is the same site and keeps the choice.
+	grant("before port")
+	port := step("port", "open", "https://EXAMPLE.org:443/page/2")
+	port.BrowserPage = "" // the harness offers no reuse for it
+	show(port, false)
+	r.a.replyTask(item.id, "port", true)
+	show(step("after port", "open", site+"/page/2"), true)
+	act := step("act", "click", site+"/page/2")
+	act.BrowserAct = site
+	show(act, true)
+	show(step("other port", "open", site+":8443/"), false)
+	r.a.replyTask(item.id, "other port", true)
+
+	// It ends with the turn, for pages and for clicks.
+	for _, next := range []harness.Ask{step("next open", "open", site+"/page/2"), {ID: "next act", Matched: true, BrowserAct: site, Step: act.Step}} {
+		grant("before " + next.ID)
+		r.change(item, func(s *harness.Snapshot) {
+			s.Started, s.State, s.Asks = s.Started.Add(time.Second), harness.Working, nil
+		})
+		show(next, false)
+		r.a.replyTask(item.id, next.ID, true)
+	}
+	grant("before revoke")
+	r.a.revokeTaskPermissions()
+	show(step("revoked", "open", site+"/page/2"), false)
+}
+
 func TestTaskMailReadGrant(t *testing.T) {
 	r := newPanelRig(t)
 	item := r.begin("read Apple Mail")
@@ -306,7 +409,7 @@ func TestTaskControlRefusalLastsOneTurn(t *testing.T) {
 	}
 	r.change(item, func(s *harness.Snapshot) {
 		other := s.Asks[0]
-		other.ID, other.MailProvider = "login", "Gmail"
+		other.ID, other.SignIn = "login", "mail.google.com"
 		s.Asks = []harness.Ask{other}
 	})
 	if !r.a.panel.open || !item.needsTaskReply("login") {
