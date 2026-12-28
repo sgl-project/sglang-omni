@@ -68,6 +68,24 @@ def push_text_chunks(
         )
 
 
+def test_segmenter_stopped_before_start_skips_queued_text() -> None:
+    """A late worker must exit without sending speech after the stage stopped."""
+    scheduler = MingStreamingSegmenterScheduler(
+        config=SegmenterConfig(segment_min_tokens=2, first_segment_min_tokens=2)
+    )
+    push_text_chunks(scheduler, "late", iter(["Hello world."]))
+    scheduler.stop()
+
+    thread = run_scheduler(scheduler)
+    try:
+        thread.join(timeout=1.0)
+        assert not thread.is_alive()
+        assert scheduler.outbox.empty()
+    finally:
+        scheduler.stop()
+        thread.join(timeout=1.0)
+
+
 def test_segmenter_emits_sentence_then_finalizes_on_done():
     cfg = SegmenterConfig(
         segment_min_tokens=2,

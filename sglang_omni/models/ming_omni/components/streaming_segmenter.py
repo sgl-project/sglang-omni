@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import queue as _queue_mod
+import threading
 import time
 from dataclasses import dataclass
 
@@ -75,6 +76,8 @@ class MingStreamingSegmenterScheduler:
         self.config = config or SegmenterConfig()
         self.token_count_fn = token_count_fn or default_token_count
         self.target_stage = target_stage
+        self.shutdown_lock = threading.Lock()
+        self.stop_requested = False
         self.running = False
         self.states: dict[str, RequestState] = {}
 
@@ -83,7 +86,8 @@ class MingStreamingSegmenterScheduler:
         pass
 
     def start(self) -> None:
-        self.running = True
+        with self.shutdown_lock:
+            self.running = not self.stop_requested
         while self.running:
             try:
                 msg = self.inbox.get(timeout=0.1)
@@ -102,7 +106,9 @@ class MingStreamingSegmenterScheduler:
                 self.states.pop(msg.request_id, None)
 
     def stop(self) -> None:
-        self.running = False
+        with self.shutdown_lock:
+            self.stop_requested = True
+            self.running = False
 
     def abort(self, request_id: str) -> None:
         state = self.states.get(request_id)
