@@ -9,7 +9,7 @@ import json
 import logging
 import struct
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -47,6 +47,7 @@ from sglang_omni.serve.realtime.control import (
     UnitCompleted,
     Updated,
 )
+from sglang_omni.serve.realtime.lateness import SUSTAINED_LATE_UNITS
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     RealtimeSessionManager,
@@ -732,12 +733,22 @@ async def test_a_cancel_tells_the_adapter_how_much_input_came_before_it() -> Non
 
 
 @pytest.mark.asyncio
-async def test_an_adapter_with_several_units_reports_its_own_answers() -> None:
+async def test_an_adapter_with_several_units_reports_its_own_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class TwoUnitAdapter(GatedAdapter):
         max_unanswered_units = 2
 
     adapter = TwoUnitAdapter([])
     adapter.release.set()
+    reported = asyncio.Event()
+
+    async def report(session_id: str, is_behind: Callable[[], bool]) -> None:
+        assert is_behind()
+        reported.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime_module, "report_host_load", report)
     async with open_runtime(
         adapter, capabilities=Capabilities(reports_unit_lateness=True)
     ) as runtime:
@@ -749,6 +760,14 @@ async def test_an_adapter_with_several_units_reports_its_own_answers() -> None:
         assert adapter.unit_answered is not None
         adapter.unit_answered()
         assert len(runtime.lateness.ages_ms) == 1
+        assert runtime.host_load_task is None
+        runtime.lateness.unit_ms = -1.0
+        runtime.lateness.late_streak = SUSTAINED_LATE_UNITS - 1
+        adapter.unit_answered()
+        host_load_task = runtime.host_load_task
+        await asyncio.wait_for(reported.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+
+    assert host_load_task is not None and host_load_task.cancelled()
 
 
 def ready_observation(

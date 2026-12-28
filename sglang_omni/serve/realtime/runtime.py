@@ -45,6 +45,7 @@ from sglang_omni.serve.realtime.control import (
     UnitCompleted,
     Updated,
 )
+from sglang_omni.serve.realtime.host_load import report_host_load
 from sglang_omni.serve.realtime.lateness import UnitLatenessMonitor
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
@@ -184,6 +185,7 @@ class SessionRuntime:
             if capabilities.reports_unit_lateness
             else None
         )
+        self.host_load_task: asyncio.Task[None] | None = None
         self.pump_task: asyncio.Task[None] | None = None
         self.watchdog_task: asyncio.Task[None] | None = None
         self.close_task: asyncio.Task[None] | None = None
@@ -1206,6 +1208,14 @@ class SessionRuntime:
             self.lateness.unit_answered(
                 time.monotonic(), queued_output_bytes=self.output_buffer.queued_bytes
             )
+        if self.lateness.is_behind and (
+            self.host_load_task is None or self.host_load_task.done()
+        ):
+            self.host_load_task = asyncio.create_task(
+                report_host_load(self.session_id, lambda: self.lateness.is_behind)
+            )
+        else:
+            pass
 
     async def run_close(self, reason: str, event_id: str | None = None) -> None:
         self.close_reason = reason
@@ -1213,6 +1223,10 @@ class SessionRuntime:
             logger.info(
                 f"Realtime session {self.session_id} pace: {self.lateness.summary()}"
             )
+            if self.host_load_task is not None:
+                self.host_load_task.cancel()
+            else:
+                pass
         else:
             pass
         # Note (Junnan Li): Set CLOSING under the command lock, then release it: adapter
