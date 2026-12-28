@@ -36,6 +36,7 @@
   "Choose the 3D-Speaker CAM++ model": "选择 3D-Speaker CAM++ 模型",
   "Enable voiceprint matching": "启用声纹匹配",
   "Could not verify the local CAM++ model or encoder. Voiceprint matching is off.": "无法验证本地 CAM++ 模型或编码器。声纹匹配未开启。",
+  "Key takeaways": "核心结论",
   "To-dos": "待办",
   "Search meetings": "搜索会议",
   "Previous page": "上一页",

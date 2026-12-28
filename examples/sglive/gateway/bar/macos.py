@@ -488,9 +488,7 @@ def style_button(
         AppKit.NSAttributedString.alloc().initWithString_attributes_(
             title,
             {
-                AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_weight_(
-                    size, AppKit.NSFontWeightMedium
-                ),
+                AppKit.NSFontAttributeName: bar_font(size / BAR_SCALE, True),
                 AppKit.NSForegroundColorAttributeName: text_color(color),
                 AppKit.NSParagraphStyleAttributeName: paragraph,
             },

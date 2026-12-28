@@ -162,6 +162,7 @@ type rewriteBoxViewState struct {
 	Alpha                           float32
 	Palette, ReadingFont            string
 	DarkFace                        bool // note (luojiaxuan): settings.Overlay.Dark
+	BlackFace                       bool // settings.Appearance.Theme == black
 }
 
 // rewriteBoxActions are the input box's user intents.

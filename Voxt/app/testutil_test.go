@@ -52,6 +52,9 @@ func failListModels(context.Context, settings.Provider, string, *http.Client) ([
 }
 
 func TestMain(m *testing.M) {
+	// Install this before any test or helper process can build an app: the
+	// real Keychain has no login keychain in the tests' temporary HOME.
+	newKeyring = func() keyring { return &memKeys{m: map[string]string{}} }
 	// The tests read testdata/, docs/ and scripts/ by their paths from the
 	// module root, one level up; a test process started from there stays.
 	if _, err := os.Stat("go.mod"); err != nil {

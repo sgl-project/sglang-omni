@@ -268,13 +268,15 @@ func (a *app) sessionChips() []sessionChipViewState {
 	}
 	list := a.sessions() // one session too: the row's "+" adds the next
 	chips := make([]sessionChipViewState, len(list))
+	// Keep the selected chip the same width when switching to a task.
+	hasTaskTabs := a.prefs.Features.TasksOn && (len(a.panel.ids) > 0 || a.panel.draft || a.tasks.newDraft != nil)
 	for i, p := range list {
 		chip := sessionChipViewState{ID: p.id, Title: cmpOr(p.name, p.title), Current: p.id == a.slot, Renaming: a.renaming && p.id == a.renameID}
 		if chip.Renaming {
 			chip.Title = p.title // the field's placeholder: what an empty name gives
 		}
 		most := sessionShortMax
-		if chip.Current {
+		if chip.Current && !hasTaskTabs {
 			most = sessionTitleMax // a name the user typed can be longer
 		}
 		if short := cutTitle(chip.Title, most); !chip.Renaming && short != chip.Title {

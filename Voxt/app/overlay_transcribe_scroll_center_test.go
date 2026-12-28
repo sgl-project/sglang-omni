@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -77,18 +78,15 @@ func TestTranscribeLongResultScrollsInEveryPreviewMode(t *testing.T) {
 }
 
 // TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode covers both the live
-// lines face and the compact working capsule, including after a card drag.
+// lines face and the compact working capsule at every card size, including the
+// compact face's Use transcript action. A compact title with controls is
+// centered in the room left of them; without controls it is centered over the
+// whole card, as is the live-lines working group.
 func TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode(t *testing.T) {
-	for _, dragged := range []bool{false, true} {
+	for _, size := range previewSizes(store.KindTranscribe) {
 		for _, liveLines := range []bool{false, true} {
-			t.Run(fmt.Sprintf("dragged-%t/live-lines-%t", dragged, liveLines), func(t *testing.T) {
-				a, _, _ := newTestApp(t)
-				a.updateSettings(func(s *settings.Settings) {
-					s.Overlay.LiveLines = liveLines
-					if dragged {
-						s.Features.CardFrames = map[string]settings.CardFrame{string(store.KindTranscribe): {W: 700}}
-					}
-				})
+			t.Run(fmt.Sprintf("%s/live-lines-%t", size.name, liveLines), func(t *testing.T) {
+				a := previewSizeApp(t, store.KindTranscribe, size, liveLines)
 				s := session.Snapshot{ID: "working", Kind: store.KindTranscribe, State: session.Recording, Partial: strings.Repeat("Meet at three tomorrow morning and bring the revised agenda. ", 12)}
 				snap(a, s)
 				s.State = session.Recognizing
@@ -96,16 +94,26 @@ func TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode(t *testing.T) {
 				if liveLines && a.ov.projection.view.Pill.LockedText == "" {
 					t.Fatal("the long preview did not retain its words for the working state")
 				}
-				tt := hudTester(a.overlayView, a.ov.frame.Width, a.ov.frame.Height)
-				frames(tt)
+				s.State = session.Composing
+				s.CanSkip = !liveLines
+				snap(a, s)
+				tt := drawPreview(a)
 				label := a.ov.projection.view.Pill.WorkingLabel
 				r, ok := tt.Find(label)
 				if !ok {
 					t.Fatalf("working label %q is not visible", label)
 				}
-				delta := r.X + r.W/2 - float32(a.ov.frame.Width)/2
+				wantCenter := float32(a.ov.frame.Width) / 2
+				if !liveLines && s.CanSkip {
+					skip, ok := tt.Find(i18n.T("Use transcript"))
+					if !ok {
+						t.Fatalf("no Use transcript beside working label %q", label)
+					}
+					wantCenter = (float32(layout.Pad+layout.WorkPadX) + skip.X - layout.WorkGap) / 2
+				}
+				delta := r.X + r.W/2 - wantCenter
 				if delta < -1 || delta > 1 {
-					t.Errorf("working label %q is at %+v in a %d-wide preview: center offset %.1f", label, r, a.ov.frame.Width, delta)
+					t.Errorf("working label %q is at %+v in a %d-wide preview: center offset %.1f from %.1f", label, r, a.ov.frame.Width, delta, wantCenter)
 				}
 			})
 		}

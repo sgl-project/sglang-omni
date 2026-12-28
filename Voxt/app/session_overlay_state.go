@@ -45,6 +45,8 @@ type sessionOverlayActions interface {
 	switchTaskSession(id string)
 	switchSession(id int)
 	newSession()
+	newRewriteSession()
+	newTaskSession()
 	deleteSession(id int)
 	askClearSessions()
 	renameSession(id int)
@@ -181,6 +183,8 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 		CanSwitch:     snapshot.Switchable && snapshot.State == session.Recording,
 		CanThink:      input.CanThink,
 		CanSkip:       snapshot.State == session.Composing && snapshot.CanSkip,
+		ReadOnly:      snapshot.ReadOnly,
+		Replace:       snapshot.Replace,
 	}
 	state.LiveText, state.LiveHint = pillLineFor(translator, snapshot, now)
 	noted := input.PillNoteText != "" && input.PillNoteID == snapshot.ID && snapshot.State == session.Recording

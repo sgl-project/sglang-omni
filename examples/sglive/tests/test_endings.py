@@ -131,7 +131,7 @@ def test_the_end_says_where_why_and_what_to_do_in_the_language_of_the_request(
     chinese = task == "保存这份文件"
     why_chinese, why, advice_chinese, advice = ENDINGS[reason]
     if chinese:
-        assert answer.startswith("做了 2 步后停下，最后一步：点击 Save。")
+        assert answer.startswith("执行 2 步后停止，最后一步：点击 Save。")
         assert why_chinese in answer and answer.endswith(advice_chinese)
     else:
         assert answer.startswith("Stopped after 2 steps, the last one: click Save. ")
@@ -150,7 +150,10 @@ def test_the_end_warns_about_a_send_that_asked_for_no_confirmation() -> None:
         return (await end(make_gateway(task, actions), actions, "no_command"))["answer"]
 
     chinese = asyncio.run(run("发给 Anna", [SEND]))
-    assert "有的操作可能已经生效，先看清楚再重做。" in chinese and "确认" not in chinese
+    assert (
+        "部分操作可能已生效，请先检查，再决定是否重做。" in chinese
+        and "确认" not in chinese
+    )
     english = asyncio.run(run("Send it", [SEND]))
     assert "Some actions may have taken effect, so check before" in english
     assert "confirm" not in english
@@ -185,4 +188,4 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
         return gateway.broadcast.await_args.args[0]
 
     message = asyncio.run(run())["message"]
-    assert message.startswith("做了 1 步后停下，最后一步：点击 Save。模型没有及时回答")
+    assert message.startswith("执行 1 步后停止，最后一步：点击 Save。模型响应超时")

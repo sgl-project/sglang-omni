@@ -172,8 +172,6 @@ func TestHomeActivityShowsCharacters(t *testing.T) {
 	a.act.gen++
 	frames(tester)
 	translator := i18n.CurrentTranslator()
-	tester = calendarTester(a)
-	frames(tester)
 	tip := homeActivityDate(translator, time.Now()) + " 1 result 12 characters"
 	square, ok := tester.Find(tip)
 	if !ok {
@@ -228,17 +226,8 @@ func TestHomeActivityViewState(t *testing.T) {
 	}
 }
 
-// Exercise the calendar controls separately from the embedded share card.
-func calendarTester(a *app) *ui.Tester {
-	return ui.NewTester(func(c *ui.Context) {
-		act := buildHomeActivityViewState(i18n.CurrentTranslator(), a.act.log, a.act.page, a.now(), a.hm.usage, a.prefs.Appearance.HomeStatsRange)
-		ui.Column(c).Width(620).Children(func() {
-			homeActivityCalendar(c, &act, a)
-			ui.Row(c).Children(func() { homeActivityNumbers(c, act.Stats, a) })
-		})
-	}, 760, 600)
-}
-
+// TestHomeActivityShows: Home shows the numbers, a day's square names it
+// and its results, and the arrows page.
 func TestHomeActivityShows(t *testing.T) {
 	a, tt := homeTester(t)
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
@@ -247,25 +236,10 @@ func TestHomeActivityShows(t *testing.T) {
 	frames(tt)
 	heading, hasActivity := tt.Find("Activity")
 	models, hasModels := tt.Find("Models")
-	if !hasActivity || !hasModels || heading.Y <= models.Y {
-		t.Fatal("expected Activity below Models")
+	if !hasActivity || !hasModels || heading.Y >= models.Y {
+		t.Fatal("expected Activity above Models")
 	}
-	title := a.insightsFaceOf(0, a.now()).Title
-	if !hasExact(tt, title) || hasExact(tt, "Less often") {
-		t.Fatal("expected only the first share card on Home")
-	}
-	if !hasExact(tt, "Share") || hasExact(tt, "View activity details") || hasExact(tt, "Show overview") {
-		t.Fatal("Home should offer only Share beside Activity")
-	}
-}
-
-func TestHomeCalendarControls(t *testing.T) {
-	a, home := homeTester(t)
-	untilActivity(t, home, "log read", func() bool { return a.act.loaded })
-	a.act.log.Add(time.Now(), activity.Result{})
-	tt := calendarTester(a)
-	frames(tt)
-	for _, s := range []string{"Less often", "More often"} {
+	for _, s := range []string{"Activity", "Less often", "More often"} {
 		if !hasExact(tt, s) {
 			t.Errorf("no %q: %q", s, firstTexts(tt))
 		}
@@ -302,18 +276,20 @@ func TestHomeCalendarControls(t *testing.T) {
 	if a.act.page != 0 {
 		t.Fatalf("back to today: page %d", a.act.page)
 	}
-
 }
 
-func TestHomeShowsSharedInsightsWithoutShareClick(t *testing.T) {
+func TestHomeInsightsRequireShareClick(t *testing.T) {
 	a, tt := homeTester(t)
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
 	frames(tt)
-	if a.share.insights.open {
-		t.Fatal("the share deck was opened to render Home")
+	if a.share.insights.open || hasExact(tt, "Me and Voxt, lately") {
+		t.Fatal("share card visible before clicking Share")
 	}
-	if !hasExact(tt, "Me and Voxt, lately") {
-		t.Fatalf("Home does not show the shared insights card: %q", tt.Texts())
+	clickControl(t, tt, "Share")
+	tt.Advance(shareSparkleLength)
+	frames(tt)
+	if !a.share.insights.open {
+		t.Fatal("Share did not open the deck")
 	}
 }
 
