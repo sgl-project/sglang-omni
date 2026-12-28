@@ -29,10 +29,11 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
+from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.model_loader.weight_utils import filter_safetensors_files_by_weight_name
 from sglang.srt.models.qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeSparseMoeBlock
 from sglang.srt.models.qwen3_vl_moe import Qwen3MoeLLMModel
-from sglang.srt.runtime_context import get_context
+from sglang.srt.runtime_context import get_context, get_parallel
 from transformers.models.qwen3_omni_moe.modeling_qwen3_omni_moe import (
     Qwen3OmniMoeTalkerRotaryEmbedding,
     apply_rotary_pos_emb,
@@ -528,6 +529,7 @@ def test_thinker_routes_every_unquantized_moe_layer_through_the_shared_decode_ma
     torch.nn.Module.__init__(moe_block)
     moe_topk = torch.nn.Identity()
     moe_block.topk = moe_topk
+    moe_block.gate = torch.nn.Identity()
     dense_mlp = torch.nn.Identity()
 
     class LayeredTextModel(torch.nn.Module):
@@ -569,6 +571,61 @@ def test_thinker_routes_every_unquantized_moe_layer_through_the_shared_decode_ma
         assert routed_topk is moe_topk
         assert wrapper.decode_live_rows is None
     assert wrapper.model.layers[1].mlp is dense_mlp
+
+
+@pytest.mark.accelerator
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("quant_config", [None, Fp8Config()], ids=["bf16", "fp8"])
+def test_a_token_goes_to_the_experts_its_exact_scores_choose(
+    quant_config: Fp8Config | None,
+) -> None:
+    """Scores rounded to bf16 would tie or swap close experts and send tokens to others."""
+    text_config = Qwen3OmniMoeTextConfig(
+        vocab_size=32,
+        hidden_size=64,
+        intermediate_size=64,
+        moe_intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        head_dim=32,
+        num_experts=128,
+        num_experts_per_tok=8,
+        max_position_embeddings=32,
+        tie_word_embeddings=True,
+    )
+    only_pipeline_rank = SimpleNamespace(
+        rank_in_group=0, world_size=1, is_first_rank=True, is_last_rank=True
+    )
+    with (
+        get_context().override_server_args(),
+        get_parallel().override(
+            pp_group=only_pipeline_rank,
+            pp_rank=0,
+            tp_rank=0,
+            moe_ep_rank=0,
+            moe_tp_rank=0,
+        ),
+        set_default_torch_dtype(torch.bfloat16),
+        torch.device("cuda"),
+    ):
+        thinker = Qwen3OmniThinkerForCausalLM(
+            Qwen3OmniMoeThinkerConfig(text_config=text_config),
+            quant_config=quant_config,
+        )
+    generator = torch.Generator("cuda").manual_seed(0)
+    gate = thinker.model.layers[0].mlp.gate
+    gate.weight.data.normal_(generator=generator)
+    hidden_states = torch.randn(
+        4096, 64, dtype=torch.bfloat16, device="cuda", generator=generator
+    )
+
+    scores, _ = gate(hidden_states)
+
+    exact_scores = hidden_states.double() @ gate.weight.double().T
+    assert torch.equal(
+        scores.topk(8).indices.sort().values, exact_scores.topk(8).indices.sort().values
+    )
 
 
 def thinker_with_moe(
