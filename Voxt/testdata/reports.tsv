@@ -157,3 +157,4 @@ report	fix	symptom	level	check
 #6168	#6229	Editing separate clauses around an English word suggests both clauses as one dictionary term	L	TestEditToSuggestion
 #5336	#5933	Meetings capture silence on the system track when the default output exposes input streams (such as BoomAudio)	M	testTapPCMBufferReadsTrailingTapBufferPastSilentSubdeviceInput
 #6607	#6610	Voice Translate opens the recording preview without reserving its first line	L	TestRecordingPreviewGeometrySequence
+#6615	#6619	Rewrite attaches clipboard, selection, or window images automatically instead of only composer paste or drop	L	TestShortcutsDoNotAttachAutomaticImages

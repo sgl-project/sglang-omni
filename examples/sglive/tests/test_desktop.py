@@ -5757,6 +5757,123 @@ def test_typing_keeps_the_field_checked_before_dispatch(
         assert events.count("key") == 1
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop input")
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        (None, None),
+        ("no click", "No focused text target"),
+        ("key after the click", "No focused text target"),
+        ("input of the user", "No focused text target"),
+        ("listed control", "No focused text target"),
+        ("app does not answer", "No focused text target"),
+        ("Chromium", "No focused text target"),
+        ("Electron", "No focused text target"),
+        ("unreadable clipboard", None),
+        ("routed text", "No focused text target"),
+        ("password entry", "Secure input"),
+        ("clipboard", "Clipboard changed"),
+        ("window during the paste", "Text focus changed"),
+        ("another app in between", "No focused text target"),
+        ("long wait", "No focused text target"),
+    ],
+)
+def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    change: str | None,
+    error: str | None,
+) -> None:
+    """WeChat shows the caret after a click but reports no focus, so every type failed and the click was repeated."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    paste.return_value.__enter__.return_value.owns_clipboard.return_value = (
+        change != "clipboard"
+    )
+    paste.return_value.__enter__.return_value.use_unicode = (
+        change == "unreadable clipboard"
+    )
+    typed = AsyncMock()
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(macos, "type_characters", typed)
+    if change == "Electron":
+        (tmp_path / "Contents/Frameworks/Electron Framework.framework").mkdir(
+            parents=True
+        )
+    else:
+        pass
+    app = Mock(**{"bundleURL.return_value.path.return_value": str(tmp_path)})
+    running = Mock(**{"runningApplicationWithProcessIdentifier_.return_value": app})
+    monkeypatch.setattr(macos.AppKit, "NSRunningApplication", running)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: change == "Chromium")
+    monkeypatch.setattr(ax, "secure_input", lambda: change == "password entry")
+    code = (
+        ax.AX.kAXErrorCannotComplete
+        if change == "app does not answer"
+        else ax.AX.kAXErrorNoValue
+    )
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyAttributeValue", lambda element, name, out: (code, None)
+    )
+    if change == "window during the paste":
+        monkeypatch.setattr(ax, "hides_focus", Mock(side_effect=[True, False]))
+    else:
+        pass
+
+    async def click_and_type() -> None:
+        fence = target
+        if change != "no click":
+            control = {"role": "field"} if change == "listed control" else None
+            page.press_listed = AsyncMock(return_value=False)
+            page.typing_target = None
+            if change == "Chromium":
+                # The click itself would ask the page for an answer.
+                page.typing_target = target
+            else:
+                await page.act(target, {"action": "click", "x": 500, "y": 500}, control)
+        if change == "key after the click":
+            await page.act(target, {"action": "key", "key": "Tab"})
+        elif change == "input of the user":
+            page.monitor.generation = 1
+            fence = replace(target, generation=1)
+        elif change == "another app in between":
+            page.asked = {target.pid + 1}
+            other = Mock(**{"processIdentifier.return_value": target.pid + 1})
+            monkeypatch.setattr(macos, "front_app", lambda: other)
+            monkeypatch.setattr(macos, "active_displays", lambda: {3: target.display})
+            monkeypatch.setattr(macos, "on_screen_windows", lambda: [])
+            page.foreground()
+        elif change == "long wait":
+            now = time.monotonic()
+            monkeypatch.setattr(
+                macos.time, "monotonic", lambda: now + macos.TYPING_TARGET_S
+            )
+        else:
+            pass
+        events.clear()
+        kind = "type_text" if change == "routed text" else "type"
+        await page.act(
+            fence, {"action": kind, "text": "hello"}, expected_text_focus=None
+        )
+
+    # Without an error the paste is still uncertain, which ends the step before a Return in the same reply.
+    expected = PlaywrightError if error else macos.Unanswered
+    with pytest.raises(expected, match=error or "does not say"):
+        asyncio.run(click_and_type())
+    pastes = error is None and change != "unreadable clipboard"
+    assert events.count("key") == (1 if pastes else 0)
+    if change == "unreadable clipboard":
+        assert typed.await_args.args[0] == "hello"
+    else:
+        typed.assert_not_awaited()
+    if pastes:
+        paste.assert_called_once_with("hello")
+        assert events[-1] == macos.UNSEEN_PASTE_GRACE_S
+    else:
+        pass
+
+
 class RebuiltField:
     """A page whose rebuild replaces its text field with a new element, as React does when a key of the field changes."""
 
@@ -9683,6 +9800,89 @@ def test_safari_does_not_queue_a_click_on_a_hung_page(
     assert "down" not in events
     asyncio.run(page.act(target, action))
     assert events.count("down") == (2 if kind == "double_click" else 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_safari_cancels_listed_press_and_drag_on_hung_page(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page, target, events = quartz_page
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "com.apple.Safari")
+    press_control = Mock(return_value=True)
+    monkeypatch.setattr(ax, "press_control", press_control)
+    control: ax.Control = {
+        "element": "btn",
+        "role": "button",
+        "name": "Next",
+        "rect": (10.0, 10.0, 30.0, 30.0),
+    }
+
+    hit = Mock(side_effect=[(ax.AX.kAXErrorCannotComplete, None), (0, 1)])
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyElementAtPosition", hit)
+    with pytest.raises(PlaywrightError, match="Safari did not answer"):
+        asyncio.run(
+            page.act(target, {"action": "click", "x": 200, "y": 200}, control=control)
+        )
+    press_control.assert_not_called()
+    assert (
+        asyncio.run(
+            page.act(target, {"action": "click", "x": 200, "y": 200}, control=control)
+        )["execution_method"]
+        == "accessibility"
+    )
+
+    drag_hit = Mock(
+        side_effect=[(0, 1), (ax.AX.kAXErrorCannotComplete, None), (0, 1), (0, 2)]
+    )
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyElementAtPosition", drag_hit)
+    drag_action = {"action": "drag", "x": 150, "y": 150, "to_x": 600, "to_y": 600}
+    with pytest.raises(PlaywrightError, match="Safari did not answer.*dragged"):
+        asyncio.run(page.act(target, drag_action))
+    assert "down" not in events
+    asyncio.run(page.act(target, drag_action))
+    assert events.count("down") == 1 and "drag" in events
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "action,verb",
+    [
+        ({"action": "enter"}, "pressed"),
+        ({"action": "key", "key": "Space"}, "pressed"),
+        ({"action": "hold", "key": "Space", "ms": 50}, "pressed"),
+        ({"action": "type", "text": "hello"}, "typed"),
+    ],
+)
+def test_safari_cancels_keyboard_action_on_hung_page(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    action: dict,
+    verb: str,
+) -> None:
+    page, target, events = quartz_page
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "com.apple.Safari")
+    responses = iter([(ax.AX.kAXErrorCannotComplete, None), (0, None)])
+    monkeypatch.setattr(
+        ax.AX,
+        "AXUIElementCopyAttributeValue",
+        lambda element, name, out: (
+            next(responses)
+            if name == "AXFocusedUIElement"
+            else (ax.AX.kAXErrorAttributeUnsupported, None)
+        ),
+    )
+    type_text = AsyncMock(return_value=False)
+    monkeypatch.setattr(page, "type_text", type_text)
+    with pytest.raises(PlaywrightError, match=f"Safari did not answer.*{verb}"):
+        asyncio.run(page.act(target, action))
+    assert "key" not in events
+    type_text.assert_not_called()
+    asyncio.run(page.act(target, action))
+    if action["action"] == "type":
+        type_text.assert_called_once()
+    else:
+        assert "key" in events
 
 
 def test_desktop_recaptures_when_focus_moves_during_elements(

@@ -44,6 +44,11 @@ func TestWhisperFinalBatchesQuietCuts(t *testing.T) {
 			if res.Text != tc.want || len(finals) != tc.requests {
 				t.Fatalf("%q in %d requests, want %q in %d requests", res.Text, len(finals), tc.want, tc.requests)
 			}
+			for i, final := range finals {
+				if got := final.Fields["max_new_tokens"]; got != "1024" {
+					t.Errorf("request %d: budget %q, want 1024", i, got)
+				}
+			}
 			audio, err := base64.StdEncoding.DecodeString(finals[0].Audio)
 			if err != nil {
 				t.Fatal(err)

@@ -16,8 +16,8 @@ import (
 // sampleRate is the runtime's (and VoxtNew's) audio rate.
 const sampleRate = 16000
 
-// tokenBudget is a Final's budget of new tokens for audio of d (Voxt's
-// postStopFinalMaxTokens).
+// tokenBudget is a Final request's budget of new tokens for its audio of d
+// (Voxt's postStopFinalMaxTokens, of a whole recording).
 func (t *ASRTuning) tokenBudget(d time.Duration) int {
 	if t.TokensPerSecond == 0 {
 		return t.MaxTokens
