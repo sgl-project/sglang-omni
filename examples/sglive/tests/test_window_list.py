@@ -7,7 +7,12 @@ import sys
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from gateway.desktop.window_list import MAX_HIDDEN_APPS, MAX_WINDOWS, describe_windows
+from gateway.desktop.window_list import (
+    MAX_HIDDEN_APPS,
+    MAX_WINDOWS,
+    describe_windows,
+    read_apps,
+)
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patched_all
@@ -93,6 +98,42 @@ def test_the_list_has_a_limit() -> None:
     assert hidden.count("App") == MAX_HIDDEN_APPS and "App 30," in hidden
 
 
+REGULAR, ACCESSORY = 0, 1
+
+
+def running_app(pid: int, name: str, policy: int = REGULAR) -> Mock:
+    app = Mock()
+    app.processIdentifier.return_value = pid
+    app.localizedName.return_value = name
+    app.activationPolicy.return_value = policy
+    return app
+
+
+def test_only_new_applications_are_asked_for_their_name() -> None:
+    notes, helper = running_app(1, "Notes"), running_app(9, "Helper", ACCESSORY)
+    known = read_apps([notes, helper], {}, [FRONT], REGULAR)
+    mail = running_app(3, "Mail")
+    known = read_apps([notes, helper, mail], known, [FRONT], REGULAR)
+    assert list(known.values()) == [(1, "Notes"), (9, None), (3, "Mail")]
+    for app in (notes, helper, mail):
+        app.activationPolicy.assert_called_once_with()
+
+
+def test_an_application_that_quit_is_forgotten_and_its_process_number_can_return() -> (
+    None
+):
+    notes, mail = running_app(1, "Notes"), running_app(1, "Mail")
+    known = read_apps([notes], {}, [], REGULAR)
+    assert read_apps([mail], known, [], REGULAR) == {mail: (1, "Mail")}
+
+
+def test_an_application_that_gets_its_dock_icon_late_is_found_with_its_window() -> None:
+    app = running_app(1, "Notes", ACCESSORY)
+    known = read_apps([app], {}, [], REGULAR)
+    app.activationPolicy.return_value = REGULAR
+    assert read_apps([app], known, [UNDER], REGULAR) == {app: (1, "Notes")}
+
+
 @pytest.mark.parametrize(
     "model, size", [("Qwen/Qwen3.8-27B", (1000, 1000)), ("kimi-k3", (1280, 720))]
 )
@@ -135,6 +176,8 @@ def test_the_list_needs_no_read_of_its_own(monkeypatch: pytest.MonkeyPatch) -> N
     page.monitor, page.asked, page.building = Mock(generation=0), set(), set()
     page.foreground()
     text = page.windows_on_screen(GRID)
+    assert page.windows_on_screen(GRID) == text
+    apps[0].activationPolicy.assert_called_once_with()
     assert "TextEdit: 100 100 600 900 (active)\nNotes:" in text
     assert text.endswith("no window on screen: Mail")
     read.assert_called_once_with()

@@ -4,6 +4,10 @@ application, nor what is under another window."""
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from AppKit import NSRunningApplication
 
 Rectangle = tuple[float, float, float, float]
 
@@ -12,6 +16,36 @@ MAX_HIDDEN_APPS = 12
 # Applications also keep windows of a few points that nobody sees.
 MIN_SIDE = 40
 SAMPLES = 10
+
+
+def read_apps(
+    running: Iterable[NSRunningApplication],
+    known: dict[NSRunningApplication, tuple[int, str | None]],
+    windows: Iterable[dict],
+    regular: int,
+) -> dict[NSRunningApplication, tuple[int, str | None]]:
+    """The process and name of each running application; the name is None without a Dock icon.
+
+    known is the last result. Asking macOS about every application took 9 ms per step, so only new ones are asked.
+    """
+    # Note (Jiaxin Deng): an application can get its Dock icon after its start, so one without it is asked again once
+    # it has a window. The key is the application, not its process number, which macOS gives to another one later.
+    with_window = {
+        window["kCGWindowOwnerPID"]
+        for window in windows
+        if window["kCGWindowLayer"] == 0
+    }
+    apps = {}
+    for app in running:
+        pid, name = known.get(app, (None, None))
+        if pid is None or (name is None and pid in with_window):
+            is_regular = app.activationPolicy() == regular
+            pid, name = (
+                app.processIdentifier(),
+                app.localizedName() if is_regular else None,
+            )
+        apps[app] = pid, name
+    return apps
 
 
 def inside(window: dict, display: Rectangle) -> Rectangle | None:
