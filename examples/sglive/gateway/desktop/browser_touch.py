@@ -46,9 +46,6 @@ class BrowserInput:
             logger.warning(f"Windows digitizer unavailable: {error}")
         return self.receiver
 
-    def active_task(self) -> asyncio.Task | None:
-        return self.gateway.task
-
     def native(self, is_escape: bool, is_client_input: bool = False) -> None:
         """Forward every native event. Only the supplementary contact can be superseded."""
         with self.order:
@@ -58,11 +55,13 @@ class BrowserInput:
             if is_escape or not is_client_input:
                 self.input_generation += 1
 
-    def contact(self, task: asyncio.Task, window: int) -> None:
+    def active_task(self) -> asyncio.Task | None:
+        """Exclude prompt replies before a packet is read and until its tap is delivered."""
+        task = self.gateway.task
         monitor = self.monitor
-        if monitor is None:
-            return
-        # A reply can clear the question before the event loop processes its tap.
+        # A non-activating prompt can leave the browser in the foreground.
+        if task is None or monitor is None or monitor.client_process_id is not None:
+            return None
         owner = self.gateway.question_owner
         if (
             owner is not None
@@ -71,10 +70,14 @@ class BrowserInput:
             and self.gateway.client_process_id is None
             and self.gateway.pending_confirm is None
         ):
+            return None
+        return task
+
+    def contact(self, task: asyncio.Task, window: int) -> None:
+        if task is not self.active_task():
             return
-        client = monitor.client_process_id
         process = window_process_id(window)
-        if not process or process == client:
+        if not process:
             return
         # A native notification already in the queue needs one turn to start its stop.
         self.loop.call_soon_threadsafe(
@@ -90,11 +93,9 @@ class BrowserInput:
         self, task: asyncio.Task, window: int, process: int, generation: int
     ) -> None:
         if (
-            task is not self.gateway.task
+            task is not self.active_task()
             or task.done()
             or self.receiver is None
-            or self.monitor is None
-            or process == self.monitor.client_process_id
             or not self.receiver.matches(window)
             or window_process_id(window) != process
         ):

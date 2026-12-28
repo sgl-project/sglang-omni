@@ -133,7 +133,7 @@ def test_queued_tap_cannot_interrupt_a_different_target(change: str) -> None:
         ):
             inputs.start(monitor)
             if change == "prompt ends":
-                monitor.client_process_id = 42
+                monitor.client_process_id = 77
             elif change in ("immediate reply", "deferred reply"):
                 gateway.executor = Mock(stopped=asyncio.Event())
                 gateway.question_owner = gateway.executor, task
@@ -154,7 +154,7 @@ def test_queued_tap_cannot_interrupt_a_different_target(change: str) -> None:
             elif change == "task finished":
                 task.cancel()
             else:
-                monitor.client_process_id = 42 if change == "prompt starts" else None
+                monitor.client_process_id = 77 if change == "prompt starts" else None
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             interrupt.assert_not_called()
@@ -244,12 +244,24 @@ def test_remove_only_registrations_still_owned(
         ),
         patch.object(win_digitizer, "create_window", return_value=42),
         patch.object(win_digitizer, "get_message", return_value=result),
-        patch.object(win_digitizer, "configure") as configure,
+        patch.object(win_digitizer, "register_devices", return_value=1) as register,
         patch.object(win_digitizer, "destroy_window") as destroy,
     ):
         win_digitizer.Receiver(Mock(), Mock(), browser_touch.BROWSERS).run()
         assert ("Windows digitizer unavailable" in caplog.text) == (result == -1)
-        configure.assert_called_with((1, 4), None)
+        setup, cleanup = register.call_args_list
+        for call, usages, flags, target in (
+            (setup, [1, 2, 4], 0x0100 | 0x2000, 42),  # INPUTSINK | DEVNOTIFY
+            (cleanup, [1, 4], 0x0001, None),  # REMOVE
+        ):
+            items, count, size = call.args
+            assert size == ctypes.sizeof(win_digitizer.Registration)
+            assert count == len(items) == len(usages)
+            assert sorted(item.usage for item in items) == usages
+            assert all(
+                (item.page, item.flags, item.target) == (0x0D, flags, target)
+                for item in items
+            )
         destroy.assert_called_once_with(42)
 
 
@@ -315,9 +327,10 @@ def test_no_ready_digitizer_uses_native_hooks(flags: int | OSError) -> None:
 
 def test_contact_held_across_task_start_requires_release() -> None:
     """A finger already on the screen must not stop a new task."""
-    task = None
+    task = Mock(spec=asyncio.Task)
+    current = Mock(return_value=None)
     contact = Mock()
-    receiver = win_digitizer.Receiver(lambda: task, contact, browser_touch.BROWSERS)
+    receiver = win_digitizer.Receiver(current, contact, browser_touch.BROWSERS)
     device = win_digitizer.Device.__new__(win_digitizer.Device)
     device.ids, device.length, device.down = {6}, 18, set()
     receiver.devices[42] = device
@@ -329,15 +342,19 @@ def test_contact_held_across_task_start_requires_release() -> None:
     header.size = offset + 8 + device.length
     receiver.buffer[offset + 8] = 6
     tip = {win_digitizer.TIP}
+
+    def read_input(*args):
+        current.return_value = task
+        return header.size
+
     with (
-        patch.object(win_digitizer, "read_input", return_value=header.size),
+        patch.object(win_digitizer, "read_input", side_effect=read_input),
         patch.object(win_digitizer, "foreground", return_value=55) as foreground,
         patch.object(receiver, "matches", return_value=True),
         patch.object(device, "decode", return_value=tip) as decode,
     ):
         receiver.packet(1)
         foreground.assert_not_called()
-        task = Mock(spec=asyncio.Task)
         receiver.packet(2)
         contact.assert_not_called()
         decode.return_value = set()
