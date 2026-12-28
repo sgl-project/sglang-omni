@@ -109,6 +109,20 @@ func TestRecordingPreviewGeometrySequence(t *testing.T) {
 					if result.mode != ovAnswer || !a.answer.open {
 						t.Errorf("result did not open the answer card in place: %+v", result)
 					}
+					if kind != store.KindTranscribe {
+						previewIndex := 0
+						for i, frame := range sequence[:len(sequence)-1] {
+							if frame.mode == ovRecording {
+								previewIndex = i
+							}
+						}
+						preview := sequence[previewIndex]
+						for _, frame := range sequence[previewIndex+1:] {
+							if frame.w != preview.w || frame.x != preview.x {
+								t.Errorf("%s changed the preview width or left edge: preview=%+v frame=%+v", frame.step, preview, frame)
+							}
+						}
+					}
 				})
 			}
 		}
