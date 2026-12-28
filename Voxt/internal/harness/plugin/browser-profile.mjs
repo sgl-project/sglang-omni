@@ -4,12 +4,6 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const mailboxes = new Set(['mail.google.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.cloud.microsoft']);
-
-// Mail can be sent from here. These windows never get a choice for the whole site.
-export function mailboxOrigin(url) {
-    return url.protocol === 'https:' && !url.port && mailboxes.has(url.hostname);
-}
 
 async function privateDirectory(path) {
     await mkdir(path, { mode: 0o700, recursive: true });

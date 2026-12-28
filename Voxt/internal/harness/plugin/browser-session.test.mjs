@@ -46,7 +46,7 @@ function fixture(visible = false) {
         querySelectorAll: selector => selector === 'video' ? [] : [button],
     };
     const world = createContext({
-        origin, location: new URL(url), document, addEventListener: listen, clearTimeout,
+        URL, origin, location: new URL(url), document, addEventListener: listen, clearTimeout,
         MutationObserver: class { disconnect() {} observe() {} },
         getComputedStyle: e => ({ visibility: 'visible', cursor: e.cursor }), Event: class {},
     });
@@ -251,9 +251,9 @@ test('a redirect to a sign-in page or an unusable address is not offered for rea
     }
 });
 
-test('the address of a mailbox window is not reported while the user holds it or outside the mailbox', async () => {
+test('the address of a signed-in window is not reported while the user holds it or outside the site', async () => {
     const s = await ready(true, inbox);
-    assert.equal(await s.browser.verify(new URL(inbox), fresh()), undefined); // never for the whole site
+    assert.ok(await s.browser.verify(new URL(inbox), fresh())); // a mailbox is a site like any other
     s.navigate(gmail + '/mail/#inbox/1', true);
     assert.match(await s.browser.moved(new URL(inbox), fresh()), /#inbox\/1 /);
     s.navigate(gmail + '/mail/#inbox?compose=new', true);
@@ -261,13 +261,8 @@ test('the address of a mailbox window is not reported while the user holds it or
     s.windowState = 'normal';
     assert.equal(await s.browser.moved(new URL(inbox), fresh()), undefined);
     s.windowState = 'minimized';
-    // Where the user left the window can hold what they searched for.
-    for (const view of ['/mail/#search/private', '/mail/#label/private', '/mail/?q=private', '/mail/private']) {
-        s.navigate(gmail + view, true);
-        const said = await s.browser.moved(new URL(inbox), fresh());
-        assert.match(said, /another view/);
-        assert.doesNotMatch(said, /private/);
-    }
+    s.navigate(gmail + '/mail/?code=private', true);
+    assert.doesNotMatch(await s.browser.moved(new URL(inbox), fresh()), /private/);
     s.navigate('https://outside.example/private');
     assert.doesNotMatch(await s.browser.moved(new URL(inbox), fresh()), /outside|private/);
 });
@@ -507,16 +502,47 @@ test('rows, roles, links and selects are listed with what is needed to use them'
     assert.equal(tool.reasons.length, 10, 'each action has its own approval');
 });
 
-test('a mailbox window lists its own folders but no address that leads out of it', async () => {
+test('a signed-in window lists no address that leads out of its site', async () => {
     base = inbox;
     const s = fixture(true);
     varied(s);
     base = url;
+    const all = s.document.querySelectorAll;
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : [...all(selector), node('a', { href: 'https://other.example/reset/private' }, 'Reset'), node('a', { href: '/mail/?%63ode=private' }, 'Continue')];
     await s.run({ action: 'open', url: inbox });
     await s.browser.resume(new URL(inbox));
     const page = await s.run({ action: 'read', url: inbox });
     assert.match(page, /"Sent"/);
-    assert.doesNotMatch(page, /href|"Next"/);
+    assert.match(page, /\["Next","\/mail\/next"\]/);
+    assert.doesNotMatch(page, /other\.example|private/);
+});
+
+test('in a signed-in mailbox the action decides what asks, as on any site', async () => {
+    const mail = 'https://outlook.live.com/mail/', act = 'voxt-browser-act:https://outlook.live.com', ask = 'voxt-browser-action';
+    const s = fixture(true), tool = toolFor(s);
+    await tool.run({ action: 'sign_in', url: mail });
+    const message = node('div', { role: 'option' }, 'Bank Please confirm your order and update your address before Friday, or reply to this message');
+    for (const [target, changes, want] of [
+        [node('button', {}, '其他'), 'no', act], [message, 'no', act], [message, 'yes', ask],
+        [node('div', { role: 'option' }, 'Delete all'), 'no', ask], // short enough to be a command
+        [Object.assign(node('div', { role: 'option' }, message.innerText), { title: 'Delete all' }), 'no', ask],
+        [Object.assign(node('button', { role: 'option' }, 'Continue'), { type: 'submit', form: { method: 'post', querySelector: () => ({}), querySelectorAll: () => [] } }), 'no', ask],
+        ...['Send', 'Archive', '存档', '答复', '删除', 'Move to', '标记为已读', 'Report junk'].map(label => [node('button', {}, label), 'no', ask]),
+        [node('div', { role: 'checkbox' }, 'Not starred'), 'no', ask],
+    ]) {
+        s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
+        s.world.URL = URL;
+        await tool.run({ action: 'read', url: mail });
+        assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://outlook.live.com');
+        const click = tool.run({ action: 'click', url: mail, element: '1', label: target.innerText, changes });
+        if (target.innerText === 'Send') {
+            await assert.rejects(click, /Could not verify the sender/);
+            continue;
+        }
+        await click;
+        assert.equal(tool.reasons.at(-1), want, target.innerText + changes);
+    }
+    tool.end();
 });
 
 test('the choice for a site covers what only finds or shows something, and the rest asks', async () => {
@@ -608,9 +634,20 @@ test('any site can ask the user to sign in, and an account on another site needs
     assert.equal(tool.reasons.at(-2), 'voxt-browser-once'); // with an account, an address that no page listed asks
     assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://personal.example');
     s.windowState = 'normal'; // the user works in the window
+    wait.user = 0;
+    const count = tool.reasons.length;
     await assert.rejects(tool.run({ action: 'open', url: 'https://personal.example/board/2' }), /paused/);
-    s.windowState = 'minimized';
+    assert.equal(tool.reasons.length, count); // a step that cannot run does not ask
+    wait.user = 60000;
+    setTimeout(() => { s.windowState = 'minimized'; }, 50);
+    await tool.run({ action: 'read', url: 'https://personal.example/board/1' });
+    assert.equal(tool.reasons.length, count + 1);
+    assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://personal.example'); // the site's choice still covers it
     await assert.rejects(tool.run({ action: 'open', url: 'https://other.example/' }), /only opens pages of https:\/\/personal\.example/);
+    s.hang = 'Browser.getWindowForTarget'; // Chrome no longer answers, and the user stops the task
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 20);
+    await assert.rejects(tool.run({ action: 'read', url: 'https://personal.example/board/1' }, stop.signal));
     tool.end();
 
     const refused = start();

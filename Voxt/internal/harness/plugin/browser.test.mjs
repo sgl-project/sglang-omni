@@ -69,7 +69,7 @@ test('ending a task closes its private browser exactly once and invalidates the 
     await assert.rejects(tool.execute({ ...args, action: 'read' }, exec), /Open the task browser first/);
 });
 
-test('mailbox clicks review live drafts independently of button language', async () => {
+test('clicks review live drafts independently of button language and site', async () => {
     const turn = {};
     let tool, draft, reason;
     const browser = {
@@ -86,13 +86,16 @@ test('mailbox clicks review live drafts independently of button language', async
         },
     }, x => x, x => x, async () => browser, undefined, turn);
     const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
-    for (const url of ['https://mail.google.com/', 'https://outlook.office.com/mail/']) {
+    for (const url of ['https://mail.google.com/', 'https://mail.example.org/']) {
         await tool.execute({ action: 'open', url }, exec);
         const click = label => tool.execute({ action: 'click', url, element: '1', label }, exec);
         draft = JSON.stringify({ from: 'sender@example.invalid', to: 'test@example.invalid', body: 'test' });
         for (const label of ['傳送', '送信', 'Enviar', 'Send now', 'Send and archive', 'Schedule send', 'Envoyer']) {
             turn.sendAttempted = false; // One approved click per user turn.
             assert.match(await click(label), /Delivery unconfirmed/);
+            assert.equal(reason, 'voxt-mail-send:' + draft);
+            turn.sendAttempted = false; // The model's word does not replace the review.
+            await tool.execute({ action: 'click', url, element: '1', label, changes: 'no' }, exec);
             assert.equal(reason, 'voxt-mail-send:' + draft);
         }
         turn.sendAttempted = false;

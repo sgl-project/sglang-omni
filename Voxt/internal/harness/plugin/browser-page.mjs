@@ -88,7 +88,7 @@ export function compose(node) {
 
 // What a control says when using it sends, buys, deletes or changes something.
 // A second check: the model has judged the click already, in any language.
-export const acts = /\b(?:send|submit|post|publish|share|reply|comment|buy|purchase|pay|donate|order now|place (?:your |an? )?order|check ?out|subscribe|unsubscribe|book|reserve|delete|remove|discard|erase|clear all|trash|archive|cancel (?:my |your |the |this )?\w+|confirm|accept|agree|approve|allow|authori[sz]e|grant|connect|install|download|upload|import|save|apply|update|create|add|join|follow|unfollow|like|vote|rate|report|block|invite|register|sign (?:in|up|out)|log ?(?:in|out|off)|merge|deploy|transfer|withdraw|start (?:a |your |my )?(?:free )?trial)\b|取消\S|发送|发布|发表|提交|回复|评论|转发|分享|购买|支付|付款|下单|结算|订阅|退订|预订|预约|删除|移除|清空|清除|丢弃|归档|确认|确定|同意|接受|批准|授权|允许|安装|下载|上传|导入|保存|应用|更新|创建|新建|添加|加入|关注|点赞|投票|举报|拉黑|邀请|注册|登录|登入|登出|退出|注销|转账|提现|合并|部署/i;
+export const acts = /\b(?:send|submit|post|publish|share|reply|comment|buy|purchase|pay|donate|order now|place (?:your |an? )?order|check ?out|subscribe|unsubscribe|book|reserve|delete|remove|discard|erase|clear all|trash|archive|move to|mark (?:as|all)|flag|pin|star(?:red)?|snooze|mute|cancel (?:my |your |the |this )?\w+|confirm|accept|agree|approve|allow|authori[sz]e|grant|connect|install|download|upload|import|save|apply|update|create|add|join|follow|unfollow|like|vote|rate|report|block|invite|register|sign (?:in|up|out)|log ?(?:in|out|off)|merge|deploy|transfer|withdraw|start (?:a |your |my )?(?:free )?trial)\b|取消\S|发送|发布|发表|提交|回复|答复|评论|转发|分享|购买|支付|付款|下单|结算|订阅|退订|预订|预约|删除|移除|清空|清除|丢弃|归档|存档|移动到|移到|标记|星标|置顶|推迟|静音|报告|确认|确定|同意|接受|批准|授权|允许|安装|下载|上传|导入|保存|应用|更新|创建|新建|添加|加入|关注|点赞|投票|举报|拉黑|邀请|注册|登录|登入|登出|退出|注销|转账|提现|合并|部署/i;
 
 // The same for an address, whose words are joined by any sign: a page can put
 // "Continue" on a link that cancels an order.
@@ -122,11 +122,15 @@ export function ordinary(node, action, words, harmless, value) {
         return !/card.?(?:num|no\b)|\bcv[vc]\b|\biban\b|account.?num|routing|\bssn\b|social.?security|passport|passcode|\botp\b|one.?time|verification.?code|\b(?:pin|token|secret|api.?key)\b|卡号|账号|帳號|证件|身份证|护照|验证码|密码|密钥/i.test(names(node));
     }
     const says = [node.innerText, node.value, node.title, names(node)].join('\n');
-    if (!harmless || acting(says) || node.getAttribute('role') === 'switch') return false;
-    // Ticking or picking something in a form does not send it.
-    if (['checkbox', 'radio'].includes(node.type) || ['checkbox', 'radio', 'tab', 'option', 'treeitem'].includes(node.getAttribute('role'))) return true;
-    const form = node.form ?? node.closest('[role=dialog]') ?? node.closest('form');
+    // A long text on a row, such as a message in a list, is what the row shows,
+    // not what a click does. A short one can be a command.
+    const row = node.matches('tr,[role=row],[role=option],[role=treeitem]');
+    const command = row ? [node.innerText, node.value, node.title, ...names(node).split('\n')].filter((s) => s && String(s).trim().length <= 80).join('\n') : says;
     const submits = ['submit', 'image'].includes(node.type);
+    if (!harmless || acting(command) || node.getAttribute('role') === 'switch') return false;
+    // Ticking or picking something in a form does not send it.
+    if (['checkbox', 'radio'].includes(node.type) || (!submits && ['checkbox', 'radio', 'tab', 'option', 'treeitem'].includes(node.getAttribute('role')))) return true;
+    const form = node.form ?? node.closest('[role=dialog]') ?? node.closest('form');
     if (!form) return true;
     // A button in a form sends it, unless the form is seen to be a search.
     const finds = /\bsearch|\bquery\b|\bq\b|\bfind\b|\bfilter|keyword|搜索|搜寻|查找|查询|筛选|关键[字词]/i;

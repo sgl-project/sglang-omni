@@ -102,16 +102,19 @@ func (a *Ask) browserAct(origin string) bool {
 
 // "auth" also starts "author", which is no sign-in page.
 var sensitiveBrowserPage = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?(?:in|out|off)|sign[-_]?(?:in|up|out|off)|delete|unsubscribe|auth(?:$|[^o]|ori)|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
-var mailboxFragment = regexp.MustCompile(`^inbox(?:/[a-zA-Z0-9_-]+)?$`)
 
 // readableBrowserURL also takes a query: the user let the task open that page, or read one that links to it.
 func readableBrowserURL(u url.URL) bool {
-	if len(u.RawQuery) > 256 || sensitiveBrowserPage.MatchString(u.RawQuery) {
+	query, err := url.QueryUnescape(u.RawQuery)
+	if err != nil || len(u.RawQuery) > 256 || sensitiveBrowserPage.MatchString(query) {
 		return false
 	}
 	u.RawQuery = ""
-	// A fragment stays in the browser. In a mailbox it can hold the user's words.
-	if !mailboxHost(u.Hostname()) && len(u.Fragment) <= 256 && !sensitiveBrowserPage.MatchString(u.Fragment) {
+	// Path is decoded, and that is what the checks look at. Many sites escape
+	// more than Go does, such as %3D at the end of an ID.
+	u.RawPath = ""
+	// A fragment stays in the browser.
+	if len(u.Fragment) <= 256 && !sensitiveBrowserPage.MatchString(u.Fragment) {
 		u.Fragment, u.RawFragment = "", ""
 	}
 	return reusableBrowserURL(u)
@@ -121,12 +124,5 @@ func reusableBrowserURL(u url.URL) bool {
 	if u.Scheme != "https" || u.RawPath != "" || strings.Contains(u.Path, "%") || sensitiveBrowserPage.MatchString(u.Host+u.Path) {
 		return false
 	}
-	if mailboxHost(u.Hostname()) && mailboxFragment.MatchString(u.Fragment) {
-		u.Fragment = ""
-	}
 	return plainBrowserURL(&u)
-}
-
-func mailboxHost(host string) bool {
-	return slices.Contains([]string{"mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"}, strings.ToLower(host))
 }

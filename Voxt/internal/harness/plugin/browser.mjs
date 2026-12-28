@@ -2,12 +2,12 @@ import { approval } from './approval.mjs';
 import { actingAddress, acts, compose, loginURL, ordinary, signInData, verifyRead } from './browser-page.mjs';
 import { connectPipe } from './browser-pipe.mjs';
 import { markTask } from './marker.mjs';
-import { mailboxOrigin, startChrome } from './browser-profile.mjs';
+import { startChrome } from './browser-profile.mjs';
 
 const uncertainSend = 'Delivery unconfirmed. Do not send again through any tool. Check Sent and ask the user if unclear.';
 
 // How long to wait for a page before looking again. Tests shorten it.
-export const wait = { ms: 500 };
+export const wait = { ms: 500, user: 60000 };
 
 export async function launch(visible = false, labels, approvedOrigin) {
     if (visible && !(labels?.active && labels.paused && labels.outside && labels.site))
@@ -18,13 +18,6 @@ export async function launch(visible = false, labels, approvedOrigin) {
 
 // Chrome reports the fragment apart from the address.
 const frameURL = (frame) => new URL(frame.url + (frame.urlFragment ?? ''));
-
-// A folder or a message in one. The user may leave the window on a search or a
-// label, whose address holds their own words.
-const mailView = (url) =>
-    !url.search &&
-    /^\/(?:mail|owa)(?:\/u)?(?:\/\d+)?(?:\/(?:inbox|sentitems|drafts|archive)(?:\/id\/[\w%-]+)?)?\/?$/.test(url.pathname) &&
-    /^(?:#(?:inbox|sent|drafts|starred|snoozed|important|all|spam|trash)(?:\/[\w-]+)?(?:\?compose=[\w%,-]+)?)?$/.test(url.hash);
 
 const needsSignIn = (url) => 'It asks to sign in. If the task needs an account there, use sign_in with ' + url.origin + url.pathname + ' . Otherwise tell the user.';
 const signInHost = /^(?:accounts|login|signin|auth|sso|idp)\./i;
@@ -60,8 +53,27 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             executionContextId: context,
             functionDeclaration: 'function(){globalThis.voxtPause?.()}',
         });
-        throw Error('Task browser paused. Minimize the task window and request a fresh read.');
+        throw Error('Task browser paused. The user has its window open. Stop and ask them to minimize it.');
     };
+    // Wait for the user, not ask about a step that cannot run while they use the window.
+    async function ready(signal) {
+        // Chrome itself can stop answering.
+        const timer = setTimeout(close, wait.user + 5000);
+        signal.addEventListener('abort', close, { once: true });
+        try {
+            for (const end = Date.now() + wait.user; ; await pause(500)) {
+                signal.throwIfAborted();
+                try {
+                    return await background();
+                } catch (error) {
+                    if (!/paused/.test(error.message) || Date.now() >= end) throw error;
+                }
+            }
+        } finally {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', close);
+        }
+    }
     const page = async (userGesture, fn, ...args) => {
         await background();
         const res = await request('Runtime.callFunctionOn', {
@@ -74,8 +86,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
         if (res.exceptionDetails) throw Error('Page or control changed. Read the page again.');
         return res.result.value;
     };
-    // Only a continuously same-origin session can use site consent. A mailbox
-    // window always requires one-shot consent.
+    // Only a continuously same-origin session can use site consent.
     async function verify(url, signal, later = false) {
         if (!reusable || url.origin !== initialOrigin) return;
         const version = navigation;
@@ -128,8 +139,6 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             current.href.length > 2048 || (visible && current.origin !== approvedOrigin)
         )
             return 'The page moved to an address that cannot be used. Stop and tell the user.';
-        if (visible && mailboxOrigin(current) && !mailView(current))
-            return 'The mailbox shows another view. Ask the user for a clean mailbox URL before reading.';
         if (loginURL(current) && (!loginURL(url) || current.origin !== url.origin || current.search !== url.search))
             return 'The page moved to a sign-in page at ' + current.origin + '. Do not read it. ' + needsSignIn(url);
         if (visible && signInData(current))
@@ -209,8 +218,8 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 await request('Browser.setDownloadBehavior', { behavior: 'deny' });
             }
             if (args.action === 'open') {
-                if (visible && (approvedOrigin ? !resumed || url.origin !== approvedOrigin || mailboxOrigin(url) : profileOrigin && profileOrigin !== url.origin))
-                    throw Error(resumed && !mailboxOrigin(url)
+                if (visible && (approvedOrigin ? !resumed || url.origin !== approvedOrigin : profileOrigin && profileOrigin !== url.origin))
+                    throw Error(resumed
                         ? 'The signed-in window only opens pages of ' + approvedOrigin + '. Finish there, and tell the user what is left.'
                         : 'Outside the approved session');
                 if (approvedOrigin) await background();
@@ -220,7 +229,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 // read that came before the page had loaded.
                 if (url.origin !== initialOrigin) links.clear();
                 initialOrigin = url.origin;
-                reusable = (!visible || resumed) && !mailboxOrigin(url);
+                reusable = !visible || resumed;
                 if (visible && !approvedOrigin) await approveSite(url.origin);
                 const result = await request('Page.navigate', { url: url.href });
                 if (result.errorText) throw Error('Navigation failed: ' + result.errorText);
@@ -248,7 +257,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 if (version !== navigation) throw Error('Page changed during approval.');
                 const snapshot = await page(
                     false,
-                    function (expected, guarded, mailbox, siteConsent) {
+                    function (expected, guarded, siteConsent) {
                         if (document.querySelector('input[type=password],input[autocomplete=one-time-code]')) return { login: true };
                         if (
                             location.href !== expected ||
@@ -288,13 +297,14 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                                     '[role=checkbox],[role=radio],[role=switch],[role=option],[role=treeitem]',
                             );
                         // A link within this page is clicked. Any other link is opened under its
-                        // own approval, which a mailbox window does not allow.
+                        // own approval. A signed-in window opens no other site, and a letter
+                        // or a message there can hold a link that signs in: leave those out.
                         const inPage = (e) =>
                             e.protocol === 'javascript:' ||
                             (e.getAttribute('href').includes('#') && String(e.href).split('#')[0] === location.href.split('#')[0]);
                         const link = (e) => e.matches('a[href]') && !inPage(e);
                         const opens = (e) =>
-                            !mailbox && /^https?:$/.test(e.protocol) && !e.username && !e.password && e.href.length <= 2048;
+                            /^https?:$/.test(e.protocol) && (!guarded || new URL(e.href).origin === location.origin) && !e.username && !e.password && e.href.length <= 2048;
                         const candidates = [...document.querySelectorAll('*')].filter(
                             (e) =>
                                 (clickable(e) || e.matches('input,textarea,select,[contenteditable=true][role=textbox]')) &&
@@ -338,7 +348,6 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                     },
                     url.href,
                     visible,
-                    visible && mailboxOrigin(url),
                     !!proof,
                 );
                 if (snapshot.login) throw Error(needsSignIn(url));
@@ -347,6 +356,8 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                     functionDeclaration: 'function(){Object.assign(globalThis.voxtControls,{compose:' + compose.toString() + ',ordinary:' + ordinary.toString() + '})}',
                 });
                 if (installed.exceptionDetails || navigation !== version) throw Error('Page changed. Read the page again.');
+                // A letter can hold a link that signs in.
+                if (visible) snapshot.controls = snapshot.controls.filter((c) => !c.href || !signInData(new URL(c.href)));
                 seen = snapshot;
                 if (reusable) for (const { href, label, shown } of snapshot.controls)
                     if (href && new URL(href).origin === initialOrigin && !(visible && (acts.test(label + '\n' + shown) || actingAddress(new URL(href))))) links.add(href);
@@ -558,14 +569,14 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 }
                 resumed = true;
                 initialOrigin = approvedOrigin;
-                reusable = !mailboxOrigin(target);
+                reusable = true;
                 return 'The user signed in. ' + (await movedFrom(target) ?? 'Read ' + target.href + ' to see whether it worked.');
             }
             await pause(50);
         }
         throw Error('Task browser paused. Stop and ask the user to check the task window.');
     }
-    return { run, close, moved, plain, label: (id) => seen?.controls.find((c) => c.id === id)?.label, signedIn: () => visible, listed: (url) => reusable && links.has(url.href), part, preview, resume, verify, whole: () => JSON.stringify(seen) };
+    return { run, close, ready, moved, plain, label: (id) => seen?.controls.find((c) => c.id === id)?.label, signedIn: () => visible, listed: (url) => reusable && links.has(url.href), part, preview, resume, verify, whole: () => JSON.stringify(seen) };
 }
 
 export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels, turn = {}) {
@@ -697,11 +708,12 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             throw error;
                         }
                     }
-                    let review, composer = false;
-                    const mailbox = mailboxOrigin(url);
+                    let review, proof, composer = false;
                     const send = /^(?:send(?: mail| email| message| now| and archive)?|schedule send|发送(?:邮件)?|寄出|傳送|送信|enviar)(?:\s*[(（].*)?$/i.test(args.label?.trim());
                     const previous = lastRead;
                     lastRead = undefined;
+                    await browser?.ready?.(signal);
+                    check();
                     const moved = args.action !== 'open' && await browser?.moved?.(url, signal, args);
                     check();
                     if (moved) throw Error(moved);
@@ -713,8 +725,13 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             clearTimeout(timer);
                         }
                         if ((review || send) && turn.sendAttempted) throw Error(uncertainSend);
-                        // Elsewhere this can be any form with a text. Its buttons ask as such.
-                        if (!mailbox && !send && (review === false || (review && args.changes === 'no'))) {
+                        // Without a message in it this can be any form with a text. Its buttons ask as such.
+                        if (!send && review === false) {
+                            review = undefined;
+                            composer = true;
+                        }
+                        // Next to a message, only a click that is seen to be ordinary goes without its review.
+                        if (!send && review && args.changes === 'no' && (proof = await browser?.plain?.(url, args, signal))) {
                             review = undefined;
                             composer = true;
                         }
@@ -724,8 +741,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             );
                     }
                     const act = args.action === 'fill' || (args.action === 'click' && args.changes === 'no');
-                    const proof = args.action === 'read' ? await browser?.verify?.(url, signal) :
-                        act && !mailbox && !review && !send ? await browser?.plain?.(url, args, signal) : undefined;
+                    proof ??= args.action === 'read' ? await browser?.verify?.(url, signal) :
+                        act && !review && !send ? await browser?.plain?.(url, args, signal) : undefined;
                     if (extension) {
                         if (browser) browser.check(args);
                         else (await import('./browser-extension.mjs')).checkAction(args);
