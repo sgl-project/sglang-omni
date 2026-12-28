@@ -58,11 +58,11 @@ def describe_windows(
             and window.get("kCGWindowAlpha", 1) > 0
         ):
             rect = window["kCGWindowBounds"]
-            place = [rect[key] for key in ("X", "Y", "Width", "Height")]
-            if min(place[2:]) >= MIN_SIDE:
+            x, y, width, height = (rect[k] for k in ("X", "Y", "Width", "Height"))
+            if min(width, height) >= MIN_SIDE:
                 with_window.add(pid)
             name = apps.get(pid) or window.get("kCGWindowOwnerName")
-            if name and (bounds := inside(*place, display)):
+            if name and (bounds := inside(x, y, width, height, display)):
                 shown.append((name, bounds, is_front))
     if len(shown) < 2:
         return ""
