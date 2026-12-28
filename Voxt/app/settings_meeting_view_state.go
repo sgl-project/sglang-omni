@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"runtime"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -112,15 +113,25 @@ const (
 // buildMeetingSpeakers fills in Tell speakers apart, and what its model
 // needs while it is missing.
 func (state *settingsMeetingViewState) buildMeetingSpeakers(translator *i18n.Translator, meeting settings.Meeting, status map[string]models.Status) {
+	state.buildMeetingSpeakersOn(runtime.GOOS, translator, meeting, status)
+}
+
+// buildMeetingSpeakersOn is buildMeetingSpeakers on goos: Windows cannot
+// label speakers as they speak (liveSpeakersOn), so it offers Off and
+// After, and settings brought from a Mac that label them live show Off.
+func (state *settingsMeetingViewState) buildMeetingSpeakersOn(goos string, translator *i18n.Translator, meeting settings.Meeting, status map[string]models.Status) {
 	labels := []string{translator.X("speakers", "Off"), translator.T("As they speak"), translator.T("After")}
-	state.Speakers = featureSelectViewState{Value: labels[0], Options: []featureOptionViewState{
-		{Label: labels[0], Value: speakersOff}, {Label: labels[1], Value: speakersLive}, {Label: labels[2], Value: speakersAfter},
-	}}
+	live := liveSpeakersOn(goos)
+	state.Speakers = featureSelectViewState{Value: labels[0], Options: []featureOptionViewState{{Label: labels[0], Value: speakersOff}}}
+	if live {
+		state.Speakers.Options = append(state.Speakers.Options, featureOptionViewState{Label: labels[1], Value: speakersLive})
+	}
+	state.Speakers.Options = append(state.Speakers.Options, featureOptionViewState{Label: labels[2], Value: speakersAfter})
 	note := ""
 	switch {
 	case meeting.Speakers:
 		state.Speakers.Value, note = labels[2], i18n.PlatformFor(translator, "2.1 GB, on this Mac. Chinese or English only", "2.1 GB, on this PC. Chinese or English only")
-	case meeting.LiveSpeakers:
+	case meeting.LiveSpeakers && live:
 		state.Speakers.Value, note = labels[1], translator.T("199 MB, on this Mac. Up to eight voices")
 	default:
 		return
