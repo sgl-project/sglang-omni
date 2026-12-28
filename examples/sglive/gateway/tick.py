@@ -366,6 +366,8 @@ class Phone:
 
     def __init__(self, page: Page, config: TickConfig = TickConfig()) -> None:
         self.page, self.screen = page, config.screen
+        self.may_press: Callable[[], bool] = lambda: True
+        self.pressed: Callable[[], None] = lambda: None
         self.first_tap: Callable[[], AbstractAsyncContextManager[None]] = nullcontext
         self.check_type_focus: Callable[[], Awaitable[None]] | None = None
         self.page_scale = 1.0
@@ -404,8 +406,11 @@ class Phone:
     async def button_down(self, x: float, y: float) -> AsyncIterator[None]:
         await self.page.mouse.move(x, y)
         await self.check_time()
+        if not self.may_press():
+            raise PlaywrightError("Press interrupted while moving to the button")
         try:
             await self.page.mouse.down()
+            self.pressed()
             yield
         except (asyncio.CancelledError, PlaywrightError, TaskExpired):
             await briefly(self.page.mouse.up())
@@ -839,6 +844,11 @@ class TickEpisode:
         else:
             pass
         started = None
+
+        def sent() -> None:
+            rec["t_sent_action"] = now
+            self.log.append(f"t={now:.1f}s 动作：{rec['action']}")
+
         try:
             for step in inputs:
                 if self.gate is not None and await self.expired():
@@ -859,11 +869,14 @@ class TickEpisode:
                     raise TaskExpired
                 if started is None:
                     started = time.monotonic()
-                    # BACK can find no previous page. Only log it once navigation was possible.
-                    if step["action"] == "BACK":
-                        await self.phone.run(step)
-                    rec["t_sent_action"] = now
-                    self.log.append(f"t={now:.1f}s 动作：{rec['action']}")
+                    if step["action"] in ("LONGPRESS", "DRAG"):
+                        # Permission can change during the move. Record the press before waiting or dragging.
+                        self.phone.pressed = sent
+                    else:
+                        # BACK can find no previous page. Only log it once navigation was possible.
+                        if step["action"] == "BACK":
+                            await self.phone.run(step)
+                        sent()
                 if step["action"] != "BACK":
                     await self.phone.run(step)
         except TaskExpired:
@@ -874,7 +887,9 @@ class TickEpisode:
                 rec["error"] = "Task time limit reached during input."
         except PlaywrightError as exc:
             rec["error"] = str(exc).splitlines()[0][:200]
-            if started is None and (press or inputs[0]["action"] in ("BACK", "ENTER")):
+            if (press and "t_sent_action" not in rec) or (
+                started is None and inputs[0]["action"] in ("BACK", "ENTER")
+            ):
                 # The gate failed before input. A memo about this press would tell the policy it succeeded.
                 await self.drop_press(rec)
             else:

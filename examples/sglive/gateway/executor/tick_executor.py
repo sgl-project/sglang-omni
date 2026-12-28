@@ -87,6 +87,7 @@ class TickExecutor(Executor):
 
         async def gate(action: dict) -> bool:
             nonlocal judged
+            target = self.tabs.typing_target
             judged = gated(action)
             if not await self.allowed(
                 judged, None, decision_permission=episode.permission
@@ -94,6 +95,14 @@ class TickExecutor(Executor):
                 return False
             else:
                 episode.permission = self.may_act.generation
+                self.phone.may_press = lambda: (
+                    not self.stopped.is_set()
+                    and not episode.interrupted()
+                    and self.phone.page is self.page
+                    and target == self.tabs.typing_target
+                    and not self.tabs.opening
+                    and all(page.is_closed() for page in self.tabs.opened)
+                )
                 return True
 
         async def check_type_focus() -> None:

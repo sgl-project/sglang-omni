@@ -1190,6 +1190,108 @@ def test_back_stays_on_the_first_page() -> None:
     on_a_phone("", check)
 
 
+@pytest.mark.parametrize(
+    "change", ["resume", "stop", "tab", "popup", "decline", "pressed"]
+)
+def test_tick_checks_a_press_after_moving(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        confirm = AsyncMock(return_value=change != "decline")
+        tabs = Tabs([page])
+        executor = TickExecutor(
+            "https://example.org/v1", "test", tabs, AsyncMock(), confirm
+        )
+        move = page.mouse.move
+
+        async def interrupt(x: float, y: float) -> None:
+            await move(x, y)
+            if change == "stop":
+                executor.stopped.set()
+            elif change == "popup":
+                popup = await page.context.new_page()
+                await popup.set_content("<button>Other</button>")
+                tabs.opened.append(popup)
+            elif change == "tab":
+                tabs.pages.append(await page.context.new_page())
+                tabs.select(1)
+                tabs.select(0)
+            elif change == "resume":
+                executor.may_act.clear()
+                executor.may_act.set()
+            else:
+                pass
+
+        monkeypatch.setattr(page.mouse, "move", interrupt)
+        replies = iter(
+            [
+                '<ANSWER>{"action":"LONGPRESS","point":[500,300]}</ANSWER><MEMO>sent</MEMO>',
+                COMPLETE,
+            ]
+        )
+        histories = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            histories.append(
+                json.loads(request.content)["messages"][1]["content"][0]["text"]
+            )
+            return httpx.Response(200, text=stream(next(replies)))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(5):
+                task = asyncio.create_task(executor.run("Hold Send"))
+                if change == "pressed":
+                    await page.wait_for_function("hits.length === 1")
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                else:
+                    await task
+        confirm.assert_awaited_once()
+        assert await page.evaluate("hits") == (
+            ["down", "up"] if change == "pressed" else []
+        )
+        assert all("LONGPRESS" not in text and "sent" not in text for text in histories)
+        assert all(
+            event.args[0].get("status") != "succeeded"
+            for event in executor.emit.await_args_list
+        )
+
+    on_a_phone(
+        "<script>window.hits=[];onmousedown=()=>hits.push('down');onmouseup=()=>hits.push('up')</script>"
+        '<button style="position:fixed;inset:0;width:100%;height:100%">Send</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("failure", ["expired", "move"])
+def test_tick_keeps_a_drag_that_failed_after_button_down(failure: str) -> None:
+    async def run() -> None:
+        page = AsyncMock(viewport_size={"width": 360, "height": 800})
+        clock = AsyncMock(return_value=119.0)
+        episode = TickPolicy("https://example.org/v1", "test").episode(
+            page, "Drag", clock=clock, limit_s=120
+        )
+        record = {"action": "DRAG", "kind": "act"}
+
+        async def down() -> None:
+            if failure == "expired":
+                clock.return_value = 120.0
+            else:
+                page.mouse.move.side_effect = PlaywrightError("Movement failed")
+
+        page.mouse.down.side_effect = down
+        await episode.execute({"action": "DRAG"}, record)
+        page.mouse.down.assert_awaited_once()
+        page.mouse.up.assert_awaited_once()
+        assert "error" in record and record["t_sent_action"] == 119.0
+        assert episode.log == ["t=119.0s 动作：DRAG"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("action", ["SWIPE", "LONGPRESS", "DRAG"])
 def test_a_cancelled_action_lets_go_of_the_page(action: str) -> None:
     """The mouse button or the finger used to stay down after a stop."""
