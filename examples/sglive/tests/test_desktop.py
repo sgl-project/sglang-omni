@@ -9867,6 +9867,80 @@ def test_only_unselected_native_tabs_are_marked_for_notes(
     assert [c["name"] for c in controls if c.get("inactive_tab")] == ["other"]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop UIA")
+def test_windows_only_unselected_tabs_are_marked_for_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows UIA marks only TabItem controls whose SelectionItem IsSelected is False."""
+
+    @dataclass
+    class FakeRect:
+        left: int
+        top: int
+        right: int
+        bottom: int
+
+    class FakeElement:
+        def __init__(
+            self,
+            name: str,
+            control_type: int,
+            selected: bool | object,
+            rect: tuple[int, int, int, int],
+        ) -> None:
+            self.CachedName = name
+            self.CachedControlType = control_type
+            self.CachedBoundingRectangle = FakeRect(*rect)
+            self.selected = selected
+
+        def GetCachedPropertyValueEx(
+            self, property_id: int, ignore_default: bool
+        ) -> bool | object:
+            if property_id == uia.UIA.UIA_SelectionItemIsSelectedPropertyId:
+                return self.selected
+            else:
+                return object()
+
+    unsupported = object()
+    fake_elements = [
+        FakeElement("Sum", uia.UIA.UIA_TabItemControlTypeId, True, (10, 0, 90, 30)),
+        FakeElement(
+            "Answer", uia.UIA.UIA_TabItemControlTypeId, False, (100, 0, 190, 30)
+        ),
+        FakeElement(
+            "UnknownTab",
+            uia.UIA.UIA_TabItemControlTypeId,
+            unsupported,
+            (200, 0, 290, 30),
+        ),
+        FakeElement(
+            "Choice", uia.UIA.UIA_RadioButtonControlTypeId, False, (10, 50, 90, 80)
+        ),
+    ]
+
+    class FakeArray:
+        Length = len(fake_elements)
+
+        def GetElement(self, index: int) -> FakeElement:
+            return fake_elements[index]
+
+    fake_root = Mock()
+    fake_root.FindAllBuildCache.return_value = FakeArray()
+    fake_automation = Mock()
+    fake_automation.ElementFromHandle.return_value = fake_root
+    monkeypatch.setitem(uia.STATE, "automation", fake_automation)
+    monkeypatch.setitem(uia.STATE, "condition", Mock())
+    monkeypatch.setitem(uia.STATE, "request", Mock())
+
+    controls = uia.read(123)
+    assert len(controls) == 4
+    assert [control["name"] for control in controls if control.get("inactive_tab")] == [
+        "Answer"
+    ]
+    assert controls[0]["state"] == " [selected]"
+    assert controls[1]["state"] == ""
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
 def test_macos_modified_space_on_focused_risky_control_asks_first(
     monkeypatch: pytest.MonkeyPatch,

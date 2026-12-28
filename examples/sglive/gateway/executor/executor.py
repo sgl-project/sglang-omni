@@ -1435,7 +1435,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     and action["index"] != self.tabs.index + 1
                                 )
                                 or (
-                                    MACOS
+                                    DESKTOP
                                     and action["action"] == "click"
                                     and not action.get("modifiers")
                                     and entry is not None
