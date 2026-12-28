@@ -117,6 +117,11 @@ class Settings(BaseModel):
     front_hooks: str = option(
         "", "models", "module:Class of hooks for a front that does more than talk"
     )
+    front_frames_on_change: bool = option(
+        False,
+        "models",
+        "send the front a screen frame soon after the screen changes instead of every 4 s",
+    )
 
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
