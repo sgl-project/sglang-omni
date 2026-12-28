@@ -253,3 +253,24 @@ test('charge prior reads after deduplication and include short multilingual resu
   assert.equal(projected.messages[short.length - 1], short.at(-1));
   assert.equal(projected.messages.at(-1), followup.at(-1));
 });
+
+test('a changed file is first kept in .trash, never through a link', async () => {
+  const { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { keepOriginal } = await import('./index.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'keep-')), other = mkdtempSync(join(tmpdir(), 'keep-'));
+  try {
+    writeFileSync(join(dir, 'a.txt'), 'before');
+    keepOriginal(dir, join(dir, 'a.txt'));
+    const [kept] = readdirSync(join(dir, '.trash'));
+    assert.match(kept, / a\.txt$/);
+    assert.equal(readFileSync(join(dir, '.trash', kept), 'utf8'), 'before');
+    rmSync(join(dir, '.trash'), { recursive: true });
+    symlinkSync(other, join(dir, '.trash'));
+    assert.throws(() => keepOriginal(dir, join(dir, 'a.txt')), /link/);
+    assert.deepEqual(readdirSync(other), []);
+  } finally {
+    for (const one of [dir, other]) rmSync(one, { recursive: true });
+  }
+});

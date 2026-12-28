@@ -12,7 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
@@ -243,6 +243,16 @@ export function guard(ctx, backup, enabled) {
   }
 }
 
+// Copy a file to .trash before a tool changes it, so the model need not.
+export function keepOriginal(cwd, file) {
+  const trash = resolve(cwd, '.trash');
+  mkdirSync(trash, { recursive: true });
+  // This process is outside the sandbox. Do not follow a link out of the folder.
+  if (realpathSync(trash) !== resolve(realpathSync(cwd), '.trash')) throw Error('Original could not be saved: .trash is a link.');
+  const name = relative(cwd, file).replaceAll('/', '__');
+  copyFileSync(file, resolve(trash, new Date().toISOString().replaceAll(':', '-') + ' ' + name), constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+}
+
 // Strip only previously attested host instructions. A browser choice or
 // backup policy from a prior turn must not compete with the current one.
 export function promptHistory(step = 256 * 1024) {
@@ -285,7 +295,7 @@ export function promptHistory(step = 256 * 1024) {
       if (createHash('sha256').update(text).digest('hex') !== host.digest) continue;
       const bytes = Buffer.from(text);
       const end = bytes.length - host.suffixBytes;
-      if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return;
+      if (end <= 0 || host.suffixBytes && (bytes[end] !== 10 || bytes[end + 1] !== 10)) return;
       if (start === undefined) {
         start = i;
         suffix = bytes.toString('utf8', end);
@@ -464,6 +474,9 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
   // One SDK process per conversation. Restrict the actual registry before
   // step capture so removed tools cannot be selected on a retry either.
   let mode = 'normal', release;
+  // As a part of the system prompt, the rules are the same for every task and
+  // request, so the model service can cache them.
+  let rules = '';
   function select(agent) {
     release?.();
     release = undefined;
@@ -504,11 +517,14 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       pending.delete(id);
     }
   };
-  guard(ctx, backup, (file) => {
-    if (!versions) return false;
-    if (failed) throw Error('The backup failed. Stop editing.');
+  const inside = (file) => {
     const path = relative(cwd, file);
     return path !== '..' && !path.startsWith('../');
+  };
+  guard(ctx, (file) => versions ? backup(file) : keepOriginal(cwd, file), (file) => {
+    if (!versions) return inside(file) && !relative(cwd, file).startsWith('.trash/');
+    if (failed) throw Error('The backup failed. Stop editing.');
+    return inside(file);
   });
 
   // An agent, its subagents, and theirs: a session names the one that started it.
@@ -552,6 +568,8 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
       const request = JSON.parse(text);
       if (!['browser', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
       history.begin(sessionId, request);
+      if (typeof request.rules !== 'string') return { ok: false };
+      rules = request.rules;
       resetUsage();
       turn.sendAttempted = false;
       mode = request.mode;
@@ -594,7 +612,11 @@ export function apply(ctx, { socket: path, computer, browserLabels }) {
 
   ctx.on('agent/created', ({ agent }) => {
     // A subagent has what the one that started it gave it.
-    if (!agent.session.header.parentSession) select(agent);
+    if (!agent.session.header.parentSession) {
+      const { systemPrompt } = agent.ctx;
+      systemPrompt.section({ name: 'voxt:rules', order: systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'), interpolate: false, text: () => rules });
+      select(agent);
+    }
     if (!agent.session.header.parentSession) ctx.permissionPresets.set(agent.session, process.env.DSH_PERMISSION_MODE);
   });
 

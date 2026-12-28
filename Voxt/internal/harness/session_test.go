@@ -75,7 +75,7 @@ func TestWordsStartATurn(t *testing.T) {
 	if now.State != Waiting || now.ID == "" || now.Tokens != 10 || now.Ended.IsZero() {
 		t.Errorf("%+v", now)
 	}
-	if !strings.HasPrefix(now.Result, "the chat\n\nrecall\n\nVoxt task guidance.") || !strings.Contains(now.Result, ".trash/") {
+	if !strings.HasPrefix(now.Result, "the chat\n\nrecall\n\nYou run a task for a user of Voxt") || !strings.Contains(now.Result, ".trash/") {
 		t.Errorf("dsh was given %q", now.Result)
 	}
 	if len(now.Result) > 2400 {
