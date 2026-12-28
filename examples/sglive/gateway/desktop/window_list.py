@@ -14,12 +14,12 @@ MIN_SIDE = 40
 SAMPLES = 10
 
 
-def inside(window: dict, display: Rectangle) -> Rectangle | None:
+def inside(
+    x: float, y: float, width: float, height: float, display: Rectangle
+) -> Rectangle | None:
     """The part of a window on the display, or None if there is too little of it to see."""
-    rect = window["kCGWindowBounds"]
-    left, top = max(rect["X"], display[0]), max(rect["Y"], display[1])
-    right = min(rect["X"] + rect["Width"], display[2])
-    bottom = min(rect["Y"] + rect["Height"], display[3])
+    left, top = max(x, display[0]), max(y, display[1])
+    right, bottom = min(x + width, display[2]), min(y + height, display[3])
     if min(right - left, bottom - top) < MIN_SIDE:
         return None
     return left, top, right, bottom
@@ -58,10 +58,11 @@ def describe_windows(
             and window.get("kCGWindowAlpha", 1) > 0
         ):
             rect = window["kCGWindowBounds"]
-            if min(rect["Width"], rect["Height"]) >= MIN_SIDE:
+            place = [rect[key] for key in ("X", "Y", "Width", "Height")]
+            if min(place[2:]) >= MIN_SIDE:
                 with_window.add(pid)
             name = apps.get(pid) or window.get("kCGWindowOwnerName")
-            if name and (bounds := inside(window, display)):
+            if name and (bounds := inside(*place, display)):
                 shown.append((name, bounds, is_front))
     if len(shown) < 2:
         return ""
