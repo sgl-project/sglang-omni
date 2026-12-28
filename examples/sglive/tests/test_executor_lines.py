@@ -121,7 +121,15 @@ def test_malformed_line_is_a_failed_step(
 
 
 @pytest.mark.parametrize(
-    "invalid", ["click [324, 522] Open review", "scroll DY", "tab two"]
+    "invalid",
+    [
+        "click [324, 522] Open review",
+        "scroll DY",
+        "tab two",
+        "select 10 20",
+        "progress",
+        "question",
+    ],
 )
 def test_invalid_click_retries_keep_the_previous_click(
     monkeypatch: pytest.MonkeyPatch,
@@ -168,11 +176,34 @@ def test_repeated_actions_and_partial_output_keep_their_feedback() -> None:
     for line in (
         "scroll 200" + failure,
         "progress" + failure,
+        "select 10 20" + failure,
         "click 1 2 Label" + failure,
         f"{command}   FAILED: {partial['message']}",
     ):
         text = asyncio.run(runner.step_text("request", [line, line]))
         assert text.endswith(f"{line}\n{line}")
+
+
+def test_a_progress_message_can_match_a_rejected_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid = f"progress   FAILED: {model.COMMAND_FORMAT}"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert texts[-1].splitlines().count(valid) == 2
+        assert texts[-1].count("rejected 2 times") == 2
+
+    run_script(
+        monkeypatch,
+        [
+            "progress\n",
+            "progress\n",
+            f"{valid}\n{valid}\nprogress\n",
+            "progress\n",
+            "done Finished",
+        ],
+        check,
+    )
 
 
 def test_a_wait_separates_identical_click_errors(

@@ -179,6 +179,10 @@ def pixel_to_grid(value: int, span: int) -> int:
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
+class RejectedLine(str):
+    """A history entry for a command the parser rejected before dispatch."""
+
+
 class BrokenReply(ValueError):
     """The server ended a reply with an error; what came before it was acted on, and asking again can help."""
 
@@ -1017,27 +1021,24 @@ class ModelCalls:
         # Group before hiding SKIPPED. A skipped action also breaks a run of format errors.
         if not DESKTOP and STYLE == "line":
             compact = []
-            for line, group in groupby(history):
-                command, _, reason = line.rpartition("   FAILED: ")
-                if reason not in (CLICK_FORMAT, COMMAND_FORMAT):
+            # The same text can be a rejected command with feedback or a valid option or progress message.
+            for (kind, line), group in groupby(
+                history, key=lambda item: (type(item), item)
+            ):
+                if kind is not RejectedLine:
                     compact.extend(group)
                     continue
-                copies = list(group)
-                # A valid action can fail, and the entire line can itself be a valid label or progress update.
-                if (
-                    len(copies) == 1
-                    or not is_command(command)
-                    or self.read_action(command) != {"action": "unreadable"}
-                    or self.read_action(line) != {"action": "unreadable"}
-                ):
-                    compact.extend(copies)
-                elif reason == CLICK_FORMAT:
+                count = len(list(group))
+                if count == 1:
+                    compact.append(line)
+                elif line.startswith("click "):
+                    command = line.removesuffix(f"   FAILED: {CLICK_FORMAT}")
                     compact.append(
-                        f"{command}   FAILED: rejected {len(copies)} times without clicking. "
+                        f"{command}   FAILED: rejected {count} times without clicking. "
                         "Write click X Y NAME with spaces, without brackets or commas."
                     )
                 else:
-                    compact.append(f"{line} (rejected {len(copies)} times)")
+                    compact.append(f"{line} (rejected {count} times)")
             history = compact
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]

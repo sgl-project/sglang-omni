@@ -52,6 +52,7 @@ from gateway.executor.model import (
     COMMAND_FORMAT,
     REQUEST,
     ModelCalls,
+    RejectedLine,
     list_rows,
     missing_rows,
     progress_report,
@@ -1608,8 +1609,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else COMMAND_FORMAT
                                 ),
                             )
-                            history.append(f"{line}   FAILED: {explanation}")
-                            results.append(history[-1])
+                            failure = f"{line}   FAILED: {explanation}"
+                            results.append(failure)
+                            # A specific error can report a partially dispatched command.
+                            if (
+                                not DESKTOP
+                                and STYLE == "line"
+                                and "message" not in action
+                            ):
+                                failure = RejectedLine(failure)
+                            history.append(failure)
                             action_id += 1
                             await self.emit(
                                 {
