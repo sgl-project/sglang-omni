@@ -1061,6 +1061,47 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             if call.args[0]["type"] == "error"
         ]
 
+    async def test_button_stop_keeps_only_finished_speech(self) -> None:
+        """Stop lost a complete sentence if ASR finished before silence but routing was slow."""
+        gateway = self.gateway
+
+        async def route(*args, **kwargs):
+            self.started.set()
+            await asyncio.Future()
+
+        loud = array("h", [2000] * 2048).tobytes()
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(routing, "route_request", route),
+            patch.object(
+                gateway,
+                "transcribe",
+                side_effect=["Still", "Discard", "Read this.", "Next."],
+            ),
+        ):
+            for case in ("speaking", "discard", "early", "late"):
+                self.started.clear()
+                if case == "late":
+                    for chunk in [loud] + [bytes(4096)] * 5:
+                        await gateway.on_mic(chunk)
+                else:
+                    await self.start_partial_utterance()
+                await asyncio.wait_for(self.started.wait(), 2)
+                if case in ("early", "discard"):
+                    for _ in range(3):
+                        await gateway.on_mic(bytes(4096))
+                if case == "discard":
+                    await gateway.discard_speech(is_recognizing_discarded=True)
+                await gateway.stop("button")
+                await gateway.stop("button")
+        finals = [
+            event
+            for call in gateway.broadcast.await_args_list
+            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+        ]
+        self.assertEqual([e["text"] for e in finals], ["Read this.", "Next."])
+        self.assertNotEqual(finals[0]["caption_id"], finals[1]["caption_id"])
+
     async def test_carried_caption_keeps_the_id_of_the_interrupted_route(self) -> None:
         gateway = self.gateway
         routing_started = asyncio.Event()

@@ -111,6 +111,7 @@ class Routing:
     speech: list[bytes]
     pending_audio: bytes
     speech_caption: int | None = None
+    pending_caption: tuple[asyncio.Task, dict] | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -786,6 +787,7 @@ class Routing:
                 }
             )
         finally:
+            self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
             else:
@@ -928,8 +930,13 @@ class Routing:
             event["caption_id"] = self.speech_caption
         return event
 
+    def clear_pending_caption(self) -> None:
+        if self.pending_caption and self.pending_caption[0] is asyncio.current_task():
+            self.pending_caption = None
+
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
+            self.clear_pending_caption()
             await self.broadcast(self.transcript(text, False))
 
     async def route_utterance(
@@ -955,6 +962,8 @@ class Routing:
         )
         transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
+            if partial and not DESKTOP and self.pending is asyncio.current_task():
+                self.pending_caption = self.pending, self.transcript(text, False)
             await self.broadcast(transcript)
         else:
             pass
