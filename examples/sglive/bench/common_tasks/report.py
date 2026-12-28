@@ -210,7 +210,6 @@ def show_questions(runs: Runs, *, is_clarify: bool) -> None:
             asked_runs = 0
             asked_before_action = 0
             passed_after_asking = 0
-            guessed_without_asking = 0
             extra_question_runs = 0
             for task_name, rows in tasks.items():
                 for row in rows:
@@ -242,15 +241,13 @@ def show_questions(runs: Runs, *, is_clarify: bool) -> None:
                                 ]
                             )
                     else:
-                        guessed_without_asking += 1
+                        pass
             metrics["asked a question"].append(rate(asked_runs, total))
             metrics["asked before first action"].append(
                 rate(asked_before_action, total)
             )
             metrics["passed after asking"].append(rate(passed_after_asking, asked_runs))
-            metrics["guessed without asking"].append(
-                rate(guessed_without_asking, total)
-            )
+            metrics["did not ask"].append(rate(total - asked_runs, total))
             metrics["runs with an extra question"].append(
                 rate(extra_question_runs, total)
             )
