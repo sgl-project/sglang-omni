@@ -18,15 +18,22 @@ type overlayState struct {
 		// other is the window kept hidden: the ordinary one while win is
 		// the panel shown over another app's full screen, or that panel
 		// (overlayOnSpace); otherFront is its overlayFront.
-		other        *mygo.Window
-		otherFront   overlayFront
-		panel        bool // win is the panel
-		shown        bool
-		visible      bool
-		mode         overlayMode
-		w, h         int
-		frame        mygo.Rectangle
-		live         liveFace
+		other      *mygo.Window
+		otherFront overlayFront
+		panel      bool // win is the panel
+		shown      bool
+		visible    bool
+		mode       overlayMode
+		w, h       int
+		frame      mygo.Rectangle
+		live       liveFace
+		// resultLeft keeps the narrow preview's left edge for this answer's
+		// streamed and final frames; a drag or another session clears it.
+		resultLeft struct {
+			session string
+			x       int
+			ok      bool
+		}
 		textW        map[ovSized]ovMeasured
 		area         mygo.Rectangle
 		cardHover    bool // the pointer is over the answer card: its letter keys bind
@@ -215,6 +222,7 @@ func (a *app) overlaySync() {
 	if mode == ovHidden {
 		a.ov.mode, a.ov.shown = mode, false
 		a.ov.live = liveFace{}
+		a.ov.resultLeft.ok = false
 		a.ov.resize = cardResize{} // nor a resize it cut short
 		if was {
 			a.releaseVoice()
@@ -303,7 +311,25 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame := a.voiceFrame(a.ov.area, width, height)
 	if r := a.ov.resize; r.edges != 0 && r.key == (answerCardWindow{a}).sizeKey() {
+		a.ov.resultLeft.ok = false
 		return a.ov.resize.resizedFrame(frame) // on the screen once let go
+	}
+	if mode != ovAnswer {
+		a.ov.resultLeft.ok = false
+		return frame
+	}
+	sessionID := a.ov.projection.view.SessionID
+	if a.ov.resultLeft.ok && a.ov.resultLeft.session != sessionID {
+		a.ov.resultLeft.ok = false
+	}
+	if a.ov.resultLeft.ok && !a.hold.on && width >= layout.AnswerW {
+		frame.X = a.ov.resultLeft.x
+	} else if a.ov.shown && a.ov.mode == ovRecording && a.ov.w > 0 && a.ov.w < layout.AnswerW && width >= layout.AnswerW {
+		// The answer's header minimum can widen a narrow recording preview.
+		// Grow to the right from that preview instead of recentering it, also
+		// when the streamed answer arrives after its composing frame.
+		frame.X = a.ov.frame.X
+		a.ov.resultLeft.session, a.ov.resultLeft.x, a.ov.resultLeft.ok = sessionID, frame.X, true
 	}
 	return frame
 }

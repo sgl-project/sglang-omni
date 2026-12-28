@@ -123,6 +123,7 @@ func (a *app) releaseVoice() {
 	}
 	hold := a.hold
 	a.hold = voiceHold{watched: hold.watched}
+	a.ov.resultLeft.ok = false
 	a.keepVoicePlace(hold.frame, hold.area, hold.up, true)
 	if a.overlayNative() {
 		a.post(a.voicePlaced)

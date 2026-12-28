@@ -256,7 +256,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			break
 		}
 		width := sessionCardConfiguredWidth(card, input.WorkArea, input.Overlay.Margin)
-		if previewWidth, ok := sessionCardPreviewWidth(state.SessionID, card, input.Memory); ok {
+		if previewWidth, ok := sessionCardPreviewWidth(state.SessionID, card, input.Memory, input.Overlay.LiveLines); ok {
 			// Measure and draw the answer at the preview's width.
 			width = previewWidth
 		}

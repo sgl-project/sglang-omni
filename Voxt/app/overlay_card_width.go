@@ -8,10 +8,16 @@ import (
 )
 
 // sessionCardPreviewWidth is the width the transcription preview owns for the
-// answer that follows it in the same session, at every card size step.
-func sessionCardPreviewWidth(sessionID string, card *sessionCardViewState, memory sessionOverlayLayoutMemory) (int, bool) {
+// answer that follows it in the same session, at every card size step. A
+// draggable live-lines preview can be narrower than the answer's header: the
+// answer keeps its minimum width then, without shrinking a wider preview. The
+// one-line preview has no resize handle and keeps its content-driven width.
+func sessionCardPreviewWidth(sessionID string, card *sessionCardViewState, memory sessionOverlayLayoutMemory, liveLines bool) (int, bool) {
 	if card == nil || memory.LiveID != sessionID || memory.LiveWidth <= 0 || card.Frame.W > 0 {
 		return 0, false
+	}
+	if liveLines {
+		return max(memory.LiveWidth, layout.AnswerW), true
 	}
 	return memory.LiveWidth, true
 }

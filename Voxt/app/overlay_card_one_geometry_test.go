@@ -283,3 +283,97 @@ func checkRewriteBoxGeometry(t *testing.T, a *app) {
 		}
 	}
 }
+
+// TestNarrowResultTitleBarUsesAnswerMinimum drives a recording dragged below
+// the answer card's header minimum through to its result. The preview may be
+// narrow, but the result's header must have the width its controls need. Its
+// left edge stays where the preview was when the minimum takes over.
+func TestNarrowResultTitleBarUsesAnswerMinimum(t *testing.T) {
+	for _, width := range []int{layout.AnswerW, 400, layout.LinesMinW} {
+		for _, kind := range store.Kinds {
+			for _, liveLines := range []bool{false, true} {
+				for _, lang := range []string{"en", "zh-Hans"} {
+					t.Run(fmt.Sprintf("width-%d/%s/live-lines-%t/%s", width, kind, liveLines, lang), func(t *testing.T) {
+						a, _, _ := newTestApp(t)
+						a.updateSettings(func(s *settings.Settings) {
+							s.Overlay.LiveLines = liveLines
+							s.Features.CardFrames = map[string]settings.CardFrame{recordingSizeKey: {W: width}}
+						})
+						if lang != "en" {
+							setGeometryLanguage(lang)(t, a)
+						}
+						snapshot := session.Snapshot{ID: "narrow-title", Kind: kind, State: session.Recording, Partial: "A short transcript."}
+						if kind == store.KindRewrite {
+							snapshot.Raw = "make it shorter"
+						}
+						if kind == store.KindTranslate {
+							snapshot.Selection = "A short transcript."
+						}
+						snap(a, snapshot)
+						preview := a.ov.frame
+						previewWidth := a.ov.w
+
+						snapshot.State = session.Done
+						snapshot.Card = true
+						snapshot.Result = "A result."
+						snapshot.Delivery = deliver.ReasonCard
+						if kind == store.KindTranslate {
+							snapshot.TargetLanguage = "zh-Hant" // the widest language name
+						}
+						snap(a, snapshot)
+						if a.ov.mode != ovAnswer {
+							t.Fatalf("result mode = %v, want %v", a.ov.mode, ovAnswer)
+						}
+						want := previewWidth
+						if liveLines {
+							want = max(want, layout.AnswerW)
+						}
+						if a.ov.w != want {
+							t.Errorf("result content width = %d after a %d-wide preview, want %d (the header minimum, or a wider preview)", a.ov.w, previewWidth, want)
+						}
+						if a.ov.frame.X != preview.X {
+							t.Errorf("result left edge moved from %d to %d", preview.X, a.ov.frame.X)
+						}
+						if !liveLines {
+							// A one-line preview has no resize handle and keeps its
+							// content-driven width (#6685); the existing matrix owns it.
+							return
+						}
+
+						renderOverlay(t, a)
+						tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+						frames(tt)
+						actions := []string{"Insert", "Copy", "More"}
+						if kind == store.KindTranslate {
+							actions = []string{"Insert", "Translate into", "Copy", "Ask about this", "More"}
+						} else if kind == store.KindRewrite {
+							actions = []string{"Insert", "Copy", "Ask about this", "More"}
+						}
+						right := float32(layout.Pad + a.ov.w - layout.CardPadX)
+						previousRight := float32(-1)
+						for _, label := range actions {
+							r, ok := tt.Find(i18n.T(label))
+							if !ok {
+								t.Errorf("no %q control in %q", i18n.T(label), firstTexts(tt))
+								continue
+							}
+							if r.X < previousRight-0.5 {
+								t.Errorf("%q at %+v overlaps the preceding control ending at %v", label, r, previousRight)
+							}
+							if r.X+r.W > right+0.5 {
+								t.Errorf("%q at %+v is clipped by the card's content edge %v", label, r, right)
+							}
+							previousRight = r.X + r.W
+						}
+						close, ok := tt.Find(i18n.T("Close"))
+						if !ok {
+							t.Error("no Close control")
+						} else if close.X+close.W > float32(layout.Pad+a.ov.w-6)+0.5 {
+							t.Errorf("Close at %+v is clipped by the card's edge", close)
+						}
+					})
+				}
+			}
+		}
+	}
+}

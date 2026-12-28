@@ -339,7 +339,7 @@ func abs(v int) int { return max(v, -v) }
 func (a *app) cardPreviewWidth(card *sessionCardViewState) (int, bool) {
 	return sessionCardPreviewWidth(a.ov.projection.view.SessionID, card, sessionOverlayLayoutMemory{
 		LiveID: a.ov.live.id, LiveWidth: a.ov.live.w,
-	})
+	}, a.prefs.Overlay.LiveLines)
 }
 
 func (a *app) overlayInkWant() ink.Want {
