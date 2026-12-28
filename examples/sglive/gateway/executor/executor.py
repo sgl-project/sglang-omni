@@ -37,7 +37,7 @@ from gateway.executor.browser import (
     changed_line,
     page_change,
     released_on_cancel,
-    without_page_change,
+    repeat_key,
 )
 from gateway.executor.checks import (
     APPROVE_ALL,
@@ -1058,7 +1058,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 )
                 # Note (Wilson Zheng): text that ticks out of view made every line differ, so a dead button was clicked ten times instead of three.
                 repeats = [
-                    without_page_change(history[index])
+                    repeat_key(history[index])
                     for index in screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                 ]
                 recent_screen_actions = repeats[-3:]
