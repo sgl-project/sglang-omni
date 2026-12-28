@@ -7,7 +7,10 @@ import (
 	"strings"
 )
 
-const browserReadPrefix = "voxt-browser-read:"
+const (
+	browserReadPrefix = "voxt-browser-read:"
+	browserLinkPrefix = "voxt-browser-link:" // the open address is a link on a page of that origin the user let the task read
+)
 
 // Parse the actual call without trusting descriptions, extra keys or duplicate fields.
 func (a *Ask) browserTarget() (string, *url.URL) {
@@ -67,7 +70,7 @@ func (a *Ask) browserRead(origin string) bool {
 var sensitiveBrowserPage = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?in|sign[-_]?in|sign[-_]?up|auth(?:$|[^o]|ori)|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
 var mailboxFragment = regexp.MustCompile(`^inbox(?:/[a-zA-Z0-9_-]+)?$`)
 
-// readableBrowserURL also takes a query: the user let the task open that page.
+// readableBrowserURL also takes a query: the user let the task open that page, or read one that links to it.
 func readableBrowserURL(u url.URL) bool {
 	if len(u.RawQuery) > 256 || sensitiveBrowserPage.MatchString(u.RawQuery) {
 		return false

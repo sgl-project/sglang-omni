@@ -20,6 +20,16 @@ func (a *Ask) browserReason(reason string) bool {
 	if origin, ok := strings.CutPrefix(reason, browserReadPrefix); ok {
 		return a.browserRead(origin)
 	}
+	if origin, ok := strings.CutPrefix(reason, browserLinkPrefix); ok {
+		action, u := a.browserTarget()
+		if action != "open" || origin != u.Scheme+"://"+strings.ToLower(u.Host) {
+			return false
+		}
+		if a.Matched && readableBrowserURL(*u) && u.Fragment == "" {
+			a.BrowserPage = u.String()
+		}
+		return true
+	}
 	if reason == "voxt-browser-action" {
 		if action, u := a.browserTarget(); a.Matched && action == "open" && reusableBrowserURL(*u) && u.RawQuery == "" && u.Fragment == "" {
 			a.BrowserPage = u.String()

@@ -91,6 +91,26 @@ func TestExtensionRoutesOnlyToChromePopup(t *testing.T) {
 	}
 }
 
+func TestBrowserLinkEligibility(t *testing.T) {
+	const site = "https://example.org"
+	for raw, want := range map[string]bool{
+		site + "/list?p=2": true, site + "/author/ana": true, site + "/oauth2?p=2": false, site + "/authorize": false, site + "/auth": false,
+		site + "/list?token=a": false, site + "/list?p=2#top": false, site + "/list?p=" + strings.Repeat("x", 300): false, "http://example.org/list?p=2": false,
+	} {
+		ask := Ask{Matched: true, Step: Step{Input: `{"action":"open","url":"` + raw + `"}`}}
+		scheme, _, _ := strings.Cut(raw, ":")
+		if !ask.browserReason(browserLinkPrefix+scheme+"://example.org") || (ask.BrowserPage != "") != want {
+			t.Errorf("%s: %+v", raw, ask)
+		}
+	}
+	for _, input := range []string{`{"action":"read","url":"` + site + `/"}`, `{"action":"click","url":"` + site + `/"}`, `{"action":"open","url":"https://example.com/"}`} {
+		ask := Ask{Matched: true, Step: Step{Input: input}}
+		if ask.browserReason(browserLinkPrefix + site) {
+			t.Errorf("accepted %s", input)
+		}
+	}
+}
+
 func TestBrowserOpenReadEligibility(t *testing.T) {
 	for _, raw := range []string{"https://example.org/notes", "https://example.org/login", "https://example.org/?token=test", "http://example.org/", "https://localhost/", "https://example.org/#settings"} {
 		ask := Ask{Matched: true, Step: Step{Input: `{"action":"open","url":"` + raw + `"}`}}

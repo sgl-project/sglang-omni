@@ -373,6 +373,26 @@ test('a long page is read in parts from the one approved snapshot', async () => 
     assert.equal(tool.reasons.length, 5);
 });
 
+test('only an address that a page read on this site lists is reported as its link', async () => {
+    const s = fixture(), tool = toolFor(s);
+    const listed = origin + '/mail/list?p=2';
+    const links = [node('a', { href: '/mail/list?p=2' }, 'Next'), node('a', { href: 'https://outside.example/?p=2' }, 'Away')];
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : links;
+    const reason = async address => {
+        await tool.run({ action: 'open', url: address }).catch(() => {});
+        return tool.reasons.at(-1);
+    };
+    await tool.run({ action: 'open', url });
+    assert.equal(await reason(listed), 'voxt-browser-action', 'nothing was read yet');
+    await tool.run({ action: 'open', url });
+    await tool.run({ action: 'read', url });
+    assert.equal(await reason(origin + '/mail/list?p=2&q=words'), 'voxt-browser-action');
+    assert.equal(await reason(listed), 'voxt-browser-link:' + origin);
+    assert.equal(await reason(listed), 'voxt-browser-link:' + origin, 'also after leaving the page that lists it');
+    assert.equal(await reason('https://outside.example/?p=2'), 'voxt-browser-action');
+    assert.equal(await reason(listed), 'voxt-browser-action', 'not once the task left the site');
+});
+
 test('a snapshot has a ceiling and says so', async () => {
     const s = fixture();
     s.document.body.innerText = 'x'.repeat(100001);

@@ -38,6 +38,9 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             reusable = false;
         }
     });
+    // Addresses on this site that pages read here list as links. A task that
+    // makes up an address could put what it knows into the query.
+    const links = new Set();
     // The latest approved read: its text and every control, served in parts.
     let approvedOrigin, resumed = false, context, seen;
     const page = async (userGesture, fn, ...args) => {
@@ -169,6 +172,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 if (!initialOrigin) await request('Page.enable');
                 // An approved open starts over: on another site, or after a
                 // read that came before the page had loaded.
+                if (url.origin !== initialOrigin) links.clear();
                 initialOrigin = url.origin;
                 reusable = !visible;
                 if (visible) {
@@ -306,6 +310,8 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 });
                 if (installed.exceptionDetails || navigation !== version) throw Error('Page changed. Read the page again.');
                 seen = snapshot;
+                if (reusable) for (const { href } of snapshot.controls)
+                    if (href && new URL(href).origin === initialOrigin) links.add(href);
                 return part(url, 1);
             }
             const refused = unusable(args);
@@ -445,7 +451,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
         }
         throw Error('Task browser paused. Stop and ask the user to check the task window.');
     }
-    return { run, close, moved, part, preview, resume, verify, whole: () => JSON.stringify(seen) };
+    return { run, close, moved, listed: (url) => reusable && links.has(url.href), part, preview, resume, verify, whole: () => JSON.stringify(seen) };
 }
 
 export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels, turn = {}) {
@@ -563,7 +569,8 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         check();
                     }
                     await approve(extension ? 'voxt-extension-action' : review ? 'voxt-mail-send:' + review :
-                        proof ? 'voxt-browser-read:' + url.origin : 'voxt-browser-action');
+                        proof ? 'voxt-browser-read:' + url.origin :
+                        args.action === 'open' && browser?.listed?.(url) ? 'voxt-browser-link:' + url.origin : 'voxt-browser-action');
                     check();
                     // Do not repeat a failed launch or reopen the extension popup.
                     if (extension || !browser) turn.stopped = true;
