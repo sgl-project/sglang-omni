@@ -74,12 +74,11 @@ func (s *Services) Installed(kind local.Kind) []local.Model {
 		nameCounts[s.name(kind, p)]++
 	}
 	for _, p := range s.ready[kind] {
-		speech, _ := LookupSpeech(p.ID)
 		name := s.name(kind, p)
 		if nameCounts[name] > 1 && serviceHost(p) != "" {
 			name += " @ " + serviceHost(p)
 		}
-		out = append(out, local.Model{Kind: kind, ID: p.ID, Name: name, Stream: kind == local.ASR && speech.Streams(SpeechModel(p)), Remote: kind == local.LLM && overNetwork(p)})
+		out = append(out, local.Model{Kind: kind, ID: p.ID, Name: name, Stream: kind == local.ASR && SpeechStreaming(p), Remote: kind == local.LLM && overNetwork(p)})
 	}
 	return out
 }

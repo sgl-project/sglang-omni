@@ -170,7 +170,7 @@ func TestServicesSpeech(t *testing.T) {
 	if len(list) != 3 || list[0].ID != localASR.ID || list[1].ID != "doubao" || list[1].Name != "asr:doubao" || list[1].Kind != local.ASR || len(svc.Installed(local.LLM)) != 0 {
 		t.Fatalf("installed %+v", list)
 	}
-	if !list[1].Stream || list[2].Stream {
+	if !list[1].Stream || !list[2].Stream {
 		t.Errorf("streams: doubao %v, openai %v", list[1].Stream, list[2].Stream)
 	}
 	if _, m, err := svc.ASR(context.Background(), ""); err != nil || m.ID != localASR.ID || opened != "" {
@@ -183,6 +183,20 @@ func TestServicesSpeech(t *testing.T) {
 	svc.SetReady(local.ASR, []settings.Provider{{ID: "doubao", Model: doubao.ModelFlash}})
 	if list := svc.Installed(local.ASR); list[1].Stream {
 		t.Error("Doubao's flash recognition streams")
+	}
+	off := false
+	svc.SetReady(local.ASR, []settings.Provider{
+		{ID: "soniox", Stream: &off}, {ID: "muse", Stream: &off},
+		{ID: "openai", Endpoint: "http://127.0.0.1:8000/v1"},
+	})
+	for _, model := range svc.Installed(local.ASR)[1:] {
+		client, selected, err := svc.ASR(context.Background(), model.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.Stream || selected.Stream || client.Caps().Stream {
+			t.Errorf("%s: upload selected, menu=%v selected=%v client=%v", model.ID, model.Stream, selected.Stream, client.Caps().Stream)
+		}
 	}
 	svc.SetReady(local.ASR, nil)
 	if _, m, _ := svc.ASR(context.Background(), "doubao"); m.ID != localASR.ID {
