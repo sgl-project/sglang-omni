@@ -23,7 +23,14 @@ func homeFixtureScenarios() []meetingFixtureScenario {
 	add("home-empty", func(input *homeViewStateInput, _ *homeReadinessInput) {
 		input.Activity, input.Usage = activity.Log{}, homeUsage{}
 	})
-	add("home-normal", func(_ *homeViewStateInput, _ *homeReadinessInput) {})
+	add("home-normal", func(input *homeViewStateInput, _ *homeReadinessInput) {
+		cost := activity.Cost{Micros: 123400, Tracked: true, SpeechMicros: 80000}
+		key := activity.DayKey(meetingFixtureNow)
+		day := input.Activity.Days[key]
+		day.Cost = cost
+		input.Activity.Days[key] = day
+		input.Activity.Cost = cost
+	})
 	add("home-error", func(input *homeViewStateInput, _ *homeReadinessInput) { input.Error = "fixture read failed" })
 	add("home-history-off", func(input *homeViewStateInput, _ *homeReadinessInput) { input.KeepHistory = false })
 	add("home-history-off-empty", func(input *homeViewStateInput, _ *homeReadinessInput) {
@@ -157,8 +164,11 @@ func homeFixtureInput() homeViewStateInput {
 func homeFixtureActivity() activity.Log {
 	var log activity.Log
 	for _, back := range []int{0, 1, 2, 4, 5, 8, 9, 10, 11, 13} {
+		speech := int64(1500 + (back*37%11)*530)
+		language := int64(500 + (back*11%7)*470)
 		for range 3 {
-			log.Add(meetingFixtureNow.AddDate(0, 0, -back), activity.Result{Chars: 74, Spoken: 68, Audio: 18 * time.Second})
+			cost := activity.Cost{Tracked: true, SpeechMicros: speech, Micros: speech + language, ValueDeltaMicros: int64(back%4) * 1100}
+			log.Add(meetingFixtureNow.AddDate(0, 0, -back), activity.Result{Cost: cost, Chars: 74, Spoken: 68, Audio: 18 * time.Second})
 		}
 	}
 	return log

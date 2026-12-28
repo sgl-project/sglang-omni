@@ -185,6 +185,7 @@ type realtimeStream struct {
 	itemOrder      []string
 	seenItem       map[string]bool
 	completed      map[string]string
+	usageByItem    map[string]asr.Usage
 	deltas         map[string]string
 	uncommittedPCM int
 	totalSentPCM   int
@@ -368,6 +369,7 @@ func (s *realtimeStream) deliverFinal(abandoned <-chan struct{}) {
 		return
 	}
 	text := strings.TrimSpace(s.joinedLocked())
+	usage := s.transcriptionUsageLocked()
 	lat := time.Since(s.finishAt)
 	if s.finishAt.IsZero() {
 		lat = time.Since(s.startedAt)
@@ -378,7 +380,7 @@ func (s *realtimeStream) deliverFinal(abandoned <-chan struct{}) {
 		Kind: asr.EventFinal,
 		Text: text,
 		Result: asr.Result{
-			Text:    text,
+			Text: text, Usage: usage,
 			Model:   s.model,
 			Latency: lat,
 		},
@@ -417,10 +419,11 @@ func (s *realtimeStream) tryEmit(ev asr.Event) {
 }
 
 type rtServerEvent struct {
-	Type       string `json:"type"`
-	ItemID     string `json:"item_id"`
-	Delta      string `json:"delta"`
-	Transcript string `json:"transcript"`
+	Type       string          `json:"type"`
+	ItemID     string          `json:"item_id"`
+	Delta      string          `json:"delta"`
+	Transcript string          `json:"transcript"`
+	Usage      json.RawMessage `json:"usage"`
 	Error      *struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -530,6 +533,12 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			s.mu.Lock()
 			s.trackItemLocked(ev.ItemID)
 			s.completed[ev.ItemID] = strings.TrimSpace(ev.Transcript)
+			if len(ev.Usage) > 0 {
+				if s.usageByItem == nil {
+					s.usageByItem = make(map[string]asr.Usage)
+				}
+				s.usageByItem[ev.ItemID] = parseSpeechUsage(ev.Usage)
+			}
 			piece := strings.TrimSpace(s.completedPrefixLocked())
 			shouldFinish := s.finishing && !s.commitPending && s.allItemsCompletedLocked() && (s.awaitingItemID == "" || s.awaitingItemID == ev.ItemID)
 			s.mu.Unlock()

@@ -406,6 +406,8 @@ func TestLivePolishEndsWithPieces(t *testing.T) {
 // whole text: what was cleaned before the failure is dropped too.
 func TestLivePolishStopsOnFailure(t *testing.T) {
 	model := &fakeLLM{text: "clean", err: errors.New("401 unauthorized"), failOn: 2, failDelta: "private failed text"}
+	usd := .012
+	model.failedUsage = llm.Usage{ReportedUSD: &usd}
 	h, r := newEarlyUnitHarnessRun(t, model, nil)
 	r.settings.Features.Transcribe.RecleanSentences = 0
 	r.hearLive("Hello there. How")
@@ -425,6 +427,9 @@ func TestLivePolishStopsOnFailure(t *testing.T) {
 	}
 	if result != "clean" {
 		t.Fatalf("full-text cleanup %q, want clean", result)
+	}
+	if got := r.takeUsage(time.Time{}, false).LanguageMicros; got != 12000 {
+		t.Fatalf("failed live request cost %d, want 12000 micros exactly once", got)
 	}
 	reqs := model.requests()
 	last := reqs[len(reqs)-1].Messages

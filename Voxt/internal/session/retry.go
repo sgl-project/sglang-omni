@@ -74,6 +74,12 @@ func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, err
 	start := r.now()
 	out, err := r.retry(e, pcm, stage)
 	out.TotalMS = r.now().Sub(start).Milliseconds()
+	if cfg.OnExtraUsage != nil && r.settings.Privacy.KeepHistory {
+		usage := r.takeUsage(start, true)
+		if err == nil || usage.HasUsage() {
+			cfg.OnExtraUsage(start, usage)
+		}
+	}
 	if err != nil {
 		r.logf("warning", "retry failed: %v", err)
 		out.Status, out.Error = store.StatusFailed, err.Error()
@@ -182,6 +188,10 @@ func (r *run) retry(e store.Entry, pcm []byte, stage func(State)) (store.Entry, 
 	if err != nil {
 		return e, err
 	}
+	if res.Usage.Seconds <= 0 {
+		res.Usage.Seconds = asr.Duration(upload, asr.SampleRate).Seconds()
+	}
+	r.recordSpeech(svc.ASRInfo.ID, res.Usage)
 	raw, _ := withoutEndWord(strings.TrimSpace(r.inScript(res.Text, res.Lang)), r.endWord())
 	r.logf("info", "retry: recognised %s in %v", r.logText(raw), time.Duration(e.ASRMS)*time.Millisecond)
 	if raw == "" {

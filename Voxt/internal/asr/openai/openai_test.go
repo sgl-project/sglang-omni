@@ -282,7 +282,7 @@ func TestLongRecordingInPieces(t *testing.T) {
 	}
 	pause := 12 * 60 * asr.BytesPerSecond
 	clear(pcm[pause : pause+asr.BytesPerSecond])
-	r := &recorder{status: []int{200, 200}, answers: []string{`{"text":"First half."}`, `{"text":"后半段。"}`}}
+	r := &recorder{status: []int{200, 200}, answers: []string{`{"text":"First half.","usage":{"cost":0.012,"seconds":721}}`, `{"text":"后半段。","usage":{"input_token_details":{"audio_tokens":440,"text_tokens":12},"output_tokens":30}}`}}
 	c := newClient(t, serve(t, r), asr.Config{})
 	res, err := c.Transcribe(context.Background(), asr.FileRequest{Audio: pcm, Format: "pcm", SampleRate: asr.SampleRate})
 	if err != nil {
@@ -290,6 +290,10 @@ func TestLongRecordingInPieces(t *testing.T) {
 	}
 	if res.Text != "First half.后半段。" || res.Model != DefaultModel {
 		t.Errorf("result %+v", res)
+	}
+	parts := res.Usage.Parts
+	if len(parts) != 2 || parts[0].ReportedUSD == nil || *parts[0].ReportedUSD != .012 || parts[0].Seconds != 721 || parts[1].InputDetails.Audio != 440 || parts[1].InputDetails.Text != 12 || parts[1].Output != 30 || parts[1].Seconds <= 0 {
+		t.Fatalf("usage per upload: %+v", parts)
 	}
 	var sizes []int
 	for _, m := range regexp.MustCompile(`, (\d+) bytes; wav 16000 Hz 1 ch (\d+) PCM`).FindAllStringSubmatch(r.log.String(), -1) {
@@ -357,7 +361,8 @@ func TestChatCompletionsInputAudioQwenASRFlash(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		gotBody = string(b)
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"choices":[{"message":{"content":"通义千问语音识别成功"}}]}`))
+		w.Write([]byte(`{"choices":[{"message":{"content":"通义千问语音识别成功"}}],
+			"usage":{"prompt_tokens":80,"completion_tokens":12,"cost":{"credits":3}}}`))
 	}))
 	defer srv.Close()
 
@@ -376,6 +381,9 @@ func TestChatCompletionsInputAudioQwenASRFlash(t *testing.T) {
 	}
 	if res.Text != "通义千问语音识别成功" {
 		t.Errorf("text = %q", res.Text)
+	}
+	if res.Usage.Input != 80 || res.Usage.Output != 12 || res.Usage.ReportedUSD != nil {
+		t.Errorf("unexpected speech usage %+v", res.Usage)
 	}
 }
 

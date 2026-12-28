@@ -90,7 +90,7 @@ func TestStream(t *testing.T) {
 		setupMsg = serverSetup(c)
 		got <- readAudio(c)
 		c.WriteText(`{"serverContent":{"inputTranscription":{"text":"Hello world."}}}`)
-		c.WriteText(`{"serverContent":{"turnComplete":true}}`)
+		c.WriteText(`{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":100,"responseTokenCount":9}}`)
 		c.TryRead()
 	})
 	var partials []string
@@ -99,7 +99,7 @@ func TestStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Text != "你好，世界。Hello world." || res.Model != DefaultModel || res.Duration != 300*time.Millisecond {
+	if res.Text != "你好，世界。Hello world." || res.Model != DefaultModel || res.Duration != 300*time.Millisecond || res.Usage.Input != 100 || res.Usage.Output != 9 {
 		t.Errorf("result %+v", res)
 	}
 	if strings.Join(partials, "|") != "你好|你好，世界。|你好，世界。Hello|你好，世界。Hello world." {

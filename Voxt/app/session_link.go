@@ -251,6 +251,9 @@ func (a *app) openSessions() {
 		Self:           os.Getpid(),
 		Activate:       func(pid int) bool { ok, _ := activateTarget(pid); return ok },
 		OnChange:       func(s session.Snapshot) { a.post(func() { a.sessionChanged(s) }) },
+		OnExtraUsage: func(at time.Time, usage session.Usage) {
+			a.post(func() { a.recordExtraUsage(at, usage) })
+		},
 		Log: func(level, msg string) {
 			logs.Append(core.LogEntry{Time: time.Now(), Level: core.Severity(level), Source: sessionSource, Message: msg})
 		},
@@ -300,6 +303,7 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	if a.detachedAnswers[s.ID] {
 		if s.State.Ended() {
 			delete(a.detachedAnswers, s.ID)
+			a.recordActivity(s)
 			a.historyChanged()
 		}
 		return

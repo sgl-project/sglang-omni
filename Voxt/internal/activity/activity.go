@@ -17,6 +17,7 @@ const Key = "activity:days"
 // and the characters of speech they were made from (without spaces), and
 // how long that speech was.
 type Day struct {
+	Cost    Cost  `json:"cost,omitzero"`
 	Count   int   `json:"count"`
 	Chars   int   `json:"chars,omitempty"`
 	Spoken  int   `json:"spoken,omitempty"`
@@ -25,13 +26,37 @@ type Day struct {
 
 // Result is one finished result as the log counts it.
 type Result struct {
+	Cost          Cost
+	CostOnly      bool // a retry or additional call for an existing result
 	Chars, Spoken int
 	Audio         time.Duration
 }
 
-// Log is the days with at least one finished result, by local date
-// (DayKey).
+// Cost tracks USD in millionths since metering started. Older days lack usage.
+type Cost struct {
+	// API value equals spend plus this difference for plans and discounted calls.
+	SpeechValueDelta int64 `json:"speech_value_delta,omitempty"`
+	ValueDeltaMicros int64 `json:"value_delta_micros,omitempty"`
+	MissingValue     bool  `json:"missing_value,omitempty"`
+	SpeechMicros     int64 `json:"speech_micros,omitempty"`
+	Micros           int64 `json:"micros,omitempty"`
+	Tracked          bool  `json:"tracked,omitempty"`
+	MissingRate      bool  `json:"missing_rate,omitempty"`
+}
+
+func (c *Cost) Add(next Cost) {
+	c.ValueDeltaMicros += next.ValueDeltaMicros
+	c.MissingValue = c.MissingValue || next.MissingValue
+	c.Micros += next.Micros
+	c.SpeechMicros += next.SpeechMicros
+	c.SpeechValueDelta += next.SpeechValueDelta
+	c.Tracked = c.Tracked || next.Tracked
+	c.MissingRate = c.MissingRate || next.MissingRate
+}
+
+// Log stores days with finished results or additional charges, by local date.
 type Log struct {
+	Cost Cost           `json:"cost,omitzero"`
 	Days map[string]Day `json:"days"`
 }
 
@@ -45,10 +70,14 @@ func (l *Log) Add(t time.Time, r Result) {
 	}
 	key := DayKey(t)
 	day := l.Days[key]
-	day.Count++
-	day.Chars += r.Chars
-	day.Spoken += r.Spoken
-	day.AudioMS += r.Audio.Milliseconds()
+	l.Cost.Add(r.Cost)
+	day.Cost.Add(r.Cost)
+	if !r.CostOnly {
+		day.Count++
+		day.Chars += r.Chars
+		day.Spoken += r.Spoken
+		day.AudioMS += r.Audio.Milliseconds()
+	}
 	l.Days[key] = day
 }
 

@@ -160,8 +160,9 @@ func TestMessagesFailures(t *testing.T) {
 	if _, err := o.Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: rsNoop}); !errors.As(err, &e) || e.Code != CodeOverloaded || !e.Retryable {
 		t.Errorf("error event: %v", err)
 	}
-	if _, err := o.Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: rsNoop}); !errors.As(err, &e) || e.Code != CodeNetwork || !e.Retryable {
-		t.Errorf("cut stream: %v", err)
+	resp, err := o.Chat(context.Background(), Request{Messages: msgs("x"), OnDelta: rsNoop})
+	if !errors.As(err, &e) || e.Code != CodeNetwork || !e.Retryable || resp.Usage.CachedTokens != 1100 || resp.Text != "" {
+		t.Errorf("cut stream: %+v, %v", resp, err)
 	}
 }
 
@@ -175,7 +176,7 @@ func TestMessagesReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.Text != "ok" || resp.FinishReason != FinishStop || resp.Usage.PromptTokens != 1112 || resp.Usage.CachedTokens != 0 {
+	if resp.Text != "ok" || resp.FinishReason != FinishStop || resp.Usage.PromptTokens != 1112 || resp.Usage.CachedTokens != 0 || resp.Usage.CacheWriteTokens != 1100 {
 		t.Errorf("response %+v", resp)
 	}
 	rs := f.requests()

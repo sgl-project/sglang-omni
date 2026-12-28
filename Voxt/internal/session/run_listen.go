@@ -566,7 +566,10 @@ func (r *run) listen() (string, bool) {
 	}
 	raw, _ := withoutEndWord(strings.TrimSpace(r.inScript(res.Text, res.Lang)), word)
 	r.logf("info", "recognised %s in %v", r.logText(raw), asrTime.Round(time.Millisecond))
-	r.m.update(r, func(s *Snapshot) { s.Raw, s.Timings.ASR = raw, asrTime })
+	r.m.update(r, func(s *Snapshot) {
+		s.Raw, s.Timings.ASR = raw, asrTime
+		r.recordSpeech(s.ASR.ID, res.Usage)
+	})
 	if raw == "" && r.quietOK() {
 		return "", true
 	}

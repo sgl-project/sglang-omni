@@ -14,6 +14,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dict"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -176,7 +177,7 @@ func newLivePolish(r *run) *livePolish {
 		client == nil || len(r.glossary()) > r.clean().liveMaxTerms || r.shot != nil || len(r.req.Images) > 0 {
 		return nil
 	}
-	if r.llmOnThisMac(llmInfo.ID) && !r.clean().liveOnLocalLLM {
+	if llmOnThisMac(r.settings, llmInfo.ID) && !r.clean().liveOnLocalLLM {
 		r.logf("info", "no clean-up while recording: the language model %s runs on this Mac", llmInfo.ID)
 		return nil
 	}
@@ -208,9 +209,9 @@ func newLivePolish(r *run) *livePolish {
 // note (luojiaxuan): llmOnThisMac says whether language model id (the
 // session's) is served on this Mac: its address's host is a loopback one (Ollama, LM
 // Studio, a custom server here).
-func (r *run) llmOnThisMac(id string) bool {
+func llmOnThisMac(config settings.Settings, id string) bool {
 	endpoint := ""
-	for _, provider := range r.settings.Providers.LLM {
+	for _, provider := range config.Providers.LLM {
 		if provider.ID == id {
 			endpoint = provider.Endpoint
 			break
@@ -424,6 +425,7 @@ func (lp *livePolish) clean(ctx context.Context, job liveResult, before string, 
 		lp.r.usedLLM.Store(true)              // the live path asks the language model too
 		resp, err := lp.llm.Chat(reqCtx, req) // note (luojiaxuan): no picture and no snapshot change: newLivePolish runs only without a picture
 		cancel()
+		lp.r.recordChatCost(resp, err)
 		if err != nil {
 			return job, err
 		}

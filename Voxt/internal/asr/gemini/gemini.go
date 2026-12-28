@@ -155,6 +155,14 @@ func (m message) get(camel, snake string) (message, bool) {
 	return o, ok
 }
 
+func (m message) tokens(camel, snake string) int {
+	n, ok := m[camel].(float64)
+	if !ok {
+		n, _ = m[snake].(float64)
+	}
+	return int(n)
+}
+
 func (m message) text(camel, snake string) string {
 	o, _ := m.get(camel, snake)
 	s, _ := o["text"].(string)
@@ -255,6 +263,7 @@ func (s *stream) read() {
 	defer close(s.readerDone)
 	defer close(s.events)
 	var segments []string
+	var usage asr.Usage
 	var interim, partial string
 	for {
 		_, data, err := s.conn.Read(s.ctx)
@@ -267,13 +276,17 @@ func (s *stream) read() {
 			switch {
 			case s.closed.Load():
 			case s.finishedAt.Load() != 0 && (s.graceOver.Load() || st == websocket.StatusNormalClosure || st == websocket.StatusGoingAway || join(segments, interim) != ""):
-				s.final(join(segments, interim))
+				s.final(join(segments, interim), usage)
 			case asr.KindOf(err) != "" && st == -1:
 				s.fail(err) // the service's error message
 			default:
 				s.fail(wsError(s.parent, err))
 			}
 			return
+		}
+		if meta, ok := m.get("usageMetadata", "usage_metadata"); ok {
+			usage.Input = meta.tokens("promptTokenCount", "prompt_token_count")
+			usage.Output = meta.tokens("responseTokenCount", "response_token_count")
 		}
 		sc, _ := m.get("serverContent", "server_content")
 		if t := sc.text("inputTranscription", "input_transcription"); t != "" {
@@ -286,7 +299,7 @@ func (s *stream) read() {
 		}
 		_, away := m.get("goAway", "go_away")
 		if s.finishedAt.Load() != 0 && (away || sc.flag("turnComplete", "turn_complete")) {
-			s.final(join(segments, interim))
+			s.final(join(segments, interim), usage)
 			return
 		}
 		if text := join(segments, interim); text != partial {
@@ -324,9 +337,9 @@ func cjk(r rune) bool {
 		r >= 0x3000 && r <= 0x303F || r >= 0xFF00 && r <= 0xFFEF
 }
 
-func (s *stream) final(text string) {
+func (s *stream) final(text string, usage asr.Usage) {
 	s.ended.Store(true)
-	r := asr.Result{Text: text, Model: s.c.model, Duration: time.Duration(s.sent.Load()/2) * time.Second / asr.SampleRate}
+	r := asr.Result{Usage: usage, Text: text, Model: s.c.model, Duration: time.Duration(s.sent.Load()/2) * time.Second / asr.SampleRate}
 	if t := s.finishedAt.Load(); t != 0 {
 		r.Latency = time.Since(time.Unix(0, t))
 	}

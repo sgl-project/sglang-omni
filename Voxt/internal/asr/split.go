@@ -62,6 +62,10 @@ func TranscribeInPieces(ctx context.Context, req FileRequest, maxWAV int, one fu
 		if all.Lang == "" {
 			all.Lang = res.Lang
 		}
+		if res.Usage.Seconds <= 0 {
+			res.Usage.Seconds = Duration(piece, req.SampleRate).Seconds()
+		}
+		all.Usage.Parts = append(all.Usage.Parts, res.Usage)
 		all.Duration += res.Duration
 		all.Model = res.Model
 	}

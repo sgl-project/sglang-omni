@@ -43,6 +43,109 @@
       }
     ],
     "activity": {
+      "costs": {
+        "spend": {
+          "label": "Estimated spend",
+          "days": [
+            {
+              "tick": "12/4"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/11"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/18"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/25"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "1/2",
+              "detail": "Jan 2, 2026 · $0.1234\nSpeech recognition $0.0800\nLanguage models $0.0434",
+              "speech": 0.6482982,
+              "language": 0.3517018
+            }
+          ],
+          "peak": "$0.1234",
+          "total": "$0.1234"
+        },
+        "value": {
+          "label": "Estimated API value",
+          "days": [
+            {
+              "tick": "12/4"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/11"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/18"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/25"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "1/2",
+              "detail": "Jan 2, 2026 · $0.1234\nSpeech recognition $0.0800\nLanguage models $0.0434",
+              "speech": 0.6482982,
+              "language": 0.3517018
+            }
+          ],
+          "peak": "$0.1234",
+          "total": "$0.1234"
+        },
+        "range": "Dec 4, 2025 – Jan 2, 2026"
+      },
       "stats": [
         {
           "value": "120",
@@ -59,6 +162,11 @@
         {
           "value": "—",
           "label": "Latency"
+        },
+        {
+          "is_cost": true,
+          "value": "$0.1234",
+          "label": "Estimated spend"
         }
       ],
       "weekdays": [

@@ -85,13 +85,12 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Prefill passes req to the backend when it is a Prefiller; nil
-// otherwise.
-func (c *Client) Prefill(ctx context.Context, req Request) error {
+// Prefill passes req to the backend when it implements Prefiller.
+func (c *Client) Prefill(ctx context.Context, req Request) (Response, error) {
 	if p, ok := c.Backend.(Prefiller); ok {
 		return p.Prefill(ctx, req)
 	}
-	return nil
+	return Response{}, nil
 }
 
 // Connect passes to the backend when it is a Connector; nil otherwise.
@@ -147,12 +146,12 @@ func (c *Client) chat(ctx context.Context, req Request, repairJSON bool) (Respon
 			}
 		}
 	}
-	var total Usage
+	var failed Response
 	limited := false // an attempt was refused for the rate limit
 	start := time.Now()
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
-			return Response{}, ctxErr(ctx, c.Backend.Info().ID, err, timeout)
+			return failed, ctxErr(ctx, c.Backend.Info().ID, err, timeout)
 		}
 		if filter != nil {
 			filter.reset()
@@ -176,11 +175,13 @@ func (c *Client) chat(ctx context.Context, req Request, repairJSON bool) (Respon
 			}
 			serializedReply := strings.HasPrefix(strings.TrimSpace(resp.Text), "<|open|>")
 			resp.Text = StripThinking(resp.Text)
-			if resp.Usage.TotalTokens == 0 {
+			if resp.Usage.TotalTokens == 0 && resp.Usage.PromptTokens == 0 && resp.Usage.CompletionTokens == 0 {
+				reported := resp.Usage.ReportedUSD
 				resp.Usage = estimateUsage(req.Messages, resp.Text)
+				resp.Usage.ReportedUSD = reported
 			}
-			total = total.Add(resp.Usage)
-			resp.Usage, resp.Attempts, resp.RateLimited = total, attempt, limited
+			resp.includeEarlier(failed)
+			resp.Attempts, resp.RateLimited = attempt, limited
 			// Only the JSON repair loop can use an empty, truncated reply.
 			if resp.Text == "" && (!repairJSON || resp.FinishReason != FinishLength || serializedReply) {
 				err = newErr(CodeEmpty, "provider", c.Backend.Info().ID)
@@ -202,7 +203,11 @@ func (c *Client) chat(ctx context.Context, req Request, repairJSON bool) (Respon
 			e = stalled
 		}
 		limited = limited || e.Code == CodeRateLimited
-		failed := Response{Usage: total, Attempts: attempt, RateLimited: limited}
+		// A filtered answer can still carry a charge. Preserve its identity
+		// and usage, never the rejected text.
+		resp.includeEarlier(failed)
+		failed = Response{Provider: resp.Provider, Model: resp.Model, RequestedModel: resp.RequestedModel,
+			Usage: resp.Usage, UsageByAttempt: resp.UsageByAttempt, Attempts: attempt, RateLimited: limited}
 		// A timeout of the attempt (not the caller's deadline) is retryable.
 		if ctx.Err() != nil {
 			e = ctxErr(ctx, c.Backend.Info().ID, ctx.Err(), timeout)
@@ -231,6 +236,21 @@ func (c *Client) chat(ctx context.Context, req Request, repairJSON bool) (Respon
 			return failed, ctxErr(ctx, c.Backend.Info().ID, err, timeout)
 		}
 	}
+}
+
+func (r Response) attemptsUsage() []AttemptUsage {
+	if len(r.UsageByAttempt) > 0 || r.Usage == (Usage{}) {
+		return r.UsageByAttempt
+	}
+	return []AttemptUsage{{Provider: r.Provider, Model: r.Model, RequestedModel: r.RequestedModel, Usage: r.Usage}}
+}
+
+func (r *Response) includeEarlier(previous Response) {
+	if previous.Usage == (Usage{}) {
+		return
+	}
+	r.UsageByAttempt = append(previous.attemptsUsage(), r.attemptsUsage()...)
+	r.Usage = previous.Usage.Add(r.Usage)
 }
 
 // Some relays put their error in the assistant's text, even with normal usage.
@@ -277,16 +297,17 @@ func (c *Client) JSON(ctx context.Context, req Request, out any, repairs int) (R
 	}
 	req.Format = FormatJSON
 	base := req.Messages
-	var total Usage
-	attempts := 0
+	var previous Response
 	for turn := 0; ; turn++ {
 		resp, err := c.chat(ctx, req, true)
-		total = total.Add(resp.Usage)
-		attempts += resp.Attempts
+		resp.includeEarlier(previous)
+		resp.Attempts += previous.Attempts
+		resp.Repairs = turn
 		if err != nil {
-			return Response{Usage: total, Attempts: attempts, Repairs: turn}, err
+			resp.Text = ""
+			return resp, err
 		}
-		resp.Usage, resp.Attempts, resp.Repairs = total, attempts, turn
+		previous = resp
 		raw := ExtractJSON(resp.Text)
 		var problems []string
 		code := CodeInvalidJSON

@@ -9,10 +9,11 @@ import (
 )
 
 type rsUsage struct {
-	InputTokens  int           `json:"input_tokens"`
-	OutputTokens int           `json:"output_tokens"`
-	TotalTokens  int           `json:"total_tokens"`
-	InputDetails *tokenDetails `json:"input_tokens_details"`
+	Cost         json.RawMessage `json:"cost"`
+	InputTokens  int             `json:"input_tokens"`
+	OutputTokens int             `json:"output_tokens"`
+	TotalTokens  int             `json:"total_tokens"`
+	InputDetails *tokenDetails   `json:"input_tokens_details"`
 }
 
 type rsError struct {
@@ -53,7 +54,7 @@ type rsEvent struct {
 func (r *rsResponse) result() Response {
 	out := Response{Model: r.Model, FinishReason: FinishStop}
 	if u := r.Usage; u != nil {
-		out.Usage = (&oaUsage{PromptTokens: u.InputTokens, CompletionTokens: u.OutputTokens, TotalTokens: u.TotalTokens, PromptDetails: u.InputDetails}).usage()
+		out.Usage = (&oaUsage{Cost: u.Cost, PromptTokens: u.InputTokens, CompletionTokens: u.OutputTokens, TotalTokens: u.TotalTokens, PromptDetails: u.InputDetails}).usage()
 	}
 	var text strings.Builder
 	refused := false
@@ -122,10 +123,10 @@ func (o *OpenAI) readResponse(ctx context.Context, body io.Reader, timeout time.
 		return Response{}, o.badResponse(raw, err)
 	}
 	if r.Error != nil {
-		return Response{}, o.failure(r.Model, *r.Error)
+		return r.result(), o.failure(r.Model, *r.Error)
 	}
 	if len(r.Output) == 0 && r.IncompleteDetails == nil {
-		return Response{}, newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no output")
+		return r.result(), newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no output")
 	}
 	return r.result(), nil
 }
@@ -159,6 +160,7 @@ func (o *OpenAI) readResponseStream(ctx context.Context, body io.Reader, onDelta
 			out, done = ev.Response.result(), true
 			return false
 		case "response.failed":
+			out = ev.Response.result()
 			var e rsError
 			if ev.Response.Error != nil {
 				e = *ev.Response.Error
@@ -172,18 +174,18 @@ func (o *OpenAI) readResponseStream(ctx context.Context, body io.Reader, onDelta
 		return true
 	})
 	if perr != nil {
-		return Response{}, perr
+		return out, perr
 	}
 	if err != nil {
-		return Response{}, ctxErr(ctx, o.preset.ID, err, timeout)
+		return out, ctxErr(ctx, o.preset.ID, err, timeout)
 	}
 	if ctx.Err() != nil {
-		return Response{}, ctxErr(ctx, o.preset.ID, ctx.Err(), timeout)
+		return out, ctxErr(ctx, o.preset.ID, ctx.Err(), timeout)
 	}
 	if !done {
 		e := newErr(CodeNetwork, "provider", o.preset.ID, "detail", "stream ended early")
 		e.Retryable = true
-		return Response{}, e
+		return out, e
 	}
 	if text.Len() > 0 {
 		out.Text = text.String()

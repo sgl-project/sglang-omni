@@ -113,21 +113,33 @@ type Request struct {
 // Usage is the token count of a call. Estimated is true when the
 // backend reported none and the counts come from EstimateTokens.
 type Usage struct {
-	PromptTokens     int `json:"promptTokens"`
-	CompletionTokens int `json:"completionTokens"`
-	TotalTokens      int `json:"totalTokens"`
-	// note (luojiaxuan): CachedTokens are the prompt tokens the service read from its prompt
-	// cache, when it says (OpenAI's prompt_tokens_details); 0 otherwise.
-	CachedTokens int  `json:"cachedTokens,omitempty"`
-	Estimated    bool `json:"estimated,omitempty"`
+	ReportedUSD      *float64 `json:"reportedUSD,omitempty"`
+	PromptTokens     int      `json:"promptTokens"`
+	CompletionTokens int      `json:"completionTokens"`
+	TotalTokens      int      `json:"totalTokens"`
+	// PromptTokens includes both cache reads and writes. Each subset is billed once.
+	CacheWriteTokens int  `json:"cacheWriteTokens,omitempty"`
+	CachedTokens     int  `json:"cachedTokens,omitempty"`
+	Estimated        bool `json:"estimated,omitempty"`
 }
 
 // Add returns u + v.
 func (u Usage) Add(v Usage) Usage {
+	var reported *float64
+	if u.ReportedUSD != nil && v.ReportedUSD != nil {
+		sum := *u.ReportedUSD + *v.ReportedUSD
+		reported = &sum
+	} else if u == (Usage{}) {
+		reported = v.ReportedUSD
+	} else if v == (Usage{}) {
+		reported = u.ReportedUSD
+	}
 	return Usage{
+		ReportedUSD:      reported,
 		PromptTokens:     u.PromptTokens + v.PromptTokens,
 		CompletionTokens: u.CompletionTokens + v.CompletionTokens,
 		TotalTokens:      u.TotalTokens + v.TotalTokens,
+		CacheWriteTokens: u.CacheWriteTokens + v.CacheWriteTokens,
 		CachedTokens:     u.CachedTokens + v.CachedTokens,
 		Estimated:        u.Estimated || v.Estimated,
 	}
@@ -141,18 +153,27 @@ const (
 	FinishOther  = "other"
 )
 
+// AttemptUsage keeps each model's counts and charge separate across retries
+// and repairs. A reported charge only covers the attempt that returned it.
+type AttemptUsage struct {
+	Provider, Model, RequestedModel string
+	Usage                           Usage
+}
+
 // Response is a finished completion.
 type Response struct {
-	Text         string
-	FinishReason string
-	Model        string // as reported by the backend (may differ from the request)
-	Provider     string // backend id
-	Effort       string // reasoning_effort as sent (after the preset's cap and any retry without it), "off" where the preset turns thinking off another way, empty if neither
-	Usage        Usage
-	Latency      time.Duration // of the successful attempt
-	Attempts     int           // 1 + retries (Client)
-	RateLimited  bool          // an attempt was refused for the rate limit (Client.Chat, also with an error)
-	Repairs      int           // JSON repair turns (Client.JSON)
+	Text           string
+	FinishReason   string
+	RequestedModel string // alias sent to the service, for pricing versioned responses
+	Model          string // as reported by the backend (may differ from the request)
+	Provider       string // backend id
+	Effort         string // reasoning_effort as sent (after the preset's cap and any retry without it), "off" where the preset turns thinking off another way, empty if neither
+	Usage          Usage
+	UsageByAttempt []AttemptUsage // when earlier attempts contributed to Usage
+	Latency        time.Duration  // of the successful attempt
+	Attempts       int            // 1 + retries (Client)
+	RateLimited    bool           // an attempt was refused for the rate limit (Client.Chat, also with an error)
+	Repairs        int            // JSON repair turns (Client.JSON)
 	// ImagesDropped: the model refused the images and the answer came
 	// from the text alone (only the session may claim an image went).
 	ImagesDropped bool
@@ -174,12 +195,12 @@ type Backend interface {
 	Chat(ctx context.Context, req Request) (Response, error)
 }
 
-// Prefiller is a model that keeps a prompt cache (a local model):
+// Prefiller is a model that keeps a prompt cache.
 // Prefill evaluates the shared part of req's prompt, its messages before
-// the last, so that a chat starting the same way answers sooner. The last
-// message's text does not matter.
+// the last, so that a chat starting the same way answers sooner. Remote
+// warm-ups return their response for metering. A no-op returns a zero Response.
 type Prefiller interface {
-	Prefill(ctx context.Context, req Request) error
+	Prefill(ctx context.Context, req Request) (Response, error)
 }
 
 // Connector is a model on a server: Connect opens the connection its next

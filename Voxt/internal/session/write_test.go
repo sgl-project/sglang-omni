@@ -619,15 +619,15 @@ type unavailablePrefillLLM struct{ *fakeLLM }
 
 func (m *unavailablePrefillLLM) CanPrefill() bool { return false }
 
-func (m *unavailablePrefillLLM) Prefill(context.Context, llm.Request) error {
+func (m *unavailablePrefillLLM) Prefill(context.Context, llm.Request) (llm.Response, error) {
 	panic("session submitted Prefill to a backend that does not support it")
 }
 
-func (p *prefillLLM) Prefill(_ context.Context, req llm.Request) error {
+func (p *prefillLLM) Prefill(_ context.Context, req llm.Request) (llm.Response, error) {
 	p.mu.Lock()
 	p.prefills = append(p.prefills, req)
 	p.mu.Unlock()
-	return nil
+	return llm.Response{}, nil
 }
 
 // TestWarmLLM: while the user speaks, the session warms a model with a

@@ -101,7 +101,8 @@ func TestTryWaitsForTheStreamingFollowUp(t *testing.T) {
 func TestSinglePanelBackgroundAnswer(t *testing.T) {
 	for _, history := range []bool{true, false} {
 		t.Run(map[bool]string{true: "history", false: "memory"}[history], func(t *testing.T) {
-			chat := &fakeChat{text: "The earlier answer.", delay: 2 * time.Second}
+			usd := .012
+			chat := &fakeChat{text: "The earlier answer.", delay: 2 * time.Second, reportedUSD: &usd}
 			set, keys, tr := fileSetup(t, "first question", chat)
 			a := newSessionApp(t, boxScript(t), func(s *settings.Settings) {
 				set(s)
@@ -121,6 +122,12 @@ func TestSinglePanelBackgroundAnswer(t *testing.T) {
 				t.Fatalf("new panel: detached %v, answer %v, Ask %v, mode %s", a.detachedAnswers, a.answer.open, a.box.open, a.ov.mode)
 			}
 			a.pump("the earlier answer finishes without cancelling", func() bool { return !a.detachedAnswers[old] })
+			if history {
+				a.pump("activity loaded", func() bool { return a.act.loaded })
+			}
+			if got := a.act.log.Cost.Micros; history && got != 12000 || !history && got != 0 {
+				t.Fatalf("history %v: detached cost %d", history, got)
+			}
 			if a.answer.open || a.box.open || a.ov.mode != ovRecording || len(copied) != 0 || a.mgr.Last() != "The earlier answer." {
 				t.Fatalf("background completion took over: card %v, Ask %v, mode %s, clipboard %v, last %q", a.answer.open, a.box.open, a.ov.mode, copied, a.mgr.Last())
 			}
