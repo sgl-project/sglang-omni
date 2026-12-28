@@ -1864,6 +1864,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if (
                             sends
                             and DESKTOP
+                            and not CLIENT
                             and not moved
                             and len(results) > communication_results
                         ):
