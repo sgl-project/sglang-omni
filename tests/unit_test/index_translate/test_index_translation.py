@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import av
 import numpy as np
 import pytest
 import soundfile as sf
@@ -92,6 +93,7 @@ from sglang_omni.scheduling.types import RequestOutput, SchedulerRequest
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.transcription_adapters.base import resolve_adapter
 from sglang_omni.serve.transcription_chunking import plan_audio_chunks
+from sglang_omni.utils.audio import AudioDecodeError
 from sglang_omni.utils.hf import try_resolve_arch_from_raw_config
 from tests.unit_test.fixtures.index_translate import write_audio_package
 
@@ -1090,6 +1092,29 @@ def test_invalid_subtitle_audio_is_a_client_error() -> None:
     with pytest.raises(ValueError) as caught:
         subtitle_clip(b"invalid media")
     assert generation_error_status_code(RuntimeError(str(caught.value))) == 400
+
+
+def test_subtitle_audio_cut_before_its_codec_description_is_a_client_error() -> None:
+    """An audio track without a codec context must be a bad request, not a crash in PyAV."""
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("aac", rate=16000)
+        frame = av.AudioFrame.from_ndarray(
+            np.zeros((1, 1024), dtype=np.float32), format="fltp", layout="mono"
+        )
+        frame.sample_rate = 16000
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    media = buffer.getvalue()
+    cut_media = media[: media.index(b"soun") + 13]
+    with av.open(io.BytesIO(cut_media)) as container:
+        assert container.streams.audio[0].codec_context is None
+
+    with pytest.raises(
+        AudioDecodeError, match="Could not decode Index-Echo audio input"
+    ) as caught:
+        subtitle_clip(cut_media)
+    assert generation_error_status_code(caught.value) == 400
 
 
 def test_audio_decode_matches_native_resampled_length(

@@ -68,19 +68,31 @@ scripts/mac.sh scripts/mac-regress.sh   # the real models on a Mac: runtimes, ev
 
 The store's tests use MyGo's SQLite plugin, which downloads its library once (checked against its SHA-256) or uses `MYGO_SQLITE_LIBRARY`. On Linux the overlay's pixel checks of Chinese text need a CJK font (Ubuntu: `fonts-noto-cjk`).
 
-Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch`
-with the pinned, signed DeepSeek Harness installed in Applications. It runs
+Before a Mac release or a Harness upgrade, run `TestSignedHarnessDispatch` and `TestSignedHarnessBrowserRoute`
+with the signed DeepSeek Harness 0.3.0-rc.5 or later installed in Applications. It runs
 the real SDK with a temporary home and a loopback model fixture. It checks
 file contents and request counts after an allowed write, a refusal and
-three budget stops. In both permission modes it checks whether a synthetic
+a stop after 25 unmetered replies. It checks that large reported token counts still allow writes and final replies. In both permission modes it checks whether a synthetic
 document outside the task folder reaches the model after approval or
 refusal. It also checks one-time execution of a synthetic home tool,
 replacement during approval and a fresh read after a long follow-up.
-Mock Chrome cookies and cache entries must stay private without
+Two ways of asking to read and write a report must keep both tools
+available and produce the same file. Mock Chrome cookies and cache
+entries must stay private without
 an approval prompt. It needs no model account, browser or API key.
 
 ```sh
-VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarnessDispatch$' ./internal/harness
+VOXTNEW_TEST_SIGNED_HARNESS=1 go test -count=1 -timeout=8m -run '^TestSignedHarness(Dispatch|BrowserRoute)$' ./internal/harness
+```
+
+The route test checks file tools and browser selection on three consecutive turns, verifies that previous routing instructions disappear and denies
+Mac app access before it can reach a browser. After refusal, the model no longer sees either control tool. A fourth turn reads a file and writes a report with the regular SDK tools. A final resume checks that the original Firefox restriction returns without replaying the old URL. To exercise a signed-in
+fixture account on a Mac with Chrome installed, run the following before
+releasing browser changes. The test uses a loopback server, temporary
+profiles and a mock keychain.
+
+```sh
+HOME="$(mktemp -d)" VOXT_TEST_CHROME=1 node --test internal/harness/plugin/mail.test.mjs
 ```
 
 ## Environment variables
@@ -150,6 +162,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_WINDOW_SCENES` | Comma-separated scenes that `TestWindowPreview` writes: `en`, `zh`, `narrow`, `new`. | Unset: every scene |
 | `VOXTNEW_WINDOW_SHOTS` | Directory where `TestWindowPreview` writes the main window's pages as PNGs, in English and Chinese. | Unset: the test skips |
 | `VOXTNEW_OVERLAY_SHOTS` | Directory where the overlay snapshot tests write PNGs. | Unset: the tests skip |
+| `VOXTNEW_START_SHOTS` | Directory where `TestSGLiveStartOverlayScreenshots` writes the notice of a starting SGLive as PNGs. | Unset: assertions run without writing PNGs |
 | `VOXTNEW_REAL_CUSTOM` | Custom language model for `TestRealServices`, as `<address>\|<model>`. | Unset: the custom case skips |
 | `VOXTNEW_REAL_SERVICES` | `1` runs `TestRealServices` against the remote services whose keys are in the login Keychain (macOS). | Unset: the test skips |
 | `VOXTNEW_RUNTIME_DIR` | Directory with the runtimes that `scripts/mac-regress.sh` uses. | `~/voxtnew-runtime` |

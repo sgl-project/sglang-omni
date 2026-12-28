@@ -304,3 +304,114 @@ def test_desktop_tab_click_waits_once_for_a_note() -> None:
             False,
         ]
         assert "[Rules] 42" in prompts[3] and "HELD ONCE" not in prompts[3]
+
+
+def test_windows_desktop_tab_click_waits_once_for_a_note() -> None:
+    """Clicking an unselected tab on Windows desktop holds once for a note before switching."""
+
+    class WindowsDesktopMouse:
+        size = (1280, 800)
+
+        def __init__(self, log: list[str], switch_tab: list[str]) -> None:
+            self.log = log
+            self.switch_tab = switch_tab
+
+        def point(self, x: int, y: int) -> tuple[int, int]:
+            return x, y
+
+        async def click(self, x: int, y: int) -> None:
+            self.log.append("click")
+            self.switch_tab[0] = {"Sum": "Answer", "Answer": "Sum"}[self.switch_tab[0]]
+
+    class WindowsDesktopPage:
+        url = "desktop://windows"
+
+        def __init__(self) -> None:
+            self.log: list[str] = []
+            self.active_tab = ["Sum"]
+            self.mouse = WindowsDesktopMouse(self.log, self.active_tab)
+
+        def foreground(self) -> int:
+            return 101
+
+        async def title(self) -> str:
+            return self.active_tab[0]
+
+        async def screenshot(self, **kwargs) -> bytes:
+            return jpeg(0 if self.active_tab[0] == "Sum" else 255)
+
+        async def elements(
+            self,
+        ) -> list[dict[str, str | bool | tuple[int, int, int, int]]]:
+            if self.active_tab[0] == "Sum":
+                return [
+                    {
+                        "role": "tab",
+                        "name": "Sum",
+                        "state": " [selected]",
+                        "rect": (10, 10, 100, 40),
+                    },
+                    {
+                        "role": "tab",
+                        "name": "Answer",
+                        "state": "",
+                        "rect": (110, 10, 220, 40),
+                        "inactive_tab": True,
+                    },
+                ]
+            else:
+                return [
+                    {
+                        "role": "tab",
+                        "name": "Sum",
+                        "state": "",
+                        "rect": (10, 10, 100, 40),
+                        "inactive_tab": True,
+                    },
+                    {
+                        "role": "tab",
+                        "name": "Answer",
+                        "state": " [selected]",
+                        "rect": (110, 10, 220, 40),
+                    },
+                ]
+
+        async def focused_label(self) -> str:
+            return ""
+
+    def run_windows(
+        replies: list[str], *, notes: bool = True
+    ) -> tuple[WindowsDesktopPage, list[str]]:
+        desktop, prompts = WindowsDesktopPage(), []
+
+        async def deltas(client: httpx.AsyncClient, image: str, text: str):
+            prompts.append(text)
+            yield replies[len(prompts) - 1]
+
+        runner = executor.Executor(
+            "", "unused", tabs.Tabs([desktop]), AsyncMock(), AsyncMock()
+        )
+        runner.may_act.set()
+        with (
+            patched_all("executor", NOTES=notes, DESKTOP=True, MACOS=False),
+            patch.object(runner, "deltas", deltas),
+        ):
+            asyncio.run(runner.run("Copy the sum to Answer"))
+        return desktop, prompts
+
+    desktop, prompts = run_windows(["click #2\n", "note 42\nclick #2\n", "done\n"])
+    assert desktop.log == ["click"]
+    assert "HELD ONCE: this action did not run." in prompts[1]
+    assert "Active window: Sum" in prompts[1]
+    assert "Notes:\nThis is your last look" in prompts[1]
+    assert "Active window: Answer" in prompts[2]
+    assert "[Sum] 42" in prompts[2]
+    assert "NOT NOTED" not in prompts[2]
+
+    desktop, prompts = run_windows(["click #1\n", "done\n"])
+    assert desktop.log == ["click"]
+    assert "HELD ONCE" not in prompts[1]
+
+    desktop, prompts = run_windows(["click #2\n", "done\n"], notes=False)
+    assert desktop.log == ["click"]
+    assert "HELD ONCE" not in prompts[1]

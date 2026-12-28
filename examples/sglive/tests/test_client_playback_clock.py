@@ -476,6 +476,9 @@ async function run() {
   emit({ type: "user_text", text: "打开文档", partial: true });
   assert.equal(getElement("heard").textContent, "打开文档");
   assert.equal(getElement("captions").children.length, 0);
+  emit({ type: "phase", phase: "routing" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在理解指令…");
   emit({ type: "user_text", text: "打开文档", partial: false });
   assert.equal(getElement("captions").children.length, 1);
   emit({ type: "task", text: "打开文档", route: "look" });
@@ -497,6 +500,8 @@ async function run() {
   assert.equal(taskState(), "working");
   emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
   emit({ type: "speech_started" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在识别语音…");
   emit({ type: "ignored", text: "", reason: "no_speech" });
   assert.match(getElement("captions").children.at(-1).textContent, /麦克风.*打开日历/);
   assert.equal(taskState(), "working");
@@ -983,7 +988,7 @@ const progress = () => emit({type: "assistant_message", kind: "progress", text: 
 for (const event of [
   {type: "done", status: "failed", answer: "RuntimeError: private backend failure"},
   {type: "done", status: "stuck", answer: "Internal dispatch diagnostics"},
-  {type: "done", answer: "The model wrote no command for this request."},
+  {type: "done", answer: "The model gave no usable step. Say it again, or choose another model."},
   {type: "done", answer: "Stuck: failed screen comparison"},
   {type: "done", answer: "The action limit was reached before the task was completed."},
   {type: "done", answer: "The model stopped without completing the task."},
@@ -995,7 +1000,7 @@ for (const event of [
   assert.equal(getElement("subtitleText").textContent, "");
 }
 begin(); progress();
-emit({type: "done", status: "completed", answer: "The model wrote no command for this request."});
+emit({type: "done", status: "completed", answer: "The model gave no usable step. Say it again, or choose another model."});
 assert.equal(getElement("subtitle").hidden, true);
 begin(); progress();
 emit({type: "error", terminal: false, message: "TimeoutError: internal ASR details"});
@@ -1430,6 +1435,62 @@ class ClientPlaybackClockTest(unittest.TestCase):
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
         )
 
+    def test_dictation_returns_to_listening_without_losing_new_speech(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const voice = () => getElement("voiceState").textContent;
+const begin = (action_id, text) => {
+  emit({ type: "speech_started" });
+  emit({ type: "speech_stopped" });
+  emit({ type: "user_text", text, partial: false });
+  const action = { action_id, action: { action: "type_text", text } };
+  emit({ type: "action_started", ...action });
+  return action;
+};
+emit({ type: "dictation", on: true });
+const first = begin(1, "旧句。");
+const message = "页面变了，这句没有输入。";
+emit({ type: "action", ...first, status: "failed", message });
+emit({ type: "done", dictation: true, status: "stuck", answer: message });
+assert.equal(getElement("activity").children[0].children[2].textContent, message);
+assert.equal(getElement("taskState").textContent, "听写中");
+assert.match(voice(), /^听写中/);
+assert.equal(vm.runInNewContext("pendingSpeech", sandbox), false);
+
+begin(2, "第一句。");
+emit({ type: "speech_started" });
+emit({ type: "speech_stopped" });
+emit({ type: "user_text", text: "第二句。", partial: false });
+emit({ type: "stopped", reason: "superseded" });
+const joined = { action_id: 3, action: { action: "type_text", text: "第一句。第二句。" } };
+emit({ type: "action_started", ...joined });
+emit({ type: "action", ...joined, status: "succeeded" });
+emit({ type: "done", dictation: true, status: "completed" });
+assert.equal(vm.runInNewContext("taskActive", sandbox), true);
+assert.equal(getElement("taskState").textContent, "听写中");
+assert.match(voice(), /^听写中/);
+
+const next = begin(4, "新句。");
+emit({ type: "speech_started" });
+emit({ type: "action", ...next, status: "succeeded" });
+assert.equal(getElement("taskState").textContent, "听写中");
+emit({ type: "speech_stopped" });
+emit({ type: "assistant_message", kind: "question", id: 1, text: "继续吗？" });
+emit({ type: "done", dictation: true, status: "completed" });
+assert.equal(voice(), "正在识别语音…");
+assert.equal(getElement("subtitleText").textContent, "继续吗？");
+emit({ type: "stopped", reason: "superseded" });
+assert.equal(vm.runInNewContext("pendingQuestionId", sandbox), null);
+assert.equal(getElement("subtitle").hidden, true);
+console.log(JSON.stringify({ passed: true }));
+"""
+            ),
+            {"passed": True},
+        )
+
     def test_only_requested_progress_finishes_the_voice_query(self) -> None:
         """The page kept saying it was processing the question after showing the answer."""
         self.assertEqual(
@@ -1438,6 +1499,9 @@ class ClientPlaybackClockTest(unittest.TestCase):
 const assert = require("assert").strict;
 const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
 const voice = () => getElement("voiceState").textContent;
+emit({ type: "speech_started" });
+emit({ type: "assistant_message", kind: "mic_check", requested: true, text: "听到了。" });
+assert.equal(voice(), "听到了。");
 emit({ type: "task", text: "整理报告", route: "look" });
 emit({ type: "action_started", action_id: 1, action: { action: "click", element: "Open" } });
 emit({ type: "speech_started" });

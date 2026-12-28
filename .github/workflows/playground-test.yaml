@@ -12,6 +12,7 @@ on:
       # The gateway plays these recordings too.
       - "Voxt/internal/sglive/testdata/**"
       - "Voxt/scripts/sglive/requirements.in"
+      - "Voxt/scripts/sglive/requirements-windows.in"
   workflow_dispatch:
 
 concurrency:
@@ -59,4 +60,4 @@ jobs:
           # Playwright's Chromium, which this job does not install, they skip and would look tested.
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
             tests/test_client_risk.py tests/test_gateway_stop.py tests/test_desktop_stop.py \
-            tests/test_shipped_packages.py
+            tests/test_shipped_packages.py tests/test_turn_timeline.py

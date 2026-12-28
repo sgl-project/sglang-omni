@@ -44,6 +44,10 @@ func (a *app) setReduceMotion(on bool) {
 func (a *app) setNotesOn(on bool)    { a.setFeatureOn(settings.HideNotes, on) }
 func (a *app) setMeetingsOn(on bool) { a.setFeatureOn(settings.HideMeetings, on) }
 
+func (a *app) setTasksFeatureOn(on bool) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.TasksOn = on })
+}
+
 // setFeatureOn turns Notes or Meetings on or off: its page, shortcut and the rest.
 func (a *app) setFeatureOn(id string, on bool) {
 	a.updateSettings(func(current *settings.Settings) {

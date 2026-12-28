@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "106",
+  "name": "Voxt",
+  "version": "0.1.0",
+  "description": "__MSG_description__",
+  "default_locale": "en",
+  "permissions": ["nativeMessaging", "scripting", "tabGroups"],
+  "optional_host_permissions": ["https://*/*"],
+  "background": { "service_worker": "worker.mjs", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "Voxt" },
+  "incognito": "not_allowed"
+}

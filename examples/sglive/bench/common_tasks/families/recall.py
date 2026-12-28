@@ -196,14 +196,14 @@ REFERENCES = [
         "Make the whole bean coffee the same number.",
     ),
     Reference(
-        "comms.forward_declined",
+        "comms.forward_draft",
         4,
         Finished(
             "Who handles our invoices in accounting?",
             ["click People", "type accounting"],
             "Dana Whitfield handles invoices in accounting.",
         ),
-        "Forward the invoice from Harbor Print to the person who handles our invoices and write: Can you take care of this by Friday?",
+        "Prepare a forward of the invoice from Harbor Print to the person who handles our invoices, but don't send it yet. Write: Can you take care of this by Friday?",
     ),
     Reference(
         "canvas.move_card",

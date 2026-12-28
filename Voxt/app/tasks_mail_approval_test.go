@@ -32,12 +32,15 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 	if !slices.Equal(run.did, []string{"allow login", "allow resume"}) {
 		t.Fatal(run.did)
 	}
-	ask = harness.Ask{ID: "web", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"https://mail.google.com/","label":"Send","description":"misleading"}`}, Mail: &harness.MailReview{To: "to@example.invalid", CC: "cc@example.invalid", BCC: "bcc@example.invalid", Subject: "Review", Body: "Hello!"}}
+	ask = harness.Ask{ID: "web", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"https://mail.google.com/","label":"Send","description":"misleading"}`}, Mail: &harness.MailReview{From: "sender@example.invalid", To: "to@example.invalid", CC: "cc@example.invalid", BCC: "bcc@example.invalid", Subject: "Review", Body: "Hello!"}}
 	for _, id := range []string{"web", "direct"} {
 		if id == "direct" {
 			ask = harness.Ask{ID: id, Step: harness.Step{Tool: "send_email", Input: `{"to":"to@example.invalid","cc":"cc@example.invalid","bcc":"bcc@example.invalid","subject":"Review","body":"Hello!"}`}}
 		}
 		show()
+		if r.has("sender@example.invalid") != (id == "web") || r.has("From") != (id == "web") {
+			t.Fatal(r.tt.Texts())
+		}
 		for _, text := range []string{"Send this email?", "to@example.invalid", "cc@example.invalid", "bcc@example.invalid", "Review", "Hello!"} {
 			if !r.has(text) || r.has("misleading") {
 				t.Fatal(r.tt.Texts())
