@@ -44,6 +44,8 @@ jobs:
   secbot-gate:
     if: github.event_name == 'pull_request_target'
     uses: ./.github/workflows/_secbot-gate.yml
+    with:
+      audit_ci_paths: true
     secrets:
       CI_GATE_REPO: ${{ secrets.CI_GATE_REPO }}
       CI_GATE_TOKEN: ${{ secrets.CI_GATE_TOKEN }}
@@ -107,6 +109,19 @@ jobs:
         if: ${{ steps.pr.outputs.is_selected == 'true' && fromJson(steps.pr.outputs.draft) }}
         run: |
           echo "PR is draft. Blocking Mac Metal CI."
+          exit 1
+
+      - name: Enforce CI security audit for workflow changes
+        if: >-
+          github.event_name == 'pull_request_target' &&
+          (needs.secbot-gate.result != 'success' ||
+           (needs.secbot-gate.outputs.ci_security_required == 'true' &&
+            needs.secbot-gate.outputs.ci_security_passed != 'true'))
+        env:
+          HEAD_SHA: ${{ needs.secbot-gate.outputs.head_sha || github.event.pull_request.head.sha }}
+          BLOCK_REASON: ${{ needs.secbot-gate.outputs.reason || format('secbot-gate result={0}', needs.secbot-gate.result) }}
+        run: |
+          printf '::error::CI security gate blocked workflow/CI changes at head %s (%s). Comment /approve-ci %s --force to override.\n' "${HEAD_SHA}" "${BLOCK_REASON}" "${HEAD_SHA:0:12}"
           exit 1
 
       - name: Checkout CI label rules

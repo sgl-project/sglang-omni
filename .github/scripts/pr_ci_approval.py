@@ -25,15 +25,108 @@ STRICT_APPROVAL_MODE = "commit"
 VALID_APPROVAL_MODES = frozenset({DEFAULT_APPROVAL_MODE, STRICT_APPROVAL_MODE})
 APPROVAL_CREATOR = "github-actions[bot]"
 APPROVER_REPO_PERMISSIONS = frozenset({"write", "maintain", "admin"})
+CI_SECURITY_SENSITIVE_PREFIXES = (
+    ".github/workflows/",
+    ".github/actions/",
+    ".github/scripts/",
+)
+CI_SECURITY_SENSITIVE_EXACT_PATHS = frozenset(
+    {
+        ".github/workflow-policy.yaml",
+        ".github/CI_PERMISSIONS.json",
+    }
+)
+MAX_LISTABLE_PULL_FILES = 3000
 PULL_REQUEST_EVENTS = frozenset({"pull_request", "pull_request_target"})
 NON_PR_AUTO_APPROVE_EVENTS = frozenset({"workflow_dispatch"})
 SKIP_UNAPPROVED_STEP_NAME = "Skip unapproved PR"
+ENFORCE_CI_SECURITY_STEP_NAME = "Enforce CI security audit for workflow changes"
 PERMISSIONS_FILE_PATH = Path(".github/CI_PERMISSIONS.json")
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
 
 
 def is_pull_request_event(event_name: str | None) -> bool:
     return event_name in PULL_REQUEST_EVENTS
+
+
+def is_ci_security_sensitive_path(path: str) -> bool:
+    """Return whether a repository-relative path modifies CI workflows, actions, scripts, or permissions."""
+    if not path:
+        return False
+    elif path in CI_SECURITY_SENSITIVE_EXACT_PATHS:
+        return True
+    else:
+        return any(path.startswith(prefix) for prefix in CI_SECURITY_SENSITIVE_PREFIXES)
+
+
+def fetch_pull_ci_security_state(
+    token: str,
+    repository: str,
+    pull_number: int,
+    head_sha: str,
+) -> tuple[bool, str, bool]:
+    """Return (is_open_non_draft, live_base_sha, touches_ci_security_files) for one PR."""
+    pull_request = github_api_json(token, repository, f"/pulls/{pull_number}")
+    if not isinstance(pull_request, Mapping):
+        raise RuntimeError(f"Expected PR mapping for #{pull_number}.")
+    else:
+        base = pull_request.get("base")
+        head = pull_request.get("head")
+    live_base_sha = base.get("sha") if isinstance(base, Mapping) else ""
+    if not isinstance(live_base_sha, str):
+        live_base_sha = ""
+    else:
+        pass
+    is_open_non_draft = (
+        pull_request.get("state") == "open"
+        and not bool(pull_request.get("draft", False))
+        and isinstance(head, Mapping)
+        and head.get("sha") == head_sha
+    )
+    if not is_open_non_draft:
+        return False, live_base_sha, False
+    else:
+        reported_raw = pull_request.get("changed_files")
+        reported_count = reported_raw if isinstance(reported_raw, int) else 0
+
+    fetched_count = 0
+    page = 1
+    while page <= 30:
+        files_page = github_api_json(
+            token,
+            repository,
+            f"/pulls/{pull_number}/files",
+            {"per_page": "100", "page": str(page)},
+        )
+        if not isinstance(files_page, list):
+            raise RuntimeError(f"Expected PR file list for #{pull_number}.")
+        else:
+            pass
+        for entry in files_page:
+            if not isinstance(entry, Mapping):
+                continue
+            else:
+                fetched_count += 1
+            filename = entry.get("filename")
+            previous_filename = entry.get("previous_filename")
+            if (
+                isinstance(filename, str) and is_ci_security_sensitive_path(filename)
+            ) or (
+                isinstance(previous_filename, str)
+                and is_ci_security_sensitive_path(previous_filename)
+            ):
+                return True, live_base_sha, True
+            else:
+                pass
+        if len(files_page) < 100:
+            break
+        else:
+            page += 1
+    # note (0xtoward): fail closed to requiring CI security audit when GitHub truncates huge PR file lists.
+    is_truncated = reported_count >= MAX_LISTABLE_PULL_FILES or (
+        reported_count > 0 and fetched_count < reported_count
+    )
+    return True, live_base_sha, is_truncated
 
 
 def is_full_commit_sha(value: object) -> bool:
@@ -583,7 +676,11 @@ def check_login_can_approve(token: str, repository: str, username: str) -> bool:
         )
 
 
-def run_check_approval(output_path: Path) -> int:
+def run_check_approval(
+    output_path: Path,
+    *,
+    audit_ci_paths: bool = False,
+) -> int:
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     approval_mode = parse_approval_mode(os.environ.get("CI_APPROVAL_MODE"))
     if not is_pull_request_event(event_name):
@@ -594,6 +691,11 @@ def run_check_approval(output_path: Path) -> int:
                 {
                     "approved": "true",
                     "needs_secbot": "false",
+                    "author_can_write": "false",
+                    "author_login": "",
+                    "ci_security_required": "false",
+                    "ci_security_passed": "true",
+                    "hardware_approved_if_clean": "true",
                     "head_sha": commit_sha,
                     "base_sha": "",
                     "pr_number": "0",
@@ -608,6 +710,11 @@ def run_check_approval(output_path: Path) -> int:
                 {
                     "approved": "false",
                     "needs_secbot": "false",
+                    "author_can_write": "false",
+                    "author_login": "",
+                    "ci_security_required": "false",
+                    "ci_security_passed": "true",
+                    "hardware_approved_if_clean": "false",
                     "head_sha": commit_sha,
                     "base_sha": "",
                     "pr_number": "0",
@@ -630,6 +737,11 @@ def run_check_approval(output_path: Path) -> int:
             {
                 "approved": "false",
                 "needs_secbot": "false",
+                "author_can_write": "false",
+                "author_login": metadata.author_login,
+                "ci_security_required": "false",
+                "ci_security_passed": "true",
+                "hardware_approved_if_clean": "false",
                 "head_sha": metadata.head_sha,
                 "base_sha": metadata.base_sha,
                 "pr_number": str(metadata.pull_number),
@@ -652,9 +764,16 @@ def run_check_approval(output_path: Path) -> int:
     else:
         pass
 
-    author_can_approve = check_login_can_approve(
+    author_permission = fetch_collaborator_permission(
         token, repository, metadata.author_login
     )
+    author_can_write = author_permission in APPROVER_REPO_PERMISSIONS
+    if author_can_write:
+        author_can_approve = True
+    else:
+        author_can_approve = check_login_can_approve(
+            token, repository, metadata.author_login
+        )
     effective_base_sha = metadata.base_sha
     if can_auto_approve_source(
         repository=repository,
@@ -663,6 +782,7 @@ def run_check_approval(output_path: Path) -> int:
     ):
         is_approved = True
         needs_secbot = False
+        hardware_approved_if_clean = True
         reason = f"same-repo PR owned by {metadata.author_login}"
     else:
         secbot_verdict_state = os.environ.get("SECBOT_VERDICT_STATE", "").strip()
@@ -689,6 +809,41 @@ def run_check_approval(output_path: Path) -> int:
             audited_head_sha=audited_head_sha,
             shadow_audit=shadow_audit,
         )
+        hardware_approved_if_clean = is_approved or needs_secbot
+
+    ci_security_required = False
+    ci_security_passed = True
+    if audit_ci_paths:
+        is_open_non_draft, live_base_sha, touches_ci_security_files = (
+            fetch_pull_ci_security_state(
+                token, repository, metadata.pull_number, metadata.head_sha
+            )
+        )
+        if is_full_commit_sha(live_base_sha):
+            effective_base_sha = live_base_sha
+        else:
+            pass
+        if is_open_non_draft and touches_ci_security_files:
+            ci_security_required = True
+            if is_full_commit_sha(effective_base_sha) and has_force_override(
+                token,
+                repository,
+                metadata.pull_number,
+                effective_base_sha,
+                metadata.head_sha,
+            ):
+                ci_security_passed = True
+            else:
+                ci_security_passed = False
+                needs_secbot = True
+                is_approved = False
+                reason = (
+                    f"workflow/CI security audit required for {metadata.head_sha[:12]}"
+                )
+        else:
+            pass
+    else:
+        pass
 
     single_line_reason = " ".join(reason.splitlines()).strip()
     append_github_outputs(
@@ -696,6 +851,13 @@ def run_check_approval(output_path: Path) -> int:
         {
             "approved": "true" if is_approved else "false",
             "needs_secbot": "true" if needs_secbot else "false",
+            "author_can_write": "true" if author_can_write else "false",
+            "author_login": metadata.author_login,
+            "ci_security_required": "true" if ci_security_required else "false",
+            "ci_security_passed": "true" if ci_security_passed else "false",
+            "hardware_approved_if_clean": (
+                "true" if hardware_approved_if_clean else "false"
+            ),
             "pr_number": str(metadata.pull_number),
             "base_sha": effective_base_sha,
             "head_sha": metadata.head_sha,
@@ -705,7 +867,8 @@ def run_check_approval(output_path: Path) -> int:
     )
     print(
         f"PR #{metadata.pull_number} approval check: "
-        f"approved={is_approved} needs_secbot={needs_secbot} ({reason})."
+        f"approved={is_approved} needs_secbot={needs_secbot} "
+        f"ci_security_required={ci_security_required} ({reason})."
     )
     return 0
 
@@ -742,6 +905,11 @@ def main() -> int:
         help="Check whether the PR is approved for self-hosted CI.",
     )
     check_parser.add_argument("--github-output", type=Path, required=True)
+    check_parser.add_argument(
+        "--audit-ci-paths",
+        action="store_true",
+        help="Require a Sec-Bot commit audit whenever the PR modifies CI workflows, actions, scripts, or permissions.",
+    )
 
     label_parser = subparsers.add_parser(
         "check-label",
@@ -757,7 +925,10 @@ def main() -> int:
             arguments.pull_number, arguments.head_sha, arguments.github_output
         )
     else:
-        return run_check_approval(arguments.github_output)
+        return run_check_approval(
+            arguments.github_output,
+            audit_ci_paths=arguments.audit_ci_paths,
+        )
 
 
 if __name__ == "__main__":

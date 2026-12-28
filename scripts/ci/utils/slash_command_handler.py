@@ -16,6 +16,7 @@ from github import Auth, Github
 from pr_ci_approval import (
     APPROVAL_CONTEXT,
     APPROVAL_LABEL,
+    ENFORCE_CI_SECURITY_STEP_NAME,
     PULL_REQUEST_EVENTS,
     SKIP_UNAPPROVED_STEP_NAME,
     STRICT_APPROVAL_MODE,
@@ -201,7 +202,10 @@ def is_run_skipped_for_approval(
 ) -> bool:
     for job in workflow_run.jobs():
         for step in job.steps:
-            if step.name == SKIP_UNAPPROVED_STEP_NAME and step.conclusion in {
+            if step.name in {
+                SKIP_UNAPPROVED_STEP_NAME,
+                ENFORCE_CI_SECURITY_STEP_NAME,
+            } and step.conclusion in {
                 "success",
                 "failure",
             }:
@@ -391,9 +395,11 @@ def approve_pull_request_ci(
         pull_head_repository.full_name if pull_head_repository is not None else None
     )
     author_login = pull_request.user.login
-    if head_repo_full_name == repository_full_name and check_login_can_approve(
-        token, repository.full_name, author_login
-    ):
+    is_same_repo_authorized = (
+        head_repo_full_name == repository_full_name
+        and check_login_can_approve(token, repository.full_name, author_login)
+    )
+    if is_same_repo_authorized and not force:
         print(
             f"Same-repo PR by {author_login} already has approval permissions; "
             "no approval label needed."
@@ -413,37 +419,40 @@ def approve_pull_request_ci(
         pass
 
     label_added = False
-    if APPROVAL_LABEL in {label.name for label in pull_request.get_labels()}:
-        if not has_authorized_approval_label(
-            token, repository.full_name, pull_request.number, head_sha
-        ):
-            # note (fengxiaohu): replacing an unauthorized label records the trusted command actor.
-            pull_request.remove_from_labels(APPROVAL_LABEL)
+    if not is_same_repo_authorized:
+        if APPROVAL_LABEL in {label.name for label in pull_request.get_labels()}:
+            if not has_authorized_approval_label(
+                token, repository.full_name, pull_request.number, head_sha
+            ):
+                # note (fengxiaohu): replacing an unauthorized label records the trusted command actor.
+                pull_request.remove_from_labels(APPROVAL_LABEL)
+            else:
+                pass
         else:
             pass
-    else:
-        pass
-    if APPROVAL_LABEL not in {label.name for label in pull_request.get_labels()}:
-        try:
-            repository.get_label(APPROVAL_LABEL)
-        except github.GithubException as error:
-            if error.status != 404:
-                raise
-            else:
-                try:
-                    repository.create_label(
-                        name=APPROVAL_LABEL,
-                        color="0e8a16",
-                        description="Maintainer CI approval for this PR and future commits",
-                    )
-                except github.GithubException as create_error:
-                    if create_error.status != 422:
-                        raise
-                    else:
-                        # note (fengxiaohu): another approval command may have created the label.
-                        repository.get_label(APPROVAL_LABEL)
-        pull_request.add_to_labels(APPROVAL_LABEL)
-        label_added = True
+        if APPROVAL_LABEL not in {label.name for label in pull_request.get_labels()}:
+            try:
+                repository.get_label(APPROVAL_LABEL)
+            except github.GithubException as error:
+                if error.status != 404:
+                    raise
+                else:
+                    try:
+                        repository.create_label(
+                            name=APPROVAL_LABEL,
+                            color="0e8a16",
+                            description="Maintainer CI approval for this PR and future commits",
+                        )
+                    except github.GithubException as create_error:
+                        if create_error.status != 422:
+                            raise
+                        else:
+                            # note (fengxiaohu): another approval command may have created the label.
+                            repository.get_label(APPROVAL_LABEL)
+            pull_request.add_to_labels(APPROVAL_LABEL)
+            label_added = True
+        else:
+            pass
     else:
         pass
 

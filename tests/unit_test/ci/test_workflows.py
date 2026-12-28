@@ -32,6 +32,16 @@ REQUIRED_PULL_REQUEST_TYPES = frozenset({"opened", "synchronize", "reopened"})
 VALID_CONCURRENCY_QUEUES = frozenset({"single", "max"})
 LOCAL_WORKFLOW_PREFIX = "./.github/workflows/"
 SECBOT_GATE_WORKFLOW = "./.github/workflows/_secbot-gate.yml"
+PRIVILEGED_REVIEW_EVENTS = frozenset(
+    {"pull_request_review", "pull_request_review_comment"}
+)
+TRUSTED_PRIVILEGED_CHECKOUT_REFS = frozenset(
+    {
+        "main",
+        "${{ github.event.repository.default_branch }}",
+        "gh-pages",
+    }
+)
 STATUS_FUNCTIONS = frozenset({"always", "success", "failure", "cancelled"})
 # note (0xtoward): Omni CI stages run in parallel after setup even when pr-test fails,
 # and cleanup reclaims the ephemeral run directory even when test stages fail.
@@ -798,9 +808,193 @@ def find_workflow_policy_regressions(
     return sorted(issues)
 
 
+def has_write_permissions(permissions_value: object) -> list[str]:
+    """Return sorted write scopes from a workflow or job permissions block."""
+    if isinstance(permissions_value, str):
+        if permissions_value.strip().lower() == "write-all":
+            return ["write-all"]
+        else:
+            return []
+    elif isinstance(permissions_value, Mapping):
+        scopes = [
+            str(scope)
+            for scope, level in permissions_value.items()
+            if str(level).strip().lower() == "write"
+        ]
+        return sorted(scopes)
+    else:
+        return []
+
+
+def find_privileged_review_trigger_regressions(
+    workflows: Mapping[str, WorkflowMapping],
+) -> dict[str, list[str]]:
+    """Block write perms on pull_request_review triggers and unpinned privileged checkouts."""
+    regressions: dict[str, list[str]] = {}
+    for filename, workflow in workflows.items():
+        events = read_workflow_events(workflow)
+        review_events = sorted(events & PRIVILEGED_REVIEW_EVENTS)
+        has_workflow_run = "workflow_run" in events
+        if not review_events and not has_workflow_run:
+            continue
+        else:
+            pass
+
+        issues: list[str] = []
+        workflow_writes = has_write_permissions(workflow.get("permissions"))
+        jobs = read_workflow_jobs(workflow)
+
+        if review_events:
+            if workflow_writes:
+                issues.append(
+                    f"workflow triggers on {review_events} with top-level write permissions {workflow_writes}"
+                )
+            else:
+                pass
+            for job_name, job in jobs.items():
+                job_writes = has_write_permissions(job.get("permissions"))
+                if job_writes:
+                    issues.append(
+                        f"{job_name} triggers on {review_events} with job write permissions {job_writes}"
+                    )
+                else:
+                    pass
+
+        for job_name, job in jobs.items():
+            job_writes = has_write_permissions(job.get("permissions"))
+            is_privileged_job = bool(workflow_writes or job_writes)
+            requires_explicit_ref = bool(review_events) or (
+                has_workflow_run and is_privileged_job
+            )
+            if not requires_explicit_ref:
+                continue
+            else:
+                raw_steps = job.get("steps")
+            if not isinstance(raw_steps, list):
+                continue
+            else:
+                pass
+            for step in raw_steps:
+                step_mapping = as_mapping(step)
+                uses = str(step_mapping.get("uses", "")).strip()
+                if not uses.startswith("actions/checkout@"):
+                    continue
+                else:
+                    step_with = as_mapping(step_mapping.get("with"))
+                ref_value = str(step_with.get("ref", "")).strip()
+                if ref_value not in TRUSTED_PRIVILEGED_CHECKOUT_REFS:
+                    issues.append(
+                        f"{job_name} runs actions/checkout with untrusted with.ref {ref_value!r} under {sorted(events & (PRIVILEGED_REVIEW_EVENTS | {'workflow_run'}))}"
+                    )
+                else:
+                    pass
+
+        if issues:
+            regressions[filename] = sorted(issues)
+        else:
+            pass
+    return regressions
+
+
 def test_workflow_policy_matches_restricted_workflow_triggers() -> None:
     issues = find_workflow_policy_regressions(WORKFLOWS, read_workflow_policy())
     assert not issues, f"Workflow policy regressions: {issues}"
+
+
+def test_privileged_review_and_workflow_run_triggers_enforce_safe_boundaries() -> None:
+    regressions = find_privileged_review_trigger_regressions(WORKFLOWS)
+    assert not regressions, f"Privileged trigger regressions: {regressions}"
+
+
+def test_privileged_review_trigger_guard_catches_write_perms_and_unpinned_checkout() -> (
+    None
+):
+    synthetic: dict[str, WorkflowMapping] = {
+        "unsafe-review.yaml": {
+            "on": {"pull_request_review": {"types": ["submitted"]}},
+            "permissions": {"contents": "write", "pull-requests": "write"},
+            "jobs": {
+                "merge": {
+                    "steps": [
+                        {
+                            "uses": "actions/checkout@v4",
+                            "with": {"persist-credentials": "false"},
+                        }
+                    ]
+                }
+            },
+        },
+        "unsafe-workflow-run.yaml": {
+            "on": {"workflow_run": {"workflows": ["Lint"], "types": ["completed"]}},
+            "permissions": {"contents": "write"},
+            "jobs": {
+                "run": {
+                    "steps": [
+                        {"uses": "actions/checkout@v4"},
+                    ]
+                }
+            },
+        },
+        "hostile-workflow-run-head.yaml": {
+            "on": {"workflow_run": {"workflows": ["Lint"], "types": ["completed"]}},
+            "permissions": {"contents": "write"},
+            "jobs": {
+                "deploy": {
+                    "steps": [
+                        {
+                            "uses": "actions/checkout@v4",
+                            "with": {
+                                "ref": "${{ github.event.workflow_run.head_sha }}"
+                            },
+                        },
+                    ]
+                }
+            },
+        },
+        "safe-relay.yaml": {
+            "on": {"pull_request_review": {"types": ["submitted"]}},
+            "permissions": {},
+            "jobs": {"relay": {"steps": [{"run": "echo ok"}]}},
+        },
+        "safe-workflow-run.yaml": {
+            "on": {"workflow_run": {"workflows": ["Lint"], "types": ["completed"]}},
+            "permissions": {"contents": "write"},
+            "jobs": {
+                "run": {
+                    "steps": [
+                        {
+                            "uses": "actions/checkout@v4",
+                            "with": {"ref": "main", "persist-credentials": "false"},
+                        },
+                        {
+                            "uses": "actions/checkout@v4",
+                            "with": {
+                                "ref": "${{ github.event.repository.default_branch }}",
+                                "persist-credentials": "false",
+                            },
+                        },
+                        {
+                            "uses": "actions/checkout@v4",
+                            "with": {"ref": "gh-pages", "persist-credentials": "false"},
+                        },
+                    ]
+                }
+            },
+        },
+    }
+
+    assert find_privileged_review_trigger_regressions(synthetic) == {
+        "unsafe-review.yaml": [
+            "merge runs actions/checkout with untrusted with.ref '' under ['pull_request_review']",
+            "workflow triggers on ['pull_request_review'] with top-level write permissions ['contents', 'pull-requests']",
+        ],
+        "unsafe-workflow-run.yaml": [
+            "run runs actions/checkout with untrusted with.ref '' under ['workflow_run']",
+        ],
+        "hostile-workflow-run-head.yaml": [
+            "deploy runs actions/checkout with untrusted with.ref '${{ github.event.workflow_run.head_sha }}' under ['workflow_run']",
+        ],
+    }
 
 
 def test_workflow_policy_guard_is_bidirectional_and_ignores_unrestricted_workflows() -> (
