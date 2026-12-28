@@ -96,6 +96,14 @@ def test_cpu_engine_refuses_what_its_kernels_cannot_run(
     make_builder().validate_before_infrastructure(server_args)
 
 
+def test_only_cpu_sessions_default_to_int8() -> None:
+    offline = PersonaPlexPipelineConfig(model_path="unused")
+    session = PersonaPlexSessionPipelineConfig(model_path="unused")
+
+    assert offline.stage_named("lm").engine.quantization is None
+    assert session.stage_named("lm").engine.quantization == "w8a8_int8"
+
+
 @pytest.mark.parametrize("config_class", CONFIG_CLASSES)
 def test_cpu_lm_takes_no_host_memory_share_and_no_shared_process(
     config_class: type[PersonaPlexPipelineConfig],

@@ -43,6 +43,8 @@ DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
 LM_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.3
 # In the LM's process, Mimi's OpenMP threads would run on the cores of the LM's own.
 CODE2WAV_PROCESS = CODE2WAV_STAGE if current_platform.is_cpu() else LM_STAGE
+# A live unit leaves no time to read the bf16 weights from host memory.
+SESSION_LM_QUANTIZATION = "w8a8_int8" if current_platform.is_cpu() else None
 CPU_STAGE_MAX_THREADS = 32
 # The LM engine runs two OpenMP pools and each Mimi stage one. With more threads than cores, OpenMP threads sleep at every barrier.
 CPU_NODE_POOLS = 4
@@ -178,7 +180,10 @@ def personaplex_session_stages_factory(
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_lm_executor",
             factory=PersonaPlexDepformerFactoryArgs(dtype="bfloat16"),
             gpu=0,
-            engine=EngineArgs(mem_fraction_static=LM_MEMORY_FRACTION),
+            engine=EngineArgs(
+                mem_fraction_static=LM_MEMORY_FRACTION,
+                quantization=SESSION_LM_QUANTIZATION,
+            ),
             **hand_off(CODE2WAV_STAGE),
         ),
         StageConfig(
