@@ -51,6 +51,7 @@ from gateway.desktop.page_answer import (
 )
 from gateway.desktop.screen_stream import STREAM_FPS, ScreenStream
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
+from gateway.desktop.window_list import describe_windows
 from gateway.executor.actions import (
     DELETE,
     LEAVES,
@@ -707,6 +708,8 @@ class DesktopPage:
     permissions_valid = True
     pointer_bar: BarProcess | None = None
     last_display_id: int | None = None
+    # What the last foreground() read, so that the list of windows needs no read of its own.
+    last_look: tuple[Target, list[dict]] | None = None
     last_dispatch: float = 0.0
     action_generation: int = 0
     dispatching: bool = False
@@ -785,8 +788,9 @@ class DesktopPage:
                 self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         displays = active_displays()
+        windows = on_screen_windows()
         window_id, bounds = front_window(
-            on_screen_windows(),
+            windows,
             pid,
             ax.bounds(focused) if focused else None,
             displays.values(),
@@ -802,9 +806,22 @@ class DesktopPage:
             # after its display is unplugged; display 0 marks it so nothing captures or clicks the first display instead.
             display_id = 0
         self.last_display_id = display_id or self.last_display_id
-        return Target(
+        target = Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
+        self.last_look = target, windows
+        return target
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        """The windows that the last foreground() saw, with places in coordinates from 0 to size."""
+        target, windows = self.last_look
+        regular = AppKit.NSApplicationActivationPolicyRegular
+        apps = {
+            app.processIdentifier(): app.localizedName()
+            for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications()
+            if app.activationPolicy() == regular
+        }
+        return describe_windows(windows, target.window, target.display, size, apps)
 
     def apps_on_other_screens(self) -> list[str]:
         """The other applications with a window on a display that the screenshot does not show, front to back."""
