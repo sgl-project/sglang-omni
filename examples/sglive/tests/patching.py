@@ -10,6 +10,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from gateway.desktop.observation import NativeCapture
 from gateway.executor.screen import ScreenSample
 
 PACKAGES = {
@@ -86,8 +87,6 @@ class FakeObservation:
         self.last_outcome = "invalidated"
 
     async def capture(self, deadline, *, required=False):
-        from gateway.desktop.macos import NativeCapture
-
         async def sample(target, deadline, *, not_before=0):
             image = ScreenSample(await self.page.screenshot(target=target))
             image.acquired_at = time.monotonic()

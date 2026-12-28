@@ -28,7 +28,7 @@ The launcher checks the PyObjC frameworks and permissions before starting. Runni
 Use the exact rebased baseline and final candidate SHAs from the completion report. Replace the candidate value below with the pushed SHA. These commands run synthetic PCM through the gateway WebSocket. They exclude the native microphone and Voxt bar.
 
 ```bash
-BASE=efddfbd058eea38e75eef65c46956d6fa6e523ca
+BASE=df890a40044a92a35828cdb32ce22fca65378744
 CANDIDATE=$(git rev-parse HEAD)
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
@@ -55,12 +55,12 @@ The native stream uses a proposed maximum cadence of 30 FPS and a 50 ms fresh-fr
 
 ## Targeted ownership experiment
 
-Run on an isolated, authorized Mac with Screen Recording and Accessibility permission. The fixture takes foreground focus and changes every 100 ms. The diagnostic keeps eight recent observations alive, requests a frame newer than each observation fence, and stops if the fixture loses foreground. Use the same machine, display and duration for all arms. The raw-buffer arms use the candidate's parent commit. The six-surface pool is a temporary worktree edit only.
+Run on an isolated, authorized Mac with Screen Recording and Accessibility permission. The fixture takes foreground focus and changes every 100 ms. The diagnostic keeps eight recent observations alive, requests a frame newer than each observation fence, and stops if the fixture loses foreground. Use the same machine, display and duration for all arms. The raw-buffer arms use the pinned pre-ownership commit. The six-surface pool is a temporary worktree edit only.
 
 ```bash
 ROOT=$(git rev-parse --show-toplevel)
 CANDIDATE=$(git rev-parse HEAD)
-RAW=$(git rev-parse "$CANDIDATE^")
+RAW=5462bdc60465618f7727000426db4067bcabc527
 git worktree add --detach /tmp/sglive-raw3 "$RAW"
 git worktree add --detach /tmp/sglive-raw6 "$RAW"
 python3 - <<'PY'

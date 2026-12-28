@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from gateway.desktop.observation import NativeCapture
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample, comparable_previous
@@ -122,10 +123,7 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     assert len(discoveries) == 2
 
 
-@native_only
 def test_cancelled_capture_cannot_publish():
-    from gateway.desktop.macos import NativeCapture
-
     async def run():
         async def slow(*args, **kwargs):
             await asyncio.sleep(1)
@@ -146,10 +144,7 @@ def test_cancelled_capture_cannot_publish():
     asyncio.run(run())
 
 
-@native_only
 def test_focus_recapture_uses_a_new_frame_fence():
-    from gateway.desktop.macos import NativeCapture
-
     async def run():
         def sample():
             image = ScreenSample(b"screen")
@@ -176,6 +171,16 @@ def test_focus_recapture_uses_a_new_frame_fence():
         assert calls[0].kwargs["not_before"] == 0
         assert calls[1].kwargs["not_before"] > 0
         assert calls[1].args[1] == deadline
+        page.last_dispatch = 0
+        assert capture.reuse_outcome(capture.target, 1) == "reused"
+        assert capture.reuse_outcome(capture.target, 2) == "invalidated"
+        page.action_generation += 1
+        assert capture.reuse_outcome(capture.target, 1) == "invalidated"
+        page.action_generation -= 1
+        capture.published_at = time.monotonic() - 1
+        assert capture.reuse_outcome(capture.target, 1) == "expired"
+        page.screen_stream.generation += 1
+        assert capture.reuse_outcome(capture.target, 1) == "invalidated"
 
     asyncio.run(run())
 
@@ -279,7 +284,7 @@ def test_one_shot_preview_keeps_only_the_release_probe(monkeypatch):
 
 @native_only
 def test_failed_native_dispatch_invalidates_an_accepted_observation():
-    from gateway.desktop.macos import DesktopPage, NativeCapture
+    from gateway.desktop.macos import DesktopPage
 
     async def run():
         page = DesktopPage.__new__(DesktopPage)
