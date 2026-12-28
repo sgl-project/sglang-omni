@@ -109,18 +109,18 @@ FP8 weights are the speed option: they halve the weight memory and raise through
 
 ### Full-duplex sessions
 
-In realtime sessions FP8 saves memory, but on L40S it did not make the server faster. With one open session, FP8 weights quadrupled the units that miss the 80 ms deadline:
+In realtime sessions FP8 saves memory but does not add a session. On one L40S, each precision served one conversation with 1.6–3.7% of its units later than 80 ms, and with two conversations 41–52% were late:
 
 | Flags | Peak GPU memory | Late units | Unit lag, p50 / p90 / p99 | First audio, p50 |
 |---|---:|---:|---:|---:|
-| None (BF16) | 26.9 GiB | 3.9% | 69 / 75 / 86 ms | 103 ms |
-| `--lm.engine.quantization fp8` | 20.9 GiB | 16.2% | 68 / 90 / 110 ms | 110 ms |
-| `--lm.engine.kv_cache_dtype fp8_e4m3` | 21.9 GiB | 6.8% | 70 / 76 / 91 ms | 106 ms |
-| Both | 15.9 GiB | 17.5% | 70 / 93 / 116 ms | 113 ms |
+| None (BF16) | 26.9 GiB | 1.6% | 68 / 72 / 86 ms | 101 ms |
+| `--lm.engine.quantization fp8` | 20.9 GiB | 3.0% | 66 / 74 / 99 ms | 108 ms |
+| `--lm.engine.kv_cache_dtype fp8_e4m3` | 21.9 GiB | 1.9% | 67 / 72 / 90 ms | 103 ms |
+| Both | 15.9 GiB | 3.7% | 68 / 74 / 109 ms | 113 ms |
 
-*One session at a time on one L40S with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4`, 20,480 KV positions, 20 Full-Duplex-Bench v1.5 pairs, mean of two runs on fresh servers.*
+*One conversation at a time with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4`, 20,480 KV positions and the LM thread held on one CPU core. Mean of two runs on fresh servers with 20 Full-Duplex-Bench v1.5 pairs.*
 
-No precision kept late units under 1% on this machine, so FP8 did not raise the number of sessions it can serve. Use it in sessions to fit a smaller memory budget. Its effect on the quality of full-duplex conversations was not measured, and the scales of FP8 KV are fixed at 1.0.
+FP8 weights take less GPU time but about a third more CPU cycles to launch a step, so they depend more on the host. When the system was free to move the LM thread between CPU cores, 16% of the units were late with FP8 weights and 4% with BF16. The quality of full-duplex conversations was not measured, and the scales of FP8 KV are fixed at 1.0.
 
 ## Known limitations
 
