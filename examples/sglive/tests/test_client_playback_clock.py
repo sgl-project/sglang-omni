@@ -47,6 +47,8 @@ const makeElement = (id) => ({
   prepend(child) { this.children.unshift(child); },
   appendChild(child) { this.children.push(child); },
   replaceChildren(...children) { this.children = children; },
+  cloneNode() { return makeElement(this.id); },
+  replaceWith(button) { elements.set(this.id, button); },
   get firstChild() {
     const arr = this.children;
     return arr.length ? { remove() { arr.shift(); } } : null;
