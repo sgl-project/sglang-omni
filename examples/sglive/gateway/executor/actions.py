@@ -492,11 +492,20 @@ ANSWERS = re.compile(
 # The same on a window whose text may not all be readable, where an amount can be drawn.
 STEPS = re.compile(r"^\W*(?:next|done|finish|下一步|完成)\b", re.I)
 LOSSES = re.compile(
-    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|^\W*(?:clear|discard)\b|\bcancel (?:your|the|this)\b|\bare you sure\b"
+    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|\bcancel (?:your|the|this)\b|\bare you sure\b"
     r"|重置|取消(?:你的|您的|订阅|訂閱)|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
     re.I,
 )
 CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
+# Names that say a button only opens, moves around, searches or starts a reply. One that names a second act is none.
+OPENS = re.compile(
+    r"^\W*(?:(?:reply|search|find|open|view|show|preview|edit|compose|next|previous|prev|(?:go )?back(?!\W*up\b)|"
+    r"expand|collapse|more|menu|details|filter|sort|settings|help|home)\b"
+    r"|回复|回覆|搜索|搜尋|查找|查看|打开|打開|显示|顯示|预览|預覽|编辑|編輯|写信|寫信|写邮件|寫郵件|下一|上一|返回"
+    r"|展开|展開|收起|更多|菜单|選單|详情|詳情|筛选|篩選|排序|设置|設定|帮助|說明|首页|首頁)"
+    r"(?!.*(?:\b(?:and|then|or|without)\b|[&+/,:;，、：；→不并並且]))",
+    re.I,
+)
 
 
 def one_word(name: str) -> str:
@@ -533,12 +542,17 @@ FORMATS_STORAGE = re.compile(
 
 
 def is_harmless_button(labels: Iterable[str], said: str) -> bool:
-    """Whether the labels of a button say what it does, and neither they nor the model's words for it say that it sends,
-    pays or loses something."""
+    """Whether every label of a button says that it only opens, moves around, searches or starts a reply, and neither
+    they nor the model's words for it say that it sends, pays or loses something."""
     names = [one_word(" ".join(name.split())) for name in labels]
+    names = [name for name in names if re.search(r"\w", name)]
     risks = (ANSWERS, RISKY, LOSSES, PLAN, COSTS, TRANSACTION, PRICE, CHARGES)
-    return any(re.search(r"\w", name) for name in names) and not any(
-        rule.search(name) for name in (*names, one_word(said)) for rule in risks
+    return (
+        bool(names)
+        and all(map(OPENS.search, names))
+        and not any(
+            rule.search(name) for name in (*names, one_word(said)) for rule in risks
+        )
     )
 
 

@@ -3203,6 +3203,7 @@ LIST_PAGE = (
 <button id=send class=at style="left:20vw;top:70vh">Send</button><button id=delete class=at style="left:30vw;top:70vh">Delete</button>
 <button id=pay class=at style="left:40vw;top:70vh">Pay</button><button id=ok class=at style="left:50vw;top:70vh">OK</button>
 <button id=save form=mail class=at style="left:60vw;top:70vh">Save</button><form id=mail method=post onsubmit="return false"></form>
+<button id=approve class=at style="left:70vw;top:70vh">Approve</button><button id=trash class=at style="left:80vw;top:70vh">Move to Trash</button>
 <div id=message contenteditable class=at style="left:90vw;top:80vh">hello</div><a id=link href="#more" class=at style="left:30vw;top:80vh">More</a>
 <div role=alertdialog><button id=sure class=at style="left:50vw;top:80vh">Clear all</button>
 <a id=leave href="#leave" class=at style="left:70vw;top:80vh">Discard</a></div>
@@ -3778,6 +3779,8 @@ def test_a_task_reports_its_end_after_the_words_are_understood(
         ("", "click 200 700 Reply", True),
         ("", "click 300 700 Reply", True),
         ("", "click 500 700 OK", True),
+        ("", "click 700 700 Approve", True),
+        ("", "click 800 700 Move to Trash", True),
         ("", "click 600 700 Save", True),
         ("clear", "key Enter", True),
         ("clear", "key Space", True),

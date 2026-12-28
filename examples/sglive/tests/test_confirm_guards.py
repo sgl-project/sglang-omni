@@ -13,6 +13,7 @@ from gateway.executor.actions import (
     SENDS,
     is_checkout,
     is_command,
+    is_harmless_button,
     parse_action,
     presses_enter,
     presses_focused,
@@ -26,6 +27,69 @@ from playwright.async_api import JSHandle, Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
+
+
+@pytest.mark.parametrize(
+    ("name", "is_harmless"),
+    [
+        *(
+            (name, True)
+            for name in (
+                "Reply",
+                "Reply all",
+                "Next page",
+                "Back to results",
+                "Search mail",
+                "Open report.pdf",
+                "View details",
+                "Show more",
+                "回复",
+                "下一步",
+                "返 回",
+                "查看详情",
+            )
+        ),
+        *(
+            (name, False)
+            for name in (
+                "Approve",
+                "批准",
+                "Don't Save",
+                "不保存",
+                "格式化",
+                "Unsubscribe",
+                "Merge",
+                "Log out",
+                "Move to Trash",
+                "Overwrite",
+                "Clear all",
+                "Send",
+                "Delete",
+                "Pay",
+                "OK",
+                "Item 3",
+                "View and approve",
+                "Next: Merge",
+                "查看并批准",
+                "Back without saving",
+                "Back up now",
+                "Open and delete",
+                "×",
+                "",
+            )
+        ),
+    ],
+)
+def test_only_a_button_that_opens_or_moves_around_is_harmless(
+    name: str, is_harmless: bool
+) -> None:
+    assert is_harmless_button([name], "") is is_harmless
+
+
+def test_every_label_and_the_words_of_the_model_count() -> None:
+    assert is_harmless_button(["Reply", "Reply to Ann", "×"], "the reply button")
+    assert not is_harmless_button(["Reply", "Approve"], "")
+    assert not is_harmless_button(["Reply"], "Delete")
 
 
 @pytest.fixture(autouse=True)
