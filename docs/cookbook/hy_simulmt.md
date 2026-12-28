@@ -18,6 +18,23 @@ The BF16 weights occupy approximately 57 GiB before KV cache and runtime allocat
 
 For Intel GPUs, follow the [Hy-SimulMT XPU recipe](../other_platforms/installation_xpu.md#hy-simulmt-speech-translation-multi-xpu-tensor-parallel): 24 GB cards need the stage sharded across four of them.
 
+### Ascend NPU
+
+For two 64 GB Ascend 910B1 cards, follow the [dual-device container setup](../other_platforms/installation_npu.md#hy-simulmt-speech-translation). With the pinned SGLang 0.5.23 NPU runtime, use a BF16 LM head to work around the `aten::mm.dtype` error on the first translation. This changes the checkpoint's default LM head precision.
+
+```bash
+sgl-omni serve \
+  --model-path /models/Hy-SimulMT-30B-A3B \
+  --asr.tp_size 2 --asr.gpu '[0, 1]' \
+  --asr.engine.json_model_override_args '{"enable_lm_head_fp32":false}' \
+  --mem-fraction-static 0.75 \
+  --enable-realtime --port 8000
+```
+
+Once your SGLang runtime supports FP32 LM head projection on Ascend, remove the `--asr.engine.json_model_override_args` override to use the checkpoint's native FP32 LM head.
+
+The two stage device IDs are relative to the devices visible inside the container. On CANN 9.0.0 and torch_npu 2.10.0, the default decode NPU graph captured batch sizes 1, 2, 4, 8, 12, and 16. At readiness, `npu-smi` reported 50,976 and 50,973 MB of HBM per card with the BF16 LM head override, or 51,450 and 51,447 MB with the native FP32 LM head on an SGLang 0.5.23 runtime that includes the Ascend FP32 LM head fix. For eager execution, add `--asr.engine.disable_cuda_graph true` (50,070 and 50,068 MB at readiness). Keep radix caching enabled for decode graph execution on this stack.
+
 ## Translate an audio file
 
 For Chinese speech to English text, use the audio translation endpoint:

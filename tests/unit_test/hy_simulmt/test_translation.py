@@ -12,6 +12,9 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast, WhisperFeatureExtractor
 
+from sglang_omni.config.manager import ConfigManager
+from sglang_omni.config.placement import StagePlacementPlanner
+from sglang_omni.models.hy_simulmt.config import HySimulMTPipelineConfig
 from sglang_omni.models.hy_simulmt.request_builders import (
     ASSISTANT_PREFIX,
     AUDIO_END,
@@ -306,3 +309,13 @@ def test_tensor_parallel_arguments_reach_server_args_and_infrastructure(
         "tp_size": tp_size,
     }
     assert call.infra_kwargs == {"tp_rank": tp_rank, "nccl_port": nccl_port}
+
+
+def test_translation_stage_uses_both_visible_devices() -> None:
+    """The two-device launch must place one translation rank on each logical device."""
+    configuration = ConfigManager(
+        HySimulMTPipelineConfig(model_path="translation")
+    ).merge_config([("asr.tp_size", "2"), ("asr.gpu", "[0, 1]")])
+    placement = StagePlacementPlanner(configuration).build().stages["asr"]
+    assert placement.tp_size == 2
+    assert placement.gpu_ids == (0, 1)
