@@ -120,21 +120,28 @@ def test_malformed_line_is_a_failed_step(
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
 
+@pytest.mark.parametrize(
+    "invalid", ["click [324, 522] Open review", "scroll DY", "tab two"]
+)
 def test_invalid_click_retries_keep_the_previous_click(
     monkeypatch: pytest.MonkeyPatch,
+    invalid: str,
 ) -> None:
-    """A run of rejected click lines pushed the last executed click out of the model history."""
+    """A run of rejected lines pushed the last executed click out of the model history."""
     valid = "click 500 500 Target"
-    invalid = "click [324, 522] Open review"
     events: list[dict] = []
 
     async def check(page, runner, answer, texts) -> None:
         assert answer == "Finished"
         assert await page.title() == "1"
         assert valid in texts[-1]
-        assert "rejected 12 times without clicking" in texts[-1]
         assert texts[-1].count(invalid) == 1
-        assert "click X Y NAME" in texts[-1]
+        if invalid.startswith("click "):
+            assert "rejected 12 times without clicking" in texts[-1]
+            assert "click X Y NAME" in texts[-1]
+        else:
+            assert "not a valid command" in texts[-1]
+            assert "rejected 12 times" in texts[-1]
         assert len(set(texts)) == len(texts)
 
     run_script(
@@ -148,6 +155,24 @@ def test_invalid_click_retries_keep_the_previous_click(
         sum(e["type"] == "action_feedback" and e["status"] == "failed" for e in events)
         == 12
     )
+
+
+def test_repeated_actions_and_partial_output_keep_their_feedback() -> None:
+    runner = Executor("", "local", Tabs([AsyncMock()]), None, None)
+    failure = (
+        "   FAILED: not a valid command, write it exactly in one of the forms above"
+    )
+    partial, command = model.last_part(
+        "part", {"action": "unreadable"}, 'append_json "part'
+    )
+    for line in (
+        "scroll 200" + failure,
+        "progress" + failure,
+        "click 1 2 Label" + failure,
+        f"{command}   FAILED: {partial['message']}",
+    ):
+        text = asyncio.run(runner.step_text("request", [line, line]))
+        assert text.endswith(f"{line}\n{line}")
 
 
 def test_a_wait_separates_identical_click_errors(
