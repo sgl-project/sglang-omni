@@ -220,6 +220,10 @@ DRAW_PROMPT = (
 )
 if not CLIENT:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
+# Outside the command list, like the held click.
+SWITCH_RULE = "If the window you need is covered or not on the screen, bring its application to the front with {command} first."
+if MACOS:
+    SYSTEM_PROMPT += "\n" + SWITCH_RULE.format(command="open NAME")
 if not CLIENT:
     # With a client screen the client asks the user, and it does not get the mark.
     SYSTEM_PROMPT += ASK_RULE
@@ -366,6 +370,8 @@ if DESKTOP:
             )
         )
     TOOLS_PROMPT = DESKTOP_PROMPT
+    if MACOS:
+        TOOLS_PROMPT += " " + SWITCH_RULE.format(command="open_app")
 TOOLS.extend(
     tool(name, description, {"text": {"type": "string"}})
     for name, description in (
