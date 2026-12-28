@@ -254,8 +254,11 @@ func appendRules(out compose.Output, rules string) compose.Output {
 		return out
 	}
 	heading := "Additional rules:"
-	if out.Language == compose.Chinese {
+	switch out.Language {
+	case compose.Chinese:
 		heading = "附加规则："
+	case compose.TraditionalChinese:
+		heading = "附加規則："
 	}
 	out.System = strings.TrimSpace(out.System) + "\n\n" + heading + "\n" + rules
 	return out
@@ -298,7 +301,7 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 	in := baseInput(req)
 	// The rules go in the speech's language: under the Chinese rules the local 4B wrote English speech in Chinese.
 	speech := ""
-	if chinese := compose.TemplateSet(in.MainLanguage) == compose.Chinese; isPredominantlyChinese(text) && !chinese {
+	if chinese := compose.TemplateSet(in.MainLanguage) != compose.English; isPredominantlyChinese(text) && !chinese {
 		speech = "zh"
 	} else if local && chinese && isLatinOnly(text) {
 		speech = "en"

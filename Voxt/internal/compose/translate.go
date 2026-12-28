@@ -20,6 +20,9 @@ var TargetLanguages = []string{
 // table's name, with "zh-Hans" and "zh-Hant" as Simplified and
 // Traditional Chinese.
 func LanguageName(code, set string) string {
+	if set == TraditionalChinese {
+		return lang.RenderChineseScript(LanguageName(code, Chinese), set)
+	}
 	zh := set == Chinese || strings.HasPrefix(strings.ToLower(set), "zh")
 	switch strings.ToLower(strings.TrimSpace(code)) {
 	case "zh-hans", "zh-cn", "zh-sg":

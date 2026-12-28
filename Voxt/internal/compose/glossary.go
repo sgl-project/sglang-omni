@@ -16,8 +16,11 @@ func Glossary(terms []Term, text, set string) string {
 	mentioned := mentionedTerms(all, text)
 	heard := "heard as"
 	sep := ", "
-	if set == Chinese {
+	switch set {
+	case Chinese:
 		heard, sep = "可能被听成", "、"
+	case TraditionalChinese:
+		heard, sep = "可能被聽成", "、"
 	}
 	if len(all) > GlossaryAllUpTo {
 		all = mentioned
@@ -33,7 +36,7 @@ func Glossary(terms []Term, text, set string) string {
 			}
 		}
 		if len(aliases) > 0 {
-			if set == Chinese {
+			if set != English {
 				line += "（" + heard + "：" + strings.Join(aliases, sep) + "）"
 			} else {
 				line += " (" + heard + ": " + strings.Join(aliases, sep) + ")"

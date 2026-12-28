@@ -22,8 +22,7 @@ func Example(in Input) (input, answer string, ok bool) {
 	if !in.Cleanup || in.Task != Translate || in.Selected {
 		return "", "", false
 	}
-	set := TemplateSet(in.MainLanguage)
-	target := ""
+	var set, target string
 	switch strings.ToLower(strings.TrimSpace(in.TargetLanguage)) {
 	case "zh-hans", "zh-cn", "zh-sg", "zh":
 		target = Chinese
@@ -36,7 +35,9 @@ func Example(in Input) (input, answer string, ok bool) {
 	// same-language clean-up, which would teach the model to echo.
 	switch target {
 	case English:
-		set = Chinese
+		if set = TemplateSet(in.MainLanguage); set == English {
+			set = Chinese
+		}
 	case Chinese:
 		set = English
 	default:

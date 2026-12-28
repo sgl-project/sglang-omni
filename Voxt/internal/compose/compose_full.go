@@ -2,9 +2,8 @@ package compose
 
 import (
 	"maps"
+	"slices"
 	"strings"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
 // buildFullPrompt sends the user's template as the custom system layer,
@@ -33,8 +32,7 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 	}
 	if in.Task == Transcribe && in.Cleanup {
 		cleanup := render("cleanup", nil)
-		heading := strings.SplitN(cleanup, "\n", 2)[0]
-		if !strings.Contains(full, heading) {
+		if !hasRules(full, set, "cleanup") {
 			add("cleanup", cleanup)
 		}
 	}
@@ -59,9 +57,9 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 		// note (luojiaxuan): a prompt edited from the built-in one already
 		// ends with the example.
 		example := render("example-transcribe", nil)
-		intro, body, _ := strings.Cut(example, "\n")
-		if !strings.Contains(full, intro) && !strings.Contains(full, body) {
-			add("example", lang.RenderChineseScript(example, lang.MandarinScript(in.MainLanguage)))
+		_, body, _ := strings.Cut(example, "\n")
+		if !hasRules(full, set, "example-transcribe") && !strings.Contains(full, body) {
+			add("example", example)
 		}
 		if full != "" {
 			add("custom-cleanup", render("cleanup-custom", nil))
@@ -82,4 +80,18 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 		}
 	}
 	return out, nil
+}
+
+// hasRules reports whether a user's prompt still has the first line of the
+// built-in template name: set's, or the other script's, as the user may have
+// edited the prompt before choosing a script.
+func hasRules(full, set, name string) bool {
+	sets := []string{set}
+	if set != English {
+		sets = []string{Chinese, TraditionalChinese}
+	}
+	return slices.ContainsFunc(sets, func(set string) bool {
+		first, _, _ := strings.Cut(template(set, name), "\n")
+		return strings.Contains(full, first)
+	})
 }

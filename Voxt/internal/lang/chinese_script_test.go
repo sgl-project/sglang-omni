@@ -69,6 +69,15 @@ func TestTraditionalStays(t *testing.T) {
 	}
 }
 
+// TestTaiwanForms: converted text has the characters Taiwan writes.
+func TestTaiwanForms(t *testing.T) {
+	const want = "台灣的群眾為了吃麵，看著床在家裡才啟動。"
+	once := RenderChineseScript("台湾的群众为了吃面，看着床在家里才启动。", "zh-Hant")
+	if twice := RenderChineseScript(once, "zh-Hant"); once != want || twice != want {
+		t.Errorf("once %q, twice %q, want %q", once, twice, want)
+	}
+}
+
 func TestWithChineseScript(t *testing.T) {
 	for _, c := range []struct{ main, script, want string }{
 		{"zh", "zh-Hant", "zh-Hant"}, {"zh-Hans", "zh-Hant", "zh-Hant"}, {"yue", "zh-Hans", "yue-Hans"},

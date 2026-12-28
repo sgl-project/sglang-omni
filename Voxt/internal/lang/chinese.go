@@ -25,6 +25,12 @@ var traditionalSimplifiedPhrases string
 // though the tables give another Traditional form (群, 羣).
 const usualVariants = "唇峰床秘群抬晒灶痴粽肴雇"
 
+// taiwanForms turns the conversion tables' Traditional characters into the
+// ones Taiwan writes (裡, not 裏), as OpenCC's TWVariants does.
+var taiwanForms = strings.NewReplacer("裏", "裡", "爲", "為", "着", "著", "臺", "台", "羣", "群", "衆", "眾",
+	"纔", "才", "麪", "麵", "脣", "唇", "牀", "床", "祕", "秘", "峯", "峰", "啓", "啟", "僞", "偽", "喫", "吃",
+	"竈", "灶", "糉", "粽", "癡", "痴", "擡", "抬", "踊", "踴", "鉢", "缽", "檐", "簷", "棱", "稜")
+
 type chineseConversion struct {
 	characters map[rune]rune
 	// only are the characters that text already in the target script does not
@@ -60,10 +66,10 @@ func RenderChineseScript(text, languageTag string) string {
 }
 
 // renderTraditional converts text clause by clause, but for the clauses
-// written in Traditional already.
+// written in Traditional already, in the characters Taiwan writes.
 func renderTraditional(text string) string {
 	convert := func(s string) string {
-		return renderChineseConversion(s, "Simplified-Traditional", simplifiedToTraditional())
+		return taiwanForms.Replace(renderChineseConversion(s, "Simplified-Traditional", simplifiedToTraditional()))
 	}
 	if !strings.ContainsFunc(text, func(r rune) bool { return traditionalToSimplified().only[r] }) {
 		return convert(text)

@@ -97,10 +97,10 @@ func TestStreamScript(t *testing.T) {
 func TestCleanupScript(t *testing.T) {
 	snippets := []Snippet{{Trigger: "我的签名", Text: "王小明，软件部"}}
 	for _, c := range []struct{ name, main, text, answer, want, rule string }{
-		{"Traditional", "zh-Hant", "嗯請發報告給王老師", "请发报告给王老师。", "請發報告給王老師。", "中文一律写成繁体中文"},
+		{"Traditional", "zh-Hant", "嗯請發報告給王老師", "请发报告给王老师。", "請發報告給王老師。", "中文一律寫成繁體中文"},
 		{"Simplified", "zh-Hans", "嗯请发报告给王老师", "請發報告給王老師。", "请发报告给王老师。", "中文一律写成简体中文"},
-		{"failed", "zh-Hant", "请发报告给王老师", "", "請發報告給王老師", "中文一律写成繁体中文"},
-		{"snippet", "zh-Hant", "请加我的签名", "请加我的签名", "請加王小明，软件部", "中文一律写成繁体中文"},
+		{"failed", "zh-Hant", "请发报告给王老师", "", "請發報告給王老師", "中文一律寫成繁體中文"},
+		{"snippet", "zh-Hant", "请加我的签名", "请加我的签名", "請加王小明，软件部", "中文一律寫成繁體中文"},
 	} {
 		f, p := serveChat(t, c.answer)
 		res, err := Process(context.Background(), ProcessRequest{Task: "transcribe", Text: c.text, MainLanguage: c.main,
@@ -172,7 +172,7 @@ func TestLocalScript(t *testing.T) {
 
 // The keyboard cleans up by itself with the prompts written here.
 func TestComposePromptsScript(t *testing.T) {
-	for main, want := range map[string]string{"zh-Hant": "中文一律写成繁体中文", "zh-Hans": "中文一律写成简体中文"} {
+	for main, want := range map[string]string{"zh-Hant": "中文一律寫成繁體中文", "zh-Hans": "中文一律写成简体中文"} {
 		got := ComposePrompts(ComposePromptsRequest{MainLanguage: main, TranscribeCleanup: true})
 		if !strings.Contains(got.TranscribeZH, want) {
 			t.Errorf("%s: the prompt does not say %s:\n%s", main, want, got.TranscribeZH)

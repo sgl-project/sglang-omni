@@ -71,8 +71,9 @@ var ErrInput = errors.New("compose: incomplete input")
 
 // Template sets.
 const (
-	English = "en"
-	Chinese = "zh-Hans"
+	English            = "en"
+	Chinese            = "zh-Hans"
+	TraditionalChinese = "zh-Hant" // in Taiwan's words and characters
 )
 
 // Term is a glossary entry: a term as it must be written and what speech
@@ -227,9 +228,13 @@ func (o Output) Profile() string {
 	return task + ":" + strings.Join(caps, "+")
 }
 
-// TemplateSet is the set of rules for a main language: Chinese for
-// Chinese and Cantonese, English for every other language.
+// TemplateSet is the set of rules for a main language: Traditional Chinese
+// for Mandarin whose tag names that script, Chinese for other Chinese and
+// Cantonese, English for every other language.
 func TemplateSet(mainLanguage string) string {
+	if lang.MandarinScript(mainLanguage) == TraditionalChinese {
+		return TraditionalChinese
+	}
 	switch lang.Canonical(mainLanguage) {
 	case "zh", "yue":
 		return Chinese
@@ -302,9 +307,10 @@ func Build(in Input) (Output, error) {
 		"SELECTED":       on(selected),
 		"TYPED":          on(in.Task == Rewrite && strings.TrimSpace(in.Typed) != ""),
 	}
-	if in.Task != Translate { // the target language's name says it
-		// SCRIPT is only in the Chinese set: a script comes with Mandarin as the main language.
-		flags["SCRIPT"] = map[string]string{"zh-Hans": "简体中文", "zh-Hant": "繁体中文"}[script]
+	if in.Task != Translate && script == Chinese { // the target language's name says it
+		// The Chinese set also serves speech whose script nothing says; the
+		// Traditional one names its own.
+		flags["SCRIPT"] = "简体中文"
 	}
 	render := func(name string, extra map[string]string) string {
 		x := maps.Clone(flags)
@@ -398,9 +404,7 @@ func Build(in Input) (Output, error) {
 		// prompt, in the request's own <input> and <output> form. As an earlier
 		// user and assistant turn, it lets a short dictation read as an
 		// instruction about it (#4228; docs/eval.md).
-		// Its Chinese is in the script asked for, or it would
-		// teach the other one.
-		add("example", lang.RenderChineseScript(render("example-transcribe", nil), script))
+		add("example", render("example-transcribe", nil))
 	}
 	out.System, out.Layers, out.Dictionary = strings.Join(parts, "\n\n"), layers, dictionary
 	if in.Task == Rewrite {
@@ -465,12 +469,12 @@ func UserMessage(text string) string { return wrap("input", text) }
 func Variables(in Input, set string) map[string]string {
 	name := func(code string) string {
 		if l, ok := lang.Lookup(code); ok {
-			return l.NameIn(set)
+			return lang.RenderChineseScript(l.NameIn(set), set)
 		}
 		return code
 	}
 	sep := ", "
-	if set == Chinese {
+	if set != English {
 		sep = "、"
 	}
 	var others []string

@@ -117,7 +117,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     Butterworth, 80 Hz), one gain from the speech (files) or a slow one
 │   │                     (streams, Leveler), a peak limiter; pure Go
 │   ├── compose/          the layered prompt composer: Transcribe, Translate, Rewrite;
-│   │                     templates/{en,zh-Hans}; golden prompts; Untranslated, ParseAnswer;
+│   │                     templates/{en,zh-Hans,zh-Hant}; golden prompts; Untranslated, ParseAnswer;
 │   │                     long speech in pieces (Pieces, BuildParts, JoinParts)
 │   ├── deliver/          the insert transaction: textio.focus, then textio.paste or the answer card
 │   ├── historyapi/       other programs reading the history: the exported fields (Row), its renderers, the Unix-socket server and client (loopback TCP on Windows; `Voxt history`, docs/history-access.md)  (store)

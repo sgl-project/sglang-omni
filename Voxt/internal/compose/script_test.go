@@ -1,53 +1,93 @@
 package compose
 
 import (
+	"io/fs"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
-// TestPromptScript: the prompt names the script of the main language's tag
-// for the user's own dictation, and stays as it was when nothing says one.
+// TestTraditionalSet: the Traditional set has every template of the
+// Simplified one, with the same variables, and no Simplified character.
+func TestTraditionalSet(t *testing.T) {
+	names, err := fs.Glob(templates, "templates/zh-Hans/*.txt")
+	if err != nil || len(names) == 0 {
+		t.Fatal(names, err)
+	}
+	traditional, _ := fs.Glob(templates, "templates/zh-Hant/*.txt")
+	if len(traditional) != len(names) {
+		t.Errorf("%d templates, want %d", len(traditional), len(names))
+	}
+	variable := regexp.MustCompile(`\{\{[A-Z_]+\}\}`)
+	variables := func(text string) []string {
+		list := variable.FindAllString(strings.ReplaceAll(text, "{{SCRIPT}}", ""), -1)
+		slices.Sort(list)
+		return slices.Compact(list)
+	}
+	for _, path := range names {
+		name := strings.TrimSuffix(path[strings.LastIndex(path, "/")+1:], ".txt")
+		simplified, text := template(Chinese, name), template(TraditionalChinese, name)
+		if !lang.InChineseScript(text, "zh-Hant") {
+			t.Errorf("%s has Simplified characters:\n%s", name, text)
+		}
+		if got, want := variables(text), variables(simplified); !slices.Equal(got, want) {
+			t.Errorf("%s: variables %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestPromptScript: each script has its own rules, which name it. They stay
+// as they were when nothing says a script, and for Cantonese.
 func TestPromptScript(t *testing.T) {
-	build := func(in Input) Output {
+	build := func(in Input) string {
 		t.Helper()
 		out, err := Build(in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return out
+		return out.System
 	}
-	dictation := Input{Task: Transcribe, Cleanup: true, Text: "嗯发给王老师"}
-	for _, c := range []struct{ main, name, rule, not string }{
-		{"zh-Hant", "繁体中文", "中文一律写成繁体中文", "简体"},
-		{"zh-Hans", "简体中文", "中文一律写成简体中文", "繁体"},
+	dictation := Input{Task: Transcribe, Cleanup: true, Structure: true, Text: "嗯发给王老师", OtherLanguages: []string{"en"}}
+	for _, c := range []struct{ main, rule, rewrite string }{
+		{"zh-Hant", "中文一律寫成繁體中文", "中文預設寫成台灣的繁體中文"},
+		{"zh-TW", "中文一律寫成繁體中文", "中文預設寫成台灣的繁體中文"},
+		{"zh-Hans", "中文一律写成简体中文", "中文默认写成简体中文"},
 	} {
-		for _, prompt := range []string{"", "分点写。"} {
-			in := dictation
-			in.MainLanguage, in.TaskPrompt = c.main, prompt
-			system := build(in).System
-			if prompt == "" && !strings.Contains(system, c.name) || !strings.Contains(system, c.rule) || strings.Contains(system, c.not) {
-				t.Errorf("%s, prompt %q:\n%s", c.main, prompt, system)
+		in := dictation
+		in.MainLanguage = c.main
+		for want, system := range map[string]string{
+			c.rule:    build(in),
+			c.rewrite: build(Input{Task: Rewrite, MainLanguage: c.main, Instruction: "寫信"}),
+		} {
+			if !strings.Contains(system, want) || strings.Contains(system, "{{") || !lang.InChineseScript(system, lang.MandarinScript(c.main)) {
+				t.Errorf("%s, want %q and one script:\n%s", c.main, want, system)
 			}
 		}
-		rewrite := build(Input{Task: Rewrite, MainLanguage: c.main, Instruction: "写一封邮件"})
-		if !strings.Contains(rewrite.System, strings.Replace(c.rule, "一律", "默认", 1)) {
-			t.Errorf("%s, Rewrite:\n%s", c.main, rewrite.System)
-		}
 	}
-	in := dictation
-	for _, main := range []string{"zh", "yue", "yue-Hant"} { // no script chosen; Cantonese
+	for _, main := range []string{"zh", "yue", "yue-Hant"} {
+		in := dictation
 		in.MainLanguage = main
-		if system := build(in).System; strings.Contains(system, "一律写成") {
+		if system := build(in); strings.Contains(system, "一律写成") || !strings.Contains(system, "基础清理") {
 			t.Errorf("%s:\n%s", main, system)
 		}
 	}
+}
 
-	// The example is in the script asked for, or it would teach the other.
-	in.MainLanguage = "zh-Hant"
-	system := build(in).System
-	example := system[strings.LastIndex(system, "<input>"):]
-	if strings.ContainsAny(example, "这个们说时发") {
-		t.Errorf("a Simplified example:\n%s", example)
+// TestEditedPromptScript: a built-in prompt the user edited in one script
+// gets no second clean-up and example when the other is chosen.
+func TestEditedPromptScript(t *testing.T) {
+	in := Input{Task: Transcribe, Cleanup: true, MainLanguage: "zh-Hans", Text: "x"}
+	edited, err := Build(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.MainLanguage, in.TaskPrompt = "zh-Hant", edited.System
+	out, err := Build(in)
+	if err != nil || slices.Contains(out.Layers, "cleanup") || slices.Contains(out.Layers, "example") {
+		t.Errorf("%v, layers %q", err, out.Layers)
 	}
 }
 
@@ -55,8 +95,9 @@ func TestPromptScript(t *testing.T) {
 // script, else in the user's.
 func TestTranslateScript(t *testing.T) {
 	for _, c := range []struct{ target, main, want string }{
-		{"zh", "zh-Hant", "繁体中文"},
-		{"zh-Hans", "zh-Hant", "简体中文"},
+		{"zh", "zh-Hant", "翻譯成繁體中文"},
+		{"zh-Hans", "zh-Hant", "翻譯成簡體中文"},
+		{"zh-Hant", "zh-Hans", "翻译成繁体中文"},
 	} {
 		out, err := Build(Input{Task: Translate, MainLanguage: c.main, TargetLanguage: c.target, Text: "Good morning"})
 		if err != nil || !strings.Contains(out.System, c.want) {
