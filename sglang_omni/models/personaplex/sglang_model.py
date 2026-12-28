@@ -31,6 +31,7 @@ from sglang_omni.models.personaplex.architecture import (
     TEXT_CARD,
 )
 from sglang_omni.models.personaplex.components.depformer import Depformer
+from sglang_omni.platforms import current_platform
 
 BACKBONE_LAYER_PREFIX = "transformer.layers."
 
@@ -130,6 +131,13 @@ class PersonaPlexForCausalLM(nn.Module):
         return self.llm.logits_processor(
             input_ids, hidden, self.llm.lm_head, forward_batch
         )
+
+    @property
+    def weight_update_blocked_reason(self) -> str | None:
+        if current_platform.is_cpu():
+            return "PersonaPlex weight updates are disabled on CPU because AMX packs the backbone after the load and cannot restore it; restart the worker with new weights"
+        else:
+            return None
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         backbone: list[tuple[str, torch.Tensor]] = []

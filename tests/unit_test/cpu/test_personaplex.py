@@ -11,7 +11,7 @@ import torch
 from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.models.personaplex import config as personaplex_config
-from sglang_omni.models.personaplex import engine_builder
+from sglang_omni.models.personaplex import engine_builder, sglang_model
 from sglang_omni.models.personaplex.architecture import AUDIO_CARD, DEPFORMER
 from sglang_omni.models.personaplex.components import depformer as depformer_module
 from sglang_omni.models.personaplex.components.depformer import Depformer
@@ -21,6 +21,7 @@ from sglang_omni.models.personaplex.config import (
 )
 from sglang_omni.models.personaplex.engine_builder import PersonaPlexEngineBuilder
 from sglang_omni.models.personaplex.sampling import AudioSampling
+from sglang_omni.models.personaplex.sglang_model import PersonaPlexForCausalLM
 from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
@@ -193,3 +194,11 @@ def test_packed_depformer_matches_unpacked_weights(
         atol=0.05,
         rtol=0.02,
     )
+
+
+def test_only_cpu_refuses_weight_updates(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = PersonaPlexForCausalLM.__new__(PersonaPlexForCausalLM)
+
+    assert "disabled on CPU" in model.weight_update_blocked_reason
+    monkeypatch.setattr(sglang_model.current_platform, "is_cpu", lambda: False)
+    assert model.weight_update_blocked_reason is None
