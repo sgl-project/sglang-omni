@@ -269,7 +269,14 @@ def test_current_action_starts_then_reports_an_actual_outcome() -> None:
     assert result.phase is Phase.FAILED
 
 
-def test_fast_task_completion_keeps_the_action_description() -> None:
+@pytest.mark.parametrize(
+    "status, expected",
+    [("succeeded", "✓ open TextEdit"), ("uncertain", "Result unclear: open TextEdit")],
+)
+def test_fast_task_completion_keeps_the_action_result(
+    status: str, expected: str
+) -> None:
+    """The bar checked off a slow app even when the gateway could not verify it opened."""
     bar = Bar()
     bar.apply({"type": "task", "text": "open TextEdit", "route": "open_app"})
     action = {"action": "open_app", "name": "TextEdit"}
@@ -277,14 +284,10 @@ def test_fast_task_completion_keeps_the_action_description() -> None:
         bar.apply({"type": "action_started", "action": action}).status
         == "Preparing to open TextEdit"
     )
-    assert (
-        bar.apply({"type": "action", "action": action, "status": "succeeded"}).status
-        == "✓ open TextEdit"
-    )
-    assert (
-        bar.apply({"type": "done", "status": "completed", "answer": ""}).status
-        == "✓ open TextEdit"
-    )
+    view = bar.apply({"type": "action", "action": action, "status": status})
+    assert view.status == expected
+    done = {"type": "done", "status": "completed", "answer": ""}
+    assert bar.apply(done).status == expected
 
 
 def test_panel_is_interactive_until_the_model_locks_pointer_input() -> None:
@@ -357,6 +360,78 @@ def test_dragged_panel_position_survives_changes_in_display_size_and_origin() ->
     assert panel_origin(anchor, size, source) == (440, 394)
     assert panel_origin(anchor, size, target) == (-1240, 304)
     assert panel_anchor((-9999, 9999), size, target) == (0, 1)
+
+
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("routed", [False, True])
+def test_discarded_speech_leaves_the_idle_bar_as_it_was(
+    finished: bool, routed: bool
+) -> None:
+    bar = Bar()
+    before = bar.apply({"type": "session_state", "connected": True})
+    if finished:
+        bar.apply(LOOK)
+        before = bar.apply({"type": "done", "answer": "Sent."})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    if routed:
+        bar.apply({"type": "user_text", "text": "noise", "partial": True})
+        bar.apply({"type": "phase", "phase": "routing"})
+    after = bar.apply({"type": "speech_stopped", "discarded": True})
+    assert after == replace(before, voice=after.voice)
+
+
+def test_finished_speech_keeps_the_status_until_the_router_answers() -> None:
+    bar = Bar()
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "user_text", "text": "open", "partial": True})
+    bar.apply({"type": "phase", "phase": "routing"})
+    view = bar.apply({"type": "speech_stopped"})
+    assert view.phase is Phase.WORKING
+    assert view.command == "open" and view.status == "Understanding your request…"
+
+
+def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> None:
+    bar = Bar()
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "action_started", "action": CLICK["action"]})
+    view = bar.apply({"type": "speech_stopped", "discarded": True})
+    assert view.phase is Phase.WORKING and view.status == "Preparing to click Send"
+
+
+@pytest.mark.parametrize("route", ["look", "press_key"])
+def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
+    route: str,
+) -> None:
+    bar = Bar()
+    ack = {
+        "type": "assistant_message",
+        "kind": "mic_check",
+        "requested": True,
+        "text": "I heard you.",
+    }
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    idle = bar.apply(ack)
+    assert idle.phase is Phase.IDLE and idle.brief == idle.status == ack["text"]
+    bar.apply({**LOOK, "route": route})
+    before = bar.apply({"type": "action_started", "action": CLICK["action"]})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    active = bar.apply(ack)
+    assert active.phase is Phase.WORKING and active.command == LOOK["text"]
+    assert active.status == before.status
+    assert active.assistant_text == ack["text"]
+    update = {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+    assert bar.apply(update).assistant_text == ack["text"]
+    result = bar.apply({"type": "done", "answer": "Seven"})
+    assert result.assistant_text == "Seven"
+    after = bar.apply(ack)
+    assert after.brief == ack["text"] and after.assistant_text == "Seven"
 
 
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
@@ -932,7 +1007,14 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     assert gateway.bar is None
     if is_started:
         start_bar.assert_called_once_with(
-            [sys.executable, "-m", bar_control.BAR_MODULE],
+            [
+                sys.executable,
+                "-m",
+                bar_control.BAR_MODULE,
+                "--bar-theme",
+                "dark",
+                *(["--bar-font", "serif"] if sys.platform == "darwin" else []),
+            ],
             stdin=subprocess.PIPE,
             cwd=options.ROOT,
         )

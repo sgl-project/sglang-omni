@@ -16,7 +16,7 @@
       "before": null,
       "after": null,
       "asr_label": "Speech model for Translate",
-      "llm_label": "AI service for Translate",
+      "llm_label": "LLM service for Translate",
       "asr": {
         "value": "Automatic (now: Fixture speech model)",
         "options": [

@@ -24,7 +24,7 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import CLIENT, DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import CHECKS, CLIENT, DESKTOP, NOTES, STYLE, dump
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
@@ -34,28 +34,33 @@ from gateway.executor.prompts import (
     HOLD_WORDS,
     MAX_LINES,
     MOUSE_HOLD_HELP,
-    NO_ACTION_NOTE,
     SYSTEM_PROMPT,
+    UNFINISHED_LIST,
     app_note,
+    no_action_note,
     pixel_coords_sentence,
     tools_definitions,
     tools_prompt,
 )
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
+    LOG_PREFIX,
     REASONING_TOKENS,
     LineImages,
     data_url,
     executor_headers,
     line_body,
+    model_call,
     screen_upload,
     sse_lines,
     sse_payload,
+    with_call_id,
+    with_more_room,
     with_reasoning,
 )
 from gateway.executor.speculation import Speculation, Usage
 from gateway.model_profiles import model_profile
-from gateway.tool_calls import ToolCall, ToolCallDelta
+from gateway.tool_calls import ToolCall, ToolCallDelta, action_choices
 from playwright.async_api import Error as PlaywrightError
 
 # Note (Jiaxin Deng): Holo recommends 3, but evicting a screenshot rewrites the prompt and defeats prefix caching, so each
@@ -65,9 +70,20 @@ KEPT_TURNS = 8
 REQUEST = "Request: "
 TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
+# Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
+BARE_CALL = re.compile(r"\s*<function=[\w-]*>?\s*")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
+# How often one step asks before the user is told that the model gives no command.
+REPLIES_PER_STEP = 4
+# How often it asks about one screenshot: text typed before may show only after that.
+REPLIES_PER_LOOK = 2
+# Only names the fault of a reply: nothing is performed from it.
+MISFORMATTED = re.compile(
+    rf"<\||</?\w[^<>]*>|^\W*(?:{'|'.join(LINE_COMMANDS)}|ask|action|answer)(?![^\W\d_])",
+    re.I | re.M,
+)
 # A longer text is typed in parts of at least this many characters while the model is still writing it.
 TEXT_PART_CHARS = 40
 # A part ends after punctuation or before a space, never inside a word, an emoji or a half-written closing tag.
@@ -153,6 +169,14 @@ def pixel_to_grid(value: int, span: int) -> int:
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
+class BrokenReply(ValueError):
+    """The server ended a reply with an error; what came before it was acted on, and asking again can help."""
+
+
+class FilteredReply(ValueError):
+    """The content filter of the server ended a reply; the same request ends the same way."""
+
+
 def wait_after(error: Exception, lost_replies: int) -> float | None:
     """How long to wait before asking again; None when asking again would not help."""
     response = getattr(error, "response", None)
@@ -174,6 +198,66 @@ def wait_after(error: Exception, lost_replies: int) -> float | None:
         return wait_s if wait_s <= LONGEST_WAIT_S else None
 
 
+def list_rows(reply: str) -> list[str]:
+    """The lines of a check in a reply, one for each part of the request."""
+    rows = []
+    heading = False
+    for line in reply.splitlines():
+        row = line.strip()
+        if is_command(row):
+            heading = False
+            continue
+        if "|" not in row:
+            continue
+        verdict = row.rpartition("|")[2].strip().lower()
+        if verdict == "answer":
+            heading = True
+            continue
+        # Qwen sometimes puts the dash only on the heading. A value like $640 in the last column is not a verdict.
+        if row.startswith("-") or (
+            heading
+            and row.count("|") >= 2
+            and re.match(r"(?:answer:\s*)?(?:yes|no|not given)\b", verdict)
+        ):
+            rows.append(row if row.startswith("-") else f"- {row}")
+        else:
+            pass
+    return rows
+
+
+def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
+    """A fact marked not given counts only when the model answers the user."""
+    missing = []
+    for row in rows:
+        # Qwen can repeat the heading both as a row and in the answer column.
+        verdict = row.rpartition("|")[2].strip().lower().removeprefix("answer:").strip()
+        if answering and verdict == "not given":
+            continue
+        if not re.fullmatch(r"yes\b(?!.*\bnot?\b).*", verdict):
+            missing.append(row)
+    return missing
+
+
+def progress_report(rows: list[str], held: str = "") -> str:
+    """What the user is told when a check cannot finish the request."""
+    missing = missing_rows(rows)
+    answer = (
+        f'Not finished: I stopped before "{held}" to avoid repeating an action. Check the result before trying again.'
+        if held
+        else "Not finished."
+    )
+    for label, part in (
+        ("Done", [row for row in rows if row not in missing]),
+        ("Missing", missing),
+    ):
+        if part:
+            asked = "; ".join(row.split("|")[0].strip(" -") for row in part)
+            answer += f" {label}: {asked}."
+        else:
+            pass
+    return answer
+
+
 class ModelCalls:
     """The part of the executor that talks to the model."""
 
@@ -182,6 +266,12 @@ class ModelCalls:
     last_reasoning: str = ""
     last_tool_calls: str = ""
     stop_reason: str = ""
+    has_refused: bool = False
+    has_more_room: bool = False
+    # Replies without a command so far, while the step waits for a new look; 0 otherwise.
+    bad_replies: int = 0
+    retry_note: str = ""
+    retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
 
@@ -224,7 +314,7 @@ class ModelCalls:
             async with aclosing(response) as actions:
                 async for action in actions:
                     yield action
-        except (httpx.HTTPError, anthropic.APIError) as error:
+        except (httpx.HTTPError, anthropic.APIError, BrokenReply) as error:
             self.lost_reply = error
 
     def clarified_task(self, task: str) -> str:
@@ -241,7 +331,8 @@ class ModelCalls:
         if self.reasoning == "none":
             # Note (Jiaxuan Huang): a step can type a long text, which the plain limit cut while the step still succeeded.
             body["max_tokens"] += REASONING_TOKENS
-        return with_reasoning(body, self.reasoning)
+        body = with_reasoning(body, self.reasoning, self.base_url)
+        return with_more_room(body) if self.has_more_room else body
 
     @property
     def pixel_coordinates(self) -> bool:
@@ -365,10 +456,11 @@ class ModelCalls:
         calls_finished = False
         async with (
             self.visual_request(),
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=self.request(body),
+                json=with_call_id(self.request(body), call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):
@@ -382,11 +474,11 @@ class ModelCalls:
                 else:
                     data = json.loads(payload)
                 if data.get("error"):
-                    raise ValueError("Model returned an error in the tool call stream")
+                    raise BrokenReply("Model returned an error in the tool call stream")
                 else:
                     self.observe_usage(data)
-                    choices = data.get("choices", [])
-                if calls_finished or not choices or choices[0].get("index", 0) != 0:
+                    choices = action_choices(data.get("choices", []))
+                if calls_finished or not choices:
                     continue
                 else:
                     choice = choices[0]
@@ -398,7 +490,9 @@ class ModelCalls:
                         part.merge_into(pending)
                     finish = choice.get("finish_reason")
                     if finish and finish not in ("stop", "tool_calls"):
-                        raise ValueError("Incomplete tool call stream")
+                        raise (
+                            FilteredReply if finish == "content_filter" else BrokenReply
+                        )("Incomplete tool call stream")
                     else:
                         calls_finished = bool(finish)
                         continue
@@ -415,15 +509,15 @@ class ModelCalls:
                     break
             else:
                 if pending and not calls_finished:
-                    raise ValueError("Tool call stream ended without a finish marker")
+                    raise BrokenReply("Tool call stream ended without a finish marker")
         if pending:
             indices = sorted(pending)[:CALLS_PER_STEP]
             batch = [pending[i] for i in indices]
             identifiers = {call.id for call in batch}
             if indices != list(range(len(indices))):
-                raise ValueError("Missing tool call index")
+                raise BrokenReply("Missing tool call index")
             elif "" in identifiers or len(identifiers) != len(batch):
-                raise ValueError("Missing or duplicate tool call ID")
+                raise BrokenReply("Missing or duplicate tool call ID")
             else:
                 actions = [
                     self.from_pixels(call.action(EXECUTOR_PARAMETERS)) for call in batch
@@ -502,6 +596,8 @@ class ModelCalls:
                 )
             else:
                 pass
+            # The user may want such a line typed.
+            may_switch = "<function=" not in task
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     self.last_reply += delta
@@ -543,6 +639,9 @@ class ModelCalls:
                             if prefix != pending:
                                 pending, leaked = prefix, True
                                 break
+                        if held and may_switch and BARE_CALL.fullmatch(line):
+                            pending, leaked = "", True
+                            break
                         pending = rest
                         fence = line.strip().startswith("```")
                         if question:
@@ -651,6 +750,8 @@ class ModelCalls:
         if done is None and TOOL_CALL_START in pending:
             pending = before_tool_call(pending, bool(held))
         if held:
+            if may_switch and BARE_CALL.fullmatch(pending):
+                pending = ""
             if not is_command(pending, in_text=True):
                 held.append(pending)
                 pending = ""
@@ -666,6 +767,11 @@ class ModelCalls:
             yield {"action": "done", "answer": answer}, (
                 done.strip() + "\n" + pending
             ).strip()
+        # A cut coordinate can still parse as a click. Keep answers and resumable text, including validated JSON strings.
+        elif self.cut_off and not pending.strip(" \t\r`").startswith(
+            ("type ", "append ", "type_json ", "append_json ", "done ")
+        ):
+            return
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
 
@@ -698,24 +804,94 @@ class ModelCalls:
         shot: bytes,
         review: ClickReview | None = None,
     ):
-        """ask_model, asked once more when the reply has no action."""
-        # Note (Jiaxin Deng): at temperature 0 the same request likely gets the same empty reply, so the second one
-        # adds a note. It is not in the history, so later steps never see it.
-        for note in ("", NO_ACTION_NOTE):
-            answered = False
-            # The desktop checks the focus once per action; a draft is compared with the whole first action.
-            in_parts = not DESKTOP and self.drafted is None
-            reply = self.ask_model(
-                client, task, history, outcome, shot, review, note, in_parts
-            )
-            async with aclosing(reply) as stream:
-                async for action, call in stream:
-                    answered = True
-                    yield action, call
-            if answered or self.stopped.is_set():
-                return
-            else:
-                self.log_no_command("retry" if note else "first try")
+        """ask_model, asked again with what was wrong when the reply has no action. It leaves bad_replies set when the next try needs a new look."""
+        # Note (Jiaxin Deng): at temperature 0 the same request likely gets the same bad reply, so each retry adds a note.
+        # It is not in the history, so later steps never see it.
+        first, self.bad_replies = self.bad_replies, 0
+        needs_look = False
+        try:
+            for attempt in range(first, first + REPLIES_PER_LOOK):
+                answered = False
+                # The desktop checks the focus once per action; a draft is compared with the whole first action.
+                in_parts = not DESKTOP and self.drafted is None
+                reply = self.ask_model(
+                    client,
+                    task,
+                    history,
+                    outcome,
+                    shot,
+                    review,
+                    self.retry_note,
+                    in_parts,
+                )
+                async with aclosing(reply) as stream:
+                    async for action, call in stream:
+                        if self.retry_rows and not answered:
+                            # The caller reads the list of a check from the reply with the action.
+                            self.last_reply = "\n".join(
+                                (*self.retry_rows, self.last_reply)
+                            )
+                        else:
+                            pass
+                        answered = True
+                        yield action, call
+                if answered or self.stopped.is_set():
+                    return
+                self.log_no_command("retry" if attempt else "first try")
+                fault = self.reply_fault()
+                # The kind only: Voxt keeps this line, and a reply can quote the screen.
+                logger.warning(
+                    f"{LOG_PREFIX}{self.model} gave no command ({fault}), "
+                    f"reply {attempt + 1} of {REPLIES_PER_STEP}"
+                )
+                if fault == "refused":
+                    return
+                self.has_more_room = "thinking" in fault or fault == "cut off"
+                if CHECKS:
+                    # The third try sees a new screen but still has to account for the earlier rows.
+                    self.retry_rows += tuple(list_rows(self.last_reply))
+                self.retry_note = (
+                    UNFINISHED_LIST.format(rows="\n".join(self.retry_rows))
+                    if self.retry_rows
+                    else no_action_note(self.reply_problem(fault))
+                )
+            needs_look = attempt + 1 < REPLIES_PER_STEP
+            self.bad_replies = attempt + 1 if needs_look else 0
+        finally:
+            if not needs_look:
+                self.has_more_room, self.retry_note = False, ""
+                self.retry_rows = ()
+
+    def reply_fault(self) -> str:
+        """The kind of a reply without a command, in words that hold nothing of the reply."""
+        words = ActionText().feed(self.last_reply).strip()
+        is_thinking = not words and bool(self.last_reasoning or self.last_reply.strip())
+        if self.has_refused or self.stop_reason == "refusal":
+            return "refused"
+        elif self.cut_off:
+            return "cut off while thinking" if is_thinking else "cut off"
+        elif not self.stop_reason:
+            return "broke off"
+        elif self.last_tool_calls or MISFORMATTED.search(words):
+            return "wrong format"
+        elif is_thinking:
+            return "only thinking"
+        else:
+            return "plain words" if words else "empty"
+
+    def reply_problem(self, fault: str) -> str:
+        """What a retry tells the model about its last reply."""
+        if self.cut_off:
+            return "was cut off at the length limit before any command; think less"
+        elif fault in ("wrong format", "plain words") and self.last_reply.strip():
+            words = " ".join(self.last_reply.split())
+            return f'had no valid command line: "{words[:200]}"'
+        else:
+            return {
+                "broke off": "broke off before any command",
+                "only thinking": "had only thinking and no command",
+                "wrong format": "was a function call, which does not work here",
+            }.get(fault, "was empty")
 
     async def offers(self, task: str) -> tuple[str, str]:
         """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
@@ -789,6 +965,7 @@ class ModelCalls:
         system = system or self.line_system_prompt()
         self.cut_off = False
         self.last_reasoning = self.last_tool_calls = self.stop_reason = ""
+        self.has_refused = False
         profile = model_profile(self.model)
         if profile.anthropic_api:
             assert isinstance(image, str)
@@ -814,6 +991,8 @@ class ModelCalls:
                 ],
             )
             params.update(profile.anthropic_params)
+            if self.has_more_room:
+                params = with_more_room(params)
             for attempt in range(3):
                 started = False
                 try:
@@ -862,10 +1041,11 @@ class ModelCalls:
                 pass
         async with (
             self.visual_request(),
+            model_call("step") as call_id,
             client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",
-                json=body,
+                json=with_call_id(body, call_id, self.base_url),
                 headers=executor_headers(self.key_variable),
             ) as reply,
         ):
@@ -889,6 +1069,7 @@ class ModelCalls:
         if self.cut_off:
             return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
+        reply = ActionText().feed(reply)
         answer = after_thinking(reply)
         return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
 
@@ -899,11 +1080,11 @@ class ModelCalls:
         else:
             data = json.loads(payload)
         if data.get("error"):
-            raise ValueError("Model returned an error in the action stream")
+            raise BrokenReply("Model returned an error in the action stream")
         else:
             pass
         self.observe_usage(data)
-        choices = data.get("choices", [])
+        choices = action_choices(data.get("choices", []))
         contents: list[str] = []
         for choice in choices:
             finish_reason = choice.get("finish_reason")
@@ -911,11 +1092,19 @@ class ModelCalls:
                 self.stop_reason = finish_reason
                 if finish_reason == "length":
                     self.cut_off = True
+                elif finish_reason in ("abort", "content_filter", "error"):
+                    raise (
+                        FilteredReply
+                        if finish_reason == "content_filter"
+                        else BrokenReply
+                    )(f"Model ended the action stream with {finish_reason}")
                 else:
                     pass
             else:
                 pass
             delta = choice.get("delta") or {}
+            if delta.get("refusal"):
+                self.has_refused = True
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning

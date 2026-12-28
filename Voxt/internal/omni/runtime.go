@@ -133,6 +133,9 @@ type Runtime struct {
 	// draining are speech models' servers retired by a switch or an
 	// Unload, until they stopped: the next speech model starts after them.
 	draining []*server
+	// retiring are the servers a switch or an Unload retired, of any
+	// kind, until they stopped: Close stops them with the others.
+	retiring []*server
 	closed   bool
 
 	cacheLimitOnce  sync.Once
@@ -261,7 +264,10 @@ func (rt *Runtime) Close() {
 	rt.mu.Lock()
 	rt.closed = true
 	rt.draining = nil
-	all := make([]*server, 0, len(rt.servers))
+	// A retired server still in use (a dictation's Final, a meeting's
+	// Hold) is off the map but runs until its last lease ends.
+	all := append(make([]*server, 0, len(rt.servers)+len(rt.retiring)), rt.retiring...)
+	rt.retiring = nil
 	for k, s := range rt.servers {
 		all = append(all, s)
 		delete(rt.servers, k)
@@ -312,6 +318,15 @@ func (rt *Runtime) drain(retired []*server) {
 		}
 	}
 	rt.draining = kept
+	var retiring []*server
+	for _, o := range append(rt.retiring, retired...) {
+		select {
+		case <-o.stopped:
+		default:
+			retiring = append(retiring, o)
+		}
+	}
+	rt.retiring = retiring
 }
 
 // Running lists the ids of the models whose servers run now (for the

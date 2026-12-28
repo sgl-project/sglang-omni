@@ -21,7 +21,6 @@ type modelsLocalUI struct {
 	modelOpen    string // the speech model whose details show
 	orderOpen    bool   // If one fails shows its list
 	order        ui.ListState
-	onlineOpen   bool // the online speech services show
 	assign       modelAssignmentLocalUI
 }
 

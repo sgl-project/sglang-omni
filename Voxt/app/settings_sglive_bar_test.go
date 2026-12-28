@@ -84,7 +84,7 @@ func TestSGLiveSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "Add an AI service…") || has(tt, "Not set") || has(tt, "First choose a model.") {
+	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "Add an LLM…") || has(tt, "Not set") || has(tt, "First choose a model.") {
 		t.Fatalf("off: %q", tt.Texts())
 	}
 	sgliveShipped = func() bool { return false }
@@ -156,7 +156,7 @@ func TestSGLiveNoUsableService(t *testing.T) {
 		if ready := providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) }); len(ready) != 1 {
 			t.Fatalf("%s is not ready: %+v", p.ID, ready)
 		}
-		if len(a.sgliveSettingsModel().Models) != 0 || !has(tt, "No AI service is ready that SGLive can use.") || !has(tt, "https address") || !has(tt, "ChatGPT sign-in does not work here.") {
+		if len(a.sgliveSettingsModel().Models) != 0 || !has(tt, "No LLM service is ready that SGLive can use.") || !has(tt, "https address") || !has(tt, "ChatGPT sign-in does not work here.") {
 			t.Errorf("%s: %q", p.ID, tt.Texts())
 		}
 	}
@@ -448,5 +448,70 @@ func TestSGLiveModelIsCheckedOnItsOwnWay(t *testing.T) {
 	frames(tt)
 	if !tested {
 		t.Error("it was not checked")
+	}
+}
+
+// A notification of the first edit must not cancel a bar opened with the second.
+func TestSGLiveOpensBeforeSettingsArrive(t *testing.T) {
+	b := newBarApp(t, "")
+	b.setSGLiveSteps(50)
+	b.setSGLiveSteps(10)
+	b.openSGLiveBar()
+	b.pump("the bar to open or close", func() bool { return b.sgliveNow().Phase != sgliveStarting })
+	if b.sgliveNow().Phase != sgliveOpen || b.sgliveSettingsModel().Steps != 10 || b.settings.Get().Features.SGLive.Steps() != 10 {
+		t.Fatal("an earlier step limit replaced the last choice or closed the bar")
+	}
+	if err := b.settings.Update(t.Context(), func(s *settings.Settings) { s.Features.SGLive.MaxSteps = 100 }); err != nil {
+		t.Fatal(err)
+	}
+	b.phase(sgliveClosed)
+	if b.sgliveSettingsModel().Steps != 100 {
+		t.Fatal("the last edit hid a subsequent change")
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// failModelSave loses the model edit, but allows the following consent to save.
+type failModelSave struct{ settings.Service }
+
+func (s failModelSave) Update(ctx context.Context, edit func(*settings.Settings)) error {
+	next := s.Get()
+	edit(&next)
+	if next.Features.SGLive.Model != barModel {
+		return errors.New("could not write the model")
+	}
+	return s.Service.Update(ctx, edit)
+}
+
+func TestSGLiveConsentAfterFailedModelSave(t *testing.T) {
+	b := newBarApp(t, "", func(s *settings.Settings) { s.Features.SGLive.ToldModel = settings.TaskModel{} })
+	b.settings = failModelSave{b.settings}
+	chosen := barModel
+	chosen.Model = "another-model"
+	b.updateSGLive(func(s *settings.SGLive) { s.Model = chosen })
+	b.allowSGLiveScreen()
+	b.pump("the save error", func() bool { return len(b.toasts) > 0 })
+	b.pump("the saved model", func() bool { return b.prefs.Features.SGLive.Model == barModel })
+	if b.settings.Get().Features.SGLive.ToldModel != (settings.TaskModel{}) {
+		t.Fatal("consent went to the previous model")
+	}
+	if screen, _ := b.sgliveAgreed(); screen {
+		t.Fatal("the old model has screen consent")
+	}
+}
+
+// OnQuit runs after the UI loop stops, before the settings store closes.
+func TestSGLiveSavesBeforeQuit(t *testing.T) {
+	b := newBarApp(t, "")
+	b.setSGLiveSteps(50)
+	b.setSGLiveSteps(10)
+	b.quitSGLive()
+	saved, err := settings.Open(t.Context(), b.lib.store.Documents(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := saved.Get().Features.SGLive.Steps(); got != 10 {
+		t.Fatalf("saved %d steps on quit, want 10", got)
 	}
 }

@@ -72,6 +72,8 @@ class MiniCPMOThinkerSessionState:
     is_delegate_malformed: bool = False
     # note (cuzmi): The client ran the task whatever became of the reply, so its result waits for the model's next idle unit through any stop.
     backend_token_ids: list[int] = field(default_factory=list)
+    # Mid-session injected text waits for the next idle unit but is cleared on an interrupt.
+    injected_token_ids: list[int] = field(default_factory=list)
     draft_token_ids: list[int] = field(default_factory=list)
     # Leading system prompt token ids and text currently committed in the session before reference audio.
     committed_prompt_ids: list[int] | None = None

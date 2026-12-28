@@ -104,3 +104,10 @@ notes                    # the Notes page
 
 # Sharing (Home's Share and Insights; the cards draw their own marks, internal/icons/share.go).
 share                   # share (Home's header, Insights)
+
+# Controls added after the original sidebar.
+eye
+eye-closed
+test-tube
+subtitles
+videocamera

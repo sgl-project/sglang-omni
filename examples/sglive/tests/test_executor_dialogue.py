@@ -16,6 +16,7 @@ from gateway.executor import actions
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor, model
 from gateway.executor import prompts as executor_prompts
+from gateway.executor import wait as executor_wait
 from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -104,6 +105,30 @@ def line_executor(
     return agent, prompts, closed
 
 
+def fake_browser_executor(
+    monkeypatch: pytest.MonkeyPatch, replies: list[str]
+) -> tuple[Executor, list[str], list[asyncio.Event]]:
+    """A browser-mode run whose adaptive waits never show a visible change."""
+    agent, prompts, closed = line_executor(monkeypatch, replies)
+    page = agent.page
+    page.url = "http://fake.test/calendar"
+    page.is_closed = Mock(return_value=False)
+    handle = Mock()
+    handle.dispose = AsyncMock()
+    page.evaluate_handle = AsyncMock(return_value=handle)
+    page.evaluate = AsyncMock(return_value=None)
+    patch_all(monkeypatch, "executor", "DESKTOP", False)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    patch_all(monkeypatch, "executor", "EVENT_DRIVEN", True)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 25)
+
+    async def no_visible_change(self, capture, **kwargs):
+        return None
+
+    monkeypatch.setattr(executor_wait.WaitPace, "wait", no_visible_change)
+    return agent, prompts, closed
+
+
 def test_browser_dialogue_rules_stay_on_their_command_lines() -> None:
     # Next to the typing rules, they made Qwen submit a form with its dropdown still on the placeholder.
     for word in ("question", "progress", "clarification"):
@@ -143,6 +168,270 @@ def test_progress_is_not_a_screen_action_or_an_unverified_done(
         assert not agent.metrics
         agent.execute.assert_not_awaited()
         agent.confirm.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_repeated_request_after_reset_cannot_reuse_a_previous_sent_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real repro: run 1 sent; run 2's first done had no action at all."""
+
+    async def run() -> None:
+        task = "回复这封信，说明天见，然后发出去"
+        answer = "已回复“明天见”并发送。"
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            [
+                "type 明天见\nclick 500 600 Send\n",
+                f"done {answer}\n",
+                # Same session, reset page, same request: this used to be
+                # accepted without any action in the second run.
+                f"done {answer}\n",
+                "click 500 600 Send\n",
+                f"done {answer}\n",
+                f"done {answer}\n",
+            ],
+        )
+        agent.may_act.set()
+        assert await agent.run(task) == answer
+        assert agent.execute.await_count == 2
+
+        agent.page.url = "http://fake.test/reset?run=second"
+        image = io.BytesIO()
+        Image.new("RGB", (16, 10), "white").save(image, "PNG")
+        agent.screenshot = AsyncMock(return_value=image.getvalue())
+        assert await agent.run(task) == answer
+        assert agent.execute.await_count == 3
+        assert any("这次请求还没有动作成功" in prompt for prompt in prompts)
+
+    asyncio.run(run())
+
+
+def test_failed_attempt_does_not_make_a_sent_claim_valid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed click is not a send, so a following claim still needs verification."""
+
+    async def run() -> None:
+        task = "回复这封信，说明天见，然后发出去"
+        answer = "已回复“明天见”并发送。"
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            [
+                "click 500 600 #5\n",
+                "click 500 600 Reply\n",
+                f"done {answer}\n",
+                "done 这次请求还没有动作成功，所以没有发送。\n",
+            ],
+        )
+        agent.execute = AsyncMock(
+            side_effect=[
+                PlaywrightError("No control #5 exists"),
+                PlaywrightError("Action target changed before dispatch"),
+            ]
+        )
+        agent.may_act.set()
+        assert await agent.run(task) == "这次请求还没有动作成功，所以没有发送。"
+        assert agent.execute.await_count == 2
+        assert any(
+            "这次请求还没有动作成功" in prompt
+            and "Action target changed before dispatch" in prompt
+            for prompt in prompts
+        )
+
+    asyncio.run(run())
+
+
+def test_repeating_a_no_action_sent_claim_is_not_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One warning is not permission to keep claiming a send that never ran."""
+
+    async def run() -> None:
+        task = "回复这封信，说明天见，然后发出去"
+        answer = "已回复“明天见”并发送。"
+        agent, prompts, closed = line_executor(
+            monkeypatch,
+            [f"done {answer}\n", f"done {answer}\n"],
+        )
+        agent.may_act.set()
+        expected = "本次没有执行任何操作。" + answer
+        assert await agent.run(task) == answer
+        agent.execute.assert_not_awaited()
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "completed"
+        assert events[-1]["answer"] == expected
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "task,answer",
+    [
+        ("发出去了吗？", "已经发送了，页面上显示“邮件已发送”。"),
+        ("Was it sent?", "Yes, it was already sent."),
+        ("Did Kai send the report?", "Yes, Kai sent the report at 9:30."),
+        ("快递发货了吗", "已发出，预计明天到。"),
+    ],
+)
+def test_true_status_answers_still_reach_the_user(
+    monkeypatch: pytest.MonkeyPatch, task: str, answer: str
+) -> None:
+    """A read-only true answer gets the no-action note, not a step-limit loop."""
+    agent, prompts, closed = line_executor(
+        monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
+    )
+    agent.may_act.set()
+    expected = (
+        "本次没有执行任何操作。" + answer
+        if not task.isascii()
+        else ("No action was performed for this request. " + answer)
+    )
+    assert asyncio.run(agent.run(task)) == answer
+    agent.execute.assert_not_awaited()
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["status"] == "completed"
+    assert events[-1]["answer"] == expected
+
+
+def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
+    )
+    agent.may_act.set()
+    expected = "No action was performed for this request. " + answer
+    assert asyncio.run(agent.run("Send the report")) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["status"] == "completed"
+
+
+def test_accessibility_send_without_page_change_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An accessibility press is not proof that Chrome sent the message."""
+    answer = "已回复“明天见”并发送。"
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 600 Send\n",
+            f"done {answer}\n",
+            "done 页面没有变化，没有发送。\n",
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.may_act.set()
+    assert (
+        asyncio.run(agent.run("回复这封信，说明天见，然后发出去"))
+        == "页面没有变化，没有发送。"
+    )
+    agent.execute.assert_awaited_once()
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert any(event.get("status") == "failed" for event in events)
+
+
+@pytest.mark.parametrize("element", ["发送", "发 送"])
+def test_chinese_send_button_also_requires_a_page_change(
+    monkeypatch: pytest.MonkeyPatch, element: str
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            f"click 500 600 {element}\n",
+            "done 已发送。\n",
+            "done 没看到发出去，请核对。\n",
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.may_act.set()
+    assert asyncio.run(agent.run("发送这封邮件")) == "没看到发出去，请核对。"
+    agent.execute.assert_awaited_once()
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert any(event.get("status") == "failed" for event in events)
+
+
+@pytest.mark.parametrize("retry", ["enter\n", "key cmd+Enter\n"])
+def test_unconfirmed_send_is_not_retried_or_submitted_again(
+    monkeypatch: pytest.MonkeyPatch, retry: str
+) -> None:
+    """After an accessibility Send has no effect, retrying can send three times."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 600 Send\n",
+            "click 500 600 Send\n",
+            retry,
+            "done 页面没有变化，没有发送。\n",
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.may_act.set()
+    assert (
+        asyncio.run(agent.run("回复这封信，说明天见，然后发出去"))
+        == "页面没有变化，没有发送。"
+    )
+    agent.execute.assert_awaited_once()
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert any(event.get("status") == "failed" for event in events)
+
+
+def test_slow_send_change_releases_the_block_for_other_clicks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page that changes after 1 s is confirmed; other clicks still run."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 600 Send\n",
+            "click 500 600 Next\n",
+            "done 已完成。\n",
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    base = agent.screenshot.return_value
+    changed = io.BytesIO()
+    Image.new("RGB", (16, 10), "red").save(changed, "PNG")
+    shots = [0]
+
+    def shot():
+        shots[0] += 1
+        return changed.getvalue() if shots[0] >= 3 else base
+
+    agent.screenshot = AsyncMock(side_effect=shot)
+    agent.may_act.set()
+    assert asyncio.run(agent.run("发送并打开下一页")) == "已完成。"
+    assert agent.execute.await_count == 2
+
+
+def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A status question is not a request to send again."""
+
+    async def run() -> None:
+        answer = "这次请求还没有执行过任何动作，所以没有发送。"
+        agent, prompts, closed = line_executor(
+            monkeypatch, ["done 已回复并发送。\n", f"done {answer}\n"]
+        )
+        agent.may_act.set()
+        assert await agent.run("发出去了吗") == answer
+        agent.execute.assert_not_awaited()
+        assert any("这次请求还没有动作成功" in prompt for prompt in prompts)
+
+    asyncio.run(run())
+
+
+def test_no_action_done_remains_valid_for_an_ordinary_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = line_executor(monkeypatch, ["done 2 + 2 = 4\n"])
+        agent.may_act.set()
+        assert await agent.run("What is 2+2?") == "2 + 2 = 4"
+        agent.execute.assert_not_awaited()
 
     asyncio.run(run())
 
@@ -514,6 +803,76 @@ def test_progress_cannot_hide_three_repeated_dead_screen_actions(
         events = [call.args[0] for call in agent.emit.await_args_list]
         assert events[-1]["status"] == "stuck"
         assert "has no effect" in events[-1]["answer"]
+
+    asyncio.run(run())
+
+
+def test_observed_wait_repeated_calendar_round_does_not_reach_step_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        reply = "progress Checking whether the event was created\nclick 500 450 Create event\nwait\n"
+        agent, prompts, closed = fake_browser_executor(monkeypatch, [reply] * 30)
+        agent.may_act.set()
+        assert await agent.run("Create a calendar event") is None
+        assert len(prompts) < 25
+        assert len(agent.metrics) < 50
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("screen_changes", [True, False])
+def test_observed_wait_counts_only_an_unchanged_screen(
+    monkeypatch: pytest.MonkeyPatch, screen_changes: bool
+) -> None:
+    """Jiaxin's review: six changing pages finish; a screen that stays put stops."""
+
+    async def run() -> None:
+        reply = "click 500 500 Next\nwait\n"
+        agent, prompts, closed = fake_browser_executor(
+            monkeypatch, [reply] * 6 + ["done Finished\n"]
+        )
+        agent.moved_on = AsyncMock(return_value=False)
+        shots = []
+        for color in ("red", "green", "blue", "yellow", "white", "black", "purple"):
+            image = io.BytesIO()
+            Image.new("RGB", (16, 10), color).save(image, "PNG")
+            shots.append(image.getvalue())
+        agent.screenshot = AsyncMock(
+            side_effect=lambda: (
+                shots[min(len(prompts), 6)] if screen_changes else shots[0]
+            )
+        )
+        agent.may_act.set()
+        answer = await agent.run("Visit all six pages")
+        if screen_changes:
+            assert answer == "Finished"
+            assert len(agent.metrics) == 12
+        else:
+            assert answer is None
+            events = [call.args[0] for call in agent.emit.await_args_list]
+            assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+def test_repeated_unopenable_website_does_not_reach_step_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        agent, prompts, closed = fake_browser_executor(
+            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 30
+        )
+        agent.execute = AsyncMock(
+            side_effect=PlaywrightError("net::ERR_CONNECTION_REFUSED")
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the website") is None
+        assert len(prompts) < 25
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert events[-1]["status"] == "stuck"
 
     asyncio.run(run())
 

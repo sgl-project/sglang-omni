@@ -38,7 +38,7 @@ func notesPage(c *ui.Context, state *notesViewState, actions notesActions, local
 			local.find.count(c, query, len(shown))
 		}
 		topSearch(c, "notes-search", &local.query, i18n.T("Search notes"))
-		if iconButton(c.Key("notes-settings"), icons.LineSliders, i18n.T("Note settings")).Shrink(0).Clicked() {
+		if iconButton(c.Key("notes-settings"), icons.Tuning2, i18n.T("Note settings")).Shrink(0).Clicked() {
 			actions.navigate("/settings/shortcuts")
 		}
 	})
@@ -60,7 +60,7 @@ func notesPage(c *ui.Context, state *notesViewState, actions notesActions, local
 		case len(state.Rows) == 0:
 			notesEmpty(c, state, actions)
 		case len(shown) == 0:
-			emptyState(c, icons.LineSearch, i18n.T("No note matches “%s”", query), "", func() {
+			emptyState(c, icons.Magnifer, i18n.T("No note matches “%s”", query), "", func() {
 				if ghostButton(c.Key("notes-clear"), i18n.T("Clear search")).Clicked() {
 					local.query = ""
 				}
@@ -131,7 +131,7 @@ func notesEmpty(c *ui.Context, state *notesViewState, actions notesActions) {
 	t := c.Theme()
 	k := tok(t)
 	ui.Column(c.Key("notes-empty")).Grow(1).Center().Padding(px(t, sp6)).Children(func() {
-		ui.Icon(c, icons.LineNotes.Linear).Size(px(t, 32), px(t, 32)).TextColor(k.Ink(.3)).Margin(0, 0, px(t, sp3), 0)
+		ui.Icon(c, icons.Notes.Linear).Size(px(t, 32), px(t, 32)).TextColor(k.Ink(.3)).Margin(0, 0, px(t, sp3), 0)
 		ui.Text(c, i18n.T("No notes yet")).FontWeight(600).TextAlign(ui.Center)
 		ui.Text(c, state.Shortcut.EmptyHint).FontSize(px(t, 13)).TextColor(k.Ink(.5)).TextAlign(ui.Center).MaxWidth(px(t, 360)).Margin(px(t, 6), 0, 0, 0)
 		if state.EmptyKey == nil {

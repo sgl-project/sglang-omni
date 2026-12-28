@@ -6,17 +6,21 @@ import asyncio
 import collections
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import httpx
 from gateway.config import settings
 from gateway.executor.requests import (
     executor_headers,
+    model_call,
     request_key,
     screen_upload,
     sse_lines,
     sse_payload,
+    with_call_id,
 )
+from gateway.tool_calls import action_choices
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
 DRAFT_STEPS = settings.draft_steps
@@ -47,7 +51,8 @@ def carries_text(line: str) -> bool:
         except json.JSONDecodeError:
             return False
     return not data.get("error") and any(
-        (choice.get("delta") or {}).get("content") for choice in data.get("choices", [])
+        (choice.get("delta") or {}).get("content")
+        for choice in action_choices(data.get("choices", []))
     )
 
 
@@ -65,7 +70,7 @@ def finished(lines: list[str]) -> bool:
     reasons = [
         choice.get("finish_reason")
         for data in chunks
-        for choice in data.get("choices", [])
+        for choice in action_choices(data.get("choices", []))
     ]
     return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
 
@@ -225,10 +230,15 @@ class FramePrefill:
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with (
                 screen_upload(self.emit),
+                model_call("draft") if self.drafts else nullcontext() as call_id,
                 self.client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
-                    json=body if self.drafts else {**body, "max_tokens": 1},
+                    json=(
+                        with_call_id(body, call_id, self.base_url)
+                        if call_id is not None
+                        else {**body, "max_tokens": 1}
+                    ),
                     headers=executor_headers(self.key_variable),
                 ) as reply,
             ):

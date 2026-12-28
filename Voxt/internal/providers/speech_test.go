@@ -64,6 +64,53 @@ func TestSpeechPresets(t *testing.T) {
 	}
 }
 
+// TestSpeechStreamingChoice checks the shared remote setup seam used by
+// dictation and meetings: nil keeps the old route, an explicit choice wins,
+// and an unsupported choice is refused instead of silently sending the other
+// kind of request.
+func TestSpeechStreamingChoice(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name     string
+		provider settings.Provider
+		stream   bool
+		file     bool
+		wantErr  bool
+	}{
+		{"default", settings.Provider{ID: "soniox"}, true, true, false},
+		{"explicit stream", settings.Provider{ID: "soniox", Stream: &on}, true, true, false},
+		{"explicit upload", settings.Provider{ID: "soniox", Stream: &off}, false, true, false},
+		{"muse upload", settings.Provider{ID: "muse", Stream: &off}, false, true, false},
+		{"openai upload", settings.Provider{ID: "openai", Stream: &off}, false, true, false},
+		{"openai stream", settings.Provider{ID: "openai", Stream: &on}, true, true, false},
+		{"stream only cannot upload", settings.Provider{ID: "gemini", Stream: &off}, false, false, true},
+		{"upload only cannot stream", settings.Provider{ID: "mimo", Stream: &on}, false, false, true},
+		{"streaming model cannot upload", settings.Provider{ID: "doubao", Stream: &off}, false, false, true},
+		{"flash model cannot stream", settings.Provider{ID: "doubao", Model: "volc.bigasr.auc_turbo", Stream: &on}, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewASR(tc.provider, "k", nil)
+			if tc.wantErr {
+				if asr.KindOf(err) != asr.KindConfig {
+					t.Fatalf("NewASR error = %v, want config error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			caps := c.Caps()
+			if caps.Stream != tc.stream || caps.File != tc.file {
+				t.Fatalf("caps = %+v, want stream=%v file=%v", caps, tc.stream, tc.file)
+			}
+			_, isStreamer := c.(asr.Streamer)
+			if isStreamer && caps.Stream != tc.stream {
+				t.Fatalf("Streamer with Caps.Stream=%v", caps.Stream)
+			}
+		})
+	}
+}
+
 // TestSpeechReady: a speech setup is offered once its key is saved (an
 // OpenAI-compatible server on this Mac needs none), in the presets' order;
 // removing one puts the features that used it back on automatic, and
@@ -123,7 +170,7 @@ func TestServicesSpeech(t *testing.T) {
 	if len(list) != 3 || list[0].ID != localASR.ID || list[1].ID != "doubao" || list[1].Name != "asr:doubao" || list[1].Kind != local.ASR || len(svc.Installed(local.LLM)) != 0 {
 		t.Fatalf("installed %+v", list)
 	}
-	if !list[1].Stream || list[2].Stream {
+	if !list[1].Stream || !list[2].Stream {
 		t.Errorf("streams: doubao %v, openai %v", list[1].Stream, list[2].Stream)
 	}
 	if _, m, err := svc.ASR(context.Background(), ""); err != nil || m.ID != localASR.ID || opened != "" {
@@ -136,6 +183,20 @@ func TestServicesSpeech(t *testing.T) {
 	svc.SetReady(local.ASR, []settings.Provider{{ID: "doubao", Model: doubao.ModelFlash}})
 	if list := svc.Installed(local.ASR); list[1].Stream {
 		t.Error("Doubao's flash recognition streams")
+	}
+	off := false
+	svc.SetReady(local.ASR, []settings.Provider{
+		{ID: "soniox", Stream: &off}, {ID: "muse", Stream: &off},
+		{ID: "openai", Endpoint: "http://127.0.0.1:8000/v1"},
+	})
+	for _, model := range svc.Installed(local.ASR)[1:] {
+		client, selected, err := svc.ASR(context.Background(), model.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.Stream || selected.Stream || client.Caps().Stream {
+			t.Errorf("%s: upload selected, menu=%v selected=%v client=%v", model.ID, model.Stream, selected.Stream, client.Caps().Stream)
+		}
 	}
 	svc.SetReady(local.ASR, nil)
 	if _, m, _ := svc.ASR(context.Background(), "doubao"); m.ID != localASR.ID {
