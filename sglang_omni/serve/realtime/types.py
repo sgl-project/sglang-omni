@@ -154,6 +154,8 @@ class Capabilities:
     separate_audio_eos: bool = False
     ordered_tool_inputs: bool = False
     supports_tentative_barge_in: bool = False
+    # Whether the session logs how far its answers lag its input; for units answered one for one.
+    reports_unit_lateness: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):

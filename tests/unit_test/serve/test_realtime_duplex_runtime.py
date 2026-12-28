@@ -720,6 +720,33 @@ def ready_observation(
 
 
 @pytest.mark.asyncio
+async def test_a_session_reports_how_long_units_waited_behind_a_held_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = GatedAdapter([])
+    held_s = 0.1
+    with caplog.at_level(logging.INFO):
+        async with open_runtime(
+            adapter, capabilities=Capabilities(reports_unit_lateness=True)
+        ) as runtime:
+            await runtime.append(b"\1" * UNIT_BYTES * 3, 0, None, "client_append_0")
+            await asyncio.wait_for(
+                adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            await asyncio.sleep(held_s)
+            await runtime.end("client_end")
+            adapter.release.set()
+            await receive_until(runtime, Drained)
+            lateness = runtime.lateness
+
+    assert lateness is not None
+    assert len(adapter.units) == len(lateness.ages_ms) == lateness.late_units == 3
+    assert lateness.max_wait_ms >= held_s * 1000
+    assert lateness.max_run_ms >= held_s * 1000
+    assert "pace: 3 units, 3 late" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_eos_marks_only_the_last_unit_when_end_arrives_mid_backlog() -> None:
     adapter = GatedAdapter([])
     async with open_runtime(adapter) as runtime:

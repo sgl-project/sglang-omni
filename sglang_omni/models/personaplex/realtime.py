@@ -139,6 +139,7 @@ def create_realtime_deployment(
         sampling_parameters=tuple(PersonaPlexSessionSampling.model_fields),
         voices=() if moshi else packaged_voices(model_dir),
         plugin_output_ports=pipeline_config.plugin_output_ports(),
+        reports_unit_lateness=True,
     )
 
     adapter_class = (

@@ -45,6 +45,7 @@ from sglang_omni.serve.realtime.control import (
     UnitCompleted,
     Updated,
 )
+from sglang_omni.serve.realtime.lateness import UnitLatenessMonitor
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     OutputEvent,
@@ -174,6 +175,15 @@ class SessionRuntime:
         self.is_admitting: bool = False
         self.is_unit_in_flight: bool = False
         self.output_buffer = OutputBuffer(limits)
+        self.lateness = (
+            UnitLatenessMonitor(
+                self.session_id,
+                unit_ms=capabilities.native_unit_ms,
+                sample_rate_hz=capabilities.input_sample_rate_hz,
+            )
+            if capabilities.reports_unit_lateness
+            else None
+        )
         self.pump_task: asyncio.Task[None] | None = None
         self.watchdog_task: asyncio.Task[None] | None = None
         self.close_task: asyncio.Task[None] | None = None
@@ -510,6 +520,10 @@ class SessionRuntime:
             self.pending_pcm.extend(pcm)
             self.accepted_samples += len(pcm) // self.bytes_per_sample
             self.next_append_sequence += 1
+            if self.lateness is not None:
+                self.lateness.input_accepted(self.accepted_samples, time.monotonic())
+            else:
+                pass
             pending_unit_count_before = pending_bytes_before // ready_bytes
             newly_ready_unit_count = (
                 pending_bytes_before + len(pcm)
@@ -1017,6 +1031,12 @@ class SessionRuntime:
                 else:
                     pass
                 self.processing_unit.set(unit)
+                if self.lateness is not None:
+                    self.lateness.unit_started(
+                        unit.start_sample + unit.real_samples, time.monotonic()
+                    )
+                else:
+                    pass
                 try:
                     consumption = (
                         0
@@ -1026,6 +1046,13 @@ class SessionRuntime:
                 finally:
                     self.is_unit_in_flight = False
                 self.mark_activity()
+                if self.lateness is not None:
+                    self.lateness.unit_answered(
+                        time.monotonic(),
+                        queued_output_bytes=self.output_buffer.queued_bytes,
+                    )
+                else:
+                    pass
                 if isinstance(consumption, tuple):
                     consumed_samples, discarded_samples = consumption
                 else:
@@ -1169,6 +1196,12 @@ class SessionRuntime:
 
     async def run_close(self, reason: str, event_id: str | None = None) -> None:
         self.close_reason = reason
+        if self.lateness is not None:
+            logger.info(
+                f"Realtime session {self.session_id} pace: {self.lateness.summary()}"
+            )
+        else:
+            pass
         # Note (Junnan Li): Set CLOSING under the command lock, then release it: adapter
         # teardown can run a VAD callback that must observe CLOSING.
         async with self.command_lock:
