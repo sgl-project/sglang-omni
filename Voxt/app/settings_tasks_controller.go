@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -46,7 +47,11 @@ func (a *app) closeIdleTaskRuns() {
 }
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {
-	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	translator := i18n.CurrentTranslator()
+	state := buildSettingsTasksViewState(translator, a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	state.Shortcuts = buildFeatureShortcutsViewState(translator, featureShortcutStateInput{
+		Feature: hotkey.Task, Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
+	})
 	state.Busy = a.tasksBusy()
 	if state.Computer {
 		setup := a.computerSetup

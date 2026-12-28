@@ -44,6 +44,7 @@ func notesPage(c *ui.Context, state *notesViewState, actions notesActions, local
 	})
 	ui.Column(c).FillWidth().MaxWidth(px(t, pageMaxW)).AlignSelf(ui.Center).Grow(1).MinHeight(0).
 		Padding(px(t, 22), px(t, pagePadX), px(t, sp6)).Gap(px(t, 14)).Children(func() {
+		featureShortcutRows(c, state.Shortcuts, actions)
 		if state.Error != "" {
 			notice(c, "notes-err", noticeError, i18n.T("Could not read the notes."), state.Error, func() {
 				if ghostButton(c.Key("notes-retry"), i18n.T("Try again")).Clicked() {

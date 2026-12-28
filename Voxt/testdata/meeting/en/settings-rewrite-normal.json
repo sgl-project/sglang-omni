@@ -111,7 +111,33 @@
       "shortcuts": {
         "prefix": "rw",
         "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
-        "hotkeys_installed": false
+        "hotkeys_installed": false,
+        "rows": [
+          {
+            "feature": "rewrite",
+            "index": 0,
+            "while_recording": false,
+            "title": "Rewrite",
+            "icon": "rewrite",
+            "key_text": "⌃ Right ⌥",
+            "trigger_text": "Tap",
+            "trigger": 0,
+            "triggers": true,
+            "key": {
+              "id": "rewrite/0",
+              "label": "Rewrite",
+              "text": "⌃ Right ⌥"
+            },
+            "second": {
+              "id": "rewrite/0/second",
+              "label": "Shortcut 1: Rewrite",
+              "text": "⌃ Right ⌥"
+            },
+            "has_shortcut": true,
+            "needs_accessibility": true,
+            "problems": null
+          }
+        ]
       },
       "models": {
         "prefix": "rw",

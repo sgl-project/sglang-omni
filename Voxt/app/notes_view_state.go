@@ -38,28 +38,30 @@ type notesShortcutViewState struct {
 }
 
 type notesViewState struct {
-	Read        bool                   `json:"read"`
-	Loading     bool                   `json:"loading"`
-	Error       string                 `json:"error"`
-	CountLabel  string                 `json:"count_label"`
-	ReadingFont string                 `json:"reading_font,omitempty"`
-	Rows        []notesRowViewState    `json:"rows"`
-	Edit        notesEditViewState     `json:"edit"`
-	Shortcut    notesShortcutViewState `json:"shortcut"`
-	KeyNotice   *keyNoticeViewState    `json:"key_notice,omitempty"` // over the notes
-	EmptyKey    *keyButtonViewState    `json:"empty_key,omitempty"`  // in the page without notes
+	Read        bool                      `json:"read"`
+	Loading     bool                      `json:"loading"`
+	Error       string                    `json:"error"`
+	CountLabel  string                    `json:"count_label"`
+	ReadingFont string                    `json:"reading_font,omitempty"`
+	Rows        []notesRowViewState       `json:"rows"`
+	Edit        notesEditViewState        `json:"edit"`
+	Shortcut    notesShortcutViewState    `json:"shortcut"`
+	Shortcuts   featureShortcutsViewState `json:"shortcuts"`
+	KeyNotice   *keyNoticeViewState       `json:"key_notice,omitempty"` // over the notes
+	EmptyKey    *keyButtonViewState       `json:"empty_key,omitempty"`  // in the page without notes
 }
 
 type notesViewStateInput struct {
-	Notes       []store.Note
-	Read        bool
-	Loading     bool
-	Error       string
-	Features    settings.Features
-	ReadingFont string
-	Now         time.Time
-	Recording   keyRecording
-	Edit        notesEditViewState
+	Notes            []store.Note
+	Read             bool
+	Loading          bool
+	Error            string
+	Features         settings.Features
+	HotkeysInstalled bool
+	ReadingFont      string
+	Now              time.Time
+	Recording        keyRecording
+	Edit             notesEditViewState
 }
 
 // noteMeta is where and when a note was said: "From Slack, 2 hours ago".
@@ -85,6 +87,9 @@ func buildNotesViewState(translator *i18n.Translator, input notesViewStateInput)
 		})
 	}
 	state.Shortcut = buildNotesShortcutViewState(translator, input)
+	state.Shortcuts = buildFeatureShortcutsViewState(translator, featureShortcutStateInput{
+		Feature: hotkey.Note, Features: input.Features, HotkeysInstalled: input.HotkeysInstalled, Recording: input.Recording,
+	})
 	state.KeyNotice = buildKeyNoticeViewState(translator, input.Recording, input.Features, hotkey.Note)
 	switch keys := input.Features.Note.Keys; {
 	case state.KeyNotice != nil:

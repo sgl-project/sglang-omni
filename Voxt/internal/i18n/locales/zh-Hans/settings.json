@@ -555,7 +555,7 @@
   "Works only with Accessibility access.": "需要辅助功能权限才能用",
   "Remove shortcut %d": "删除快捷键 %d",
   "Middle mouse + %s: click the wheel to transcribe, %s to rewrite. Mouse shortcuts need Accessibility.": "鼠标中键 + %s：单击滚轮转录，%s 改写。鼠标快捷键需要辅助功能权限。",
-  "Speak a task": "说出任务",
+  "Not set": "未设置",
   "Start or end a meeting": "开始或结束会议",
   "Shortcut %d": "快捷键 %d",
   "Offer live captions": "询问是否显示实时字幕",
