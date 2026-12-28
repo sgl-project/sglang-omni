@@ -244,7 +244,7 @@ def test_a_stop_after_a_mic_check_still_stops_the_task(
         async with progress_dialogue(monkeypatch) as (gateway, route):
             task = gateway.task = asyncio.create_task(asyncio.sleep(60))
             await asyncio.wait_for(
-                submit_reply(gateway, "voice", "小助手，你听得见吗，先停下来"), 1
+                submit_reply(gateway, "voice", "小助手，你听得见吗？先停下来"), 1
             )
             assert task.cancelled() and gateway.task is None
             route.assert_not_awaited()
