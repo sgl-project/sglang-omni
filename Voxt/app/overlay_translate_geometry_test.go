@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -18,8 +19,9 @@ type translateGeometryFrame struct {
 }
 
 // TestSelectedTranslationGeometrySequence records the overlay through a
-// selected translation and its redo. Growing a streaming card is expected;
-// replacing its result must not resize or move the same card a second time.
+// selected translation and its redo. One transcription-width preview says
+// Translating, without a working capsule or a hidden frame, and expands into
+// the answer card only when the result arrives.
 func TestSelectedTranslationGeometrySequence(t *testing.T) {
 	for _, liveLines := range []bool{false, true} {
 		t.Run(fmt.Sprintf("live-lines-%v", liveLines), func(t *testing.T) {
@@ -33,6 +35,26 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 				sequence = append(sequence, frame)
 				t.Logf("%-18s %-9s content=%dx%d frame=(%d,%d %dx%d)", step, frame.mode, frame.w, frame.h,
 					frame.x, frame.y, a.ov.frame.Width, a.ov.frame.Height)
+				if !a.ov.shown {
+					t.Errorf("%s: the overlay closed instead of changing in place: %+v", step, sequence)
+				}
+				return frame
+			}
+			preview := func(step string) translateGeometryFrame {
+				t.Helper()
+				frame := record(step)
+				if frame.mode != ovRecording || a.answer.open {
+					t.Errorf("%s: mode=%s answer=%v, want the transcription preview: %+v", step, frame.mode, a.answer.open, sequence)
+				}
+				if n := len(sequence); n > 1 && (frame.w != sequence[0].w || frame.h != sequence[0].h) {
+					t.Errorf("%s: preview resized from %+v to %+v: %+v", step, sequence[0], frame, sequence)
+				}
+				if frame.h != layout.PillH {
+					t.Errorf("%s: preview height = %d, want %d", step, frame.h, layout.PillH)
+				}
+				if step != "reading" && a.ov.projection.view.Pill.Title != "Translating" {
+					t.Errorf("%s: preview title = %q, want Translating", step, a.ov.projection.view.Pill.Title)
+				}
 				return frame
 			}
 			checkResult := func(step string, streamed, done translateGeometryFrame) {
@@ -42,25 +64,27 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 				}
 			}
 
-			s := session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Reading, Card: true,
+			s := session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Reading, ReadingSelection: true,
 				Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans"}
 			snap(a, s)
-			record("reading")
-			s.State = session.Composing
+			reading := preview("reading")
+			if !liveLines && reading.w != 328 {
+				t.Errorf("one-line preview width = %d, want 328", reading.w)
+			}
+			s.State, s.Card, s.ReadingSelection = session.Composing, true, false
 			snap(a, s)
-			record("composing")
+			preview("composing")
 			for _, n := range []int{8, 64, 152} {
 				s.Draft = strings.Repeat("早上好，团队。", n)
 				snap(a, s)
-				frame := record("stream")
-				if frame.mode != ovAnswer {
-					t.Fatalf("streaming mode = %s, want answer card", frame.mode)
-				}
+				preview("stream")
 			}
-			streamed := sequence[len(sequence)-1]
 			s.State, s.Result, s.Delivery = session.Done, s.Draft, deliver.ReasonCard
 			snap(a, s)
-			checkResult("result", streamed, record("done"))
+			done := record("done")
+			if done.mode != ovAnswer || !a.answer.open || a.answer.text != s.Result {
+				t.Errorf("result did not open the answer card in place: %+v answer=%+v", done, a.answer)
+			}
 
 			a.answer.redo, a.answer.redoLang = "t2", "ja"
 			s = session.Snapshot{ID: "t2", Kind: store.KindTranslate, State: session.Composing, Card: true,
@@ -69,7 +93,7 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 			record("again-composing")
 			s.Draft = "朝会を始めましょう。"
 			snap(a, s)
-			streamed = record("again-stream")
+			streamed := record("again-stream")
 			s.State, s.Result, s.Delivery = session.Done, s.Draft, deliver.ReasonCard
 			snap(a, s)
 			checkResult("redo result", streamed, record("again-done"))

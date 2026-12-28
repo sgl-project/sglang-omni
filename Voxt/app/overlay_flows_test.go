@@ -52,6 +52,9 @@ func (f *ovFlow) sample() {
 	switch a.ov.mode {
 	case ovRecording, ovWorking:
 		line := liveLineText(a.sess)
+		if a.ov.mode == ovRecording && selectedTranslationCard(a.sess) {
+			line = "" // the selected-text preview deliberately hides the selection
+		}
 		switch {
 		case line == "":
 		case strings.TrimSpace(a.sess.Draft) != "" && line == strings.Join(strings.Fields(a.sess.Draft), " "):
@@ -240,18 +243,17 @@ func flowSettings(st *settings.Settings) {
 
 // TestOverlayFlows: every flow from its shortcut to its result, each step
 // of the overlay recorded (10-15, third round): the anchor never moves;
-// before the result, every flow shows the same pill (the mini pill, or
-// one line of text under its row: as wide as the text up to 300); the
-// card comes only with the result, at its one width, and never goes back
-// to the pill; a follow-up stays in its card.
+// speech flows show the same pill before the result, selected-text Translate
+// keeps that pill until its answer card, and no flow goes back to a pill
+// after its card. A follow-up stays in its card.
 func TestOverlayFlows(t *testing.T) {
 	want := map[string]string{
 		"transcribe":                    "recording working",
 		"transcribe-not-inserted":       "recording working answer",
 		"translate-speech":              "recording working",
 		"translate-speech-not-inserted": "recording working answer",
-		"translate-selection":           "recording working answer", // the card's Replace
-		"translate-selection-readonly":  "recording working answer",
+		"translate-selection":           "recording answer", // the card's Replace
+		"translate-selection-readonly":  "recording answer",
 		// Rewrite's input card shows the recording and the work: no pill
 		// (wall 122).
 		"rewrite":           "answer",

@@ -556,6 +556,16 @@ func cmpOr(first, second string) string {
 	return second
 }
 
+// selectedTranslationCard says the session is a selected-text Translate. Its
+// transcription preview stays in place until the answer card opens. A speech
+// Translate has no selection and keeps the voice overlays.
+func selectedTranslationCard(s session.Snapshot) bool {
+	if s.Try || s.Kind != store.KindTranslate || strings.TrimSpace(s.Selection) == "" {
+		return false
+	}
+	return s.State == session.Reading || s.State == session.Composing
+}
+
 func (a *app) writingAnswer() bool {
 	if a.bgVisible() {
 		s := a.bgSess

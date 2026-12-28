@@ -131,7 +131,11 @@ func pillRowFit(pill *sessionPillViewState, scene float32, measure func(ovSized)
 		add(min(scene, layout.SceneMaxW))
 	}
 	if pill.LangText != "" {
-		add(chipW(width(langText(pill.LangText))))
+		chip := chipW(width(langText(pill.LangText)))
+		if pill.Title == pill.WorkingLabel {
+			chip -= langArrowW // the working title has no language menu arrow
+		}
+		add(chip)
 	}
 	add(layout.CtrlW)
 	if pill.TabHint != "" {
@@ -214,6 +218,9 @@ type sessionOverlayLayoutInput struct {
 	PreviewHeights map[string]int
 	Reveal         bool
 	Resizing       bool // the recording bar's edge is held
+	// SelectedTranslation keeps the selection preview's first width while its
+	// working title replaces the mode name.
+	SelectedTranslation bool
 }
 
 // sessionOverlayLayoutFor computes the native face model without owning an
@@ -356,6 +363,12 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		}
 	} else if model.LiveID != state.SessionID {
 		model.LiveID, model.LiveWidth = "", 0
+	}
+	if input.SelectedTranslation && state.Mode == ovRecording {
+		if input.Memory.LiveID == state.SessionID && input.Memory.LiveWidth > 0 {
+			model.Width = input.Memory.LiveWidth
+		}
+		model.LiveID, model.LiveWidth = state.SessionID, model.Width
 	}
 	if state.Mode != ovAnswer {
 		model.Radius = min(model.Radius, float32(model.Height)/2)

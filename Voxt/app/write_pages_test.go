@@ -88,9 +88,9 @@ func TestRewritePage(t *testing.T) {
 	openInstructions(t, a, tt)
 }
 
-// TestOverlayWriting: the overlay through Translate and Rewrite: reading a
-// selection shows the bar as it starts, translating the working capsule (spec 4.2), the card streams, a failure
-// waits in the card with Try again, a follow-up records over the card.
+// TestOverlayWriting: selected-text Translate keeps its transcription preview
+// until the answer card, a failure waits in the card with Try again, and a
+// follow-up records over the card. Speech Translate keeps its voice overlays.
 func TestOverlayWriting(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Reading})
@@ -98,14 +98,19 @@ func TestOverlayWriting(t *testing.T) {
 		t.Errorf("reading %s", a.ov.mode)
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你"})
-	if a.ov.mode != ovWorking || a.ov.h != layout.WorkH || liveLineText(a.sess) != "Hi" {
-		t.Errorf("selection %s %d text %q", a.ov.mode, a.ov.w, liveLineText(a.sess))
+	// Selected-text Translate keeps the same preview before and after its
+	// first draft arrives.
+	if a.ov.mode != ovRecording || a.ov.h != layout.PillH || a.ov.projection.view.Pill.Title != "Translating" || liveLineText(a.sess) != "Hi" {
+		t.Errorf("selection %s %dx%d %q text %q", a.ov.mode, a.ov.w, a.ov.h, a.ov.projection.view.Pill.Title, liveLineText(a.sess))
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你好", Card: true, TargetLanguage: "zh-Hans"})
-	// The card streams the draft, in its language; the pill line keeps the
+	if a.ov.mode != ovRecording || a.ov.h != layout.PillH || a.ov.projection.view.Pill.Title != "Translating" {
+		t.Errorf("streaming selection left the preview: %s %dx%d %+v", a.ov.mode, a.ov.w, a.ov.h, a.ov.projection.view.Pill)
+	}
+	// The preview stays put while the draft arrives; the pill line keeps the
 	// selection, not the draft.
-	if v := a.cardNow(); a.ov.mode != ovAnswer || a.answer.open || !v.writing || v.text != "你好" || v.lang != "zh-Hans" || liveLineText(a.sess) != "Hi" {
-		t.Errorf("the draft of a card's answer: %s %+v text %q", a.ov.mode, v, liveLineText(a.sess))
+	if v := a.cardNow(); a.ov.mode != ovRecording || a.answer.open || v.writing || v.text != "" || liveLineText(a.sess) != "Hi" {
+		t.Errorf("the draft before the answer card: %s %+v text %q", a.ov.mode, v, liveLineText(a.sess))
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Selection: "Hi", Result: "你好", Card: true, Delivery: deliver.ReasonCard, TargetLanguage: "zh-Hans"})
 	if !a.answer.open || a.answer.input.Selection != "Hi" || a.answer.lang != "zh-Hans" {

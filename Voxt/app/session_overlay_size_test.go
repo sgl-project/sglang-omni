@@ -35,6 +35,16 @@ func TestOverlaySizeModeMatrix(t *testing.T) {
 					}
 					a.overlaySync()
 
+					if path.name == "selected-translation" && state == session.Composing {
+						if a.ov.mode != ovRecording || a.ov.h != layout.PillH {
+							t.Errorf("selected translation: %s %d×%d, want the transcription preview at %d high", a.ov.mode, a.ov.w, a.ov.h, layout.PillH)
+						}
+						if a.ov.projection.view.Pill.Title != "Translating" {
+							t.Errorf("selected translation title = %q, want Translating", a.ov.projection.view.Pill.Title)
+						}
+						return
+					}
+
 					switch state {
 					case session.Reading:
 						// Reading has no live ASR text: it must not open the

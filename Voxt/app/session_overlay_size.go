@@ -20,8 +20,9 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	}
 	a.trimBubblePreviews(previewCount)
 	overlay := a.prefs.Overlay
-	if state.Mode == ovRecording && state.State == string(session.Reading) {
-		// Reading a selection has no live text to reserve a preview for.
+	if state.Mode == ovRecording && (state.State == string(session.Reading) || selectedTranslationCard(a.sess)) {
+		// Reading a selection has no live text to reserve a preview for, and
+		// working on one keeps that same one-line geometry.
 		overlay.HideLiveText = true
 	}
 	if a.measure == nil {
@@ -38,10 +39,11 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		Memory: sessionOverlayLayoutMemory{
 			LiveID: a.ov.live.id, LiveWidth: a.ov.live.w, LiveHeight: a.ov.live.h, LiveFaceW: a.ov.live.faceW, StreamHeight: a.ov.stream.h,
 		},
-		Measured:       a.ov.textW,
-		PreviewHeights: a.sessionOverlayPreviewHeights(state),
-		Reveal:         a.ov.reveal,
-		Resizing:       a.ov.resize.edges != 0 && a.ov.resize.key == recordingSizeKey,
+		Measured:            a.ov.textW,
+		PreviewHeights:      a.sessionOverlayPreviewHeights(state),
+		Reveal:              a.ov.reveal,
+		Resizing:            a.ov.resize.edges != 0 && a.ov.resize.key == recordingSizeKey,
+		SelectedTranslation: selectedTranslationCard(a.sess),
 	})
 	a.ov.live = liveFace{id: model.LiveID, w: model.LiveWidth, h: model.LiveHeight, faceW: model.LiveFaceW}
 	a.ov.stream.h = model.StreamHeight
