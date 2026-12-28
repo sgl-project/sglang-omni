@@ -281,6 +281,7 @@ def test_text_variant_serves_the_reasoner_as_an_engine_stage():
 @pytest.mark.parametrize("is_xpu", [False, True])
 def test_generation_streams_the_dit_on_xpu_under_user_overrides(monkeypatch, is_xpu):
     monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
     offload = {"layerwise_offload_components": ["dit"]} if is_xpu else {}
     default = {"server_args_overrides": offload} if offload else {}
     direct = Cosmos3PipelineConfig(model_path="checkpoint")
