@@ -2375,6 +2375,20 @@ def test_qwen3_tts_reference_code_batcher_pads_to_whole_frames() -> None:
     assert torch.equal(codes[:, 0], torch.tensor([0, 1, 2]))
 
 
+def test_qwen3_tts_reference_codes_reject_submissions_after_close() -> None:
+    """Submitting audio after shutdown returned a future that never completed."""
+    batcher = qwen3_request_builders.Qwen3TTSRefCodeBatcher(fake_speech_tokenizer())
+    waveform = np.zeros(16, dtype=np.float32)
+    try:
+        accepted = batcher.submit(waveform, 24000)
+    finally:
+        batcher.close()
+
+    assert torch.equal(accepted.result(timeout=0), torch.ones((2, 2), dtype=torch.long))
+    with pytest.raises(RuntimeError, match="closed"):
+        batcher.submit(waveform, 24000)
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_qwen3_tts_reference_code_batcher_encodes_on_dedicated_cuda_stream() -> None:

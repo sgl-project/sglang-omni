@@ -1116,6 +1116,8 @@ class Qwen3TTSRefCodeBatcher:
         else:
             pass
         self.queue: queue.Queue[object] = queue.Queue()
+        self.lifecycle_lock = threading.Lock()
+        self.closed = False
         self.thread = threading.Thread(
             target=self.run,
             name="qwen3-tts-ref-code",
@@ -1124,7 +1126,12 @@ class Qwen3TTSRefCodeBatcher:
         self.thread.start()
 
     def close(self) -> None:
-        self.queue.put(_QWEN3_TTS_REF_CODE_BATCH_STOP)
+        with self.lifecycle_lock:
+            if not self.closed:
+                self.closed = True
+                self.queue.put(_QWEN3_TTS_REF_CODE_BATCH_STOP)
+            else:
+                pass
         self.thread.join(timeout=5.0)
 
     def encode(
@@ -1138,7 +1145,11 @@ class Qwen3TTSRefCodeBatcher:
         self, waveform: str | npt.NDArray[np.generic], sample_rate: int
     ) -> concurrent.futures.Future[torch.Tensor]:
         future: concurrent.futures.Future[torch.Tensor] = concurrent.futures.Future()
-        self.queue.put((waveform, int(sample_rate), future))
+        with self.lifecycle_lock:
+            if self.closed:
+                raise RuntimeError("Qwen3-TTS reference code batcher is closed")
+            else:
+                self.queue.put((waveform, int(sample_rate), future))
         return future
 
     def drain(self) -> tuple[list[object], bool]:
