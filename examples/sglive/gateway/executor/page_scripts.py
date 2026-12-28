@@ -265,9 +265,15 @@ INNERMOST_JS = (
 )
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
+# Note (shichangs): Clicking a label activates its control, but clicking a link inside the label does not.
+BUTTON_LABEL_JS = (
+    "const buttonLabel=e=>{const label=e?.closest('label,a[href],button,input,select,textarea,summary');"
+    f"return label?.control?.matches('{BUTTONS}')?label:null}};"
+)
 # Whether a press on an element presses a button, and not a link, a field, a tab, a radio button or a dropdown.
 PRESSES_BUTTON_JS = (
-    "e=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    f"(e,click)=>{{{BUTTON_LABEL_JS}if(click)e=buttonLabel(e)?.control||e;"
+    "for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
     "if(e.matches('button,a,input,select,textarea,[role=button]'))return e.matches('button:not([role]),[role=button],"
     "input[type=submit],input[type=button],input[type=image]')&&!e.matches('[aria-haspopup=true],[aria-haspopup=menu],"
     "[aria-haspopup=listbox]');return false}"

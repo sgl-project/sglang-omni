@@ -1950,6 +1950,66 @@ def test_a_real_action_still_asks_inside_a_list(markup: str) -> None:
     run_on_page(f"<style>button,a,span{{{PLACE}}}</style>" + markup, check)
 
 
+@pytest.mark.parametrize(
+    "markup,pressed",
+    [
+        (
+            "<label for=order><span>Continue</span></label><button id=order>Pay</button>",
+            True,
+        ),
+        (
+            '<label>Proceed<input type=submit id=order value="Place order"></label>',
+            True,
+        ),
+        (
+            "<label for=order role=button>Pay</label><button id=order>Continue</button>",
+            True,
+        ),
+        (
+            '<label for=order><a href="#help">Help</a></label><button id=order>Pay</button>',
+            False,
+        ),
+    ],
+)
+def test_click_checks_the_button_activated_by_a_label(
+    markup: str, pressed: bool
+) -> None:
+    """Clicking a label activated a payment button without asking."""
+    content = (
+        f"<style>label,span,a{{{PLACE}}}#order{{display:none}}</style>{markup}"
+        "<script>order.onclick = () => document.title = 'ordered'</script>"
+    )
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        allowed = await runner.allowed(action, None)
+        await runner.execute(action)
+        assert (await page.title() == "ordered") == pressed
+        assert allowed != pressed
+
+    run_on_page(content, check)
+
+
+def test_click_on_a_checkout_label_asks_about_the_associated_button() -> None:
+    """A checkout step reached through its label ran without a confirmation."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        assert not await runner.allowed(action, None)
+        assert action["target"] == "Continue"
+
+    on_shop(
+        {
+            SHOP: f'<label for=step style="{PLACE}">Next</label><button hidden id=step>Continue</button>'
+        },
+        check,
+    )
+
+
 def test_a_confirmation_ends_at_a_whole_word() -> None:
     async def check(page):
         confirm = AsyncMock(return_value=False)

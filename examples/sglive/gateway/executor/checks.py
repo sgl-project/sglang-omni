@@ -32,6 +32,7 @@ from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
+    BUTTON_LABEL_JS,
     BUTTONS,
     CONTROL_JS,
     DESCRIBE_JS,
@@ -440,7 +441,7 @@ class PageChecks:
         submits = presses_enter(action) and await element.evaluate(
             f"e=>e.matches('{TEXT_INPUTS}')"
         )
-        if not submits and not await element.evaluate(PRESSES_BUTTON_JS):
+        if not submits and not await element.evaluate(PRESSES_BUTTON_JS, not activates):
             return False
         frame = await element.owner_frame()
         while frame is not None and not is_checkout(frame.url):
@@ -501,11 +502,13 @@ class PageChecks:
                 pass
             targets = [
                 await self.read_pressed(
-                    f"e=>{{{PRESSED_JS}const b=up(e,'{BUTTONS},li,tr,[role=row],[role=listitem]')||made(e);"
+                    f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label=buttonLabel(e);"
+                    f"const b=label?.control||up(e,'{BUTTONS},li,tr,[role=row],[role=listitem]')||made(e);"
                     "if(!b)return ['',false,false];"
                     "const content=b.matches('a,li,tr,[role=row],[role=listitem]')&&!b.matches('[role=button],[onclick]');"
                     "const names=said(b).filter(v=>v&&v.trim()!==shown(b));"
-                    "return [t(b),false,b.matches(':disabled'),content,names]}",
+                    "if(label)names.push(t(label));"
+                    "return [t(b)||t(label),false,b.matches(':disabled'),content,names]}",
                     *point,
                 )
                 for point in points
