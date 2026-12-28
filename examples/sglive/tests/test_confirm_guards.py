@@ -1958,6 +1958,12 @@ def test_a_real_action_still_asks_inside_a_list(markup: str) -> None:
             True,
         ),
         (
+            "<label for=order><span id=host></span></label><button id=order>Pay</button>"
+            "<script>host.attachShadow({mode:'open'}).innerHTML="
+            "'<div style=\"position:fixed;inset:0\">Continue</div>'</script>",
+            True,
+        ),
+        (
             '<label>Proceed<input type=submit id=order value="Place order"></label>',
             True,
         ),
@@ -1990,6 +1996,59 @@ def test_click_checks_the_button_activated_by_a_label(
         assert allowed != pressed
 
     run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "document.querySelector('label').htmlFor = 'other'",
+        "step.value = 'Pay'",
+    ],
+)
+def test_label_confirmation_rechecks_the_button(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A label could activate a different button or action after confirmation."""
+    patch_all(monkeypatch, "executor", "STYLE", "tick")
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict) -> bool:
+            assert question["target"] == "Send"
+            await page.evaluate(change)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with pytest.raises(PlaywrightError, match="confirmation target changed"):
+            await runner.allowed({"action": "click", "x": 40, "y": 40}, None)
+
+    run_on_page(
+        f'<label for=step style="{PLACE}">Next</label>'
+        '<input hidden type=submit id=step value="Send">'
+        '<input hidden type=submit id=other value="Send">',
+        check,
+    )
+
+
+def test_send_after_clicking_its_label_is_a_repeat() -> None:
+    """The executor counted a Send label and its button as separate sends."""
+
+    async def check(page: Page) -> None:
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        async with runner.reading():
+            assert await runner.allowed({"action": "click", "x": 250, "y": 500}, None)
+            assert not await runner.allowed(
+                {"action": "click", "x": 750, "y": 500}, None
+            )
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(
+        '<label for=submit role=button style="position:fixed;inset:0 50% 0 0">Next</label>'
+        '<button id=submit style="position:fixed;inset:0 0 0 50%">Send</button>',
+        check,
+    )
 
 
 def test_click_on_a_checkout_label_asks_about_the_associated_button() -> None:

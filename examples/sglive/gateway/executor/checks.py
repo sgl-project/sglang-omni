@@ -557,7 +557,7 @@ class PageChecks:
             enter = presses_enter(action)
             button = await self.answered(
                 element.evaluate_handle(
-                    f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)});"
+                    f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
                     "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
                     "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
                     "const field=fields?.length===1?fields[0]:null;"
@@ -760,13 +760,16 @@ class PageChecks:
                 pass
             pressed = await self.answered(
                 self.page.evaluate_handle(
-                    "points=>{const read=()=>{"
+                    f"points=>{{const labelTarget=e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}"
+                    "const button=buttonLabel(e)?.control;"
+                    "return [button||false,t(button),button?.form||false,button?.matches(':disabled')]};"
+                    "const read=()=>{"
                     + CONTROL_JS
                     + "const v=visualViewport;return [location.href,v.pageLeft,v.pageTop,v.width,v.height,v.scale,"
                     "...points.flatMap(p=>{const e=under(...p).at(-1);if(!e)return [null];"
                     "const c=e.closest('button,a,input,[role=button]')||e,r=whole(c);"
                     "return [e,c,c.form||false,own(c),rowOf(c)?.textContent||'',c.getAttribute('aria-label')||'',c.matches(':disabled,[aria-disabled=true]'),"
-                    "r.x,r.y,r.width,r.height]})]};"
+                    "r.x,r.y,r.width,r.height,...labelTarget(e)]})]};"
                     "const first=read();return async()=>{"
                     "await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));"
                     "const now=read();return first.length===now.length&&first.every((v,i)=>v!==null&&v===now[i])}}",
