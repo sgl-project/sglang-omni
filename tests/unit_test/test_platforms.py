@@ -418,18 +418,19 @@ def test_npu_platform_opts_only_mimi_into_decode_graphs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("platform", "captures_decode"),
+    ("platform", "captures_decode", "captures_encode"),
     [
-        (XPUOmniPlatform(), True),
-        (CUDAOmniPlatform(), True),
-        (NPUOmniPlatform(), True),
-        (CPUOmniPlatform(), False),
+        (XPUOmniPlatform(), True, True),
+        (CUDAOmniPlatform(), True, False),
+        (NPUOmniPlatform(), True, False),
+        (CPUOmniPlatform(), False, False),
     ],
 )
-def test_platforms_choose_whether_they_capture_mimi_decode(
-    platform: OmniPlatform, captures_decode: bool
+def test_platforms_choose_which_mimi_directions_they_capture(
+    platform: OmniPlatform, captures_decode: bool, captures_encode: bool
 ) -> None:
     assert platform.enable_mimi_decode_graph() is captures_decode
+    assert platform.enable_mimi_encode_graph() is captures_encode
 
 
 def test_npu_platform_serves_zonos2_bf16_without_torch_compile() -> None:

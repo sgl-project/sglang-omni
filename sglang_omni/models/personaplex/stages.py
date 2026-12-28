@@ -36,6 +36,7 @@ from sglang_omni.models.personaplex.engine_builder import (
     PersonaPlexSessionEngineBuilder,
 )
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import capture_mimi_encoders
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.prompts import (
     DEFAULT_TEXT_PROMPT,
@@ -269,7 +270,12 @@ def create_session_mimi_encode_executor(
     units encode at once."""
     codec, device = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
     return SessionScheduler(
-        MimiEncodeHooks(codec, device, overlaps_units=overlaps_units),
+        MimiEncodeHooks(
+            codec,
+            device,
+            capture_mimi_encoders(codec, num_sessions=max_open_sessions),
+            overlaps_units=overlaps_units,
+        ),
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,
     )

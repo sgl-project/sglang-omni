@@ -75,6 +75,9 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
     def enable_mimi_decode_graph(self) -> bool:
         return True
 
+    def enable_mimi_encode_graph(self) -> bool:
+        return True
+
     def enable_talker_graph(self) -> bool:
         return True
 

@@ -18,6 +18,7 @@ from sglang_omni.models.personaplex.architecture import (
 )
 from sglang_omni.models.personaplex.components.mimi import MimiCodec, MimiEncodeState
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import CapturedMimiEncoder
 from sglang_omni.models.personaplex.payload_types import (
     INPUT_END_FORMAT,
     UNIT_FORMAT,
@@ -110,16 +111,24 @@ class PreprocessingHooks(SessionHooks):
 
 
 class MimiEncodeHooks(SessionHooks):
-    """Encodes each unit with the session's streaming encoder state.
+    """Encodes each unit with the session's streaming encoder state, replaying the
+    session's encode graph for a one-frame unit when captured_encoders holds one.
 
     With overlaps_units the LM is another Session node, so a unit leaves as a chunk
     and the number of units goes straight to code2wav when the input ends."""
 
     def __init__(
-        self, codec: MimiCodec, device: torch.device, *, overlaps_units: bool = False
+        self,
+        codec: MimiCodec,
+        device: torch.device,
+        captured_encoders: list[CapturedMimiEncoder] | None = None,
+        *,
+        overlaps_units: bool = False,
     ) -> None:
         self.codec = codec
         self.device = device
+        self.free_encoders = list(captured_encoders or [])
+        self.session_encoders: dict[SessionIdentity, CapturedMimiEncoder] = {}
         self.overlaps_units = overlaps_units
         self.unit_counts: dict[SessionIdentity, int] = {}
         self.states: dict[SessionIdentity, MimiEncodeState] = {}
@@ -132,10 +141,19 @@ class MimiEncodeHooks(SessionHooks):
             torch.zeros(1, 1, SAMPLES_PER_FRAME, device=self.device),
             self.codec.init_encode_state(batch_size=1),
         )
+        for encoder in self.free_encoders:
+            encoder.encode_frame(torch.zeros(1, 1, SAMPLES_PER_FRAME))
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.states[session_identity] = self.codec.init_encode_state(batch_size=1)
         self.unit_counts[session_identity] = 0
+        if self.free_encoders:
+            encoder = self.free_encoders.pop()
+            with torch.inference_mode():
+                encoder.state.reset()
+            self.session_encoders[session_identity] = encoder
+            self.states[session_identity] = encoder.state
+        else:
+            self.states[session_identity] = self.codec.init_encode_state(batch_size=1)
 
     @torch.inference_mode()
     def append(
@@ -159,10 +177,16 @@ class MimiEncodeHooks(SessionHooks):
         if is_empty_end_of_input(chunk) or waveform.numel() == 0:
             state.user_codes = no_codes()
         else:
-            codes = self.codec.encode_step(
-                waveform.to(device=self.device, dtype=torch.float32).view(1, 1, -1),
-                self.states[context.session_identity],
+            waveform_B1T = waveform.to(device=self.device, dtype=torch.float32).view(
+                1, 1, -1
             )
+            encoder = self.session_encoders.get(context.session_identity)
+            if encoder is not None and waveform.numel() == SAMPLES_PER_FRAME:
+                codes = encoder.encode_frame(waveform_B1T)
+            else:
+                codes = self.codec.encode_step(
+                    waveform_B1T, self.states[context.session_identity]
+                )
             state.user_codes = codes[0].T.cpu()
         state.waveform = None
         if self.overlaps_units:
@@ -193,6 +217,11 @@ class MimiEncodeHooks(SessionHooks):
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity)
         self.unit_counts.pop(session_identity)
+        encoder = self.session_encoders.pop(session_identity, None)
+        if encoder is not None:
+            self.free_encoders.append(encoder)
+        else:
+            pass
 
 
 @dataclass(kw_only=True)
