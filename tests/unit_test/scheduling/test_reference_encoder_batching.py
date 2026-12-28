@@ -15,6 +15,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 
 class BatchHook(TensorReferenceEncodeHook[str]):
@@ -247,6 +248,24 @@ def test_invalid_batch_settings_are_rejected() -> None:
         ReferenceEncodeService(BatchHook(), max_batch_size=0)
     with pytest.raises(ValueError, match="max_batch_wait_ms"):
         ReferenceEncodeService(BatchHook(), max_batch_wait_ms=-1)
+
+
+def test_cache_clear_waits_for_batch_after_caller_timeout() -> None:
+    """A timed-out caller could leave its encoder running while cache flush reported success."""
+    hook = BatchHook()
+    hook.gate = threading.Event()
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = make_service(hook, max_batch_wait_ms=0, timeout_s=0.5)
+    try:
+        with pytest.raises(concurrent.futures.TimeoutError):
+            service.get_or_encode("speaker")
+        assert hook.batch_entered.wait(timeout=5)
+        assert registry.clear() == ([], ["reference_encodings:1"])
+    finally:
+        hook.gate.set()
+        service.close()
+    assert registry.clear() == (["reference_encodings:1"], [])
 
 
 def test_uncacheable_batch_failure_raises_and_counts_failed() -> None:
