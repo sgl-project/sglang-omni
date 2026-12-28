@@ -137,6 +137,13 @@ int main() {
           k == "dGhlIHNhbXBsZSBub25jZQ==");
   }
 
+  // 6. UTF-8 path round-trip helper
+  {
+    const std::string sample = "张三/模型目录/silero_vad_v5.onnx";
+    const auto p = cpu_asr_http::PathFromUtf8(sample);
+    CHECK(cpu_asr_http::PathToUtf8(p) == sample);
+  }
+
   std::cout << "ALL_CPU_ASR_CORE_TESTS_PASSED\n";
   return 0;
 }

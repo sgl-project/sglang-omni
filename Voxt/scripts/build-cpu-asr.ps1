@@ -77,6 +77,39 @@ Get-ChildItem -Path $SherpaRoot -Recurse -Filter "*.dll" | ForEach-Object {
   Copy-Item $_.FullName $BinDir -Force
 }
 
+$VcDllNames = @("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+$VcSearchDirs = @()
+if (-not [string]::IsNullOrWhiteSpace($env:VCToolsRedistDir)) {
+  $VcSearchDirs += Get-ChildItem -Path (Join-Path $env:VCToolsRedistDir "x64") -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+}
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path $VsWhere) {
+  $VsInst = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+  if ($VsInst) {
+    $VcSearchDirs += Get-ChildItem -Path (Join-Path $VsInst "VC\Redist\MSVC") -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match "\\x64\\" } | Sort-Object FullName -Descending | ForEach-Object { $_.FullName }
+  }
+}
+$VcSearchDirs += Join-Path $env:SystemRoot "System32"
+foreach ($DllName in $VcDllNames) {
+  $Dst = Join-Path $BinDir $DllName
+  if (Test-Path $Dst) {
+    continue
+  }
+  $Found = $null
+  foreach ($Dir in $VcSearchDirs) {
+    $Cand = Join-Path $Dir $DllName
+    if (Test-Path $Cand) {
+      $Found = $Cand
+      break
+    }
+  }
+  if (-not $Found) {
+    throw "Required VC runtime DLL not found: $DllName (searched: $($VcSearchDirs -join ', '))"
+  }
+  Copy-Item $Found $Dst -Force
+}
+
 if (-not $SkipVad) {
   if ([string]::IsNullOrWhiteSpace($SileroVadPath)) {
     $DlDir = Join-Path $VoxtDir "build\deps"

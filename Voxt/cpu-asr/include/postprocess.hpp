@@ -114,7 +114,12 @@ inline std::u32string CollapseRepeatLoopU32(const std::u32string &s) {
     size_t run = idx + 1;
     while (run < words.size() && words[run] == words[idx])
       ++run;
-    size_t keep = (run - idx >= 5 && words[idx].size() <= 6) ? 1 : (run - idx);
+    // note (0xtoward): collapse dotted single-token decoding loops like V. V.
+    // V. without dropping repeated words like no.
+    size_t keep =
+        (run - idx >= 5 && words[idx].size() <= 4 && words[idx].back() == U'.')
+            ? 1
+            : (run - idx);
     for (size_t k = 0; k < keep; ++k) {
       if (!out.empty())
         out.push_back(U' ');
@@ -138,9 +143,12 @@ inline std::u32string NormalizeTokenForSeam(const std::u32string &w) {
   return res;
 }
 
-inline std::string SmartJoinChunks(const std::vector<std::string> &pieces) {
+inline std::string SmartJoinChunks(const std::vector<std::string> &pieces,
+                                   const std::vector<bool> &overlaps = {}) {
   std::u32string acc;
-  for (const auto &raw : pieces) {
+  for (size_t piece_idx = 0; piece_idx < pieces.size(); ++piece_idx) {
+    const auto &raw = pieces[piece_idx];
+    const bool dedupe_seam = piece_idx < overlaps.size() && overlaps[piece_idx];
     size_t l = 0, r = raw.size();
     while (l < r && std::isspace(static_cast<unsigned char>(raw[l])))
       ++l;
@@ -154,98 +162,101 @@ inline std::string SmartJoinChunks(const std::vector<std::string> &pieces) {
       continue;
     }
 
-    // Seam overlap deduplication across +-0.20s VAD chunk boundary pads:
-    // 1. Word-level overlap (English / space-separated): >=2 matching
-    // normalized words (>=8 chars) or >=3 words
-    struct Span {
-      size_t start, end;
-      std::u32string norm;
-    };
-    auto extract_words = [](const std::u32string &txt) {
-      std::vector<Span> out;
-      size_t i = 0;
-      while (i < txt.size()) {
-        while (i < txt.size() && txt[i] == U' ')
-          ++i;
-        if (i >= txt.size())
-          break;
-        size_t j = i;
-        while (j < txt.size() && txt[j] != U' ')
-          ++j;
-        auto nm = NormalizeTokenForSeam(txt.substr(i, j - i));
-        if (!nm.empty())
-          out.push_back({i, j, std::move(nm)});
-        i = j;
-      }
-      return out;
-    };
-    auto aw = extract_words(acc);
-    auto uw = extract_words(u);
-    size_t matched_word_len = 0;
-    size_t max_k = std::min<size_t>({aw.size(), uw.size(), 18});
-    for (size_t k = max_k; k >= 2; --k) {
-      bool ok = true;
-      size_t tot_chars = 0;
-      for (size_t q = 0; q < k; ++q) {
-        if (aw[aw.size() - k + q].norm != uw[q].norm) {
-          ok = false;
-          break;
-        }
-        tot_chars += uw[q].norm.size();
-      }
-      if (ok && (k >= 3 || tot_chars >= 8)) {
-        matched_word_len = uw[k - 1].end;
-        // If previous tail had sentence punctuation replaced at seam, trim
-        // leading punct/space in remainder
-        while (matched_word_len < u.size() &&
-               (u[matched_word_len] == U' ' || u[matched_word_len] == U',' ||
-                u[matched_word_len] == U'.' || u[matched_word_len] == U'，' ||
-                u[matched_word_len] == U'。')) {
-          ++matched_word_len;
-        }
-        break;
-      }
-    }
-    if (matched_word_len > 0) {
-      u = u.substr(matched_word_len);
-    } else {
-      // 2. CJK-char overlap (>=3 CJK chars shared cleanly between end of acc
-      // and start of u)
-      auto is_cjk = [](char32_t c) {
-        return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
+    // note (0xtoward): deduplicate a seam only when the two audio spans
+    // actually overlapped.
+    if (dedupe_seam) {
+      // 1. Word-level overlap (English / space-separated): >=2 matching
+      // normalized words (>=8 chars) or >=3 words
+      struct Span {
+        size_t start, end;
+        std::u32string norm;
       };
-      std::vector<char32_t> ac, uc;
-      std::vector<size_t> u_pos;
-      for (char32_t c : acc)
-        if (is_cjk(c))
-          ac.push_back(c);
-      for (size_t i = 0; i < u.size(); ++i)
-        if (is_cjk(u[i])) {
-          uc.push_back(u[i]);
-          u_pos.push_back(i);
+      auto extract_words = [](const std::u32string &txt) {
+        std::vector<Span> out;
+        size_t i = 0;
+        while (i < txt.size()) {
+          while (i < txt.size() && txt[i] == U' ')
+            ++i;
+          if (i >= txt.size())
+            break;
+          size_t j = i;
+          while (j < txt.size() && txt[j] != U' ')
+            ++j;
+          auto nm = NormalizeTokenForSeam(txt.substr(i, j - i));
+          if (!nm.empty())
+            out.push_back({i, j, std::move(nm)});
+          i = j;
         }
-      size_t ck_max = std::min<size_t>({ac.size(), uc.size(), 24});
-      size_t cut_pos = 0;
-      for (size_t k = ck_max; k >= 3; --k) {
+        return out;
+      };
+      auto aw = extract_words(acc);
+      auto uw = extract_words(u);
+      size_t matched_word_len = 0;
+      size_t max_k = std::min<size_t>({aw.size(), uw.size(), 18});
+      for (size_t k = max_k; k >= 2; --k) {
         bool ok = true;
+        size_t tot_chars = 0;
         for (size_t q = 0; q < k; ++q) {
-          if (ac[ac.size() - k + q] != uc[q]) {
+          if (aw[aw.size() - k + q].norm != uw[q].norm) {
             ok = false;
             break;
           }
+          tot_chars += uw[q].norm.size();
         }
-        if (ok) {
-          cut_pos = u_pos[k - 1] + 1;
-          while (cut_pos < u.size() &&
-                 (u[cut_pos] == U' ' || u[cut_pos] == U'，' ||
-                  u[cut_pos] == U'。')) {
-            ++cut_pos;
+        if (ok && (k >= 3 || tot_chars >= 8)) {
+          matched_word_len = uw[k - 1].end;
+          // If previous tail had sentence punctuation replaced at seam, trim
+          // leading punct/space in remainder
+          while (matched_word_len < u.size() &&
+                 (u[matched_word_len] == U' ' || u[matched_word_len] == U',' ||
+                  u[matched_word_len] == U'.' || u[matched_word_len] == U'，' ||
+                  u[matched_word_len] == U'。')) {
+            ++matched_word_len;
           }
           break;
         }
       }
-      if (cut_pos > 0)
-        u = u.substr(cut_pos);
+      if (matched_word_len > 0) {
+        u = u.substr(matched_word_len);
+      } else {
+        // 2. CJK-char overlap (>=3 CJK chars shared cleanly between end of acc
+        // and start of u)
+        auto is_cjk = [](char32_t c) {
+          return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF);
+        };
+        std::vector<char32_t> ac, uc;
+        std::vector<size_t> u_pos;
+        for (char32_t c : acc)
+          if (is_cjk(c))
+            ac.push_back(c);
+        for (size_t i = 0; i < u.size(); ++i)
+          if (is_cjk(u[i])) {
+            uc.push_back(u[i]);
+            u_pos.push_back(i);
+          }
+        size_t ck_max = std::min<size_t>({ac.size(), uc.size(), 24});
+        size_t cut_pos = 0;
+        for (size_t k = ck_max; k >= 3; --k) {
+          bool ok = true;
+          for (size_t q = 0; q < k; ++q) {
+            if (ac[ac.size() - k + q] != uc[q]) {
+              ok = false;
+              break;
+            }
+          }
+          if (ok) {
+            cut_pos = u_pos[k - 1] + 1;
+            while (cut_pos < u.size() &&
+                   (u[cut_pos] == U' ' || u[cut_pos] == U'，' ||
+                    u[cut_pos] == U'。')) {
+              ++cut_pos;
+            }
+            break;
+          }
+        }
+        if (cut_pos > 0)
+          u = u.substr(cut_pos);
+      }
     }
     if (u.empty())
       continue;

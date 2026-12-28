@@ -40,11 +40,18 @@ using cpu_asr_http::JsonEscape;
 using cpu_asr_http::kInvalidSock;
 using cpu_asr_http::LowerAscii;
 using cpu_asr_http::ParseMultipart;
+using cpu_asr_http::PathFromUtf8;
+using cpu_asr_http::PathToUtf8;
 using cpu_asr_http::ReadHttpRequest;
 using cpu_asr_http::SendAll;
 using cpu_asr_http::SendHttpJson;
 using cpu_asr_http::sock_t;
 using cpu_asr_http::WavDecodeResult;
+
+inline float EffectiveMinSpeechDuration(float seconds) {
+  // note (0xtoward): sherpa-onnx treats 0 as unset and falls back to 0.25 s.
+  return seconds <= 0.0f ? 1e-4f : seconds;
+}
 
 std::string FindModelFile(const fs::path &dir, const std::string &role,
                           bool prefer_int8) {
@@ -54,18 +61,18 @@ std::string FindModelFile(const fs::path &dir, const std::string &role,
   for (const auto &entry : fs::directory_iterator(dir)) {
     if (!entry.is_regular_file())
       continue;
-    const std::string name = entry.path().filename().string();
+    const std::string name = PathToUtf8(entry.path().filename());
     const std::string low = LowerAscii(name);
     if (!EndsWith(low, ".onnx"))
       continue;
     if (Contains(low, role))
-      matches.push_back(entry.path().string());
+      matches.push_back(PathToUtf8(entry.path()));
   }
   if (matches.empty())
     return "";
   std::sort(matches.begin(), matches.end());
   for (const auto &m : matches) {
-    const std::string low = LowerAscii(fs::path(m).filename().string());
+    const std::string low = LowerAscii(PathToUtf8(PathFromUtf8(m).filename()));
     if (role == "encoder" && Contains(low, "v2_fast") && prefer_int8 &&
         Contains(low, ".int8.")) {
       return m;
@@ -73,7 +80,7 @@ std::string FindModelFile(const fs::path &dir, const std::string &role,
   }
   for (const auto &m : matches) {
     const bool is_int8 =
-        Contains(LowerAscii(fs::path(m).filename().string()), ".int8.");
+        Contains(LowerAscii(PathToUtf8(PathFromUtf8(m).filename())), ".int8.");
     if (prefer_int8 == is_int8)
       return m;
   }
@@ -161,7 +168,7 @@ private:
 class Engine {
 public:
   explicit Engine(const ServerConfig &cfg) : cfg_(cfg) {
-    const fs::path dir(cfg.model_dir);
+    const fs::path dir = PathFromUtf8(cfg.model_dir);
     std::string kind = LowerAscii(cfg.model_kind);
     if (kind == "silero_vad")
       kind = "silero";
@@ -201,7 +208,7 @@ public:
       }
 
       const std::string tok_path =
-          cfg.tokens.empty() ? (dir / "tokens.txt").string() : cfg.tokens;
+          cfg.tokens.empty() ? PathToUtf8(dir / "tokens.txt") : cfg.tokens;
       std::string enc, dec, joi, bpe_vocab_path, adaptor, llm, emb, qtok;
       if (kind == "funasr_nano") {
         adaptor = !cfg.encoder_adaptor.empty()
@@ -215,11 +222,11 @@ public:
         if (!cfg.tokenizer.empty())
           qtok = cfg.tokenizer;
         else if (fs::exists(dir / "Qwen3-0.6B"))
-          qtok = (dir / "Qwen3-0.6B").string();
+          qtok = PathToUtf8(dir / "Qwen3-0.6B");
         else
-          qtok = (dir / "tokenizer").string();
+          qtok = PathToUtf8(dir / "tokenizer");
         if (adaptor.empty() || llm.empty() || emb.empty() ||
-            !fs::exists(qtok)) {
+            !fs::exists(PathFromUtf8(qtok))) {
           throw std::runtime_error("missing funasr_nano model files in " +
                                    cfg.model_dir);
         }
@@ -240,7 +247,7 @@ public:
         dec = !cfg.decoder.empty()
                   ? cfg.decoder
                   : FindModelFile(dir, "decoder", !cfg.prefer_fp32);
-        if (enc.empty() || dec.empty() || !fs::exists(tok_path)) {
+        if (enc.empty() || dec.empty() || !fs::exists(PathFromUtf8(tok_path))) {
           throw std::runtime_error("missing firered_aed model files in " +
                                    cfg.model_dir);
         }
@@ -258,7 +265,7 @@ public:
                   ? cfg.joiner
                   : FindModelFile(dir, "joiner", !cfg.prefer_fp32);
         if (enc.empty() || dec.empty() || joi.empty() ||
-            !fs::exists(tok_path)) {
+            !fs::exists(PathFromUtf8(tok_path))) {
           throw std::runtime_error("missing transducer model files in " +
                                    cfg.model_dir);
         }
@@ -267,7 +274,7 @@ public:
         rcfg.model_config.transducer.joiner = joi.c_str();
         rcfg.model_config.tokens = tok_path.c_str();
         if (fs::exists(dir / "bpe.vocab")) {
-          bpe_vocab_path = (dir / "bpe.vocab").string();
+          bpe_vocab_path = PathToUtf8(dir / "bpe.vocab");
           rcfg.model_config.modeling_unit = "bpe";
           rcfg.model_config.bpe_vocab = bpe_vocab_path.c_str();
         } else {
@@ -294,8 +301,9 @@ public:
                                     ? cfg.joiner
                                     : FindModelFile(dir, "joiner", true);
         const std::string tok =
-            cfg.tokens.empty() ? (dir / "tokens.txt").string() : cfg.tokens;
-        if (!enc.empty() && !dec.empty() && !joi.empty() && fs::exists(tok)) {
+            cfg.tokens.empty() ? PathToUtf8(dir / "tokens.txt") : cfg.tokens;
+        if (!enc.empty() && !dec.empty() && !joi.empty() &&
+            fs::exists(PathFromUtf8(tok))) {
           try {
             direct_engine_ =
                 std::make_unique<sglang_zipformer::DirectZipformerEngine>(
@@ -335,7 +343,7 @@ public:
             dir.parent_path() / "silero_vad.int8.onnx",
         };
         if (!cfg.exe_dir.empty()) {
-          const fs::path exe(cfg.exe_dir);
+          const fs::path exe = PathFromUtf8(cfg.exe_dir);
           probe.push_back(exe / "silero_vad_v5.onnx");
           probe.push_back(exe / "silero_vad.onnx");
           probe.push_back(exe / "silero_vad.int8.onnx");
@@ -343,18 +351,19 @@ public:
         }
         for (const auto &p : probe) {
           if (fs::exists(p) && fs::is_regular_file(p)) {
-            vad_path = p.string();
+            vad_path = PathToUtf8(p);
             break;
           }
         }
       }
-      if (!vad_path.empty() && fs::exists(vad_path)) {
+      if (!vad_path.empty() && fs::exists(PathFromUtf8(vad_path))) {
         SherpaOnnxVadModelConfig vcfg;
         std::memset(&vcfg, 0, sizeof(vcfg));
         vcfg.silero_vad.model = vad_path.c_str();
         vcfg.silero_vad.threshold = cfg.vad_threshold;
         vcfg.silero_vad.min_silence_duration = cfg.vad_min_silence;
-        vcfg.silero_vad.min_speech_duration = cfg.vad_min_speech;
+        vcfg.silero_vad.min_speech_duration =
+            EffectiveMinSpeechDuration(cfg.vad_min_speech);
         vcfg.silero_vad.max_speech_duration = cfg.vad_max_speech;
         vcfg.silero_vad.window_size = 512;
         vcfg.sample_rate = 16000;
@@ -429,7 +438,8 @@ public:
         vcfg.silero_vad.model = vad_path_loaded_.c_str();
         vcfg.silero_vad.threshold = eff.threshold;
         vcfg.silero_vad.min_silence_duration = eff.min_silence_duration;
-        vcfg.silero_vad.min_speech_duration = eff.min_speech_duration;
+        vcfg.silero_vad.min_speech_duration =
+            EffectiveMinSpeechDuration(eff.min_speech_duration);
         vcfg.silero_vad.max_speech_duration = cfg_.vad_max_speech;
         vcfg.silero_vad.window_size = 512;
         vcfg.sample_rate = 16000;
@@ -666,12 +676,19 @@ private:
     }
 
     std::vector<std::string> pieces;
+    std::vector<bool> overlaps;
     pieces.reserve(n_spans);
-    for (auto &p : raw_pieces) {
-      if (!p.empty())
-        pieces.push_back(std::move(p));
+    overlaps.reserve(n_spans);
+    int64_t last_kept_end = -1;
+    for (size_t idx = 0; idx < n_spans; ++idx) {
+      if (raw_pieces[idx].empty())
+        continue;
+      const auto &sp = final_spans[idx];
+      overlaps.push_back(last_kept_end >= 0 && sp.start_sample < last_kept_end);
+      last_kept_end = sp.end_sample;
+      pieces.push_back(std::move(raw_pieces[idx]));
     }
-    return cpu_asr::SmartJoinChunks(pieces);
+    return cpu_asr::SmartJoinChunks(pieces, overlaps);
   }
 
   ServerConfig cfg_;
@@ -1034,7 +1051,7 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
   SendHttpJson(client, 404, "Not Found", "{\"detail\":\"not found\"}");
 }
 
-ServerConfig ParseArgs(int argc, char **argv) {
+ServerConfig ParseArgs(int argc, const char *const *argv) {
   ServerConfig cfg;
   for (int i = 1; i < argc; ++i) {
     const std::string f = argv[i];
@@ -1139,13 +1156,26 @@ int main(int argc, char **argv) {
 #endif
 
   ServerConfig cfg;
+  std::vector<std::string> utf8_args;
+  std::vector<const char *> arg_ptrs;
+#ifdef _WIN32
+  utf8_args = cpu_asr_http::GetCommandLineArgsUtf8();
+  if (!utf8_args.empty()) {
+    arg_ptrs.reserve(utf8_args.size());
+    for (const auto &s : utf8_args)
+      arg_ptrs.push_back(s.c_str());
+  }
+#endif
+  const int eff_argc =
+      arg_ptrs.empty() ? argc : static_cast<int>(arg_ptrs.size());
+  const char *const *eff_argv = arg_ptrs.empty() ? argv : arg_ptrs.data();
   try {
-    cfg = ParseArgs(argc, argv);
+    cfg = ParseArgs(eff_argc, eff_argv);
   } catch (const std::exception &e) {
-    std::cerr << argv[0] << ": " << e.what() << "\n";
+    std::cerr << eff_argv[0] << ": " << e.what() << "\n";
     return 2;
   }
-  cfg.exe_dir = cpu_asr_http::ResolveExecutableDir(argv[0]);
+  cfg.exe_dir = cpu_asr_http::ResolveExecutableDir(eff_argv[0]);
 
   std::atomic<bool> stop_flag{false};
   std::thread stdin_thread;

@@ -55,21 +55,33 @@ int main() {
             "instead of pulling this way and fretting each other to death",
         }) == "and fretting each other. instead of pulling this way and "
               "fretting each other to death");
-  CHECK(cpu_asr::SmartJoinChunks({
-            "instead of pulling this way and that way and fretting each other.",
-            "instead of pulling this way and that way and fretting each other "
-            "to death",
-        }) == "instead of pulling this way and that way and fretting each "
-              "other. to death");
   CHECK(cpu_asr::SmartJoinChunks(
-            {"中国的古代的不同时期各有特点", "期各有特点还有很多王朝"}) ==
-        "中国的古代的不同时期各有特点还有很多王朝");
+            {
+                "instead of pulling this way and that way and fretting each "
+                "other.",
+                "instead of pulling this way and that way and fretting each "
+                "other to death",
+            },
+            {false, true}) ==
+        "instead of pulling this way and that way and fretting each "
+        "other. to death");
+  CHECK(cpu_asr::SmartJoinChunks(
+            {"中国的古代的不同时期各有特点", "期各有特点还有很多王朝"},
+            {false, true}) == "中国的古代的不同时期各有特点还有很多王朝");
+  CHECK(cpu_asr::SmartJoinChunks(
+            {"先讲一下 Python 怎么安装", "Docker 怎么安装，然后配置环境"}) ==
+        "先讲一下 Python 怎么安装 Docker 怎么安装，然后配置环境");
+  CHECK(cpu_asr::SmartJoinChunks(
+            {"中国的古代的不同时期各有特点", "期各有特点还有很多王朝"},
+            {false, false}) ==
+        "中国的古代的不同时期各有特点期各有特点还有很多王朝");
+  CHECK(cpu_asr::SmartJoinChunks({"no no no no no"}) == "no no no no no");
   CHECK(
       cpu_asr::SmartJoinChunks({"She heard V. V. V. V. V. V. V. Montmartre"}) ==
       "She heard V. Montmartre");
   if (fail != 0)
     return 1;
   std::cout << "ALL_POSTPROCESS_CPP_TESTS_PASSED (" << cases.size()
-            << " + 3)\n";
+            << " + 10)\n";
   return 0;
 }

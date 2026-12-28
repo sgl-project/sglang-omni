@@ -28,6 +28,7 @@
 #include <ws2tcpip.h>
 
 #include <process.h>
+#include <shellapi.h>
 #include <windows.h>
 #else
 #include <arpa/inet.h>
@@ -464,6 +465,64 @@ inline void SendHttpJson(sock_t s, int code, const std::string &reason,
   SendAll(s, msg.data(), msg.size());
 }
 
+#ifdef _WIN32
+inline std::wstring Utf8ToWide(const std::string &s) {
+  if (s.empty())
+    return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(),
+                                    static_cast<int>(s.size()), nullptr, 0);
+  if (n <= 0)
+    return {};
+  std::wstring out(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &out[0],
+                      n);
+  return out;
+}
+
+inline std::string WideToUtf8(const std::wstring &w) {
+  if (w.empty())
+    return {};
+  const int n =
+      WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
+                          nullptr, 0, nullptr, nullptr);
+  if (n <= 0)
+    return {};
+  std::string out(static_cast<size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &out[0],
+                      n, nullptr, nullptr);
+  return out;
+}
+
+inline std::filesystem::path PathFromUtf8(const std::string &s) {
+  return std::filesystem::path(Utf8ToWide(s));
+}
+
+inline std::string PathToUtf8(const std::filesystem::path &p) {
+  return WideToUtf8(p.wstring());
+}
+
+inline std::vector<std::string> GetCommandLineArgsUtf8() {
+  int wargc = 0;
+  LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+  if (!wargv)
+    return {};
+  std::vector<std::string> args;
+  args.reserve(static_cast<size_t>(wargc));
+  for (int i = 0; i < wargc; ++i)
+    args.push_back(WideToUtf8(wargv[i]));
+  LocalFree(wargv);
+  return args;
+}
+#else
+inline std::filesystem::path PathFromUtf8(const std::string &s) {
+  return std::filesystem::path(s);
+}
+
+inline std::string PathToUtf8(const std::filesystem::path &p) {
+  return p.string();
+}
+#endif
+
 inline std::string ResolveExecutableDir(const char *argv0) {
   namespace fs = std::filesystem;
 #ifdef _WIN32
@@ -472,7 +531,7 @@ inline std::string ResolveExecutableDir(const char *argv0) {
       GetModuleFileNameW(nullptr, &buf[0], static_cast<DWORD>(buf.size()));
   if (n > 0 && n < buf.size()) {
     buf.resize(n);
-    return fs::path(buf).parent_path().string();
+    return PathToUtf8(fs::path(buf).parent_path());
   }
 #elif defined(__APPLE__)
   uint32_t sz = 0;
@@ -493,9 +552,9 @@ inline std::string ResolveExecutableDir(const char *argv0) {
 #endif
   if (argv0 && *argv0) {
     std::error_code ec;
-    fs::path p(argv0);
+    fs::path p = PathFromUtf8(argv0);
     if (p.has_parent_path())
-      return fs::weakly_canonical(p.parent_path(), ec).string();
+      return PathToUtf8(fs::weakly_canonical(p.parent_path(), ec));
   }
   return "";
 }

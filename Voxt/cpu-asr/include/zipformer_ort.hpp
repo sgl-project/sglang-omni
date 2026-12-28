@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <stdexcept>
@@ -156,9 +157,27 @@ inline void ParseTensorProto(const uint8_t *data, size_t len, RawTensor &out) {
   }
 }
 
+inline std::filesystem::path PathFromUtf8(const std::string &utf8_path) {
+#ifdef _WIN32
+  if (utf8_path.empty())
+    return {};
+  const int wlen =
+      MultiByteToWideChar(CP_UTF8, 0, utf8_path.data(),
+                          static_cast<int>(utf8_path.size()), nullptr, 0);
+  if (wlen <= 0)
+    return {};
+  std::wstring out(static_cast<size_t>(wlen), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8_path.data(),
+                      static_cast<int>(utf8_path.size()), &out[0], wlen);
+  return std::filesystem::path(out);
+#else
+  return std::filesystem::path(utf8_path);
+#endif
+}
+
 inline std::vector<RawTensor>
 LoadOnnxInitializers(const std::string &onnx_path) {
-  std::ifstream ifs(onnx_path, std::ios::binary | std::ios::ate);
+  std::ifstream ifs(PathFromUtf8(onnx_path), std::ios::binary | std::ios::ate);
   if (!ifs)
     throw std::runtime_error("Cannot open ONNX file: " + onnx_path);
   size_t fsz = static_cast<size_t>(ifs.tellg());
@@ -536,7 +555,7 @@ private:
   }
 
   void LoadTokens(const std::string &path) {
-    std::ifstream ifs(path);
+    std::ifstream ifs(pb::PathFromUtf8(path));
     if (!ifs)
       throw std::runtime_error("Cannot open tokens.txt: " + path);
     std::string line;

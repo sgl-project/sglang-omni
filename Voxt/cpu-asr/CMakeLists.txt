@@ -89,7 +89,7 @@ if(VOXT_CPU_ASR_BUILD_SERVER)
   endif()
 
   if(WIN32)
-    target_link_libraries(cpu_asr_server PRIVATE ws2_32)
+    target_link_libraries(cpu_asr_server PRIVATE ws2_32 shell32)
     target_compile_options(cpu_asr_server PRIVATE
       $<$<CXX_COMPILER_ID:MSVC>:/utf-8;/W3;/O2;/arch:AVX2>
       $<$<CXX_COMPILER_ID:GNU,Clang>:-O3;-mavx2;-mfma;-Wall>)
