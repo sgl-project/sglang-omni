@@ -79,7 +79,7 @@ To compare executors on a task with one right answer at every step, start the ga
 
 Adaptive WAIT (`EXECUTOR_EVENT_DRIVEN=1`), Executor Draft (`--draft-steps`), routing speculation (`--speculate`), Listen Prefill (`LISTEN_PREFILL=1`) and Listen Ahead (`LISTEN_AHEAD=1`) are independently configurable within their supported modes. Listen Prefill can warm the multimodal prefix while the user speaks. An eligible Listen Ahead partial takes over further speculative work for that utterance. Short utterances without an eligible partial can still reuse the warmed prefix.
 
-Normal Voxt launches use persistent ScreenCaptureKit, AX batching and valid native observation reuse. Post-action Draft is enabled by default. Adaptive WAIT, Listen Prefill and Listen-Ahead are disabled by default. When explicitly enabled, eligible self-hosted Prefill takes precedence over Ahead. Hosted Prefill is disabled by policy, and opt-in Hosted Ahead has a bounded speculative request budget. Voxt filters inherited environment variables in `Voxt/internal/sglive/gateway.go`, so shell exports of experimental flags do not enable them in a standard Voxt launch. See [macOS qualification](docs/macos-qualification.md) for explicit experiment configurations.
+Normal Voxt launches use persistent ScreenCaptureKit, AX batching and valid native observation reuse. Post-action Draft is enabled by default. Adaptive WAIT, Listen Prefill and Listen-Ahead are disabled by default. When explicitly enabled, eligible self-hosted Prefill takes precedence over Ahead. Hosted Prefill is disabled by policy, and opt-in Hosted Ahead has a bounded speculative request budget. Voxt filters inherited environment variables in `Voxt/internal/sglive/gateway.go`, so shell exports of experimental flags do not enable them in a standard Voxt launch.
 
 Local or private endpoints use two early settle previews and the native load guard. The first preview attempts admission, a matching second preview retries through native deduplication, and a mismatch cancels obsolete work without a replacement. Hosted endpoints sample at 0, 0.06, 0.125 and 0.25 seconds, sending at most one request after a changed page becomes still and is no longer loading. They do not query server load. Replay requires the exact committed request. Ordinary action observation works with Draft on or off. Browser line-mode terminal verification can confirm DONE after the last successful action without extending the action-capable budget.
 
@@ -152,7 +152,7 @@ Use the gateway dependencies above. Install the additional packages for the mach
 On macOS 14 or later, run these commands from this folder.
 
 ```bash
-pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-ScreenCaptureKit
+pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-libdispatch pyobjc-framework-ScreenCaptureKit
 python -m gateway --desktop
 ```
 
