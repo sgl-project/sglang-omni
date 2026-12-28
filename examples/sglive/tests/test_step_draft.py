@@ -190,9 +190,9 @@ def test_same_request_uses_the_draft(
         executor_requests.LINE_MAX_TOKENS,
         executor_requests.LINE_MAX_TOKENS,
     ]
-    assert run.bodies[1]["messages"][0]["content"].count(
-        executor.WAIT_INSTRUCTION
-    ) == int(event_driven)
+    system = run.bodies[0]["messages"][0]
+    assert system["content"].count(executor.WAIT_INSTRUCTION) == 1
+    assert run.bodies[1]["messages"][0] == system
     assert [event["drafted"] for event in run.events("done")] == [True]
     assert run.load_checks == 2 and run.draft_posts == 1
     assert [event["action"]["action"] for event in run.actions] == ["click"]

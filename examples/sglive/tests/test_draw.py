@@ -16,7 +16,7 @@ from gateway.executor import browser as executor_browser
 from gateway.executor import options
 from gateway.executor import prompts as executor_prompts
 from gateway.executor.actions import parse_action
-from gateway.executor.executor import Executor
+from gateway.executor.executor import WAIT_INSTRUCTION, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
@@ -398,7 +398,9 @@ def test_the_commands_are_offered_only_where_they_are_needed(
         prompt = body["messages"][0]["content"]
         assert (executor_prompts.DRAW_LINE_HELP in prompt) == draw
         assert (executor_prompts.MOUSE_HOLD_HELP in prompt) == hold
-        assert (prompt == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
+        assert prompt.count(WAIT_INSTRUCTION) == 1
+        plain = prompt.replace(WAIT_INSTRUCTION + "\n", "")
+        assert (plain == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
 
     on_page(check)
 
