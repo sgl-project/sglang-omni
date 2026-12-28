@@ -556,14 +556,14 @@ func cmpOr(first, second string) string {
 	return second
 }
 
-// selectedTranslationCard says the session is a selected-text Translate. Its
-// transcription preview stays in place until the answer card opens. A speech
-// Translate has no selection and keeps the voice overlays.
-func selectedTranslationCard(s session.Snapshot) bool {
-	if s.Try || s.Kind != store.KindTranslate || strings.TrimSpace(s.Selection) == "" {
+// usesRecordingPreview says Translate or Rewrite keeps its transcription
+// preview until the answer card opens. Selection is read after the shortcut,
+// so the geometry must not depend on whether it has arrived yet.
+func usesRecordingPreview(s session.Snapshot) bool {
+	if s.Try || (s.Kind != store.KindTranslate && s.Kind != store.KindRewrite) {
 		return false
 	}
-	return s.State == session.Reading || s.State == session.Composing
+	return s.State.Live()
 }
 
 func (a *app) writingAnswer() bool {

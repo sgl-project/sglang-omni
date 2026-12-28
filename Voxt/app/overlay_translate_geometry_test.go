@@ -27,6 +27,10 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 		t.Run(fmt.Sprintf("live-lines-%v", liveLines), func(t *testing.T) {
 			a, _, _ := newTestApp(t)
 			a.updateSettings(func(s *settings.Settings) { s.Overlay.LiveLines = liveLines })
+			previewH := layout.PillH
+			if liveLines {
+				previewH = layout.LiveH
+			}
 			var sequence []translateGeometryFrame
 			record := func(step string) translateGeometryFrame {
 				t.Helper()
@@ -49,8 +53,8 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 				if n := len(sequence); n > 1 && (frame.w != sequence[0].w || frame.h != sequence[0].h) {
 					t.Errorf("%s: preview resized from %+v to %+v: %+v", step, sequence[0], frame, sequence)
 				}
-				if frame.h != layout.PillH {
-					t.Errorf("%s: preview height = %d, want %d", step, frame.h, layout.PillH)
+				if frame.h != previewH {
+					t.Errorf("%s: preview height = %d, want %d", step, frame.h, previewH)
 				}
 				if step != "reading" && a.ov.projection.view.Pill.Title != "Translating" {
 					t.Errorf("%s: preview title = %q, want Translating", step, a.ov.projection.view.Pill.Title)

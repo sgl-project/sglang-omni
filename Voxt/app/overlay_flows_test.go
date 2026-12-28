@@ -51,10 +51,7 @@ func (f *ovFlow) sample() {
 	}
 	switch a.ov.mode {
 	case ovRecording, ovWorking:
-		line := liveLineText(a.sess)
-		if a.ov.mode == ovRecording && selectedTranslationCard(a.sess) {
-			line = "" // the selected-text preview deliberately hides the selection
-		}
+		line := a.ov.projection.view.Pill.LiveText
 		switch {
 		case line == "":
 		case strings.TrimSpace(a.sess.Draft) != "" && line == strings.Join(strings.Fields(a.sess.Draft), " "):
@@ -242,24 +239,22 @@ func flowSettings(st *settings.Settings) {
 }
 
 // TestOverlayFlows: every flow from its shortcut to its result, each step
-// of the overlay recorded (10-15, third round): the anchor never moves;
-// speech flows show the same pill before the result, selected-text Translate
-// keeps that pill until its answer card, and no flow goes back to a pill
-// after its card. A follow-up stays in its card.
+// of the overlay recorded (10-15, third round): the anchor never moves.
+// Translate and Rewrite keep the transcription preview until the answer card,
+// while Transcribe still ends on its working capsule. No flow goes back to a
+// pill after its card. A follow-up stays in its card.
 func TestOverlayFlows(t *testing.T) {
 	want := map[string]string{
 		"transcribe":                    "recording working",
 		"transcribe-not-inserted":       "recording working answer",
-		"translate-speech":              "recording working",
-		"translate-speech-not-inserted": "recording working answer",
+		"translate-speech":              "recording",
+		"translate-speech-not-inserted": "recording answer",
 		"translate-selection":           "recording answer", // the card's Replace
 		"translate-selection-readonly":  "recording answer",
-		// Rewrite's input card shows the recording and the work: no pill
-		// (wall 122).
-		"rewrite":           "answer",
-		"rewrite-selection": "answer",
-		"rewrite-no-card":   "",
-		"follow-up":         "answer",
+		"rewrite":                       "recording answer",
+		"rewrite-selection":             "recording answer",
+		"rewrite-no-card":               "recording",
+		"follow-up":                     "answer",
 	}
 	for _, fl := range overlayFlows() {
 		t.Run(fl.name, func(t *testing.T) {

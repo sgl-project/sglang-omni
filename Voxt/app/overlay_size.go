@@ -218,9 +218,9 @@ type sessionOverlayLayoutInput struct {
 	PreviewHeights map[string]int
 	Reveal         bool
 	Resizing       bool // the recording bar's edge is held
-	// SelectedTranslation keeps the selection preview's first width while its
-	// working title replaces the mode name.
-	SelectedTranslation bool
+	// StablePreview keeps the preview's first width while its working title
+	// replaces the mode name.
+	StablePreview bool
 }
 
 // sessionOverlayLayoutFor computes the native face model without owning an
@@ -364,7 +364,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 	} else if model.LiveID != state.SessionID {
 		model.LiveID, model.LiveWidth = "", 0
 	}
-	if input.SelectedTranslation && state.Mode == ovRecording {
+	if input.StablePreview && state.Mode == ovRecording {
 		if input.Memory.LiveID == state.SessionID && input.Memory.LiveWidth > 0 {
 			model.Width = input.Memory.LiveWidth
 		}

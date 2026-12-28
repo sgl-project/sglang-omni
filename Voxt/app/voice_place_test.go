@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -153,15 +154,23 @@ func TestSettingsPlaceAfterADrag(t *testing.T) {
 	}
 }
 
-// TestLongSourceOpensWide: the card of a long text opens as wide as its
-// result will be, so that nothing moves aside as it is written.
+// TestLongSourceOpensWide: selected Translate keeps its preview while the
+// answer is written, then opens a card as wide as the long result needs.
 func TestLongSourceOpensWide(t *testing.T) {
-	a, _, _ := newTestApp(t)
 	source := strings.Repeat("The release moves to Thursday. ", 12)
-	for _, draft := range []string{"发布", strings.Repeat("发布推迟到周四。", 30)} {
-		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Card: true, Selection: source, Draft: draft})
-		if a.ov.mode != ovAnswer || a.ov.w != layout.CardLongW {
-			t.Errorf("with %d characters written: %s, %d wide, want %d", len([]rune(draft)), a.ov.mode, a.ov.w, layout.CardLongW)
+	for _, tc := range []struct {
+		draft string
+		wantW int
+	}{{"发布", layout.AnswerW}, {strings.Repeat("发布推迟到周四。", 30), layout.CardLongW}} {
+		a, _, _ := newTestApp(t)
+		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Card: true, Selection: source, Draft: tc.draft})
+		if a.ov.mode != ovRecording {
+			t.Errorf("with %d characters written: %s, want the transcription preview", len([]rune(tc.draft)), a.ov.mode)
+		}
+		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Card: true,
+			Selection: source, Result: tc.draft, Delivery: deliver.ReasonCard})
+		if a.ov.mode != ovAnswer || a.ov.w != tc.wantW {
+			t.Errorf("with %d characters written: %s, %d wide, want %d", len([]rune(tc.draft)), a.ov.mode, a.ov.w, tc.wantW)
 		}
 	}
 }

@@ -155,7 +155,7 @@ func buildSessionOverlayViewState(translator *i18n.Translator, input sessionOver
 }
 
 func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlayProjectionInput, now time.Time) sessionPillViewState {
-	selected := selectedTranslationCard(input.Snapshot)
+	selected := usesRecordingPreview(input.Snapshot)
 	snapshot := pillSessionFor(input.Snapshot, input.HideLiveText, input.PillNoteID, input.PillNoteText)
 	title := uitext.KindTitleFor(translator, snapshot.Kind)
 	if input.Mode == ovRecording && snapshot.State == session.Composing && selected {
@@ -478,7 +478,7 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 	}
 	input := sessionOverlayProjectionInput{
 		Snapshot: a.sess, Mode: mode,
-		HideLiveText: a.prefs.Overlay.HideLiveText || mode == ovRecording && selectedTranslationCard(a.sess),
+		HideLiveText: a.prefs.Overlay.HideLiveText || mode == ovRecording && usesRecordingPreview(a.sess) && !a.prefs.Overlay.LiveLines,
 		ShowTime:     a.prefs.Overlay.ShowTime,
 		PillNoteID:   a.pillNote.id, PillNoteText: a.pillNote.text, Notice: a.notice, SessionNumber: a.sessionNumber(),
 	}

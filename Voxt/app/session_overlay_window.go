@@ -93,9 +93,9 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovHidden
 	case card && a.answer.inserting:
 		return ovHidden
-	case live && !a.answer.open && selectedTranslationCard(snapshot):
-		// Selected-text Translate writes over the transcription preview. Do
-		// not close it for a working capsule or a streaming card too early.
+	case live && !a.answer.open && usesRecordingPreview(snapshot):
+		// Translate and Rewrite write over the transcription preview. Do not
+		// close it for a working capsule or a streaming card too early.
 		return ovRecording
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
