@@ -111,10 +111,10 @@ func taskCardBody(c *ui.Context, task *taskViewState, actions tasksActions, loca
 	}
 	taskAnswerBlock(c, actions, &task.taskAnswerViewState, k.Text, tools)
 	taskFixLine(c, "problem", task.ID, task.Problem, actions)
+	taskFilesBlock(c, task, actions)
 	if len(task.Asks) == 0 {
 		taskProgressBlock(c, task, local)
 	}
-	taskFilesBlock(c, task, actions)
 	taskUndoBlock(c, task, actions, &local.undo)
 	if task.HasVersions && linkButton(c.Key("versions"), i18n.T("Show previous versions")).AlignSelf(ui.Start).Clicked() {
 		actions.showTaskVersions(task.ID)

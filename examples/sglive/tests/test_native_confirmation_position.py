@@ -151,6 +151,14 @@ class NativePanelSession:
         bar_macos.main()
 
 
+def input_of(capsule: AppKit.NSView) -> AppKit.NSTextView:
+    return next(
+        view.documentView()
+        for view in capsule.subviews()
+        if isinstance(view, AppKit.NSScrollView)
+    )
+
+
 def test_every_text_of_the_capsule_has_both_languages(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -365,13 +373,9 @@ def test_native_draft_keeps_question_id_captured_when_editing_started(
         )
         session.controls.begin_editing()
         capsule = session.content.subviews()[1]
-        field = next(
-            view
-            for view in capsule.subviews()
-            if isinstance(view, AppKit.NSTextField) and view.isEditable()
-        )
-        assert field.placeholderString() == "输入回复…"
-        field.setStringValue_("answer A")
+        field = input_of(capsule)
+        assert field.accessibilityLabel() == "输入回复…"
+        field.setString_("answer A")
         session.event(
             {"type": "question_answered", "id": 1, "text": "other client answered"}
         )
@@ -388,15 +392,15 @@ def test_native_draft_keeps_question_id_captured_when_editing_started(
             {"type": "question_response", "id": 1, "text": "answer A"}
         )
         session.controls.begin_editing()
-        field.setStringValue_("answer B")
+        field.setString_("answer B")
         session.controls.finish_editing()
         bar_macos.send_message.assert_called_with(
             {"type": "question_response", "id": 2, "text": "answer B"}
         )
         session.event({"type": "question_answered", "id": 2, "text": "answer B"})
         session.controls.begin_editing()
-        assert field.placeholderString() == "输入指令…"
-        field.setStringValue_("ordinary command")
+        assert field.accessibilityLabel() == "输入指令…"
+        field.setString_("ordinary command")
         session.controls.finish_editing()
         bar_macos.send_message.assert_called_with(
             {"type": "bar_text", "text": "ordinary command"}
@@ -431,11 +435,7 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
         capsule = session.content.subviews()[1]
-        field = next(
-            view
-            for view in capsule.subviews()
-            if isinstance(view, AppKit.NSTextField) and view.isEditable()
-        )
+        field = input_of(capsule)
         status_button = next(
             view
             for view in capsule.subviews()
@@ -446,10 +446,10 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
         # Over-limit command submission exits editing, cancels compose, preserves draft, and shows notice.
         bar_macos.send_message.reset_mock()
         session.controls.begin_editing()
-        field.setStringValue_(overlong_text)
+        field.setString_(overlong_text)
         session.controls.finish_editing()
         assert session.panel.editing is False
-        assert str(field.stringValue()) == overlong_text
+        assert str(field.string()) == overlong_text
         assert str(status_button.attributedTitle().string()) == expected_notice
         room = (
             status_button.cell().titleRectForBounds_(status_button.bounds()).size.width
@@ -470,9 +470,9 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
         exact_command = "c" * MAX_TEXT_CHARACTERS
         bar_macos.send_message.reset_mock()
         session.controls.begin_editing()
-        field.setStringValue_(f"  {exact_command}  ")
+        field.setString_(f"  {exact_command}  ")
         session.controls.finish_editing()
-        assert str(field.stringValue()) == ""
+        assert str(field.string()) == ""
         assert [call.args[0] for call in bar_macos.send_message.call_args_list] == [
             {"type": "bar_command", "command": "compose"},
             {"type": "bar_text", "text": exact_command},
@@ -489,10 +489,10 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
         )
         bar_macos.send_message.reset_mock()
         session.controls.begin_editing()
-        field.setStringValue_(overlong_text)
+        field.setString_(overlong_text)
         session.controls.finish_editing()
         assert session.panel.editing is False
-        assert str(field.stringValue()) == overlong_text
+        assert str(field.string()) == overlong_text
         assert str(status_button.attributedTitle().string()) == expected_notice
         assert [call.args[0] for call in bar_macos.send_message.call_args_list] == [
             {"type": "bar_command", "command": "compose"},
@@ -502,9 +502,9 @@ def test_native_overlong_submit_cancels_compose_preserves_draft_and_shows_notice
         exact_reply = "r" * MAX_TEXT_CHARACTERS
         bar_macos.send_message.reset_mock()
         session.controls.begin_editing()
-        field.setStringValue_(exact_reply)
+        field.setString_(exact_reply)
         session.controls.finish_editing()
-        assert str(field.stringValue()) == ""
+        assert str(field.string()) == ""
         assert str(status_button.attributedTitle().string()) == expected_reply_status
         assert [call.args[0] for call in bar_macos.send_message.call_args_list] == [
             {"type": "bar_command", "command": "compose"},
@@ -552,11 +552,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
         session.event({"type": "session_state", "connected": True})
         session.event({"type": "task", "text": "Open notes", "route": "look"})
         capsule = session.content.subviews()[1]
-        field = next(
-            view
-            for view in capsule.subviews()
-            if isinstance(view, AppKit.NSTextField) and view.isEditable()
-        )
+        field = input_of(capsule)
         status_button, command_button = (
             view
             for view in capsule.subviews()
@@ -571,7 +567,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
 
         # Over-limit submission during a running task keeps the notice visible across subsequent task updates.
         session.controls.begin_editing()
-        field.setStringValue_(overlong_text)
+        field.setString_(overlong_text)
         session.controls.finish_editing()
         assert status() == expected_notice
 
@@ -600,7 +596,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
 
         # A safety confirmation request preempts the notice immediately.
         session.controls.begin_editing()
-        field.setStringValue_(overlong_text)
+        field.setString_(overlong_text)
         session.controls.finish_editing()
         assert status() == expected_notice
 
@@ -614,7 +610,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
 
         # Over-limit submission during an active confirmation never obscures the confirmation prompt.
         session.controls.begin_editing()
-        field.setStringValue_(overlong_text)
+        field.setString_(overlong_text)
         session.controls.finish_editing()
         assert status() == expected_confirm_status
 
@@ -626,7 +622,7 @@ def test_limit_notice_survives_running_task_updates_until_expiry_or_preemption(
 
         # Disconnect clears the notice even when reconnect arrives in the same refresh batch.
         session.controls.begin_editing()
-        field.setStringValue_(overlong_text)
+        field.setString_(overlong_text)
         session.controls.finish_editing()
         assert status() == expected_notice
 
@@ -1670,3 +1666,68 @@ def test_the_reader_keeps_the_place_while_the_native_box_is_resized(
         box.show(text)
         assert box.content.first_shown_character() <= start
         assert box.content.first_shown_character() > start - 80
+
+
+@pytest.mark.parametrize("chinese", [True, False])
+def test_listening_and_stopped_share_the_same_compact_frame(
+    monkeypatch: pytest.MonkeyPatch, chinese: bool
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    session.bar = Bar(chinese=chinese)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "mic_state", "active": True})
+        capsule = session.content.subviews()[1]
+        close = session.content.subviews()[2]
+
+        def check_action_clearance() -> None:
+            action = capsule.subviews()[-1]
+            assert not AppKit.NSIntersectsRect(
+                capsule.convertRect_toView_(action.frame(), session.content),
+                close.frame(),
+            )
+
+        check_action_clearance()
+        compact = capsule.frame()
+        assert compact.size == (96, 32)
+        session.event({"type": "speech_started"})
+        assert capsule.frame().size == (244, 40)
+        check_action_clearance()
+        assert AppKit.NSMidY(capsule.frame()) == AppKit.NSMidY(compact)
+        session.event({"type": "stopped", "reason": "bar"})
+        assert capsule.frame() == compact
+        session.controls.begin_editing()
+        assert capsule.frame().size.width == bar_macos.WIDTH
+        session.controls.cancel_editing()
+        assert capsule.frame() == compact
+
+    session.run(scenario)
+
+
+@pytest.mark.parametrize("left", [0, 660, 1300])
+def test_drag_to_top_keeps_the_docked_edge_while_speaking(
+    monkeypatch: pytest.MonkeyPatch, left: int
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    monkeypatch.setattr(
+        bar_macos.AppKit, "NSEvent", Mock(pressedMouseButtons=lambda: 0)
+    )
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "mic_state", "active": True})
+        session.panel.drag_start = session.origin()
+        session.move((left, 830))
+        session.tick()
+        for event in ({"type": "speech_started"}, {"type": "stopped", "reason": "bar"}):
+            session.event(event)
+            assert AppKit.NSMaxY(session.frame) == 900 - bar_macos.MARGIN
+            if left == 0:
+                assert session.origin()[0] == bar_macos.MARGIN
+            elif left == 660:
+                assert AppKit.NSMidX(session.frame) == 720
+            else:
+                assert AppKit.NSMaxX(session.frame) == 1440 - bar_macos.MARGIN
+
+    session.run(scenario)

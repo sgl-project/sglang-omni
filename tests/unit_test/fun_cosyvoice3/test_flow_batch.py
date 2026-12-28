@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+from types import FunctionType, SimpleNamespace
 
 import numpy as np
 import pytest
@@ -16,6 +16,7 @@ from sglang_omni.models.fun_cosyvoice3.prefix_conditioning import (
 )
 from sglang_omni.models.fun_cosyvoice3.stages import (
     FLOW_EULER_STEPS,
+    CosyVoice3Vocoder,
     FlowBatchInput,
     FunCosyVoice3Flow,
     pack_flow_inputs,
@@ -392,6 +393,31 @@ def test_flow_batch_tensorrt_matches_pytorch_serial() -> None:
     batched = infer_flow(FakeFlow(estimator=RecordingTRTEstimator(max_batch=2)), items)
     for actual, expected in zip(batched, serial, strict=True):
         torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize(
+    ("decode", "expected_replays"),
+    [
+        (CosyVoice3Vocoder.hop_batch, []),
+        (CosyVoice3Vocoder.leftover_batch, [FLOW_EULER_STEPS + 1]),
+    ],
+)
+def test_a_shortened_eager_solve_leaves_graph_replays_whole(
+    decode: FunctionType, expected_replays: list[int]
+) -> None:
+    replayed_time_points: list[int] = []
+
+    def refuse(**inputs: torch.Tensor) -> None:
+        replayed_time_points.append(len(inputs["time_span"]))
+
+    flow = make_packed(FakeFlow())
+    flow.whole_history_cuda_graph_runner = SimpleNamespace(run=refuse)
+    vocoder = SimpleNamespace(flow=flow, autocast_dtype=None)
+
+    decode(vocoder, [make_input([1, 2, 3, 4, 5])], eager_euler_steps=2)
+
+    assert replayed_time_points == expected_replays
+    assert len(flow.packed_estimator.calls) == 2
 
 
 def test_flow_causal_batch_uses_streaming_mask_and_strips_lookahead() -> None:

@@ -282,6 +282,9 @@ type Config struct {
 	// App ID.
 	Key   string
 	AppID string
+	// Stream selects live streaming (true) or whole-recording upload (false)
+	// for services that support both. nil keeps the service's default route.
+	Stream *bool
 	// HTTPClient is the client requests go through, with the app's proxy
 	// (nil: a direct one); WebSockets use its proxy (WSClient).
 	HTTPClient *http.Client

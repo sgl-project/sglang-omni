@@ -20,6 +20,8 @@ type settingsAppearanceViewState struct {
 	ReduceMotion bool      `json:"reduce_motion"`
 	Notes        bool      `json:"notes"` // the feature is on
 	Meetings     bool      `json:"meetings"`
+	// Features is the one data-driven list used by the sidebar switches.
+	Features []settingsAppearanceFeatureViewState `json:"features,omitempty"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
 	Palette        string `json:"palette"`
@@ -30,6 +32,28 @@ type settingsAppearanceViewState struct {
 var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
 
 var scaleLabels = []string{"90%", "100%", "110%", "125%"}
+
+type settingsAppearanceFeatureViewState struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	On    bool   `json:"on"`
+}
+
+func sidebarFeatureStates(translator *i18n.Translator, features settings.Features) []settingsAppearanceFeatureViewState {
+	ids := []string{"notes", "meetings", "tasks", "sglive"}
+	out := make([]settingsAppearanceFeatureViewState, 0, len(ids))
+	for _, id := range ids {
+		on := !slices.Contains(features.Hidden, id)
+		switch id {
+		case "tasks":
+			on = features.TasksOn
+		case "sglive":
+			on = features.SGLive.On
+		}
+		out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, "/"+id), On: on})
+	}
+	return out
+}
 
 func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance, features settings.Features) settingsAppearanceViewState {
 	return settingsAppearanceViewState{
@@ -44,6 +68,7 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		ReduceMotion: appearance.ReduceMotion,
 		Notes:        !features.IsHidden(settings.HideNotes),
 		Meetings:     !features.IsHidden(settings.HideMeetings),
+		Features:     sidebarFeatureStates(translator, features),
 		Palette:      appearance.Palette, DefaultPalette: settings.DefaultPalette,
 	}
 }

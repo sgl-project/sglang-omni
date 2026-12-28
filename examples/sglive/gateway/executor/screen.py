@@ -38,6 +38,14 @@ class ScreenSample:
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
 
+    def inherit_features_from(self, source: ScreenSample | None) -> ScreenSample:
+        """Reuse computed features from a byte-identical screenshot."""
+        if source is not None and source is not self and source.data == self.data:
+            for name in ("thumbnail", "pacing_thumbnail"):
+                if name in vars(source) and name not in vars(self):
+                    vars(self)[name] = vars(source)[name]
+        return self
+
     @cached_property
     def thumbnail(self) -> Image.Image:
         return Image.open(io.BytesIO(self.data)).convert("L").resize((128, 80))

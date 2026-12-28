@@ -22,6 +22,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive: ask only about money and permanent deletion**: Settings → SGLive has a switch for it, off by default. SGLive then no longer asks when it is not sure, such as before a message.
 - **SGLive: polish what you say**: Settings → SGLive has a switch for it, off by default. The model for text clean-up then takes fillers and false starts out of a spoken request before SGLive plans it. Stop does not wait for that, and a request with text to type stays as you say it.
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default stays 25.
+- **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
@@ -56,6 +57,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
 - SGLive now clears its permission reminder when you grant access or close the bar, even if you pressed the shortcut again while waiting.
 - **Scroll back in the live preview**: the preview starts with one line of space and expands smoothly to eight lines by default. The status above the transcript is centered after you stop recording. Hover over longer text to see and drag the scrollbar. New words wait below while you read earlier lines.
@@ -100,6 +102,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Ending a meeting just after pausing it** (#5474): pressing End while the pause was still stopping the recording failed with “meeting: not found” and left the meeting paused. The meeting now ends.
 - **A meeting summary cut short is still read** (#5339): when the language model stopped at its output limit before the summary ended, the summary showed as raw JSON titled “Transcript Summary”. It now shows the title, the text and the to-dos as far as they came.
 - **Long press stops the recording on release again** (#5274): with "Return finishes a recording" on, letting go of a shortcut set to Long press left the recording running until you pressed it again.
+- **Dvorak and Turkish F keyboard layouts** (#6015): Voxt pressed ⌘V and ⌘C at their places on a U.S. keyboard, where these layouts can have other shortcuts. Dictated text was then not inserted, and reading the selected text could paste over it (Turkish F) or cut it (Dvorak – Right-Handed). Voxt now presses the keys of the layout in use.
 - **Memory in power-saving meetings**: with speaker labels on, Voxt no longer uses more and more memory the longer the meeting lasts.
 - **Switching from a narrow task to a result** no longer widens the window. With sessions on, task and result cards now have the same minimum width.
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
@@ -124,6 +127,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：只在花钱和永久删除前问你**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 拿不准时也不再问，例如发消息之前。
 - **SGLive：先整理你说的话**：在“设置 → SGLive”里打开，默认关闭。打开后，SGLive 规划之前先用整理文字的模型去掉口头语和说错重说的部分。喊停不用等，要输入文字时按你的原话。
 - **SGLive：设置一次任务最多几步**：在“设置 → SGLive → 一次任务最多几步”里选 10、25、50 或 100 步，默认仍是 25 步。
+- 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive 的停止快捷键可以自己设**：在“设置 → SGLive → 停止”里换掉 Esc，也可以和打开 SGLive 的快捷键相同：有任务时按下就停止，没有任务时开关麦克风。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
@@ -193,6 +197,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **暂停后马上结束会议**（#5474）：暂停还在停止录音时点“结束”，会提示“meeting: not found”，会议停在暂停状态。现在会议会正常结束。
 - **被截断的会议摘要也能读出**（#5339）：语言模型写到输出上限、摘要没写完就停下时，摘要会原样显示成 JSON，标题是“Transcript Summary”。现在显示已经写出的标题、正文和待办。
 - **长按快捷键松开后会停止录音**（#5274）：打开“按回车结束录音”时，松开设为“长按”的快捷键后录音不会停，要再按一次才结束。
+- **Dvorak（德沃夏克）、土耳其 F 键盘布局**（#6015）：Voxt 原来总在美式键盘的位置按 ⌘V 和 ⌘C，在这些布局里，那里可能是别的快捷键。这时口述的文字插不进去，读取选中的文字还可能把剪贴板里的内容粘贴上去盖掉它（土耳其 F），或者把它剪切掉（Dvorak 右手布局）。现在会按当前布局里对应的键。
 - **省电会议模式的内存**：打开说话人标注后，会议越长占用内存越多的问题已修复。
 - **从窄任务卡片切到结果卡片时，窗口不再突然变宽**。打开会话后，任务卡片和结果卡片的最小宽度相同。
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。

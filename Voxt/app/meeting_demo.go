@@ -259,7 +259,7 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 		if state.Assignment != nil {
 			host.modelsUI.assign = modelAssignmentLocalUI{
 				open: state.Assignment.Open, kind: remoteKind(state.Assignment.Kind), id: state.Assignment.ID,
-				selected: state.Assignment.Checked,
+				selected: [5]bool{state.Assignment.Checked[0], state.Assignment.Checked[1], state.Assignment.Checked[2], state.Assignment.Checked[3], state.Assignment.SGLiveChecked},
 			}
 		}
 	}
@@ -448,7 +448,10 @@ func (host *meetingDemoHost) startHomeStep(id string) { host.record("startHomeSt
 func (host *meetingDemoHost) setHistoryFilter(hideFailed, onlyRecordings bool) {
 	host.record("setHistoryFilter %t %t", hideFailed, onlyRecordings)
 }
-func (host *meetingDemoHost) addWordFromHistory()    { host.record("addWordFromHistory") }
+func (host *meetingDemoHost) addWordFromHistory() { host.record("addWordFromHistory") }
+func (host *meetingDemoHost) setHomeStatsRange(period string) {
+	host.record("setHomeStatsRange %s", period)
+}
 func (host *meetingDemoHost) hideHomeNext(id string) { host.record("hideHomeNext %s", id) }
 func (host *meetingDemoHost) addHomeShortcut()       { host.record("addHomeShortcut") }
 func (host *meetingDemoHost) fixHomeReadiness(fix string) {
@@ -516,3 +519,7 @@ func (host *meetingDemoHost) completeOnboardingLegacyTodo(kind, id string) {
 func (host *meetingDemoHost) applyShortcutPreset(preset string) {
 	host.record("applyShortcutPreset %s", preset)
 }
+
+func (host *meetingDemoHost) activityBack()    { host.record("activityBack") }
+func (host *meetingDemoHost) activityForward() { host.record("activityForward") }
+func (host *meetingDemoHost) openShare()       { host.record("openShare") }

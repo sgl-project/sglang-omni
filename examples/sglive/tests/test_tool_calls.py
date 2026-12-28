@@ -274,7 +274,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(capture.await_count, len(frames))
                 self.assertEqual(decode.call_count, expected_decodes)
 
-    async def stream_actions(self, stream: str) -> list[dict[str, str | int]]:
+    async def stream_actions(
+        self, stream: str | AsyncIterator[bytes]
+    ) -> list[dict[str, str | int]]:
         agent = Executor(
             "https://example.org/v1",
             "test",
@@ -283,7 +285,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             AsyncMock(),
         )
         transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, text=stream)
+            lambda request: httpx.Response(200, content=stream)
         )
         async with httpx.AsyncClient(transport=transport) as client:
             return [
@@ -292,6 +294,83 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     client, "test", "", "image"
                 )
             ]
+
+    async def line_actions(self, stream: str) -> AsyncIterator[dict[str, str | int]]:
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream)
+        )
+        with patched("executor", "STYLE", "line"):
+            async with httpx.AsyncClient(transport=transport) as client:
+                async for action, _ in agent.ask_model(client, "test", [], "", b"jpeg"):
+                    yield action
+
+    async def test_token_limit_rejects_unterminated_actions(self) -> None:
+        """A truncated coordinate or option could still parse as an executable action."""
+        for line in ("click 500 5", "drag 20 30 40 5", "select 10 20 Sm"):
+            stream = event({"content": line}) + event({}, "length")
+            with self.subTest(line=line):
+                self.assertEqual(
+                    [action async for action in self.line_actions(stream)], []
+                )
+
+    async def test_token_limit_preserves_text_and_answers(self) -> None:
+        """Long text can continue with append and long answers keep their last fragment."""
+        for first, last, expected in (
+            ("type hel", "lo", [{"action": "type", "text": "hello"}]),
+            (
+                "append first\n",
+                "second",
+                [{"action": "append", "text": "first\nsecond"}],
+            ),
+            ("done par", "tial", [{"action": "done", "answer": "partial"}]),
+            ("done first\n", "second", [{"action": "done", "answer": "first\nsecond"}]),
+            ("type hello\n", "click 500 5", [{"action": "type", "text": "hello"}]),
+            ('type_json "hi"', "", [{"action": "type", "text": "hi"}]),
+            ("type hello\n", "enter", [{"action": "type", "text": "hello"}]),
+            (
+                "",
+                "click 10 20\nclick 500 5",
+                [{"action": "click", "x": 10, "y": 20, "element": ""}],
+            ),
+        ):
+            stream = event({"content": first}) + event({"content": last}, "length")
+            with self.subTest(first=first, last=last):
+                self.assertEqual(
+                    [action async for action in self.line_actions(stream)], expected
+                )
+
+    async def test_normal_stop_keeps_the_last_command(self) -> None:
+        stream = event({"content": "type hello\n"}) + event(
+            {"content": "enter"}, "stop"
+        )
+        self.assertEqual(
+            [action async for action in self.line_actions(stream)],
+            [{"action": "type", "text": "hello"}, {"action": "enter"}],
+        )
+
+    async def test_claude_token_limit_rejects_a_cut_click(self) -> None:
+        """Claude could execute a truncated click after reaching max_tokens."""
+        with patch.object(executor.anthropic, "AsyncAnthropic") as provider:
+            agent = Executor(
+                "", "claude-haiku", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+            )
+        stream = (
+            provider.return_value.messages.stream.return_value.__aenter__.return_value
+        )
+        stream.text_stream.__aiter__.return_value = ["click 500 5"]
+        stream.get_final_message = AsyncMock(
+            return_value=MagicMock(stop_reason="max_tokens")
+        )
+        with patched("executor", "STYLE", "line"):
+            actions = agent.ask_model(AsyncMock(), "test", [], "", b"jpeg")
+            self.assertEqual([action async for action in actions], [])
 
     async def route(
         self,
@@ -1085,6 +1164,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         actions = await self.stream_actions(stream)
         self.assertEqual(actions, [{"action": "type", "text": text}])
 
+    async def test_the_first_choice_can_arrive_after_an_alternative(self) -> None:
+        """The executor lost a valid tool call when its choice came second in a chunk."""
+        choices = [
+            {
+                "index": index,
+                "delta": {
+                    "content": f"<function=key><parameter=key>{name}</parameter></function>"
+                },
+            }
+            for index, name in ((1, "Enter"), (0, "ArrowLeft"))
+        ]
+        stream = f"data: {json.dumps({'choices': choices})}\n\n"
+        self.assertEqual(
+            await self.stream_actions(stream), [{"action": "key", "key": "ArrowLeft"}]
+        )
+
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
         xml = "<function=key><parameter=key>Enter</parameter></function>"
@@ -1187,6 +1282,24 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             [(action["prompt_tokens"], action["cached_tokens"]) for action in actions],
             [(1500, 1408)],
         )
+
+    async def test_tool_call_after_done_does_not_wait_for_http_close(self) -> None:
+        """A stalled connection delayed dispatch of a complete tool call."""
+        reading_tail = asyncio.Event()
+
+        async def stalled() -> AsyncIterator[bytes]:
+            call = {
+                "index": 0,
+                "id": "a",
+                "function": {"name": "key", "arguments": '{"key":"Enter"}'},
+            }
+            yield event({"tool_calls": [call]}).encode() + b"data: [DONE]\n\n"
+            reading_tail.set()
+            await asyncio.Event().wait()
+
+        actions = await self.stream_actions(stalled())
+        self.assertEqual(actions, [{"action": "enter"}])
+        self.assertFalse(reading_tail.is_set())
 
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""

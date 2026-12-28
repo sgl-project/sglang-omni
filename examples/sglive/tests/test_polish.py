@@ -11,6 +11,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind
 from gateway.session.polish import without_cut_words
 from patching import unfocused_page
 from test_speculate import jpeg
@@ -101,6 +102,41 @@ def test_the_screen_model_gets_the_polished_request(speculate: bool) -> None:
         assert SAID in str(session.gateway.memory.lines())
 
     asyncio.run(scenario(check, {"action": "look"}, speculate=speculate))
+
+
+@pytest.mark.parametrize(
+    ("last", "alone", "with_history"),
+    [
+        (EventKind.RESULT, True, False),
+        (EventKind.RESULT, False, True),
+        (EventKind.INTERRUPTION, True, True),
+    ],
+)
+def test_polishing_keeps_the_history_of_the_adopted_request(
+    last: EventKind, alone: bool, with_history: bool
+) -> None:
+    async def check(session: Session) -> None:
+        memory = session.gateway.memory
+        memory.record(EventKind.INSTRUCTION, "Select the folder.")
+        memory.record(last, "Previous step")
+        request = await session.say(SAID.encode())
+        await session.polishing.wait()
+        if last is EventKind.INTERRUPTION:
+            # An update during cleanup must not enter the already prepared prompt.
+            memory.record(EventKind.ACTION, "Late update")
+        session.may_answer.set()
+        await request
+        assert session.routed == [SAID]
+        plan = session.planned[-1]
+        assert ("Previous step" in plan) == with_history
+        assert "Late update" not in plan and SAID not in plan
+        assert plan.count("The user now says:") == 1
+        assert f'The user now says: "{KEPT}"' in plan
+        assert [line for line in memory.lines() if line.startswith("User:")][-1] == (
+            f'User: "{SAID}"'
+        )
+
+    asyncio.run(scenario(check, {"action": "look", "alone": alone}))
 
 
 @pytest.mark.parametrize("route", ["stop", "ignore", "type_text"])

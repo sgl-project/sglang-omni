@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,8 +58,8 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
@@ -175,6 +175,28 @@
       "reduce_motion": false,
       "notes": true,
       "meetings": true,
+      "features": [
+        {
+          "id": "notes",
+          "title": "Notes",
+          "on": true
+        },
+        {
+          "id": "meetings",
+          "title": "Meetings",
+          "on": true
+        },
+        {
+          "id": "tasks",
+          "title": "Tasks",
+          "on": true
+        },
+        {
+          "id": "sglive",
+          "title": "SGLive",
+          "on": false
+        }
+      ],
       "palette": "#b25280",
       "default_palette": "#0d9384"
     }

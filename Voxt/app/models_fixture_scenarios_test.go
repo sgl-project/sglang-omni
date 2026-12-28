@@ -224,7 +224,7 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 	})
 	scenarios[len(scenarios)-1].modelsProblem = "password"
 
-	assign := func(id string, kind local.Kind, selected [4]bool) modelAssignmentStateInput {
+	assign := func(id string, kind local.Kind, selected [5]bool) modelAssignmentStateInput {
 		input := modelAssignmentStateInput{Kind: kind, ID: id, Selected: selected, Settings: settings.Defaults()}
 		switch kind {
 		case local.ASR:
@@ -240,24 +240,24 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 		return input
 	}
 	add("models-assign-asr", func(input *modelsViewStateInput) {
-		assignment := assign(models.ASRAccurate, local.ASR, [4]bool{true, false, true, false})
+		assignment := assign(models.ASRAccurate, local.ASR, [5]bool{true, false, true, false})
 		input.Assignment = &assignment
 	})
 	add("models-assign-llm", func(input *modelsViewStateInput) {
-		assignment := assign("translate-only", local.LLM, [4]bool{false, true, false, false})
+		assignment := assign("translate-only", local.LLM, [5]bool{false, true, false, false})
 		input.Assignment = &assignment
 	})
 	add("models-assign-remote", func(input *modelsViewStateInput) {
-		assignment := assign(models.ASRAccurate, local.ASR, [4]bool{true, true, true, true})
+		assignment := assign(models.ASRAccurate, local.ASR, [5]bool{true, true, true, true})
 		assignment.Remote = true
 		input.Assignment = &assignment
 	})
 	add("models-assign-unavailable", func(input *modelsViewStateInput) {
-		assignment := assign("asr.gone", local.ASR, [4]bool{true, false, false, false})
+		assignment := assign("asr.gone", local.ASR, [5]bool{true, false, false, false})
 		input.Assignment = &assignment
 	})
 	add("models-assign-cleanup-off", func(input *modelsViewStateInput) {
-		assignment := assign("llm.all", local.LLM, [4]bool{true, false, false, false})
+		assignment := assign("llm.all", local.LLM, [5]bool{true, false, false, false})
 		assignment.Installed = []local.Model{{Kind: local.LLM, ID: "llm.all", Name: "Fixture language model"}}
 		assignment.Settings.Features.Transcribe.Enhance = false
 		input.Assignment = &assignment
