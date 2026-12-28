@@ -106,14 +106,30 @@ class HiggsTTSModelRunner(ModelRunner):
         """Flush a partial streaming-code window before terminal output."""
         self.flush_code_chunks(request_id, req_data, force=True)
 
+    def on_request_retracted(self, request_id: str) -> None:
+        self.model.release_row(request_id)
+        self.cg_launch_key = None
+
     def before_prefill(
         self,
         forward_batch: ForwardBatch | None,
         schedule_batch: ScheduleBatch | None,
         requests: list[SchedulerRequest],
     ) -> None:
-        del schedule_batch
+        chunked_request = None if schedule_batch is None else schedule_batch.chunked_req
+        self.cg_launch_key = None
+        self.model.prefill_skip_request_ids = {
+            request.request_id
+            for request in requests
+            if request.data.req is chunked_request
+        }
         for req in requests:
+            codes = self.generated_codes(req.data)
+            assert len(codes) == len(req.data.req.output_ids)
+            if req.data.req.retraction_count > 0:
+                self.model.restore_sampler(req.request_id, codes)
+            else:
+                pass
             self.model.set_request_seed(
                 req.request_id, req.data.req.sampling_params.sampling_seed
             )
@@ -480,7 +496,7 @@ class HiggsTTSModelRunner(ModelRunner):
             # length finishes too (which _cg_was_done, an EOC-only flag, does
             # not). No-op for the sync path: a req is never finished() at its
             # own collect (finish is set later, in process_batch_result).
-            if req.finished():
+            if req.finished() or self.req_is_retracted(req):
                 cb0_per_row.append(0)
                 continue
             else:
@@ -525,45 +541,69 @@ class HiggsTTSModelRunner(ModelRunner):
         offset = 0
         for sched_req in requests:
             data = sched_req.data
-            end = offset + data.req.extend_len
+            req = data.req
+            window_start = req.prefix_len
+            window_length = req.extend_len
+            window_end = window_start + window_length
+            end = offset + window_length
             codes_rows = data.reference_codes_delayed
-            if not codes_rows:
-                offset = end
-                continue
+            if codes_rows:
+                full_mask = placeholder_mask[offset:end]
+                n_placeholders = int(full_mask.sum().item())
+                if n_placeholders > 0:
+                    codes = torch.tensor(codes_rows, dtype=torch.long, device=device)
+                    # Radix reuse can begin this request's live extension after a
+                    # cached reference-audio prefix. Derive the code row from the
+                    # absolute prompt position instead of request-local progress.
+                    consumed = sum(
+                        token == AUDIO_PLACEHOLDER_ID
+                        for token in req.origin_input_ids[:window_start]
+                    )
+                    if consumed + n_placeholders > len(codes_rows):
+                        raise RuntimeError(
+                            "Higgs reference-code rows do not cover the live audio "
+                            f"placeholders: consumed={consumed}, "
+                            f"live={n_placeholders}, available={len(codes_rows)}"
+                        )
+                    else:
+                        pass
+                    with torch.no_grad():
+                        embed = fused_embed(codes[consumed : consumed + n_placeholders])
+                    mask_idx = full_mask.nonzero(as_tuple=True)[0] + offset
+                    text_embeds[mask_idx] = embed.to(text_embeds.dtype)
+                else:
+                    pass
             else:
                 pass
 
-            full_mask = placeholder_mask[offset:end]
-            n_placeholders = int(full_mask.sum().item())
-            if n_placeholders == 0:
-                offset = end
-                continue
+            prompt_length = len(req.origin_input_ids)
+            generated_window_start = max(window_start, prompt_length)
+            if generated_window_start < window_end:
+                codes = self.generated_codes(data)
+                generated_start = generated_window_start - prompt_length
+                generated_end = window_end - prompt_length
+                assert generated_end <= len(codes), "Missing Higgs generated codes"
+                # note (0xtoward): a replay chunk need not end at the generated tail.
+                with torch.no_grad():
+                    embeddings = fused_embed(
+                        codes[generated_start:generated_end].to(device=device)
+                    )
+                local_start = offset + generated_window_start - window_start
+                text_embeds[local_start:end] = embeddings.to(text_embeds.dtype)
             else:
                 pass
-
-            codes = torch.tensor(codes_rows, dtype=torch.long, device=device)
-            # Radix reuse can begin this request's live extension after a
-            # cached reference-audio prefix. Derive the code row from the
-            # absolute prompt position instead of request-local progress.
-            consumed = sum(
-                token == AUDIO_PLACEHOLDER_ID
-                for token in data.req.origin_input_ids[: data.req.prefix_len]
-            )
-            if consumed + n_placeholders > len(codes_rows):
-                raise RuntimeError(
-                    "Higgs reference-code rows do not cover the live audio "
-                    f"placeholders: consumed={consumed}, "
-                    f"live={n_placeholders}, available={len(codes_rows)}"
-                )
-            else:
-                pass
-            with torch.no_grad():
-                embed = fused_embed(codes[consumed : consumed + n_placeholders])
-            mask_idx = full_mask.nonzero(as_tuple=True)[0] + offset
-            text_embeds[mask_idx] = embed.to(text_embeds.dtype)
             offset = end
 
         return text_embeds
+
+    @staticmethod
+    def generated_codes(data: HiggsSGLangRequestData) -> torch.Tensor:
+        if data.output_code_buffer is not None:
+            return data.output_code_buffer[: data.output_code_count]
+        elif data.output_codes:
+            return torch.stack(data.output_codes)
+        else:
+            return torch.empty((0, data.num_codebooks), dtype=torch.long)
 
     def collect_step_outputs(
         self,

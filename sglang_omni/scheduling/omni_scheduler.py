@@ -29,6 +29,7 @@ from functools import partial
 from http import HTTPStatus
 from itertools import islice
 from typing import Any, Callable, Generic, Literal
+from uuid import uuid4
 
 import sglang.srt.runtime_context as runtime_context
 import torch
@@ -53,6 +54,7 @@ from sglang.srt.managers.schedule_batch import (
 from sglang.srt.managers.schedule_policies.planner import SchedulePlanner
 from sglang.srt.managers.scheduler import (
     TEST_RETRACT,
+    TEST_RETRACT_INTERVAL,
     TEST_RETRACT_NO_PREFILL_BS,
     GenerationBatchResult,
 )
@@ -661,6 +663,7 @@ class OmniScheduler(Generic[RequestDataT]):
     pending_results: dict[str, PendingResult] | None = None
     queued_result_aborts: set[str] | None = None
     previous_pending_decode: PendingDecode | None = None
+    async_pending: PendingDecode | None = None
     async_decode_resolve_before_prefill: bool = False
     early_request_builds: bool = False
     draft_worker: BaseSpecWorker | None = None
@@ -3326,6 +3329,18 @@ class OmniScheduler(Generic[RequestDataT]):
         return None
 
     def update_running_batch(self, batch: ScheduleBatch) -> ScheduleBatch | None:
+        if (
+            self.async_pending is not None
+            and not batch.is_empty()
+            and (
+                (TEST_RETRACT and self.forward_ct % TEST_RETRACT_INTERVAL == 0)
+                or not batch.check_decode_mem()
+            )
+        ):
+            # note (0xtoward): commit acoustic outputs before retract frees their KV.
+            self.resolve_pending_async()
+        else:
+            pass
         if not self.enable_plain_fallback:
             return _Upstream.update_running_batch(self, batch)
         else:
@@ -6002,6 +6017,14 @@ class OmniScheduler(Generic[RequestDataT]):
 
     def _add_request_to_queue(self, req: Req, is_retracted: bool = False) -> None:
         if req.is_retracted:
+            if getattr(req, "use_private_radix_on_retract", False):
+                # note (0xtoward): private key lets retracts reuse their own prefix without sharing acoustic tail KV.
+                req.extra_key = f"{req.extra_key}:retract:{uuid4().hex}"
+                req.skip_radix_cache_insert = False
+                req._omni_prompt_only_radix = False  # noqa: leading-underscore
+                req.use_private_radix_on_retract = False
+            else:
+                pass
             compact_decode_input_history(
                 req.omni_data
             )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken

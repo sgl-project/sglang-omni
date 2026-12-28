@@ -88,6 +88,9 @@ class Zonos2ModelRunner(ModelRunner):
     def set_stream_outbox(self, outbox: Queue[OutgoingMessage] | None) -> None:
         self.outbox = outbox
 
+    def on_request_retracted(self, request_id: str) -> None:
+        self.model.decode_state_pool.release_row(request_id)
+
     # ---- FeedbackAR hooks: model-specific bodies live in callbacks.py ----
 
     def post_process_outputs(self, result, scheduler_output, outputs) -> None:
@@ -107,13 +110,40 @@ class Zonos2ModelRunner(ModelRunner):
 
     def build_prefill_embeds(self, forward_batch, requests) -> torch.Tensor:
         model = self.model
+        pool = model.decode_state_pool
         pieces = []
         for sr in requests:
             data = sr.data
             req = data.req
             prefix_len = req.prefix_len
             req_len = req.extend_len
-            rows = data.prompt_rows[prefix_len : prefix_len + req_len].to(model.device)
+            end = prefix_len + req_len
+            # note (0xtoward): Re-prefill needs full frames, not their scalar hashes.
+            assert len(data.output_codes) == len(
+                req.output_ids
+            ), "ZONOS2 frame history does not match committed tokens"
+            prompt_len = len(data.prompt_rows)
+            rows = data.prompt_rows[prefix_len:end].to(model.device)
+            n_generated = max(0, end - prompt_len)
+            if n_generated:
+                assert n_generated <= len(
+                    data.output_codes
+                ), "ZONOS2 re-prefill is missing generated frames"
+                codes = torch.stack(data.output_codes[:n_generated]).to(
+                    device=model.device, dtype=torch.long
+                )
+                generated_rows = torch.cat(
+                    [codes, codes.new_full((n_generated, 1), model.config.text_vocab)],
+                    dim=1,
+                )
+                rows = torch.cat(
+                    [rows, generated_rows[max(0, prefix_len - prompt_len) :]], dim=0
+                )
+            else:
+                pass
+            assert (
+                len(rows) == req_len
+            ), "ZONOS2 re-prefill frame count does not match extend range"
             emb = model.embed_frames(rows)
             if data.speaker_emb is not None:
                 pos = int(data.speaker_position) - prefix_len
@@ -132,6 +162,27 @@ class Zonos2ModelRunner(ModelRunner):
             else:
                 pass
             pieces.append(emb)
+            row = pool.acquire_row(sr.request_id)
+            pool.reset_row(row)
+            if n_generated:
+                pool.generation_step[row] = n_generated
+                count = min(n_generated, pool.rep_ring)
+                pool.rep_hist[row, -count:] = codes[-count:]
+                pool.rep_len[row] = count
+                hits = codes == model.config.eoa_id
+                hit_frames = hits.any(dim=1).nonzero(as_tuple=True)[0]
+                if len(hit_frames):
+                    first = int(hit_frames[0])
+                    rightmost = int(hits[first].nonzero(as_tuple=True)[0][-1])
+                    pool.eos_frame_set[row] = True
+                    pool.eos_frame_val[row] = max(0, first - rightmost)
+                    pool.eos_countdown[row] = max(
+                        0, model.n_codebooks - (n_generated - 1 - first)
+                    )
+                else:
+                    pass
+            else:
+                pass
         return torch.cat(pieces, dim=0).to(device=model.device, dtype=model.dtype)
 
     # ---- frame collection (head + batched sample + EOS + feedback) ----
@@ -353,6 +404,11 @@ class Zonos2ModelRunner(ModelRunner):
         eos_val_cpu = packed_cpu[:, n + 1]
         for i, sr in enumerate(requests):
             data = sr.data
+            # note (0xtoward): Lagged results must not extend discarded histories.
+            if data.req.finished() or self.req_is_retracted(data.req):
+                continue
+            else:
+                pass
             data.output_codes.append(codes_cpu[i].clone())
             data.eos_frame = int(eos_val_cpu[i]) if bool(eos_set_cpu[i]) else None
 
