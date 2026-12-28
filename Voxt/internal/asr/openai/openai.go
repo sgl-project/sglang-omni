@@ -273,6 +273,10 @@ func (c *Client) form(audio []byte, name string, req asr.FileRequest, responseFo
 			}
 		}
 		for _, term := range asr.FitHints(req.Hints, 0, 0) {
+			// One invalid keyword causes OpenAI to reject the whole upload.
+			if strings.ContainsAny(term, "<>") {
+				continue
+			}
 			fields = append(fields, [2]string{"keywords[]", term})
 		}
 		req.Hints = nil // The prompt carries free text only.

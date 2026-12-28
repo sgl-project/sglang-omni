@@ -507,7 +507,7 @@ func TestGPTTranscribeFile(t *testing.T) {
 	c := newClient(t, serve(t, r), asr.Config{Model: "gpt-transcribe"})
 	res, err := c.Transcribe(t.Context(), asr.FileRequest{
 		Audio: asr.Silence(time.Second), Format: "pcm", Lang: "zh-Hans", LanguageHints: []string{"zh", "en-US"},
-		Hints: []string{"Voxt", "voxt", "SGLang"}, Prompt: "A demo.",
+		Hints: []string{"Voxt", "voxt", "SGLang", "<tag>", "a>b"}, Prompt: "A demo.",
 	})
 	if err != nil || res.Text != "Voxt" || res.Lang != "zh" {
 		t.Fatalf("result %+v, %v", res, err)
