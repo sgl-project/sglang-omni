@@ -1148,7 +1148,7 @@ cd examples/sglive
 python -m gateway --front-ws ws://127.0.0.1:28900/v1/realtime
 ```
 
-When the XPU host is remote, add `-L 28900:127.0.0.1:28900` to the cookbook's `ssh` tunnel, which forwards only 28902 and 28903. The [SGLive README](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive#intel-xpu) has the setup step by step and the choice of the front's voice.
+When the XPU host is remote, add `-L 28900:127.0.0.1:28900` to the cookbook's `ssh` tunnel, which forwards only 28902 and 28903. The [SGLive README](https://github.com/sgl-project/sglang-omni/tree/main/examples/sglive#intel-xpu) has the setup step by step and the choice of the front's voice. With the gateway running, `http://127.0.0.1:8900/xpu` is the Intel XPU client, which shows the device that the 27B's server reports.
 
 **Expected result:** Spoken into the gateway as recorded 16 kHz speech, "Please fill in the form. The name is Ada Lovelace, the email is ada at example dot com. Choose the Agents track, tick the vegetarian lunch box, then submit it." makes `examples/sglive/testpage/form.html` show `SUBMITTED {"name":"Ada Lovelace","email":"ada@example.com","track":"Agents","lunch":true}`, while the front answers by voice. Over eight spoken requests on Arc Pro B60 the first action came 5.1-7.4 s after the end of speech, most of it the prefill of the 1,400-2,400-token router and screenshot prompts, and "等等" stopped a running task within 0.4-0.7 s. Only the browser mode was validated, on the Linux XPU host.
 

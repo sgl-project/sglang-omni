@@ -159,7 +159,7 @@ Validated on Linux with 24 GB Intel Arc Pro B60 cards, `torch==2.14.0+xpu` and S
    SGLIVE_DEVICE=xpu WORK_DIR=$W bash $W/src/sglang-omni/examples/sglive/scripts/serve_models.sh
    ```
 
-3. Start the gateway from this folder and open `http://127.0.0.1:8900`:
+3. Start the gateway from this folder and open the [Intel XPU client](client_xpu/README.md) at `http://127.0.0.1:8900/xpu`, or the page above at `http://127.0.0.1:8900`:
 
    ```bash
    python -m gateway --front-ws ws://127.0.0.1:28900/v1/realtime
@@ -167,7 +167,7 @@ Validated on Linux with 24 GB Intel Arc Pro B60 cards, `torch==2.14.0+xpu` and S
 
 ### Voice of the front
 
-MiniCPM-o speaks in the voice of a reference recording. To choose one, load `gateway/front_voice.py` and name a PCM16 WAV of at most 30 s and 1 MiB. The model ships some in its `assets` folder. The recording goes to the front server only.
+MiniCPM-o speaks in the voice of a reference recording, a PCM16 WAV of at most 30 s and 1 MiB. Load `gateway/front_voice.py` to choose one: `FRONT_VOICE` names the recording to start with, and `FRONT_VOICE_DIR` a folder that the Intel XPU client offers. The model ships some in its `assets` folder. A recording goes to the front server only.
 
 ```bash
 FRONT_VOICE=$W/models/MiniCPM-o-4_5/assets/nezha.wav python -m gateway \
