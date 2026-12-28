@@ -1827,7 +1827,21 @@ class DesktopPage:
             else:
                 pass
 
+        def drag_control(
+            element: AX.AXUIElementRef | None,
+        ) -> tuple[AX.AXUIElementRef, str, str] | None:
+            if element is None:
+                return None
+            else:
+                role, control = ax.control_around(element)
+            if role not in ax.SAME_ANYWHERE or not any(ax.web_pages(control)):
+                return None
+            else:
+                name = ax.explicit_label(control)
+                return (control, role, name) if name else None
+
         async def drag_is_ours() -> None:
+            """A page can answer after recovering but put a different control under the pointer."""
             page = None
             if is_chromium(target.pid):
                 page = self.clicked.setdefault(
@@ -1853,6 +1867,24 @@ class DesktopPage:
                     raise PlaywrightError(
                         "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
                     )
+                elif drag_origin is not None:
+                    (hit,) = await self.settled_hits(target, (action,))
+                    # Chromium can return the cached button until the event loop runs.
+                    await asyncio.sleep(READ_STOP_S)
+                    check_input()
+                    for element in (hit[0] if hit else None, ax.hit(*start)):
+                        if element == drag_origin[0]:
+                            continue
+                        else:
+                            current = drag_control(element)
+                        if (
+                            current
+                            and current[0] != drag_origin[0]
+                            and current[1:] != drag_origin[1:]
+                        ):
+                            raise PlaywrightError("Drag target changed before dispatch")
+                        else:
+                            pass
                 else:
                     pass
             elif bundle_id(target.pid) == APP_IDS["safari"]:
@@ -2149,6 +2181,12 @@ class DesktopPage:
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
+                drag_origin = (
+                    drag_control(ax.hit(start_x, start_y))
+                    if is_chromium(target.pid)
+                    else None
+                )
+                check_input()
                 await drag(start_x, start_y, end_x, end_y, drag_is_ours)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
