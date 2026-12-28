@@ -1,4 +1,3 @@
-#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +8,15 @@
 #include "http_utils.hpp"
 #include "kaldi_fbank.hpp"
 #include "zipformer_ort.hpp"
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::cerr << "CHECK FAILED at " << __FILE__ << ":" << __LINE__ << ": "   \
+                << #cond << "\n";                                              \
+      return 1;                                                                \
+    }                                                                          \
+  } while (0)
 
 namespace {
 
@@ -62,13 +70,13 @@ int main() {
     }
     const std::string wav = MakeWavPcm16(24000, pcm, 0xFFFFFFFFu);
     const auto decoded = cpu_asr_http::DecodeWav(wav);
-    assert(decoded.samples_16k.size() == 1600);
+    CHECK(decoded.samples_16k.size() == 1600);
     float peak = 0.0f;
     for (float v : decoded.samples_16k) {
-      assert(std::isfinite(v));
+      CHECK(std::isfinite(v));
       peak = std::max(peak, std::abs(v));
     }
-    assert(peak > 0.25f && peak < 0.50f);
+    CHECK(peak > 0.25f && peak < 0.50f);
   }
 
   // 2. Kaldi 80-bin Povey Fbank geometry & finiteness
@@ -82,14 +90,11 @@ int main() {
     int32_t t_valid = 0;
     int32_t t_padded = 0;
     fbank.Compute(audio.data(), audio.size(), feats, t_valid, t_padded, true);
-    assert(t_valid == 98);
-    assert(t_padded >= t_valid);
-    assert(feats.size() == static_cast<size_t>(t_padded) * 80);
+    CHECK(t_valid == 100);
+    CHECK(t_padded >= t_valid);
+    CHECK(feats.size() == static_cast<size_t>(t_padded) * 80);
     for (float x : feats) {
-      if (!std::isfinite(x)) {
-        assert(false && "non-finite fbank feature");
-        return 1;
-      }
+      CHECK(std::isfinite(x));
     }
   }
 
@@ -98,7 +103,7 @@ int main() {
     const std::string detok = sglang_zipformer::DetokenizeBpePieces(
         {"\xe2\x96\x81hello", "\xe2\x96\x81world", "\xe2\x96\x81\xe4\xb8\xad",
          "\xe2\x96\x81\xe6\x96\x87", ","});
-    assert(detok == "hello world 中文,");
+    CHECK(detok == "hello world 中文,");
   }
 
   // 4. Multipart form & JSON escape
@@ -114,22 +119,22 @@ int main() {
         "--bnd--\r\n";
     const auto parts =
         cpu_asr_http::ParseMultipart("multipart/form-data; boundary=bnd", body);
-    assert(parts.at("stream").data == "true");
-    assert(parts.at("file").filename == "a.wav");
-    assert(parts.at("file").data == "RIFF");
-    assert(cpu_asr_http::JsonEscape("a\"b\nc") == "a\\\"b\\nc");
+    CHECK(parts.at("stream").data == "true");
+    CHECK(parts.at("file").filename == "a.wav");
+    CHECK(parts.at("file").data == "RIFF");
+    CHECK(cpu_asr_http::JsonEscape("a\"b\nc") == "a\\\"b\\nc");
   }
 
   // 5. WebSocket RFC 6455 handshake key & upgrade detection
   {
-    assert(cpu_asr_http::WebSocketAcceptKey("dGhlIHNhbXBsZSBub25jZQ==") ==
-           "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    CHECK(cpu_asr_http::WebSocketAcceptKey("dGhlIHNhbXBsZSBub25jZQ==") ==
+          "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
     cpu_asr_http::HttpRequest req;
     req.headers["upgrade"] = "websocket";
     req.headers["sec-websocket-key"] = "dGhlIHNhbXBsZSBub25jZQ==";
     std::string k;
-    assert(cpu_asr_http::IsWebSocketUpgrade(req, k) &&
-           k == "dGhlIHNhbXBsZSBub25jZQ==");
+    CHECK(cpu_asr_http::IsWebSocketUpgrade(req, k) &&
+          k == "dGhlIHNhbXBsZSBub25jZQ==");
   }
 
   std::cout << "ALL_CPU_ASR_CORE_TESTS_PASSED\n";

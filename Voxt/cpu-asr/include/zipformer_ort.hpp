@@ -470,10 +470,13 @@ public:
     alignas(32) float dec_vec[512];
     RunDecoderCached(t0, t1, dec_vec);
 
+    constexpr int32_t kMaxSymbolsPerFrame = 8;
     for (int32_t k = 0; k < nf; ++k) {
       const float *ek = enc_out + static_cast<size_t>(k) * 512;
-      int32_t tid = RunJoinerArgmax(ek, dec_vec);
-      if (tid > 0 && static_cast<size_t>(tid) < id2token_.size()) {
+      for (int32_t sym = 0; sym < kMaxSymbolsPerFrame; ++sym) {
+        int32_t tid = RunJoinerArgmax(ek, dec_vec);
+        if (tid <= 0 || static_cast<size_t>(tid) >= id2token_.size())
+          break;
         if (tid != 1)
           pieces.push_back(id2token_[tid]); // skip <sos/eos>=1 if ever emitted
         t0 = t1;
@@ -514,6 +517,7 @@ private:
     uint64_t key = UINT64_MAX;
     std::array<float, 512> val{};
   };
+  mutable std::mutex dec_cache_mu_;
   mutable std::vector<DecCacheEntry> dec_cache_;
 
   // Joiner weights
@@ -660,10 +664,13 @@ private:
     size_t slot = ((static_cast<size_t>(t0) * 1315423911u) ^
                    (static_cast<size_t>(t1) * 2654435761u)) &
                   2047u;
-    auto &entry = dec_cache_[slot];
-    if (entry.key == key) {
-      std::memcpy(out512, entry.val.data(), 512 * sizeof(float));
-      return;
+    {
+      std::lock_guard<std::mutex> lk(dec_cache_mu_);
+      const auto &entry = dec_cache_[slot];
+      if (entry.key == key) {
+        std::memcpy(out512, entry.val.data(), 512 * sizeof(float));
+        return;
+      }
     }
 
     alignas(32) float z0[512]{};
@@ -757,8 +764,12 @@ private:
       }
 #endif
     }
-    entry.key = key;
-    std::memcpy(entry.val.data(), out512, 512 * sizeof(float));
+    {
+      std::lock_guard<std::mutex> lk(dec_cache_mu_);
+      auto &entry = dec_cache_[slot];
+      std::memcpy(entry.val.data(), out512, 512 * sizeof(float));
+      entry.key = key;
+    }
   }
 
   int32_t RunJoinerArgmax(const float *enc512, const float *dec512) const {

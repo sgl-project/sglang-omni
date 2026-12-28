@@ -1,7 +1,15 @@
 #include "postprocess.hpp"
-#include <cassert>
 #include <iostream>
 #include <vector>
+
+#define CHECK(cond)                                                            \
+  do {                                                                         \
+    if (!(cond)) {                                                             \
+      std::cerr << "CHECK FAILED at " << __FILE__ << ":" << __LINE__ << ": "   \
+                << #cond << "\n";                                              \
+      return 1;                                                                \
+    }                                                                          \
+  } while (0)
 
 struct Case {
   std::string in;
@@ -37,27 +45,26 @@ int main() {
       ++fail;
     }
   }
-  assert(cpu_asr::SmartJoinChunks({"例如，北京", "今天天气不错"}) ==
-         "例如，北京今天天气不错");
-  assert(cpu_asr::SmartJoinChunks({"Hello world", "Next sentence"}) ==
-         "Hello world Next sentence");
-  assert(cpu_asr::SmartJoinChunks({"使用", "TensorRT"}) == "使用 TensorRT");
-  assert(cpu_asr::SmartJoinChunks({
-             "and fretting each other.",
-             "instead of pulling this way and fretting each other to death",
-         }) == "and fretting each other. instead of pulling this way and "
-               "fretting each other to death");
-  assert(
-      cpu_asr::SmartJoinChunks({
-          "instead of pulling this way and that way and fretting each other.",
-          "instead of pulling this way and that way and fretting each other to "
-          "death",
-      }) == "instead of pulling this way and that way and fretting each other. "
-            "to death");
-  assert(cpu_asr::SmartJoinChunks(
-             {"中国的古代的不同时期各有特点", "期各有特点还有很多王朝"}) ==
-         "中国的古代的不同时期各有特点还有很多王朝");
-  assert(
+  CHECK(cpu_asr::SmartJoinChunks({"例如，北京", "今天天气不错"}) ==
+        "例如，北京今天天气不错");
+  CHECK(cpu_asr::SmartJoinChunks({"Hello world", "Next sentence"}) ==
+        "Hello world Next sentence");
+  CHECK(cpu_asr::SmartJoinChunks({"使用", "TensorRT"}) == "使用 TensorRT");
+  CHECK(cpu_asr::SmartJoinChunks({
+            "and fretting each other.",
+            "instead of pulling this way and fretting each other to death",
+        }) == "and fretting each other. instead of pulling this way and "
+              "fretting each other to death");
+  CHECK(cpu_asr::SmartJoinChunks({
+            "instead of pulling this way and that way and fretting each other.",
+            "instead of pulling this way and that way and fretting each other "
+            "to death",
+        }) == "instead of pulling this way and that way and fretting each "
+              "other. to death");
+  CHECK(cpu_asr::SmartJoinChunks(
+            {"中国的古代的不同时期各有特点", "期各有特点还有很多王朝"}) ==
+        "中国的古代的不同时期各有特点还有很多王朝");
+  CHECK(
       cpu_asr::SmartJoinChunks({"She heard V. V. V. V. V. V. V. Montmartre"}) ==
       "She heard V. Montmartre");
   if (fail != 0)

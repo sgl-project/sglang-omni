@@ -370,6 +370,7 @@ public:
   }
 
   ~Engine() {
+    vad_cache_.clear();
     if (vad_)
       SherpaOnnxDestroyVoiceActivityDetector(vad_);
   }
@@ -388,40 +389,110 @@ public:
     return stream_vad_.get();
   }
 
-  std::vector<SegmentSpan> DetectSpeech(const std::vector<float> &audio) {
+  struct VadOptions {
+    float threshold = 0.35f;
+    float min_speech_duration = 0.15f;
+    float min_silence_duration = 0.25f;
+    float speech_pad_s = 0.0f;
+  };
+
+  VadOptions DefaultVadOptions() const {
+    return {cfg_.vad_threshold, cfg_.vad_min_speech, cfg_.vad_min_silence,
+            0.0f};
+  }
+
+  std::vector<SegmentSpan> DetectSpeech(const std::vector<float> &audio,
+                                        const VadOptions *opts = nullptr) {
     std::vector<SegmentSpan> segs;
     if (!vad_) {
       if (!audio.empty())
         segs.push_back({0, static_cast<int64_t>(audio.size())});
       return segs;
     }
+    const VadOptions eff = opts ? *opts : DefaultVadOptions();
+    auto same_vad_cfg = [](const VadOptions &a, const VadOptions &b) {
+      return std::abs(a.threshold - b.threshold) <= 1e-5f &&
+             std::abs(a.min_speech_duration - b.min_speech_duration) <= 1e-5f &&
+             std::abs(a.min_silence_duration - b.min_silence_duration) <= 1e-5f;
+    };
+    const bool custom_vad = opts && !same_vad_cfg(eff, DefaultVadOptions());
     std::lock_guard<std::mutex> lock(vad_mu_);
-    SherpaOnnxVoiceActivityDetectorReset(vad_);
+    const SherpaOnnxVoiceActivityDetector *active_vad = vad_;
+    if (custom_vad && !vad_path_loaded_.empty()) {
+      auto it = std::find_if(vad_cache_.begin(), vad_cache_.end(),
+                             [&](const CachedVad &entry) {
+                               return same_vad_cfg(entry.opts, eff);
+                             });
+      if (it == vad_cache_.end()) {
+        SherpaOnnxVadModelConfig vcfg;
+        std::memset(&vcfg, 0, sizeof(vcfg));
+        vcfg.silero_vad.model = vad_path_loaded_.c_str();
+        vcfg.silero_vad.threshold = eff.threshold;
+        vcfg.silero_vad.min_silence_duration = eff.min_silence_duration;
+        vcfg.silero_vad.min_speech_duration = eff.min_speech_duration;
+        vcfg.silero_vad.max_speech_duration = cfg_.vad_max_speech;
+        vcfg.silero_vad.window_size = 512;
+        vcfg.sample_rate = 16000;
+        vcfg.num_threads = 1;
+        vcfg.provider = "cpu";
+        VadPtr created(SherpaOnnxCreateVoiceActivityDetector(&vcfg, 180.0f),
+                       &SherpaOnnxDestroyVoiceActivityDetector);
+        if (!created) {
+          throw std::runtime_error(
+              "failed to create voice activity detector for request options");
+        }
+        // Cache up to 4 request tunings so alternating normal and anySpeech
+        // requests reuse their Silero sessions instead of rebuilding them.
+        if (vad_cache_.size() >= 4)
+          vad_cache_.erase(vad_cache_.begin());
+        vad_cache_.push_back({eff, std::move(created)});
+        active_vad = vad_cache_.back().vad.get();
+      } else {
+        active_vad = it->vad.get();
+      }
+    }
+    SherpaOnnxVoiceActivityDetectorReset(active_vad);
     constexpr int32_t kWin = 512;
     size_t i = 0;
     while (i < audio.size()) {
       const int32_t chunk =
           static_cast<int32_t>(std::min<size_t>(kWin, audio.size() - i));
-      SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad_, audio.data() + i,
-                                                    chunk);
-      while (!SherpaOnnxVoiceActivityDetectorEmpty(vad_)) {
+      SherpaOnnxVoiceActivityDetectorAcceptWaveform(active_vad,
+                                                    audio.data() + i, chunk);
+      while (!SherpaOnnxVoiceActivityDetectorEmpty(active_vad)) {
         const SherpaOnnxSpeechSegment *seg =
-            SherpaOnnxVoiceActivityDetectorFront(vad_);
+            SherpaOnnxVoiceActivityDetectorFront(active_vad);
         if (seg && seg->n > 0)
           segs.push_back({seg->start, seg->start + seg->n});
         SherpaOnnxDestroySpeechSegment(seg);
-        SherpaOnnxVoiceActivityDetectorPop(vad_);
+        SherpaOnnxVoiceActivityDetectorPop(active_vad);
       }
       i += static_cast<size_t>(chunk);
     }
-    SherpaOnnxVoiceActivityDetectorFlush(vad_);
-    while (!SherpaOnnxVoiceActivityDetectorEmpty(vad_)) {
+    SherpaOnnxVoiceActivityDetectorFlush(active_vad);
+    while (!SherpaOnnxVoiceActivityDetectorEmpty(active_vad)) {
       const SherpaOnnxSpeechSegment *seg =
-          SherpaOnnxVoiceActivityDetectorFront(vad_);
+          SherpaOnnxVoiceActivityDetectorFront(active_vad);
       if (seg && seg->n > 0)
         segs.push_back({seg->start, seg->start + seg->n});
       SherpaOnnxDestroySpeechSegment(seg);
-      SherpaOnnxVoiceActivityDetectorPop(vad_);
+      SherpaOnnxVoiceActivityDetectorPop(active_vad);
+    }
+    if (eff.speech_pad_s > 0.0f && !segs.empty()) {
+      const int64_t pad = static_cast<int64_t>(eff.speech_pad_s * 16000.0f);
+      const int64_t limit = static_cast<int64_t>(audio.size());
+      std::vector<SegmentSpan> merged;
+      merged.reserve(segs.size());
+      for (const auto &s : segs) {
+        const int64_t st = std::max<int64_t>(0, s.start_sample - pad);
+        const int64_t en = std::min<int64_t>(limit, s.end_sample + pad);
+        if (!merged.empty() && st <= merged.back().end_sample) {
+          merged.back().end_sample = std::max(merged.back().end_sample, en);
+        } else {
+          merged.push_back({st, en});
+        }
+      }
+      segs.swap(merged);
     }
     return segs;
   }
@@ -609,7 +680,15 @@ private:
   RecognizerPool primary_pool_;
   RecognizerPool chunk_pool_;
   bool separate_pools_ = false;
+  using VadPtr =
+      std::unique_ptr<const SherpaOnnxVoiceActivityDetector,
+                      decltype(&SherpaOnnxDestroyVoiceActivityDetector)>;
+  struct CachedVad {
+    VadOptions opts;
+    VadPtr vad;
+  };
   const SherpaOnnxVoiceActivityDetector *vad_ = nullptr;
+  std::vector<CachedVad> vad_cache_;
   std::string vad_path_loaded_;
   std::once_flag stream_vad_once_;
   std::unique_ptr<sglang_silero::SileroStreamScorer> stream_vad_;
@@ -804,7 +883,31 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
     }
     try {
       const auto wav = DecodeWav(fit->second.data);
-      const auto segs = engine->DetectSpeech(wav.samples_16k);
+      auto opts = engine->DefaultVadOptions();
+      auto parse_float = [&](const char *key, float &dst, float scale,
+                             bool probability) {
+        auto it = parts.find(key);
+        if (it == parts.end() || it->second.data.empty())
+          return;
+        size_t parsed = 0;
+        const float val = std::stof(it->second.data, &parsed);
+        if (parsed != it->second.data.size() || !std::isfinite(val))
+          throw std::invalid_argument(std::string(key) + " must be a number");
+        if (probability && (val < 0.0f || val > 1.0f))
+          throw std::invalid_argument(std::string(key) +
+                                      " must be a number in [0, 1]");
+        if (!probability && val < 0.0f)
+          throw std::invalid_argument(std::string(key) +
+                                      " must be non-negative");
+        dst = val * scale;
+      };
+      parse_float("threshold", opts.threshold, 1.0f, true);
+      parse_float("min_speech_duration_ms", opts.min_speech_duration, 1e-3f,
+                  false);
+      parse_float("min_silence_duration_ms", opts.min_silence_duration, 1e-3f,
+                  false);
+      parse_float("speech_pad_ms", opts.speech_pad_s, 1e-3f, false);
+      const auto segs = engine->DetectSpeech(wav.samples_16k, &opts);
       std::ostringstream js;
       js << "{\"sample_rate\":16000,\"timestamps\":[";
       for (size_t i = 0; i < segs.size(); ++i) {
@@ -815,8 +918,14 @@ void HandleClient(sock_t client, Engine *engine, const ServerConfig *cfg) {
       }
       js << "]}";
       SendHttpJson(client, 200, "OK", js.str());
-    } catch (const std::exception &e) {
+    } catch (const std::invalid_argument &e) {
       SendHttpJson(client, 400, "Bad Request",
+                   "{\"detail\":\"" + JsonEscape(e.what()) + "\"}");
+    } catch (const std::out_of_range &) {
+      SendHttpJson(client, 400, "Bad Request",
+                   "{\"detail\":\"an option is out of range\"}");
+    } catch (const std::exception &e) {
+      SendHttpJson(client, 500, "Internal Server Error",
                    "{\"detail\":\"" + JsonEscape(e.what()) + "\"}");
     }
     return;
