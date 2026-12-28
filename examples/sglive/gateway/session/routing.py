@@ -2115,43 +2115,50 @@ class Routing:
                         raise
                     result = {"status": "uncertain", "message": str(exc)}
             elif kind == "type_text":
-                if not DESKTOP:
-                    executor = self.executor
-                    target = executor.tabs.typing_target
-                    # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
-                    try:
-                        async with asyncio.timeout(0.6):
-                            while executor.may_act.is_set():
-                                try:
-                                    focused = await executor.read_pressed(
-                                        "e=>[!!e&&!e.matches('body,html')]"
-                                    )
-                                except PlaywrightError:
-                                    focused = []
-                                if focused == [True]:
-                                    break
-                                else:
-                                    await asyncio.sleep(0.02)
-                    except TimeoutError:
+                executor = self.executor
+                try:
+                    if not DESKTOP:
+                        target = executor.tabs.typing_target
+                        # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+                        try:
+                            async with asyncio.timeout(0.6):
+                                while executor.may_act.is_set():
+                                    try:
+                                        focused = await executor.read_pressed(
+                                            "e=>[!!e&&!e.matches('body,html')]"
+                                        )
+                                    except PlaywrightError:
+                                        focused = []
+                                    if focused == [True]:
+                                        break
+                                    else:
+                                        await asyncio.sleep(0.02)
+                        except TimeoutError:
+                            pass
+                        while not executor.may_act.is_set():
+                            await executor.may_act.wait()
+                        if executor.stopped.is_set():
+                            return
+                        pending = executor.untyped_dictation
+                        executor.untyped_dictation = None
+                        if executor.tabs.typing_target != target or (
+                            pending and pending[0] != target
+                        ):
+                            self.typed_target = None
+                            answer = (
+                                "页面变了，这句没有输入。"
+                                if CJK_CHARACTER.search(action["text"])
+                                else "The page changed. This sentence was not typed."
+                            )
+                            result = {"status": "failed", "message": answer}
+                    if result["status"] == "succeeded":
+                        await executor.enter_text(action["text"])
+                finally:
+                    # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
+                    if executor.handles:
+                        await asyncio.shield(executor.release())
+                    else:
                         pass
-                    while not executor.may_act.is_set():
-                        await executor.may_act.wait()
-                    if executor.stopped.is_set():
-                        return
-                    pending = executor.untyped_dictation
-                    executor.untyped_dictation = None
-                    if executor.tabs.typing_target != target or (
-                        pending and pending[0] != target
-                    ):
-                        self.typed_target = None
-                        answer = (
-                            "页面变了，这句没有输入。"
-                            if CJK_CHARACTER.search(action["text"])
-                            else "The page changed. This sentence was not typed."
-                        )
-                        result = {"status": "failed", "message": answer}
-                if result["status"] == "succeeded":
-                    await self.executor.enter_text(action["text"])
             elif kind == "press_key":
                 if key_target is not None and key_target != self.tabs.typing_target:
                     raise PlaywrightError("The page changed before the dictation key")
