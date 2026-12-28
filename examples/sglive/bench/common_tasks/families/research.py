@@ -47,7 +47,7 @@ def answer(text: str, *clicks: str) -> Script:
 
 def trim_decimal_zeros(text: str, unit: str) -> str:
     text = unicodedata.normalize("NFKC", text).casefold()
-    text = re.sub(r"(?:\bnot\s+|不是|并非|而非|[−-])\s*\d+\.\d0+(?!\d)", " ", text)
+    text = re.sub(r"(?:\bnot\s+|(?:不是|并非|而非|−)\s*|-)\d+\.\d0+(?!\d)", " ", text)
     return re.sub(rf"(\.\d)0+(?=\s*(?:{unit}|$|[.,;!?()。！？、]))", r"\1", text)
 
 
