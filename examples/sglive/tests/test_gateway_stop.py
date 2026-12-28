@@ -849,6 +849,65 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             release.set()
             await asyncio.wait_for(asyncio.gather(first, second), timeout=5)
 
+    async def test_escape_during_cleanup_still_silences_a_new_reply(self) -> None:
+        """Escape during the cleanup only waited, so a reply that began meanwhile kept talking."""
+        gateway = self.gateway
+        gateway.tts = AsyncMock()
+        cleaning, release = asyncio.Event(), asyncio.Event()
+        gateway.task = self.cleaning_task(cleaning, release)
+        await asyncio.sleep(0)
+        gateway.on_input(False)
+        first = gateway.input_stop
+        await asyncio.wait_for(cleaning.wait(), timeout=5)
+        gateway.tts.cancel.reset_mock()
+        gateway.on_input(True)
+        second = gateway.input_stop
+        try:
+            for _ in range(5):
+                await asyncio.sleep(0)
+            gateway.tts.cancel.assert_awaited_once()
+            self.assertEqual(gateway.tts.cancel.await_args.args[0], "key")
+            gateway.broadcast.assert_not_awaited()
+        finally:
+            release.set()
+            await asyncio.wait_for(asyncio.gather(first, second), timeout=5)
+        gateway.broadcast.assert_awaited_once()
+        self.assertEqual(gateway.broadcast.await_args.args[0]["reason"], "key")
+
+    async def test_escape_slower_than_the_first_stop_reports_nothing_more(
+        self,
+    ) -> None:
+        gateway = self.gateway
+        audio = asyncio.Event()
+
+        async def cancel_audio(reason: str, **options: bool) -> None:
+            if reason == "key":
+                await audio.wait()
+            else:
+                pass
+
+        gateway.tts = AsyncMock()
+        gateway.tts.cancel.side_effect = cancel_audio
+        cleaning, release = asyncio.Event(), asyncio.Event()
+        gateway.task = self.cleaning_task(cleaning, release)
+        await asyncio.sleep(0)
+        gateway.on_input(False)
+        first = gateway.input_stop
+        await asyncio.wait_for(cleaning.wait(), timeout=5)
+        gateway.on_input(True)
+        second = gateway.input_stop
+        try:
+            await asyncio.sleep(0)
+            release.set()
+            await asyncio.wait_for(first, timeout=5)
+            gateway.broadcast.assert_awaited_once()
+            self.assertEqual(gateway.broadcast.await_args.args[0]["reason"], "key")
+        finally:
+            release.set()
+            audio.set()
+            await asyncio.wait_for(second, timeout=5)
+        gateway.broadcast.assert_awaited_once()
+
     async def test_escape_during_disconnect_cleanup_keeps_its_reason(self) -> None:
         gateway = self.gateway
         cleaning, release = asyncio.Event(), asyncio.Event()
