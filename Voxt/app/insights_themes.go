@@ -31,11 +31,11 @@ type insightsTheme struct {
 // insightsThemes are the looks, the first six the cards' own, in their
 // order: a painted background and a paper one in turn.
 var insightsThemes = [...]insightsTheme{
-	{shareBackground{false, "#4F6FE8", "#9A7CF2", "#FFAE86"}, "#FFFFFF", "#6C63E8", [3]string{"#4F6FE8", "#9A7CF2", "#EE8468"}, false}, // iris: Voxt's own
+	{shareBackground{false, "#F3F7F5", "#F3F7F5", "#F3F7F5"}, "#0E1C19", "#007E68", [3]string{"#007E68", "#0D9384", "#12B896"}, false}, // the app's own palette
 	{shareBackground{false, "#2347C5", "", ""}, "#EEF3FF", "#2F5BE0", [3]string{"#2347C5", "#3F7BEA", "#35B4E4"}, true},                // blue paper
 	{shareBackground{false, "#FF9A3D", "#F4623A", "#D63C5E"}, "#FFF6E3", "#F0562F", [3]string{"#FA8A34", "#F4623A", "#D63C5E"}, false}, // ember
 	{shareBackground{false, "#355037", "", ""}, "#F6F2DF", "#3E7A46", [3]string{"#2F6B3F", "#4E8F4A", "#9CB84A"}, true},                // green paper
-	{shareBackground{true, "#15131D", "#1D1A2B", "#2C2247"}, "#FFFFFF", "#6FE3C4", [3]string{"#6FE3C4", "#6FBDF2", "#B3A4FA"}, false},  // night
+	{shareBackground{true, "#0F1A19", "#0F1A19", "#0F1A19"}, "#E3F0ED", "#2BCFAC", [3]string{"#2BCFAC", "#3FDABC", "#5DF0CE"}, false},  // the app's own dark palette
 	{shareBackground{false, "#3A1A8C", "", ""}, "#F3EEFF", "#6A3FD0", [3]string{"#4A25B0", "#7A4FE0", "#D060C8"}, true},                // violet paper
 	{shareBackground{false, "#0B7F78", "#14A08C", "#63CFA4"}, "#EFFFF8", "#0F9C8A", [3]string{"#0B7F78", "#14A08C", "#3DBE8A"}, false}, // lagoon
 	{shareBackground{false, "#04646F", "", ""}, "#ECFBFA", "#0B8A94", [3]string{"#04646F", "#0E93A0", "#3DBE8A"}, true},                // teal paper
@@ -52,6 +52,49 @@ type insightsInks struct {
 	Title, Soft, Ink, Muted, Accent, Track, On ui.Color
 	Marks                                      [3]ui.Color
 	Dark                                       bool
+	App                                        bool
+	Panel, PanelLine                           ui.Color
+}
+
+const insightsThemeAppDark = 4
+
+// insightsThemeFor follows the app's appearance for its own default face.
+func insightsThemeFor(t *ui.Theme, theme int) int {
+	if theme == 0 && t.Dark {
+		return insightsThemeAppDark
+	}
+	return theme
+}
+
+func insightsAppTokens(t *ui.Theme, theme int) *tokens {
+	dark := t.Dark || theme == insightsThemeAppDark
+	if dark == t.Dark {
+		return tok(t)
+	}
+	return paletteTokens("", dark)
+}
+
+func insightsAppInks(k *tokens, dark bool) insightsInks {
+	panel, panelLine := k.Raised, ui.Color{}
+	if dark {
+		panel, panelLine = k.Ink(.035), k.Ink(.07)
+	}
+	return insightsInks{
+		Title: k.Text, Soft: k.Text2, Ink: k.Text, Muted: k.Text2,
+		Accent: k.Accent, Track: k.Accent.Alpha(activityEmpty), On: k.OnAccent,
+		Marks: [3]ui.Color{k.Accent, k.Accent.Mix(k.Live, .5), k.Live},
+		Dark:  dark, App: true, Panel: panel, PanelLine: panelLine,
+	}
+}
+
+func insightsThemeInksFor(c *ui.Context, theme int) insightsInks {
+	t := c.Theme()
+	theme = insightsThemeFor(t, theme)
+	if theme == 0 || theme == insightsThemeAppDark {
+		dark := t.Dark || theme == insightsThemeAppDark
+		return insightsAppInks(insightsAppTokens(t, theme), dark)
+	}
+	return insightsThemeInks(theme)
 }
 
 func insightsThemeInks(theme int) insightsInks {
@@ -85,6 +128,9 @@ func (inks insightsInks) gradient(angle float32) ui.LinearGradient {
 // insightsTile is a panel on the card: white, or glass on a dark theme.
 func insightsTile(c *ui.Context, inks insightsInks) ui.Element {
 	e := ui.Column(c).Radius(18)
+	if inks.App {
+		return e.Background(inks.Panel).Border(1, inks.PanelLine)
+	}
 	if inks.Dark {
 		return e.Background(shareWhite.Alpha(.08)).Border(1, shareWhite.Alpha(.12))
 	}
@@ -94,19 +140,27 @@ func insightsTile(c *ui.Context, inks insightsInks) ui.Element {
 // insightsBackdrop is the card's background (its theme's colors, or its
 // paper) and, over it, its mark.
 func insightsBackdrop(c *ui.Context, face *insightsFaceViewState) {
-	th := insightsThemes[face.Theme%len(insightsThemes)]
-	var background *ui.Bitmap
-	if th.Paper {
-		background = insightsPaperBitmap(th.A)
+	theme := insightsThemeFor(c.Theme(), face.Theme)
+	paper := false
+	if theme == 0 || theme == insightsThemeAppDark {
+		k := insightsAppTokens(c.Theme(), theme)
+		ui.Box(c.Key("insights-bg")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Background(k.Bg)
 	} else {
-		background = sharePaintedBackground(th.shareBackground, insightsCardW, insightsCardH)
+		th := insightsThemes[theme%len(insightsThemes)]
+		paper = th.Paper
+		var background *ui.Bitmap
+		if th.Paper {
+			background = insightsPaperBitmap(th.A)
+		} else {
+			background = sharePaintedBackground(th.shareBackground, insightsCardW, insightsCardH)
+		}
+		ui.Image(c.Key("insights-bg"), background).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH)
 	}
-	ui.Image(c.Key("insights-bg"), background).Absolute().Left(0).Top(0).Size(insightsCardW, insightsCardH)
 	strength := float32(1)
-	if th.Dark {
+	if c.Theme().Dark || theme == insightsThemeAppDark {
 		strength = .5
 	}
-	ui.Image(c.Key("insights-mark"), insightsMarkBitmap(face.Kind, th.Paper)).Absolute().Left(0).Top(0).Size(insightsCardW, insightsCardH).Opacity(strength)
+	ui.Image(c.Key("insights-mark"), insightsMarkBitmap(face.Kind, paper)).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Opacity(strength)
 }
 
 // insightsProgress is how far an entrance that starts at start and takes
