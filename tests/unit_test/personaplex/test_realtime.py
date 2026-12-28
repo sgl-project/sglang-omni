@@ -23,9 +23,11 @@ from sglang_omni.models.personaplex.config import (
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.realtime import (
     PersonaPlexOutputConverter,
+    PersonaPlexRealtimeAdapter,
     build_session_request,
     create_realtime_deployment,
 )
+from sglang_omni.models.personaplex.session_hooks import SILENCES_AGENT
 from sglang_omni.models.personaplex.stages import (
     VOICE_PROMPT_CACHE_MAX_BYTES,
     prompt_preparer,
@@ -43,11 +45,13 @@ from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
+    OutputEvent,
     ResponseFinished,
     ResponseStarted,
     TextDelta,
     TextFinished,
 )
+from sglang_omni.serve.realtime.types import Unit
 from sglang_omni.utils.imports import import_string
 from tests.unit_test.fixtures.personaplex_checkpoint import (
     MOSHI_DEPFORMER_STEPS,
@@ -130,8 +134,7 @@ def test_the_deployment_takes_24khz_audio_in_80ms_units_up_to_max_sessions_calls
     assert capabilities.tail_policy == "pad"
     assert capabilities.voices == ("NATF2", "NATM1")
     assert set(capabilities.sampling_parameters) >= {"temperature", "audio_top_k"}
-    # Note (ruoyu): The adapter answers response.cancel with not_supported, so a page must treat its stop button as a local mute.
-    assert capabilities.supports_cancel is False
+    assert capabilities.supports_cancel is True
     assert capabilities.reports_unit_lateness is True
     assert deployment.max_connections == 2
 
@@ -280,6 +283,161 @@ class ScriptedPipeline:
 
     async def close_session(self, session_identity: SessionIdentity) -> None:
         self.outputs.put_nowait(None)
+
+
+def is_silencing(chunk: TimedChunk) -> bool:
+    return isinstance(chunk.payload, dict) and chunk.payload[SILENCES_AGENT]
+
+
+async def open_scripted_call(
+    model_dir: str, pipeline: ScriptedPipeline, *, silence_frames: int
+) -> tuple[PersonaPlexRealtimeAdapter, list[OutputEvent]]:
+    config = PersonaPlexSessionPipelineConfig(
+        model_path=model_dir, cancel_silence_frames=silence_frames
+    )
+    adapter = create_realtime_deployment(Client(pipeline), config).adapter_factory()
+    events: list[OutputEvent] = []
+
+    async def record(event: OutputEvent, unit: Unit | None = None) -> None:
+        events.append(event)
+
+    await adapter.open(
+        "call",
+        {"audio": {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE}}}},
+        record,
+    )
+    return adapter, events
+
+
+def caller_unit(index: int) -> Unit:
+    return Unit(
+        index=index,
+        start_sample=index * SAMPLES_PER_FRAME,
+        pcm=bytes([index]) * UNIT_BYTES,
+        real_samples=SAMPLES_PER_FRAME,
+    )
+
+
+def test_cancelling_ends_the_response_and_the_model_still_hears_every_frame(
+    model_dir: str,
+) -> None:
+    async def run() -> tuple[list[TimedChunk], list[list[OutputEvent]]]:
+        pipeline = ScriptedPipeline()
+        adapter, events = await open_scripted_call(
+            model_dir, pipeline, silence_frames=2
+        )
+        per_step: list[list[OutputEvent]] = []
+        for index in range(8):
+            await adapter.process(caller_unit(index))
+            if index in (1, 5):
+                per_step.append(events.copy())
+                events.clear()
+                await adapter.cancel()
+                await adapter.cancel()
+                per_step.append(events.copy())
+                events.clear()
+            else:
+                pass
+        per_step.append(events.copy())
+        await adapter.close()
+        return pipeline.appended, per_step
+
+    appended, (first, cancelled, second, cancelled_again, last) = asyncio.run(run())
+
+    assert [is_silencing(chunk) for chunk in appended] == [
+        index in (2, 3, 6, 7) for index in range(8)
+    ]
+    assert [
+        chunk.payload["pcm"] if is_silencing(chunk) else chunk.payload
+        for chunk in appended
+    ] == [caller_unit(index).pcm for index in range(8)]
+    for events, text in ((cancelled, "w0 w1 "), (cancelled_again, "w4 w5 ")):
+        assert [type(event) for event in events] == [
+            TextFinished,
+            AudioFinished,
+            ResponseFinished,
+        ]
+        assert (events[-1].status, events[-1].reason) == (
+            "cancelled",
+            "client_cancelled",
+        )
+        assert events[-1].text == text
+    assert [event.response_id for event in (first[0], second[0])] == [
+        cancelled[-1].response_id,
+        cancelled_again[-1].response_id,
+    ]
+    assert first[0].response_id != second[0].response_id
+    assert sum(isinstance(event, AudioDelta) for event in second) == 2
+    assert last == []
+
+
+def test_cancelling_during_a_unit_withholds_that_units_output(model_dir: str) -> None:
+    class HeldPipeline(ScriptedPipeline):
+        def __init__(self) -> None:
+            super().__init__()
+            self.reached = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            if chunk.seq == 1:
+                self.reached.set()
+                await self.release.wait()
+            else:
+                pass
+            return await super().append_session(session_identity, chunk)
+
+    async def run() -> list[OutputEvent]:
+        pipeline = HeldPipeline()
+        adapter, events = await open_scripted_call(
+            model_dir, pipeline, silence_frames=1
+        )
+        await adapter.process(caller_unit(0))
+        in_flight = asyncio.create_task(adapter.process(caller_unit(1)))
+        await pipeline.reached.wait()
+        await adapter.cancel()
+        assert isinstance(events[-1], ResponseFinished)
+        cancelled_at = len(events)
+        pipeline.release.set()
+        await in_flight
+        await adapter.process(caller_unit(2))
+        assert len(events) == cancelled_at
+        await adapter.process(caller_unit(3))
+        await adapter.close()
+        return events[cancelled_at:]
+
+    resumed = asyncio.run(run())
+
+    assert [type(event) for event in resumed] == [
+        ResponseStarted,
+        TextDelta,
+        AudioDelta,
+    ]
+    assert resumed[1].text == "w3 "
+
+
+def test_cancelling_before_any_reply_leaves_the_call_alone(model_dir: str) -> None:
+    async def run() -> tuple[list[TimedChunk], list[OutputEvent]]:
+        pipeline = ScriptedPipeline()
+        adapter, events = await open_scripted_call(
+            model_dir, pipeline, silence_frames=2
+        )
+        await adapter.cancel()
+        assert events == []
+        await adapter.process(caller_unit(0))
+        await adapter.close()
+        return pipeline.appended, events
+
+    appended, events = asyncio.run(run())
+
+    assert not is_silencing(appended[0])
+    assert isinstance(events[0], ResponseStarted)
 
 
 @pytest.mark.parametrize("is_cpu", [False, True])

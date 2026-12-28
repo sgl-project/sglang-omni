@@ -296,6 +296,8 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
     }
 
     max_sessions: int = Field(default=1, ge=1)
+    # Frames the agent stays silent for after response.cancel.
+    cancel_silence_frames: int = Field(default=12, ge=1)
     # Note (Junnan Li): None keeps the offline default voice and role prompt.
     voice: str | None = None
     instructions: str | None = None

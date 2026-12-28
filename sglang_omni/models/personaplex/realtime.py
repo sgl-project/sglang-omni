@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from sglang_omni.client.client import Client
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
@@ -10,10 +12,11 @@ from sglang_omni.models.personaplex.config import (
     PersonaPlexSessionSampling,
 )
 from sglang_omni.models.personaplex.prompts import is_moshi_checkpoint, packaged_voices
+from sglang_omni.models.personaplex.session_hooks import SILENCES_AGENT
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import OutputChunk
+from sglang_omni.proto.session import OutputChunk, TimedChunk
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
@@ -25,12 +28,17 @@ from sglang_omni.serve.realtime.output import (
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
+    ResponseStatus,
     TextDelta,
     TextFinished,
 )
 from sglang_omni.serve.realtime.overlapped import OverlappedFramesAdapter
 from sglang_omni.serve.realtime.schema import SessionConfiguration
-from sglang_omni.serve.realtime.types import MS_PER_SECOND, Capabilities
+from sglang_omni.serve.realtime.types import (
+    MS_PER_SECOND,
+    Capabilities,
+    Unit,
+)
 from sglang_omni.utils.cpu import shorten_scheduler_slice
 
 
@@ -62,23 +70,32 @@ def build_session_request(
 
 class PersonaPlexOutputConverter:
     """The agent's side of a session is one response: its audio every frame and the
-    words it speaks as it speaks them, finished when the caller's input ends."""
+    words it speaks as it speaks them, finished when the caller's input ends or the
+    client cancels it. The output after a cancelled response is the next one."""
 
     def __init__(self) -> None:
         self.response_id: str | None = None
         self.item_id: str | None = None
         self.text = ""
         self.audio = False
+        self.cancelled_responses = 0
+        self.is_muted = False
 
     def __call__(self, output: OutputChunk) -> list[OutputEvent]:
         value = output.payload
         events: list[OutputEvent] = []
-        if value["text"] or value["pcm"]:
+        if self.is_muted:
+            return events
+        elif value["text"] or value["pcm"]:
             if self.response_id is None:
                 session_identity = output.session_identity
                 self.response_id = (
                     f"{session_identity.id}-o{session_identity.open_index}"
                 )
+                if self.cancelled_responses:
+                    self.response_id += f"-r{self.cancelled_responses}"
+                else:
+                    pass
                 self.item_id = self.response_id + "-message"
                 events.append(ResponseStarted(self.response_id))
             else:
@@ -95,28 +112,91 @@ class PersonaPlexOutputConverter:
                 pass
         else:
             pass
-        if output.eos and self.response_id is not None:
-            events.append(TextFinished(self.response_id, self.item_id, self.text))
-            if self.audio:
-                events.append(AudioFinished(self.response_id, self.item_id))
-            else:
-                pass
-            events.append(
-                ResponseFinished(
-                    self.response_id,
-                    self.item_id,
-                    self.text,
-                    self.audio,
-                    "completed",
-                    "input_audio_ended",
-                )
-            )
-            self.response_id = None
-            self.text = ""
-            self.audio = False
+        if output.eos:
+            events.extend(self.finish("completed", "input_audio_ended"))
         else:
             pass
         return events
+
+    def finish(self, status: ResponseStatus, reason: str) -> list[OutputEvent]:
+        """End the open response, if there is one."""
+        if self.response_id is None:
+            return []
+        else:
+            events: list[OutputEvent] = [
+                TextFinished(self.response_id, self.item_id, self.text)
+            ]
+        if self.audio:
+            events.append(AudioFinished(self.response_id, self.item_id))
+        else:
+            pass
+        events.append(
+            ResponseFinished(
+                self.response_id, self.item_id, self.text, self.audio, status, reason
+            )
+        )
+        self.response_id = None
+        self.text = ""
+        self.audio = False
+        return events
+
+
+class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
+    """Cancels a reply without stopping the session: the model hears every caller frame, and its own next frames are silent."""
+
+    def __init__(
+        self,
+        client: Client,
+        pipeline_config: PersonaPlexSessionPipelineConfig,
+        *,
+        moshi: bool,
+    ) -> None:
+        self.reply = PersonaPlexOutputConverter()
+        self.cancel_silence_frames = pipeline_config.cancel_silence_frames
+        self.silent_units_left = 0
+        super().__init__(
+            client,
+            request_builder=lambda session: build_session_request(
+                pipeline_config, session, moshi=moshi
+            ),
+            output_converter=self.reply,
+            input_sample_rate_hz=SAMPLE_RATE,
+            atomic_consumption=True,
+            plugin_output_ports=pipeline_config.plugin_output_ports(),
+        )
+
+    async def cancel(self) -> None:
+        """End the open response now; the unit in flight and the silent ones after it are not sent."""
+        assert self.output_sink is not None
+        if self.reply.is_muted:
+            return
+        else:
+            pass
+        for event in self.unit_output_events:
+            await self.output_sink(event, self.active_unit)
+        self.unit_output_events.clear()
+        cancelled = self.reply.finish("cancelled", "client_cancelled")
+        if cancelled:
+            self.reply.cancelled_responses += 1
+            self.reply.is_muted = True
+            self.silent_units_left = self.cancel_silence_frames
+        else:
+            pass
+        for event in cancelled:
+            await self.output_sink(event)
+
+    async def process_chunk(
+        self, timed_chunk: TimedChunk, unit: Unit | None = None
+    ) -> None:
+        if self.silent_units_left:
+            self.silent_units_left -= 1
+            timed_chunk = replace(
+                timed_chunk,
+                payload={"pcm": timed_chunk.payload, SILENCES_AGENT: True},
+            )
+        else:
+            self.reply.is_muted = False
+        await super().process_chunk(timed_chunk, unit)
 
 
 def create_realtime_deployment(
@@ -130,6 +210,7 @@ def create_realtime_deployment(
         )
     else:
         pass
+    overlaps_units = pipeline_config.overlaps_units()
     capabilities = Capabilities(
         input_sample_rate_hz=SAMPLE_RATE,
         output_sample_rate_hz=SAMPLE_RATE,
@@ -139,26 +220,24 @@ def create_realtime_deployment(
         sampling_parameters=tuple(PersonaPlexSessionSampling.model_fields),
         voices=() if moshi else packaged_voices(model_dir),
         plugin_output_ports=pipeline_config.plugin_output_ports(),
-        reports_unit_lateness=True,
-    )
-
-    adapter_class = (
-        OverlappedFramesAdapter
-        if pipeline_config.overlaps_units()
-        else CoordinatorAdapter
+        supports_cancel=not overlaps_units,
+        reports_unit_lateness=not overlaps_units,
     )
 
     def create_adapter() -> CoordinatorAdapter:
-        return adapter_class(
-            client,
-            request_builder=lambda session: build_session_request(
-                pipeline_config, session, moshi=moshi
-            ),
-            output_converter=PersonaPlexOutputConverter(),
-            input_sample_rate_hz=SAMPLE_RATE,
-            atomic_consumption=True,
-            plugin_output_ports=capabilities.plugin_output_ports,
-        )
+        if overlaps_units:
+            return OverlappedFramesAdapter(
+                client,
+                request_builder=lambda session: build_session_request(
+                    pipeline_config, session, moshi=moshi
+                ),
+                output_converter=PersonaPlexOutputConverter(),
+                input_sample_rate_hz=SAMPLE_RATE,
+                atomic_consumption=True,
+                plugin_output_ports=capabilities.plugin_output_ports,
+            )
+        else:
+            return PersonaPlexRealtimeAdapter(client, pipeline_config, moshi=moshi)
 
     if current_platform.is_xpu():
         shorten_scheduler_slice()
@@ -174,6 +253,7 @@ def create_realtime_deployment(
 
 __all__ = [
     "PersonaPlexOutputConverter",
+    "PersonaPlexRealtimeAdapter",
     "build_session_request",
     "create_realtime_deployment",
 ]
