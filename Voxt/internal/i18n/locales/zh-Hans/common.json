@@ -564,7 +564,6 @@
   "Search": "搜索",
   "Speech models": "语音识别模型",
   "Voxt no longer uses these. Delete them to free up space.": "Voxt 已不再使用这些模型，可以删除以释放空间",
-  "Try the next model when one fails, in your order. Each model receives the same text.": "出错时按顺序改用下一个模型，每个模型都会收到相同的文字",
   "Speech models can’t run here": "语音识别模型无法在这里运行",
   "Backup models": "备用模型",
   "Rewrite and Translate need one. Voxt sends it text, never your audio": "改写和翻译需要它，Voxt 只发送文字，不发送录音",
