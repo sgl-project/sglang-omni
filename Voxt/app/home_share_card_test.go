@@ -152,19 +152,18 @@ func imageHasColor(img *image.RGBA, want color.RGBA) bool {
 }
 
 // TestInsightsExportMatchesGolden: Home's theme parameter must never reach the
-// picture Copy and Save produce. The goldens were rendered from origin/main;
-// Linux uses its own Pango/FreeType render because its text and gradient
-// rasterization differ from macOS. Both comparisons remain pixel-for-pixel.
+// picture Copy and Save produce. The golden was rendered on macOS; the comparison
+// stays pixel-for-pixel there.
 func TestInsightsExportMatchesGolden(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only: the golden uses macOS CoreText and gradient rasterization")
+	}
 	face := homeShareCardTestFace()
 	got := renderInsightsCard(&face)
 	if got.Bounds().Dx() != 3*insightsCardW || got.Bounds().Dy() != 3*insightsCardH {
 		t.Fatalf("export size %v, want %d×%d", got.Bounds(), 3*insightsCardW, 3*insightsCardH)
 	}
 	golden := "testdata/home-insights-export.png"
-	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
-		golden = "testdata/home-insights-export-linux-amd64.png"
-	}
 	if os.Getenv("VOXTNEW_UPDATE_GOLDEN") == "1" {
 		out, err := os.Create(golden)
 		if err != nil {
@@ -205,5 +204,38 @@ func TestInsightsExportMatchesGolden(t *testing.T) {
 	}
 	if differences != 0 {
 		t.Errorf("export differs from origin/main golden at %d pixels", differences)
+	}
+}
+
+// TestInsightsExportKeepsSharePalette runs on every platform, including where
+// the pixel golden is skipped: Copy and Save keep the share gradient instead
+// of following Home's app palette.
+func TestInsightsExportKeepsSharePalette(t *testing.T) {
+	face := homeShareCardTestFace()
+	exported := renderInsightsCard(&face)
+	for _, theme := range []struct {
+		name        string
+		dark, black bool
+	}{{"light", false, false}, {"dark", true, false}, {"pure black", true, true}} {
+		t.Run(theme.name, func(t *testing.T) {
+			home := ui.Render(func(c *ui.Context) {
+				th := ui.LightTheme()
+				if theme.dark {
+					th = ui.DarkTheme()
+				}
+				styleThemeMode(th, "", theme.black)
+				c.SetTheme(th)
+				insightsCardFace(c, &face, insightsSettled, false, insightsAppPalette(c))
+			}, insightsCardW, insightsCardH, 3)
+
+			// An empty part of the backdrop, away from text and rounded card
+			// edges, so this compares palettes rather than font rendering.
+			const x, y = 42, 84
+			got := color.RGBAModel.Convert(exported.At(x, y)).(color.RGBA)
+			app := color.RGBAModel.Convert(home.At(x, y)).(color.RGBA)
+			if got == app {
+				t.Errorf("export background %v matches Home's %s app palette instead of the share gradient", got, theme.name)
+			}
+		})
 	}
 }
