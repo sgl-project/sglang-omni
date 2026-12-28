@@ -8,6 +8,7 @@ import base64
 import contextlib
 import io
 from collections.abc import Iterator
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -17,6 +18,7 @@ import torch
 
 from sglang_omni.models.gpt_sovits.config import GPTSoVITSPipelineConfig
 from sglang_omni.models.gpt_sovits.encoders.reference import (
+    ReferenceAudio,
     ReferenceEncoder,
     ReferenceFeatures,
 )
@@ -39,6 +41,7 @@ from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import CreateSpeechRequest
 from sglang_omni.serve.speech_errors import SpeechAPIError
+from sglang_omni.utils import audio
 from sglang_omni.utils.imports import import_string
 
 REFERENCE_SAMPLE_RATE = 24000
@@ -1042,6 +1045,50 @@ def test_waiting_transcripts_share_a_pass_and_keep_their_own_features(
         assert torch.equal(row.phone_ids, other.phone_ids)
         assert torch.equal(row.bert_features, other.bert_features)
     assert len(bert.batch_sizes) == 2
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+def test_wav_references_do_not_start_the_general_decoder(
+    channels: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    samples = np.array([[-32768, 32767], [-1, 0], [1, -16384]], dtype=np.int16)
+    samples = samples[:, :channels]
+    path = tmp_path / "reference.wav"
+    soundfile.write(path, samples, REFERENCE_SAMPLE_RATE, subtype="PCM_16")
+    monkeypatch.setattr(audio, "load_with_torchaudio", Mock(side_effect=AssertionError))
+    for clip in (
+        ReferenceAudio(source=str(path), audio_bytes=None),
+        ReferenceAudio(source="data:", audio_bytes=path.read_bytes()),
+    ):
+        waveform, sample_rate = clip.load()
+        assert sample_rate == REFERENCE_SAMPLE_RATE
+        expected = samples.mean(axis=1, dtype=np.float32) / 32768
+        np.testing.assert_allclose(waveform.numpy(), expected, atol=1e-7)
+
+
+def test_a_reference_that_is_no_local_file_is_not_downloaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    download = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(audio.httpx, "get", download)
+    clip = ReferenceAudio(source="http://127.0.0.1:9/voice.wav", audio_bytes=None)
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        clip.load()
+    download.assert_not_called()
+
+
+@pytest.mark.parametrize("container", ["FLAC", "WAV"])
+def test_other_references_reach_the_general_decoder_whole(
+    container: str, tmp_path: Path
+) -> None:
+    samples = np.linspace(-0.5, 0.5, 2400)
+    path = tmp_path / "reference"
+    soundfile.write(
+        path, samples, REFERENCE_SAMPLE_RATE, format=container, subtype="PCM_24"
+    )
+    waveform, sample_rate = ReferenceAudio(source=str(path), audio_bytes=None).load()
+    assert sample_rate == REFERENCE_SAMPLE_RATE
+    np.testing.assert_allclose(waveform.numpy().reshape(-1), samples, atol=1e-6)
 
 
 def test_streamed_first_sentence_keeps_its_seed_and_only_encodes_the_voice_once() -> (

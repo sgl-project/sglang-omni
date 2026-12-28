@@ -31,7 +31,7 @@ from sglang_omni.models.gpt_sovits.sovits_v5.mel import (
 from sglang_omni.models.gpt_sovits.sovits_v5.synthesizer import SoVITSV5Config
 from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
 from sglang_omni.scheduling.reference_encoder import KeyedReferenceEncodeHook
-from sglang_omni.utils.audio import load_with_torchaudio
+from sglang_omni.utils.audio import decode_audio, load_with_torchaudio
 
 HUBERT_SAMPLE_RATE = 16000
 MIN_REFERENCE_SECONDS = 3.0
@@ -179,7 +179,7 @@ class ReferenceEncoder:
         else:
             pass
 
-        audio = waveform.to(device=self.device, dtype=torch.float32)
+        audio = waveform.to(device=self.device, dtype=torch.float32, non_blocking=True)
         if audio.ndim == 1:
             audio = audio.unsqueeze(0)
         else:
@@ -232,6 +232,17 @@ class ReferenceAudio:
     source: str
     audio_bytes: bytes | None
 
+    def load(self) -> tuple[torch.Tensor, int]:
+        """Float32 samples at the clip's own rate; WAV bytes skip the startup of the general decoder."""
+        source_name = "GPT-SoVITS reference"
+        if self.audio_bytes is not None:
+            return decode_audio(self.audio_bytes, source_name=source_name)
+        elif Path(self.source).is_file():
+            return decode_audio(Path(self.source).read_bytes(), source_name=source_name)
+        else:
+            # note (XXXXRT666): decode_audio would download a URL. The general decoder reports the missing file.
+            return load_with_torchaudio(self.source, source_name=source_name)
+
 
 class StoredReferenceFeatures(TypedDict):
     cache_id: str
@@ -272,15 +283,7 @@ class ReferenceFeaturesCacheHook(
             return reference_path_cache_key(reference_audio.source)
 
     def encode_one(self, reference_audio: ReferenceAudio) -> ReferenceFeatures:
-        waveform, sample_rate = load_with_torchaudio(
-            (
-                reference_audio.source
-                if reference_audio.audio_bytes is None
-                else reference_audio.audio_bytes
-            ),
-            source_name="GPT-SoVITS reference",
-        )
-        return self.reference_encoder.encode(waveform.to(torch.float32), sample_rate)
+        return self.reference_encoder.encode(*reference_audio.load())
 
     def store_artifact(self, features: ReferenceFeatures) -> StoredReferenceFeatures:
         return StoredReferenceFeatures(
