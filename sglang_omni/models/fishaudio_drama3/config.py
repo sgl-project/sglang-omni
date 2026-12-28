@@ -15,6 +15,7 @@ from sglang_omni.config.schema import (
     stage_process_name,
 )
 from sglang_omni.config.topology import compile_logical_processes
+from sglang_omni.platforms import current_platform
 
 PACKAGE = "sglang_omni.models.fishaudio_drama3"
 DEFAULT_CONTEXT_LENGTH = 16384
@@ -42,8 +43,17 @@ DEFAULT_ASYNC_DECODE_MIN_BATCH_SIZE = 1
 # The codec of the public S2-Pro release, pinned to an immutable commit.
 DEFAULT_CODEC_PATH = "fishaudio/s2-pro@1de9996b6be38b745688de084d87a5633f714e4e"
 PREPROCESSING_TOTAL_RESERVE_BYTES = "6GiB"
-TTS_ENGINE_GPU_MEMORY_FRACTION = 0.65
-VOCODER_GPU_MEMORY_FRACTION = 0.15
+DEFAULT_STAGE_GPU = None if current_platform.is_cpu() else 0
+TTS_ENGINE_GPU_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.65
+VOCODER_GPU_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.15
+# The CPU codec runs eagerly in fp32: bf16 autocast, the fp16 decoder's Triton kernels and device graphs need an accelerator.
+DEFAULT_REFERENCE_ENCODE_DTYPE: Literal["float32", "bfloat16"] = (
+    "float32" if current_platform.is_cpu() else "bfloat16"
+)
+DEFAULT_DECODE_DTYPE: Literal["float32", "float16"] = (
+    "float32" if current_platform.is_cpu() else "float16"
+)
+DEFAULT_WINDOW_CUDA_GRAPHS = not current_platform.is_cpu()
 VOCODER_WINDOW_FIELDS = (
     "stream_stride",
     "stream_followup_stride_ramp",
@@ -53,7 +63,9 @@ VOCODER_WINDOW_FIELDS = (
 
 class Drama3PreprocessingFactoryArgs(FactoryArgs):
     max_concurrency: int = Field(default=8, ge=1)
-    reference_encode_dtype: Literal["float32", "bfloat16"] = "bfloat16"
+    reference_encode_dtype: Literal["float32", "bfloat16"] = (
+        DEFAULT_REFERENCE_ENCODE_DTYPE
+    )
     max_reference_audio_seconds: float = Field(default=60.0, gt=0)
     # note (Wenyao Gao): 0 encodes every reference eagerly.
     reference_encode_graph_max_seconds: float = Field(default=20.0, ge=0)
@@ -114,7 +126,7 @@ class Drama3VocoderFactoryArgs(FactoryArgs):
     stateful_folded_codebooks: bool | None = None
     stateful_fuse_snake_history: bool | None = None
     stateful_compile_attention: bool | None = None
-    window_cuda_graphs: bool = True
+    window_cuda_graphs: bool = DEFAULT_WINDOW_CUDA_GRAPHS
     # note (Wenyao Gao): with window_cuda_graphs, non-streaming requests of up to this
     # many frames also replay a CUDA graph, padded to a multiple of 8 frames; 0
     # decodes them eagerly.
@@ -122,7 +134,7 @@ class Drama3VocoderFactoryArgs(FactoryArgs):
     stream_window_batch_size: int = Field(
         default=DEFAULT_STREAM_WINDOW_BATCH_SIZE, ge=1
     )
-    decode_dtype: Literal["float32", "float16"] = "float16"
+    decode_dtype: Literal["float32", "float16"] = DEFAULT_DECODE_DTYPE
     # Incremental streams decode only new frames, needing float16 on CUDA; elsewhere,
     # and with "overlap", windows re-decode stream_overlap_tokens frames each.
     stream_decode: Literal["incremental", "overlap"] = "incremental"
@@ -177,7 +189,7 @@ class Drama3PipelineConfig(PipelineConfig):
             name="preprocessing",
             process="preprocessing",
             factory_path=f"{PACKAGE}.stages.create_preprocessing_executor",
-            gpu=0,
+            gpu=DEFAULT_STAGE_GPU,
             total_reserve_bytes=PREPROCESSING_TOTAL_RESERVE_BYTES,
             next="tts_engine",
         ),
@@ -185,7 +197,7 @@ class Drama3PipelineConfig(PipelineConfig):
             name="tts_engine",
             process="pipeline",
             factory_path=f"{PACKAGE}.stages.create_tts_engine_executor",
-            gpu=0,
+            gpu=DEFAULT_STAGE_GPU,
             gpu_memory_fraction=TTS_ENGINE_GPU_MEMORY_FRACTION,
             next="vocoder",
             stream_to=["vocoder"],
@@ -194,7 +206,7 @@ class Drama3PipelineConfig(PipelineConfig):
             name="vocoder",
             process="pipeline",
             factory_path=f"{PACKAGE}.stages.create_vocoder_executor",
-            gpu=0,
+            gpu=DEFAULT_STAGE_GPU,
             gpu_memory_fraction=VOCODER_GPU_MEMORY_FRACTION,
             terminal=True,
             can_accept_stream_before_payload=True,

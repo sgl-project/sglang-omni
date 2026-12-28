@@ -15,11 +15,13 @@ from sglang.srt.layers.quantization import CPU_QUANTIZATION_METHODS
 from sglang.srt.utils import cpu_has_amx_support
 
 from sglang_omni.models.fishaudio_drama3 import engine_builder, quantization
+from sglang_omni.models.fishaudio_drama3.config import Drama3PipelineConfig
 from sglang_omni.models.fishaudio_drama3.engine_builder import Drama3EngineBuilder
 from sglang_omni.models.fishaudio_drama3.quantization import (
     ExpertDenseInt4Config,
     ExpertFp8Config,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
@@ -207,3 +209,23 @@ def test_asymmetric_int4_weights_are_refused(
 
     with pytest.raises(ValueError, match="sym=true"):
         type(int4_config).from_config(checkpoint_quantization)
+
+
+@pytest.mark.skipif(
+    not current_platform.is_cpu(), reason="the config picks its defaults at import"
+)
+def test_default_pipeline_needs_no_accelerator() -> None:
+    config = Drama3PipelineConfig(model_path="unused")
+    engine_defaults = Drama3EngineBuilder(
+        context_length=CONTEXT_LENGTH, max_running_requests=1
+    ).generation_defaults(dtype="bfloat16")
+
+    assert {(stage.gpu, stage.gpu_memory_fraction) for stage in config.stages} == {
+        (None, None)
+    }
+    assert config.stage_named("preprocessing").factory.reference_encode_dtype == (
+        "float32"
+    )
+    assert config.stage_named("vocoder").factory.decode_dtype == "float32"
+    assert config.stage_named("vocoder").factory.window_cuda_graphs is False
+    assert engine_defaults["attention_backend"] == "intel_amx"
