@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -149,35 +151,123 @@ func TestRewriteBoxUsesOneWidthSource(t *testing.T) {
 		{name: "never-dragged-uses-recording-default", want: layout.LinesW},
 		{name: "explicit-drag-still-wins", recording: 605, dragged: 440, want: 440},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			a, _, _ := newTestApp(t)
-			a.updateSettings(func(s *settings.Settings) {
-				if test.step > 0 {
-					s.Features.CardSizes = map[string]int{string(store.KindRewrite): test.step}
+		for _, liveLines := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/live-lines-%t", test.name, liveLines), func(t *testing.T) {
+				a, _, _ := newTestApp(t)
+				a.updateSettings(func(s *settings.Settings) {
+					s.Overlay.LiveLines = liveLines
+					if test.step > 0 {
+						s.Features.CardSizes = map[string]int{string(store.KindRewrite): test.step}
+					}
+					if test.recording > 0 {
+						s.Features.CardFrames = map[string]settings.CardFrame{recordingSizeKey: {W: test.recording}}
+					}
+					if test.dragged > 0 {
+						s.Features.CardFrames[string(store.KindRewrite)] = settings.CardFrame{W: test.dragged}
+					}
+				})
+				a.box = rewriteBox{open: true, shown: true, area: ovTestArea, wide: test.wide}
+				w, _ := a.boxFace()
+				if w != test.want {
+					t.Errorf("Rewrite box content width = %d, want %d; window = %+v", w, test.want, a.boxFrame())
 				}
-				if test.recording > 0 {
-					s.Features.CardFrames = map[string]settings.CardFrame{recordingSizeKey: {W: test.recording}}
-				}
-				if test.dragged > 0 {
-					s.Features.CardFrames[string(store.KindRewrite)] = settings.CardFrame{W: test.dragged}
+				if got := a.boxFrame().Width; got != test.want+2*layout.Pad {
+					t.Errorf("Rewrite box window width = %d, want %d", got, test.want+2*layout.Pad)
 				}
 			})
-			a.box = rewriteBox{open: true, shown: true, area: ovTestArea, wide: test.wide}
-			w, _ := a.boxFace()
-			if w != test.want {
-				t.Errorf("Rewrite box content width = %d, want %d; window = %+v", w, test.want, a.boxFrame())
-			}
-			if got := a.boxFrame().Width; got != test.want+2*layout.Pad {
-				t.Errorf("Rewrite box window width = %d, want %d", got, test.want+2*layout.Pad)
-			}
-		})
+		}
 	}
 }
 
 func TestRewriteBoxKeepsItsWidthWhileALongAnswerArrives(t *testing.T) {
+	for _, liveLines := range []bool{false, true} {
+		t.Run(fmt.Sprintf("live-lines-%t", liveLines), func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.LiveLines = liveLines })
+			a.box = rewriteBox{open: true, shown: true, session: "r1", area: ovTestArea}
+			checkRewriteBoxGeometry(t, a)
+		})
+	}
+}
+
+// TestRewriteBoxWidthInputs applies each remaining width or left-edge input
+// to the same real state sequence, with no saved size or drag.
+func TestRewriteBoxWidthInputs(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		area      mygo.Rectangle
+		configure func(*testing.T, *app)
+	}{
+		{name: "display-narrow", area: mygo.Rectangle{Width: 1024, Height: 700}},
+		{name: "display-wide", area: mygo.Rectangle{Width: 2560, Height: 1415}},
+		{name: "display-second", area: mygo.Rectangle{X: 2560, Y: 25, Width: 1440, Height: 875}},
+		{name: "margin-zero", configure: func(_ *testing.T, a *app) {
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.Margin = 0 })
+		}},
+		{name: "margin-32", configure: func(_ *testing.T, a *app) {
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.Margin = 32 })
+		}},
+		{name: "font-sans", configure: setGeometryFont(settings.FontDefault)},
+		{name: "font-serif", configure: setGeometryFont(settings.FontSerif)},
+		{name: "font-mono", configure: setGeometryFont(settings.FontMono)},
+		{name: "language-english", configure: setGeometryLanguage("en")},
+		{name: "language-chinese", configure: setGeometryLanguage("zh-Hans")},
+		{name: "hide-live-text", configure: func(_ *testing.T, a *app) {
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.HideLiveText = true })
+		}},
+		{name: "show-time", configure: func(_ *testing.T, a *app) {
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.ShowTime = true })
+		}},
+		{name: "position-top", configure: func(_ *testing.T, a *app) {
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.Position = "top" })
+		}},
+		{name: "align-left", configure: func(_ *testing.T, a *app) {
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.Align = settings.AlignLeft })
+		}},
+		{name: "sessions-on", configure: func(_ *testing.T, a *app) {
+			a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = true })
+		}},
+	} {
+		for _, liveLines := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/live-lines-%t", test.name, liveLines), func(t *testing.T) {
+				a, _, _ := newTestApp(t)
+				a.updateSettings(func(s *settings.Settings) { s.Overlay.LiveLines = liveLines })
+				area := ovTestArea
+				if test.area.Width > 0 {
+					area = test.area
+				}
+				a.ov.area = area
+				a.box = rewriteBox{open: true, shown: true, session: "r1", area: area}
+				if test.configure != nil {
+					test.configure(t, a)
+				}
+				if len(a.prefs.Features.CardFrames) != 0 || len(a.prefs.Features.CardSizes) != 0 {
+					t.Fatalf("no-preset case inherited widths: frames=%v sizes=%v", a.prefs.Features.CardFrames, a.prefs.Features.CardSizes)
+				}
+				checkRewriteBoxGeometry(t, a)
+			})
+		}
+	}
+}
+
+func setGeometryFont(font string) func(*testing.T, *app) {
+	return func(_ *testing.T, a *app) {
+		a.updateSettings(func(s *settings.Settings) { s.Appearance.Font = font })
+	}
+}
+
+func setGeometryLanguage(language string) func(*testing.T, *app) {
+	return func(t *testing.T, a *app) {
+		previous := i18n.Locale()
+		t.Cleanup(func() { i18n.SetLocale(previous) })
+		a.updateSettings(func(s *settings.Settings) { s.General.Language = language })
+		i18n.SetLocale(language)
+	}
+}
+
+func checkRewriteBoxGeometry(t *testing.T, a *app) {
+	t.Helper()
 	line := "A goroutine is a lightweight thread managed by the Go runtime. "
-	a, _, _ := newTestApp(t)
-	a.box = rewriteBox{open: true, shown: true, session: "r1", area: ovTestArea}
 	want := a.boxFrame()
 	for _, s := range []session.Snapshot{
 		{State: session.Recording, Partial: "make it longer"},

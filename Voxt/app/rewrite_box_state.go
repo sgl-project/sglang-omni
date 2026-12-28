@@ -395,9 +395,9 @@ func (a *app) boxSizeW() int {
 	var frame settings.CardFrame
 	if !picked {
 		frame = a.cardFrame(recordingSizeKey)
-		if frame.W == 0 && a.prefs.Overlay.LiveLines {
-			// A never-dragged live-lines preview already opens at LinesW.
-			// Use that same default instead of growing to CardLongW later.
+		if frame.W == 0 {
+			// A never-dragged preview opens at LinesW with either live-text layout.
+			// Keep that default instead of growing to CardLongW later.
 			frame.W = layout.LinesW
 		}
 	}
