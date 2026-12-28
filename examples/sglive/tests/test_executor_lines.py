@@ -1399,6 +1399,31 @@ def test_type_replaces_and_append_adds_at_the_end(
     run_script(monkeypatch, [lines, "done"], check, html)
 
 
+@pytest.mark.parametrize("field", ["<input type=number>", "<textarea></textarea>"])
+def test_type_replaces_text_when_the_page_handles_select_all(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """A page shortcut kept the old amount, so typing 3 into a field showing 15 entered 153."""
+    content = (
+        field
+        + """<script>
+    const amount = document.querySelector('input,textarea');
+    amount.value = '15';
+    amount.focus();
+    document.onkeydown = event => {
+      if (event.key === 'a' && (event.ctrlKey || event.metaKey)) event.preventDefault();
+    };
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.input_value("input,textarea") == "3"
+
+    run_script(monkeypatch, ["type 3", "done"], check, content)
+
+
 def test_number_field_keeps_both_minus_signs_on_tab(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
