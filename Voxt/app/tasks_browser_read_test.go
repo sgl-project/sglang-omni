@@ -196,6 +196,9 @@ func TestTaskSiteGrant(t *testing.T) {
 		if slices.Contains(run.did, "allow "+ask.ID) != auto || item.needsTaskReply(ask.ID) == auto {
 			t.Fatalf("%s: %v", ask.ID, run.did)
 		}
+		if asks := item.snap.State == harness.Asking; asks == auto {
+			t.Fatalf("%s: the card asks: %v", ask.ID, asks)
+		}
 	}
 	grant := func(id string) {
 		t.Helper()

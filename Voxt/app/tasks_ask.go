@@ -139,7 +139,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		if ask.BrowserPage != "" && len(in.Snapshot.Asks) <= 1 {
 			view.OpenPage, view.OfferSite = true, true
 			view.Confirm = translator.T("Open only")
-			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.") + " " + siteImpact(translator, siteOf(ask.BrowserPage))
+			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.") + "\n" + siteImpact(translator, siteOf(ask.BrowserPage))
 		}
 		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
 			view.OfferSite = true

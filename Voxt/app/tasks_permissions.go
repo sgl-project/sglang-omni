@@ -82,6 +82,15 @@ func (a *app) allowTaskFile(id, ask string, folder bool) {
 
 // Reuse only a single pending read within its approved scope.
 func (item *taskItem) checkTaskRead() {
+	item.reuseTaskRead()
+	// The run reports the answer a moment later. Until then the card would
+	// flash a question that is already settled.
+	if s := &item.snap; s.State == harness.Asking && len(s.Asks) == 1 && item.permissions.readAnswered != "" && s.Asks[0].ID == item.permissions.readAnswered {
+		s.State, s.Asks = harness.Working, nil
+	}
+}
+
+func (item *taskItem) reuseTaskRead() {
 	p := &item.permissions
 	s := item.snap
 	if s.State != harness.Asking || item.run == nil || item.sglive {
