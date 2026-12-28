@@ -11,9 +11,15 @@ import torch
 import torch.nn.functional as F
 from transformers import WhisperFeatureExtractor
 
+from sglang_omni.models.auk import config as config_module
 from sglang_omni.models.auk import constants as C
+from sglang_omni.models.auk.config import (
+    CPU_MAX_INTRAOP_THREADS,
+    AuKPipelineConfig,
+)
 from sglang_omni.models.auk.reference_encode import AuKConditionEncoder
 from sglang_omni.models.auk.vae import UpSample1d
+from sglang_omni.utils import cpu as cpu_utils
 
 HIDDEN_SIZE = 16
 MEL_BINS = 80
@@ -85,3 +91,28 @@ def test_upsampling_matches_the_grouped_transposed_convolution(
     torch.testing.assert_close(
         upsample(signal), grouped[..., upsample.pad_left : -upsample.pad_right]
     )
+
+
+@pytest.mark.parametrize(
+    ("is_cpu", "cpu_count", "written", "expected"),
+    [
+        (True, 512, {}, str(CPU_MAX_INTRAOP_THREADS)),
+        (True, 8, {}, "8"),
+        (True, 512, {"OMP_NUM_THREADS": "96"}, "96"),
+        (False, 512, {}, None),
+    ],
+    ids=["capped", "small-host", "written", "accelerator"],
+)
+def test_only_cpu_bounds_the_pipeline_omp_threads(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cpu: bool,
+    cpu_count: int,
+    written: dict[str, str],
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(config_module.current_platform, "is_cpu", lambda: is_cpu)
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: cpu_count)
+    config = AuKPipelineConfig(model_path="AuK", env_defaults=written)
+
+    assert config.resolved_env_defaults().get("OMP_NUM_THREADS") == expected
+    assert config.env_defaults == written
