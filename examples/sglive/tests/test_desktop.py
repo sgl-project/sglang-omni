@@ -10492,7 +10492,7 @@ def test_desktop_does_not_recapture_when_focus_is_stable(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="ScreenCaptureKit adapter")
-def test_stream_ignores_incomplete_frame_statuses(monkeypatch):
+def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
     from collections import Counter
     from threading import Condition
 
@@ -10501,6 +10501,7 @@ def test_stream_ignores_incomplete_frame_statuses(monkeypatch):
     output = native.ScreenOutput.alloc().init()
     output.condition = Condition()
     output.latest = ("previous", 1)
+    output.latest_idle_at = None
     output.status_counts = Counter()
     monkeypatch.setattr(native.CM, "CMSampleBufferIsValid", lambda sample: True)
     monkeypatch.setattr(
@@ -10508,13 +10509,23 @@ def test_stream_ignores_incomplete_frame_statuses(monkeypatch):
         "CMSampleBufferGetSampleAttachmentsArray",
         lambda sample, _: [{native.SC.SCStreamFrameInfoStatus: sample}],
     )
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetPresentationTimeStamp",
+        lambda sample: native.CM.CMTimeMake(1, 1),
+    )
+    output.stream_didOutputSampleBuffer_ofType_(
+        None, native.SC.SCFrameStatusIdle, native.SC.SCStreamOutputTypeScreen
+    )
+    assert output.latest == ("previous", 1)
+    assert output.latest_idle_at is not None
     for status in (
-        native.SC.SCFrameStatusIdle,
         native.SC.SCFrameStatusBlank,
         native.SC.SCFrameStatusSuspended,
+        native.SC.SCFrameStatusStopped,
     ):
         output.stream_didOutputSampleBuffer_ofType_(
             None, status, native.SC.SCStreamOutputTypeScreen
         )
-    assert output.latest == ("previous", 1)
-    assert output.status_counts == {"idle": 1, "blank": 1, "suspended": 1}
+    assert output.latest is None
+    assert output.status_counts == {"idle": 1, "blank": 1, "suspended": 1, "stopped": 1}

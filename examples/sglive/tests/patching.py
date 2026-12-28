@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -81,24 +80,38 @@ class FakeObservation:
         self.page, self.target, self.permission = page, target, permission
         self.session_generation = page.screen_stream.generation
         self.controls = None
+        self.focus = None
         self.started_at = 0
         self.published_at = 0
         self.last_outcome = "invalidated"
 
     async def capture(self, deadline, *, required=False):
-        tasks = [
-            asyncio.create_task(self.page.screenshot(target=self.target)),
-            asyncio.create_task(self.page.elements(self.target)),
-        ]
-        try:
-            image, self.controls = await asyncio.gather(*tasks)
-        finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-        self.started_at = time.monotonic()
-        return ScreenSample(image)
+        from gateway.desktop.macos import NativeCapture
+
+        async def sample(target, deadline, *, not_before=0):
+            image = ScreenSample(await self.page.screenshot(target=target))
+            image.acquired_at = time.monotonic()
+            image.timestamp_kind = "screen_frame"
+            return image
+
+        async def controls(target, deadline):
+            return await self.page.elements(target)
+
+        page = SimpleNamespace(
+            screen_stream=self.page.screen_stream,
+            action_generation=0,
+            dispatching=False,
+            check=lambda target: None,
+            focus=self.page.focus,
+            capture_sample=sample,
+            capture_controls=controls,
+        )
+        capture = NativeCapture(page, self.target, self.permission, lambda: True)
+        image = await capture.capture(deadline, required=required)
+        self.controls, self.focus = capture.controls, capture.focus
+        self.started_at, self.published_at = capture.started_at, capture.published_at
+        self.last_outcome = capture.last_outcome
+        return image
 
     def reusable(self, target, permission):
         return False

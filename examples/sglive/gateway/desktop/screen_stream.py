@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import Counter
@@ -35,19 +36,32 @@ class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutpu
         attachments = CM.CMSampleBufferGetSampleAttachmentsArray(sample, False)
         status = attachments[0].get(SC.SCStreamFrameInfoStatus) if attachments else None
         with self.condition:
+            if status == SC.SCFrameStatusStarted:
+                self.latest = None
+                self.latest_idle_at = None
+                self.status_counts.clear()
             self.status_counts[FRAME_STATUS_NAMES.get(status, "unknown")] += 1
-        if status != SC.SCFrameStatusComplete:
-            return
-        image = CM.CMSampleBufferGetImageBuffer(sample)
-        if image is None:
-            return
-        host_now = CM.CMTimeGetSeconds(CM.CMClockGetTime(CM.CMClockGetHostTimeClock()))
-        presented = CM.CMTimeGetSeconds(
-            CM.CMSampleBufferGetPresentationTimeStamp(sample)
-        )
-        acquired_at = time.monotonic() - (host_now - presented)
-        with self.condition:
-            self.latest = image, acquired_at
+            if status in (
+                SC.SCFrameStatusBlank,
+                SC.SCFrameStatusSuspended,
+                SC.SCFrameStatusStopped,
+            ):
+                self.latest = None
+            elif status in (SC.SCFrameStatusComplete, SC.SCFrameStatusIdle):
+                timestamp = CM.CMSampleBufferGetPresentationTimeStamp(sample)
+                presented = CM.CMTimeGetSeconds(timestamp)
+                acquired_at = None
+                if timestamp.flags & CM.kCMTimeFlags_Valid and math.isfinite(presented):
+                    host_now = CM.CMTimeGetSeconds(
+                        CM.CMClockGetTime(CM.CMClockGetHostTimeClock())
+                    )
+                    acquired_at = time.monotonic() - (host_now - presented)
+                if status == SC.SCFrameStatusIdle:
+                    self.latest_idle_at = acquired_at
+                elif acquired_at is not None:
+                    image = CM.CMSampleBufferGetImageBuffer(sample)
+                    if image is not None:
+                        self.latest = image, acquired_at
             self.condition.notify_all()
 
 
@@ -118,6 +132,8 @@ class ScreenStream:
         generation: int,
         timings: dict | None = None,
     ):
+        if timings is not None:
+            timings.update(not_before=not_before, stream_generation=generation)
         if not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
             raise TimeoutError("Capture busy")
         try:
@@ -136,6 +152,7 @@ class ScreenStream:
                 )
                 output = ScreenOutput.alloc().init()
                 output.condition, output.latest = self.condition, None
+                output.latest_idle_at = None
                 output.status_counts = Counter()
                 added, error = stream.addStreamOutput_type_sampleHandlerQueue_error_(
                     output, SC.SCStreamOutputTypeScreen, self.queue, None
@@ -172,9 +189,11 @@ class ScreenStream:
                     if timings is not None:
                         timings["stream_outcome"] = outcome
                         timings["not_before"] = not_before
-                        timings["latest_complete"] = (
+                        timings["latest_complete_at"] = (
                             output.latest[1] if output.latest else None
                         )
+                        timings["latest_idle_at"] = output.latest_idle_at
+                        timings["stream_generation"] = generation
                         timings["frame_status_counts"] = dict(output.status_counts)
                         timings["stream_wait_ms"] = (time.monotonic() - waiting) * 1000
 

@@ -865,7 +865,9 @@ class DesktopPage:
                         {"type": "capture_timing", "count": 1, **timings}
                     )
 
-    async def capture_sample(self, target: Target, deadline: float) -> NativeSample:
+    async def capture_sample(
+        self, target: Target, deadline: float, *, not_before: float = 0
+    ) -> NativeSample:
         generation = self.screen_stream.generation
         action_generation = self.action_generation
         self.leave_system_prompts()
@@ -879,7 +881,7 @@ class DesktopPage:
                     70,
                     hidden_process_id=self.hidden_process_id,
                     stream=self.screen_stream,
-                    not_before=self.last_dispatch,
+                    not_before=max(self.last_dispatch, not_before),
                     deadline=deadline,
                     generation=generation,
                     sample=True,
@@ -1966,6 +1968,7 @@ class NativeCapture:
     is_current: Callable[[], bool]
     started_at: float = 0
     controls: list[ax.Control] | None = None
+    focus: object | None = None
     action_generation: int | None = None
     session_generation: int | None = None
     published_at: float = 0
@@ -1980,6 +1983,7 @@ class NativeCapture:
     ) -> ScreenSample | None:
         requested = time.monotonic_ns()
         self.last_outcome = "invalidated"
+        self.controls = None
         if (
             time.monotonic() >= deadline
             or not self.is_current()
@@ -1992,11 +1996,32 @@ class NativeCapture:
         try:
             async with asyncio.timeout_at(deadline):
                 self.page.check(self.target)
-                image, controls = await asyncio.gather(
-                    self.page.capture_sample(self.target, deadline),
-                    self.page.capture_controls(self.target, deadline),
-                )
-                self.page.check(self.target)
+                focus = self.page.focus(self.target)
+                not_before = 0
+                for attempt in range(2):
+                    tasks = [
+                        asyncio.create_task(
+                            self.page.capture_sample(
+                                self.target, deadline, not_before=not_before
+                            )
+                        ),
+                        asyncio.create_task(
+                            self.page.capture_controls(self.target, deadline)
+                        ),
+                    ]
+                    try:
+                        image, controls = await asyncio.gather(*tasks)
+                    finally:
+                        for task in tasks:
+                            if not task.done():
+                                task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                    self.page.check(self.target)
+                    after_focus = self.page.focus(self.target)
+                    if after_focus == focus or attempt == 1:
+                        break
+                    focus = after_focus
+                    not_before = time.monotonic()
         except NativeObservationInvalidated:
             return None
         except (TimeoutError, PlaywrightTimeoutError):
@@ -2022,6 +2047,7 @@ class NativeCapture:
         self.published_at = time.monotonic()
         self.action_generation = generation
         self.controls = controls
+        self.focus = focus
         self.last_outcome = "released"
         turn = TURN.get()
         if turn:

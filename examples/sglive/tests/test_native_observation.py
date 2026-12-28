@@ -110,7 +110,7 @@ def test_cancelled_capture_cannot_publish():
     from gateway.desktop.macos import NativeCapture
 
     async def run():
-        async def slow(*args):
+        async def slow(*args, **kwargs):
             await asyncio.sleep(1)
 
         page = SimpleNamespace(
@@ -118,12 +118,47 @@ def test_cancelled_capture_cannot_publish():
             action_generation=0,
             dispatching=False,
             check=lambda target: None,
+            focus=lambda target: None,
             capture_sample=slow,
             capture_controls=slow,
         )
         capture = NativeCapture(page, object(), 1, lambda: True)
         assert await capture.capture(time.monotonic() + 0.01) is None
         assert capture.controls is None
+
+    asyncio.run(run())
+
+
+@native_only
+def test_focus_recapture_uses_a_new_frame_fence():
+    from gateway.desktop.macos import NativeCapture
+
+    async def run():
+        def sample():
+            image = ScreenSample(b"screen")
+            image.acquired_at = time.monotonic()
+            image.timestamp_kind = "screen_frame"
+            return image
+
+        page = SimpleNamespace(
+            screen_stream=SimpleNamespace(generation=0),
+            action_generation=0,
+            dispatching=False,
+            check=lambda target: None,
+            focus=Mock(side_effect=[None, "second", "third"]),
+            capture_sample=AsyncMock(side_effect=[sample(), sample()]),
+            capture_controls=AsyncMock(side_effect=[["old"], ["new"]]),
+        )
+        capture = NativeCapture(page, object(), 1, lambda: True)
+        deadline = time.monotonic() + 1
+        assert await capture.capture(deadline) is not None
+        assert capture.focus == "second"
+        assert capture.controls == ["new"]
+        calls = page.capture_sample.await_args_list
+        assert len(calls) == 2
+        assert calls[0].kwargs["not_before"] == 0
+        assert calls[1].kwargs["not_before"] > 0
+        assert calls[1].args[1] == deadline
 
     asyncio.run(run())
 
@@ -191,6 +226,36 @@ def test_one_shot_preview_keeps_only_the_release_probe(monkeypatch):
         )
         assert result is sample
         assert capture.capture.await_count == 2
+
+        agent.prefill = SimpleNamespace(
+            frames_at_s=(0, 0.01), waits_for_still_page=False, warm=Mock()
+        )
+        capture = SimpleNamespace(
+            capture=AsyncMock(return_value=sample),
+            reusable=lambda *args: True,
+            target=object(),
+            permission=1,
+            controls=[],
+        )
+        monkeypatch.setattr(agent, "screen_note", AsyncMock(return_value=""))
+        monkeypatch.setattr(agent, "step_request", AsyncMock(return_value={"step": 1}))
+        started = time.monotonic()
+        await agent.native_settle(
+            capture,
+            None,
+            None,
+            started,
+            started + 0.12,
+            "task",
+            [],
+            None,
+            None,
+            [],
+            0,
+            [],
+        )
+        capture.capture.assert_awaited_once()
+        agent.prefill.warm.assert_called_once_with({"step": 1})
 
     asyncio.run(run())
 

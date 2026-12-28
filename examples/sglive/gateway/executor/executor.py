@@ -687,7 +687,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if self.stopped.is_set():
                                 return None
                             continue
-                    focus = self.page.focus(fence) if MACOS else None
+                    focus = None
                     review_before = (
                         previous_shot.data
                         if review_enabled and step == 1 and previous_shot is not None
@@ -735,6 +735,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await asyncio.sleep(0)
                                 continue
                             shot, controls = native_sample.data, capture.controls
+                        focus = capture.focus
                         pending_frame = None
                         if self.page.foreground() != fence:
                             repetitions = 0

@@ -41,7 +41,7 @@ DIAGNOSTIC_EVENTS = frozenset(
 )
 
 GATEWAY_BOOTSTRAP = """
-import asyncio, contextvars, json, os, runpy, sys, time
+import asyncio, contextvars, json, os, runpy, sys, threading, time
 from contextlib import asynccontextmanager
 from gateway import config
 config.settings = config.from_command_line()
@@ -80,70 +80,128 @@ async def measured_lines(reply):
         yield line
 request_module.sse_lines = measured_lines
 from gateway import server
-if hasattr(server.gateway, "observer"):
-    diagnostic_log = open(os.environ["SGLIVE_QUALIFICATION_DIAGNOSTICS"], "a", buffering=1)
-    def observe(event):
-        if event["type"] in DIAGNOSTIC_EVENTS or event["type"] in ("model_call", "qualification_dispatch"):
-            if event["type"] == "model_call":
-                started = call_starts.pop(event["id"], None)
-                if started is not None:
-                    event.setdefault("sent_monotonic_ns", started)
-                    event.setdefault("ended_monotonic_ns", time.monotonic_ns())
-                    if event.get("first_text_ms") is None and event["id"] in first_text:
-                        event["first_text_ms"] = (first_text[event["id"]] - started) / 1e6
-            turn = TURN.get()
+diagnostic_log = open(os.environ["SGLIVE_QUALIFICATION_DIAGNOSTICS"], "a", buffering=1)
+log_lock = threading.Lock()
+def observe(event):
+    if event["type"] in DIAGNOSTIC_EVENTS or event["type"] in ("model_call", "qualification_dispatch"):
+        if event["type"] == "model_call":
+            started = call_starts.pop(event["id"], None)
+            if started is not None:
+                event.setdefault("sent_monotonic_ns", started)
+                event.setdefault("ended_monotonic_ns", time.monotonic_ns())
+                if event.get("first_text_ms") is None and event["id"] in first_text:
+                    event["first_text_ms"] = (first_text[event["id"]] - started) / 1e6
+        turn = TURN.get()
+        with log_lock:
             diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),
                 "turn": event.get("turn") or (turn.id if turn else None), "event": event}) + "\\n")
+if hasattr(server.gateway, "observer"):
     server.gateway.observer = observe
-    from gateway.executor.prefill import FramePrefill
-    import hashlib
-    warm = FramePrefill.warm
-    claim = FramePrefill.claim
+else:
+    broadcast = server.gateway.broadcast
+    async def measured_broadcast(event):
+        observe(event)
+        await broadcast(event)
+    server.gateway.broadcast = measured_broadcast
+from gateway.executor.prefill import FramePrefill
+import hashlib
+warm = FramePrefill.warm
+claim = FramePrefill.claim
+close = FramePrefill.close
+from weakref import WeakKeyDictionary
+draft_parts = WeakKeyDictionary()
 
-    def request_parts(body):
-        messages = body.get("messages", [])
-        images, controls, history, remaining = [], [], [], []
-        for message in messages:
-            content = message.get("content")
-            if message.get("role") != "user" or not isinstance(content, list):
-                remaining.append(message)
-                continue
-            for part in content:
-                if part.get("type") == "image_url":
-                    images.append(part)
-                elif part.get("type") == "text":
-                    prefix, marker, actions = part["text"].partition("Actions already done for what the user now says:\\n")
-                    lines = prefix.splitlines(keepends=True)
-                    controls.extend(line for line in lines if line.startswith("#"))
-                    history.append(actions)
-                    remaining.append("".join(line for line in lines if not line.startswith("#")) + marker)
-                else:
-                    remaining.append(part)
-        remaining.append({key: value for key, value in body.items() if key != "messages"})
-        def digest(value):
-            return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).digest()
-        return tuple(map(digest, (images, controls, history, remaining))), "NO EFFECT:" in json.dumps(history)
+def request_parts(body):
+    messages = body.get("messages", [])
+    images, controls, history, remaining = [], [], [], []
+    for message in messages:
+        content = message.get("content")
+        if message.get("role") != "user" or not isinstance(content, list):
+            remaining.append(message)
+            continue
+        for part in content:
+            if part.get("type") == "image_url":
+                images.append(part)
+            elif part.get("type") == "text":
+                prefix, marker, actions = part["text"].partition("Actions already done for what the user now says:\\n")
+                lines = prefix.splitlines(keepends=True)
+                controls.extend(line for line in lines if line.startswith("#"))
+                history.append(actions)
+                remaining.append("".join(line for line in lines if not line.startswith("#")) + marker)
+            else:
+                remaining.append(part)
+    remaining.append({key: value for key, value in body.items() if key != "messages"})
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).digest()
+    return tuple(map(digest, (images, controls, history, remaining))), "NO EFFECT:" in json.dumps(history)
 
-    def measured_warm(self, body, *args, **kwargs):
-        self.qualification_draft_parts = request_parts(body)
-        return warm(self, body, *args, **kwargs)
+def measured_warm(self, body, *args, **kwargs):
+    key = request_module.request_key(body)
+    previous = self.replies.get(key)
+    result = warm(self, body, *args, **kwargs)
+    reply = self.replies.get(key)
+    if reply is not None and reply is not previous and getattr(reply, "origin", "post_action") == "post_action":
+        turn = TURN.get()
+        draft_parts[reply] = request_parts(body), turn.id if turn else None
+    return result
 
-    async def measured_claim(self, body, *args, **kwargs):
-        previous = getattr(self, "qualification_draft_parts", None)
-        if previous is not None:
-            current = request_parts(body)
-            changes = [a != b for a, b in zip(previous[0], current[0])]
-            turn = TURN.get()
+def measured_close(self):
+    for reply in self.replies.values():
+        draft_parts.pop(reply, None)
+    return close(self)
+
+async def measured_claim(self, body, *args, **kwargs):
+    key = request_module.request_key(body)
+    reply = self.replies.get(key)
+    if reply is None:
+        reply = next((item for item in self.replies.values()
+            if getattr(item, "origin", "post_action") == "post_action"), None)
+    previous = draft_parts.pop(reply, None) if reply is not None else None
+    turn = TURN.get()
+    if previous is not None and previous[1] == (turn.id if turn else None) and not getattr(reply, "outcome", None):
+        current = request_parts(body)
+        changes = [a != b for a, b in zip(previous[0][0], current[0])]
+        draft_key = next(key for key, item in self.replies.items() if item is reply)
+        with log_lock:
             diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),
                 "turn": turn.id if turn else None, "event": {"type": "draft_comparison",
-                **dict(zip(("screenshot_changed", "controls_changed", "history_changed", "context_changed"), changes)),
-                "no_effect_changed": previous[1] != current[1]}}) + "\\n")
-        return await claim(self, body, *args, **kwargs)
+            "request_key": draft_key.hex(), "claim_key": key.hex(),
+            "draft_state": getattr(reply, "outcome", None) or ("sent" if reply.is_sent else "scheduled"),
+            **dict(zip(("screenshot_changed", "controls_changed", "history_changed", "context_changed"), changes)),
+            "no_effect_changed": previous[0][1] != current[1]}}) + "\\n")
+    return await claim(self, body, *args, **kwargs)
 
-    FramePrefill.warm = measured_warm
-    FramePrefill.claim = measured_claim
+FramePrefill.warm = measured_warm
+FramePrefill.claim = measured_claim
+FramePrefill.close = measured_close
 from gateway.desktop.macos import DesktopPage
 from gateway.executor.requests import TURN
+from gateway.desktop import macos
+if not hasattr(DesktopPage, "capture_sample"):
+    screenshot = macos.screenshot
+    def measured_screenshot(*args, **kwargs):
+        started = time.monotonic_ns()
+        succeeded = False
+        try:
+            result = screenshot(*args, **kwargs)
+            succeeded = True
+            return result
+        finally:
+            elapsed = (time.monotonic_ns() - started) / 1e6
+            observe({"type": "capture_timing", "count": 1,
+                "capture_source": "capture_to_jpeg_ready",
+                "capture_to_jpeg_ready_ms": elapsed if succeeded else None,
+                "capture_ms": elapsed, "capture_failed": not succeeded})
+    macos.screenshot = measured_screenshot
+    elements = DesktopPage.elements
+    async def measured_elements(self, *args, **kwargs):
+        started = time.monotonic_ns()
+        try:
+            return await elements(self, *args, **kwargs)
+        finally:
+            observe({"type": "ax_timing", "count": 1,
+                "traversal_ms": (time.monotonic_ns() - started) / 1e6})
+    DesktopPage.elements = measured_elements
 import Quartz as Q
 import ApplicationServices as AX
 posted = contextvars.ContextVar("qualification_dispatch", default=None)
@@ -640,6 +698,15 @@ def work_summary(rows: list) -> dict:
         },
         "native_work": {
             "captures": measured_sum("capture_timing", "count"),
+            "screenshot_work_ms": (
+                measured_sum("capture_timing", "capture_ms")
+                + (measured_sum("capture_timing", "encoding_ms") or 0)
+                if measured_sum("capture_timing", "capture_ms") is not None
+                else None
+            ),
+            "capture_to_jpeg_ready_ms": measured_sum(
+                "capture_timing", "capture_to_jpeg_ready_ms"
+            ),
             "jpeg_encodings": measured_sum("capture_timing", "encoding_count"),
             "ax_traversals": measured_sum("ax_timing", "count"),
             "observation_reuses": measured_sum("observation_timing", "reused"),
@@ -878,7 +945,11 @@ async def trial(
                             "stream_reads",
                             "stream_outcome",
                             "not_before",
-                            "latest_complete",
+                            "latest_complete_at",
+                            "latest_idle_at",
+                            "stream_generation",
+                            "stream_wait_ms",
+                            "one_shot_ms",
                             "frame_status_counts",
                             "capture_source",
                             "encoding_count",
