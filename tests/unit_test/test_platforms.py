@@ -417,6 +417,21 @@ def test_npu_platform_opts_only_mimi_into_decode_graphs() -> None:
     assert platform.enable_codec_decode_graph() is False
 
 
+@pytest.mark.parametrize(
+    ("platform", "captures_decode"),
+    [
+        (XPUOmniPlatform(), True),
+        (CUDAOmniPlatform(), True),
+        (NPUOmniPlatform(), True),
+        (CPUOmniPlatform(), False),
+    ],
+)
+def test_platforms_choose_whether_they_capture_mimi_decode(
+    platform: OmniPlatform, captures_decode: bool
+) -> None:
+    assert platform.enable_mimi_decode_graph() is captures_decode
+
+
 def test_npu_platform_serves_zonos2_bf16_without_torch_compile() -> None:
     """No fp8 expert kernel is registered for the NPU SoCs, and torch_npu's inductor
     backend cannot compile the ZONOS2 graphs, so ZONOS2 takes bf16 experts and keeps
