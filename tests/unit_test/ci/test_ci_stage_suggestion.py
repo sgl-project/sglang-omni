@@ -1092,3 +1092,98 @@ def test_non_workflow_change_gets_no_actions_policy_hint(
 
     assert len(recording_github.writes) == 1
     assert "repository Actions Policies" not in recording_github.writes[0][2]
+    assert "will auto-merge" not in recording_github.writes[0][2]
+
+
+@pytest.mark.parametrize(
+    "changed_paths",
+    [
+        ["Voxt/app/main.go"],
+        ["examples/sglive/client/index.html"],
+        ["sglang_omni_mlx/runtime/asr.py"],
+        ["Voxt/internal/sglive/risk.go", "examples/sglive/tests/test_client_risk.py"],
+    ],
+)
+def test_sglive_voxt_mlx_change_includes_auto_merge_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_paths: list[str],
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=changed_paths,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "SGLive / Voxt / MLX" in body
+    assert "do-not-merge" in body
+
+
+@pytest.mark.parametrize(
+    ("changed_paths", "labels"),
+    [
+        (["Voxt/app/main.go", MINICPM_PATH], []),
+        (["sglang_omni/models/streaming_cascade/pipeline.py"], []),
+        (["examples/sglive/gateway/executor/browser.py"], []),
+        (["Voxt/scripts/release.sh"], []),
+        (["Voxt/scripts/build-omni.sh"], []),
+        (["Voxt/scripts/sglive/check.sh"], []),
+        (["examples/sglive/client/index.html"], ["do-not-merge"]),
+        (["examples/sglive/client/index.html"], ["hold"]),
+        ([".github/workflows/voxtnew-ci.yaml"], []),
+    ],
+)
+def test_out_of_scope_or_opted_out_change_omits_auto_merge_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_paths: list[str],
+    labels: list[str],
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=labels,
+        changed_paths=changed_paths,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "will auto-merge" not in recording_github.writes[0][2]
+
+
+def test_existing_comment_for_sglive_voxt_pr_keeps_auto_merge_hint_when_all_set(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[
+            {
+                "id": 42,
+                "login": approval_module.APPROVAL_CREATOR,
+                "body": f"{suggester.COMMENT_HEADER}\n\nold body",
+            }
+        ],
+        labels=["run-mac-ci"],
+        changed_paths=["Voxt/app/main.go"],
+        head_repository_full_name=REPOSITORY,
+        author_login=MAINTAINER_LOGIN,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    method, endpoint, body = recording_github.writes[0]
+    assert method == "PATCH"
+    assert endpoint.endswith("/comments/42")
+    assert "All set." in body
+    assert "SGLive / Voxt / MLX" in body
+    assert "do-not-merge" in body
