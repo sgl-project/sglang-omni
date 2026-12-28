@@ -1,6 +1,7 @@
 package hotkey
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -80,5 +81,44 @@ func TestCheckWindowsRefusesCopyAndPaste(t *testing.T) {
 	}
 	if ps := ProblemsOf(checkOn("windows", settings.Defaults().Features), Transcribe)[0]; len(ps) != 0 {
 		t.Errorf("Windows defaults: %+v", ps)
+	}
+}
+
+// TestCheckWindowsFn: Windows never reports fn, so the presets it offers
+// have none, and fn's preset brought from a Mac is reported on Windows
+// (each of its fn shortcuts) and not on macOS.
+func TestCheckWindowsFn(t *testing.T) {
+	for _, preset := range settings.PresetsOn("windows") {
+		f := settings.Defaults().Features
+		settings.ApplyPreset(&f, preset)
+		for _, p := range checkOn("windows", f) {
+			if p.Code == ProblemNoFn {
+				t.Errorf("Windows preset %s: %+v", preset, p)
+			}
+		}
+	}
+	for _, preset := range []string{settings.PresetFn, settings.PresetMouseMiddle} {
+		if slices.Contains(settings.PresetsOn("windows"), preset) {
+			t.Errorf("Windows offers preset %s", preset)
+		}
+		if !slices.Contains(settings.PresetsOn("darwin"), preset) {
+			t.Errorf("macOS does not offer preset %s", preset)
+		}
+	}
+	f := settings.Defaults().Features
+	settings.ApplyPreset(&f, settings.PresetFn)
+	noFn := map[string]bool{}
+	for _, p := range checkOn("windows", f) {
+		if p.Code == ProblemNoFn {
+			noFn[p.Feature] = true
+		}
+	}
+	if !noFn[Transcribe] || !noFn[Translate] || !noFn[Rewrite] || noFn[PasteLast] {
+		t.Errorf("Windows fn preset: fn reported on %v", noFn)
+	}
+	for _, p := range checkOn("darwin", f) {
+		if p.Code == ProblemNoFn {
+			t.Errorf("macOS fn preset: %+v", p)
+		}
 	}
 }

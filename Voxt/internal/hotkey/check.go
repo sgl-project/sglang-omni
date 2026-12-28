@@ -24,6 +24,9 @@ const (
 	// ProblemBareKey: a key alone (Refused), which would be taken from
 	// every app: never bound (Build).
 	ProblemBareKey = "bareKey"
+	// ProblemNoFn: the keys need fn, which Windows never reports (the
+	// keyboard keeps it to itself), so they never fire there.
+	ProblemNoFn = "noFn"
 )
 
 // Refused reports whether c may not be a shortcut (Cancel's aside, which
@@ -195,7 +198,9 @@ func checkOn(goos string, f settings.Features) []Problem {
 				}
 			}
 			if !clash {
-				if sys := systemShortcutOn(goos, c); sys != "" {
+				if _, fn := c.Mods[proto.ModFn]; fn && goos == "windows" {
+					out = append(out, Problem{Feature: feat, Index: i, Code: ProblemNoFn})
+				} else if sys := systemShortcutOn(goos, c); sys != "" {
 					out = append(out, Problem{Feature: feat, Index: i, Code: ProblemSystem, System: sys})
 				} else if Refused(c) && feat != CancelID {
 					// Cancel may be a bare key: it is only taken while a

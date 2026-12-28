@@ -199,6 +199,8 @@ func HotkeyProblemTextFor(translator *i18n.Translator, p hotkey.Problem) string 
 		return translator.T("%s has the same keys and trigger, so only one of them works.", FeatureTitleFor(translator, p.Other))
 	case hotkey.ProblemSystem:
 		return translator.T("%s uses these keys for %s.", SystemName(), systemShortcutNameFor(translator, p.System))
+	case hotkey.ProblemNoFn:
+		return translator.T("Windows does not report the fn key, so these keys never start anything. Choose other keys.")
 	case hotkey.ProblemBareKey:
 		return i18n.PlatformFor(translator, "A single key would be taken from every app. Add ⌃, ⌥, ⇧, ⌘ or fn.", "A single key would be taken from every app. Add Ctrl, Alt, Shift or Win.")
 	}
