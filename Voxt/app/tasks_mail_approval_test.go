@@ -62,3 +62,30 @@ func TestTaskHTTPWarning(t *testing.T) {
 		t.Fatal(v.Warning)
 	}
 }
+
+func TestTaskMailApprovalResize(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	a.setSessionsOn(true)
+	item := r.begin("send a message")
+	a.panel.win.area = ovTestArea
+	a.resizeTaskCard(cardEdgeBottom, 0, -180)
+	a.endTaskResize()
+	r.change(item, func(s *harness.Snapshot) {
+		s.State = harness.Asking
+		s.Asks = []harness.Ask{{ID: "send", Step: harness.Step{Tool: "send_mail", Input: `{"to":["test@example.org"],"body":"hi"}`}}}
+	})
+	_, before := a.panelFace()
+	a.resizeTaskCard(cardEdgeBottom, 0, -180)
+	_, dragging := a.panelFace()
+	a.endTaskResize()
+	_, after := a.panelFace()
+	if before != 540 || dragging != before || after != before {
+		t.Fatalf("mail approval heights before, during and after resize: %d, %d, %d", before, dragging, after)
+	}
+	a.resizeTaskCard(cardEdgeBottom, 0, 30)
+	a.endTaskResize()
+	if _, taller := a.panelFace(); taller != before+30 {
+		t.Fatalf("larger mail approval height: %d", taller)
+	}
+}

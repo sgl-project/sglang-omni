@@ -139,6 +139,20 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		}
 		return
 	}
+	if e.Binding == proto.HotkeyCancel && !a.sess.State.Live() {
+		menu := &a.answer.ui.sessionAddOpen
+		if a.taskInFront() {
+			menu = &a.tasksUI.sessions.sessionAddOpen
+			if a.tasksUI.sessionMoreOpen {
+				menu = &a.tasksUI.sessionMoreOpen
+			}
+		}
+		if *menu {
+			*menu = false
+			a.overlaySync()
+			return
+		}
+	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
 		a.panelFold()
 		return

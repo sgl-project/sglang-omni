@@ -6,8 +6,24 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
+
+// listensOnCard records for item with the task shortcut, says whether its card shows it, and folds the card again.
+func listensOnCard(t *testing.T, a *app, item *taskItem) bool {
+	t.Helper()
+	a.taskKeyPressed()
+	if a.tasks.heardFor != item.id {
+		t.Fatalf("the words are for %q, not %q", a.tasks.heardFor, item.id)
+	}
+	a.sess = session.Snapshot{ID: "voice", Task: true, State: session.Recording}
+	a.panelListen()
+	shown := a.taskVoiceOnCard()
+	a.sess = session.Snapshot{}
+	a.panelFold()
+	return shown
+}
 
 func TestTaskBrowserReadGrant(t *testing.T) {
 	const site = "https://mail.google.com"
@@ -44,12 +60,18 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 			if r.view().Capsule.Tone == toneNeed || r.a.tasksAsking() != 0 || r.a.panelTaskKey() {
 				t.Fatal("an automatic read still requested attention or captured the shortcut")
 			}
+			if !listensOnCard(t, r.a, item) {
+				t.Fatal("an automatic read kept the recording off the task card")
+			}
 			read("again2", site, true)
 			r.change(item, func(s *harness.Snapshot) {
 				s.Asks = []harness.Ask{{ID: "command", Step: harness.Step{Tool: "bash", Input: `{"command":"pwd"}`}}}
 			})
 			r.a.replyTask(item.id, "command", false)
 			read("after-denial", site, false)
+			if listensOnCard(t, r.a, item) {
+				t.Fatal("a recording replaced a request that waits for the user")
+			}
 			r.a.allowTaskReads(item.id, "after-denial")
 			read("other", "https://example.org", false)
 			r.a.replyTask(item.id, "other", false)

@@ -229,6 +229,7 @@ Meeting detection	L	TestTranscribeSaysNothingOfMeetings	none
 Meeting detection	L	TestMeetingDetectOff	none
 Meeting summary shows as it is written	L	TestMeetingSummaryDraftShows	The fade-in is checked on screenshots only
 Meeting summary types out	L	TestSummaryReadsTheMeetingInOrder	none
+Meeting summary shows its key takeaways, also in copies and exports	L	TestMeetingDetailCopiesAndExportsTheSummary	none
 Meeting detail shows the work left and how long it has taken	L	TestMeetingSummaryPendingShowsTheTimer	The spinner and the ticking are checked on screenshots only
 Meeting detail shows the work left and how long it has taken	L	TestMeetingViewStateGolden	none
 Meeting detail shows the work left and how long it has taken	L	TestMeetingFinishingTimerStart	none
@@ -362,3 +363,5 @@ Meeting card	L	TestMeetingCardAfterTheEnd	none
 Meeting card	L	TestMeetingCardFrame	Dragging the real window is checked by hand only
 Meeting card	L	TestPresentationStartsWithCaptions	none
 Meeting card	L	TestMeetingIsNoVoiceMemoUnasked	none
+Meeting card	L	TestMeetingOverlayCommittedSentenceReplacesPreview	A real call's 50 ms replacement timing is checked by hand only
+Meeting card	L	TestLiveCorrectionReplacesTheCommittedSentence	none
