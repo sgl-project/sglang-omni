@@ -633,7 +633,7 @@ def test_progress_describes_only_the_attempt(
     progress.record_action(None, action_id=1, status="no_effect")
     progress.record_action({"action": "wait"}, action_id=3, status="succeeded")
     assert "private" not in progress.answer(True) + progress.answer(False)
-    assert "还没确认" in progress.answer(True)
+    assert "待确认" in progress.answer(True)
     assert "unconfirmed" in progress.answer(False)
 
 
@@ -679,7 +679,7 @@ def test_progress_separates_reported_updates_from_attempts_and_retracts_contradi
     )
     assert (
         progress.answer(True)
-        == "已汇报：乙：续航 24 小时；甲：续航 30 小时。当前尝试：第 2 步 · 点击 Save · 还没确认结果"
+        == "已汇报：乙：续航 24 小时；甲：续航 30 小时。当前尝试：第 2 步 · 点击 Save · 结果待确认"
     )
     assert (
         progress.answer(False)
@@ -701,7 +701,7 @@ def test_progress_separates_reported_updates_from_attempts_and_retracts_contradi
     )
     assert (
         progress.answer(True)
-        == "已汇报：甲：续航 30 小时；丙：已检查；丁：已核实。当前尝试：第 3 步 · 点击 Next · 还没确认结果"
+        == "已汇报：甲：续航 30 小时；丙：已检查；丁：已核实。当前尝试：第 3 步 · 点击 Next · 结果待确认"
     )
 
 
