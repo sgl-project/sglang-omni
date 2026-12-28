@@ -44,7 +44,11 @@ from sglang_omni.scheduling.token_text_streaming import (
     make_token_text_stream_output_builder,
 )
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
-from sglang_omni.utils.audio import AudioDecodeError, audio_item_identity
+from sglang_omni.utils.audio import (
+    AudioDecodeError,
+    audio_item_identity,
+    pad_waveform_for_feature_extractor,
+)
 
 from . import mrope_fast_path
 from .audio_lengths import (
@@ -315,6 +319,7 @@ def make_qwen3_asr_scheduler_adapters(
                 "audio file."
             ) from exc
         audio = prepared.waveform
+        audio = pad_waveform_for_feature_extractor(audio, feature_extractor)
         audio_duration_s = prepared.duration_s
         fingerprint = prepared.fingerprint
 
