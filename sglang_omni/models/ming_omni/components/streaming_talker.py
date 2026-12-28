@@ -126,7 +126,10 @@ class MingStreamingTalkerScheduler:
             except _queue_mod.Empty:
                 continue
             try:
-                self.handle_message(msg)
+                if self.running:
+                    self.handle_message(msg)
+                else:
+                    break
             except Exception as exc:
                 logger.exception(
                     "MingStreamingTalkerScheduler: failed handling %s for %s",
@@ -149,7 +152,14 @@ class MingStreamingTalkerScheduler:
     def abort(self, request_id: str) -> None:
         with self.states_lock:
             state = self.states.get(request_id)
+            if self.running and (state is None or not state.payload_arrived):
+                self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
+            else:
+                pass
             if state is None:
+                return
+            elif state.stream_done and not state.payload_arrived:
+                self.states.pop(request_id)
                 return
             else:
                 pass
@@ -164,6 +174,8 @@ class MingStreamingTalkerScheduler:
             self.on_stream_chunk(msg)
         elif msg.type == "stream_done":
             self.on_stream_done(msg)
+        elif msg.type == "abort":
+            self.discard_state(msg.request_id)
         else:
             logger.debug("MingStreamingTalker: ignored message type=%s", msg.type)
 
@@ -233,6 +245,7 @@ class MingStreamingTalkerScheduler:
         with self.states_lock:
             state = self.states.get(request_id)
             if state is None:
+                self.states[request_id] = RequestState(stream_done=True)
                 return
             else:
                 pass

@@ -91,7 +91,10 @@ class MingStreamingSegmenterScheduler:
                 self.tick_first_segment_timeouts()
                 continue
             try:
-                self.handle_message(msg)
+                if self.running:
+                    self.handle_message(msg)
+                else:
+                    break
             except Exception as exc:
                 logger.exception(
                     "MingStreamingSegmenterScheduler: failed handling %s for %s",
@@ -105,14 +108,16 @@ class MingStreamingSegmenterScheduler:
         self.running = False
 
     def abort(self, request_id: str) -> None:
-        state = self.states.get(request_id)
-        if state is None:
-            return
+        state = self.states.pop(request_id, None)
+        if state is not None:
+            state.aborted = True
         else:
             pass
-        state.aborted = True
-        # Drop without finalizing — the runtime will close the stream queue.
-        self.states.pop(request_id, None)
+        if self.running:
+            # note (shichangs): A queued completion can recreate state after the immediate cleanup.
+            self.inbox.put(IncomingMessage(request_id=request_id, type="abort"))
+        else:
+            pass
 
     # ------------------------------------------------------------------ dispatch
     def handle_message(self, msg: IncomingMessage) -> None:
@@ -122,6 +127,8 @@ class MingStreamingSegmenterScheduler:
             self.on_stream_chunk(msg)
         elif msg.type == "stream_done":
             self.on_stream_done(msg)
+        elif msg.type == "abort":
+            self.states.pop(msg.request_id, None)
         else:
             logger.debug("MingStreamingSegmenter: ignored message type=%s", msg.type)
 
@@ -190,6 +197,10 @@ class MingStreamingSegmenterScheduler:
         request_id = msg.request_id
         state = self.states.get(request_id)
         if state is None:
+            self.states[request_id] = RequestState(
+                segmenter=SegmenterState(self.config, self.token_count_fn),
+                stream_done=True,
+            )
             return
         else:
             pass

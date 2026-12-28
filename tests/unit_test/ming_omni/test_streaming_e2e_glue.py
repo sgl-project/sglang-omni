@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateChunk
@@ -14,7 +15,19 @@ from sglang_omni.models.ming_omni.bootstrap import (
     make_text_stream_output_builder,
     make_thinker_stream_output_builder,
 )
-from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.models.ming_omni.components.streaming_segmenter import (
+    MingStreamingSegmenterScheduler,
+)
+from sglang_omni.models.ming_omni.components.streaming_talker import (
+    MingStreamingTalkerScheduler,
+)
+from sglang_omni.models.ming_omni.components.streaming_text import text_to_uint8_tensor
+from sglang_omni.pipeline.stage.stream_queue import StreamItem
+from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.scheduling.message import IncomingMessage
+from tests.unit_test.fixtures.pipeline_fakes import make_stage_payload
+
+SpeechScheduler = MingStreamingSegmenterScheduler | MingStreamingTalkerScheduler
 
 
 class FakeTokenizer:
@@ -142,6 +155,76 @@ def test_thinker_stream_builder_streams_text_after_a_literal_replacement_charact
     ]
 
     assert "".join(deltas) == "Hello � world Tail"
+
+
+@pytest.mark.parametrize(
+    "scheduler_type", [MingStreamingSegmenterScheduler, MingStreamingTalkerScheduler]
+)
+def test_empty_stream_finishes_when_payload_follows_done(
+    scheduler_type: type[SpeechScheduler],
+) -> None:
+    """An empty speech stream hung when completion arrived before the payload."""
+    scheduler = scheduler_type()
+    request_id = "empty"
+    completion = IncomingMessage(request_id=request_id, type="stream_done")
+    scheduler.handle_message(completion)
+    assert scheduler.outbox.empty()
+    payload = make_stage_payload(request_id=request_id)
+    scheduler.handle_message(
+        IncomingMessage(request_id=request_id, type="new_request", data=payload)
+    )
+
+    result = scheduler.outbox.get_nowait()
+    assert result.type == "result"
+    assert result.data.data["segment_count"] == 0
+    assert not result.data.data["aborted"]
+    assert scheduler.outbox.empty()
+    assert request_id not in scheduler.states
+
+
+@pytest.mark.parametrize(
+    "scheduler_type", [MingStreamingSegmenterScheduler, MingStreamingTalkerScheduler]
+)
+@pytest.mark.parametrize("queued", [False, True])
+def test_aborted_empty_stream_does_not_complete_the_next_request(
+    scheduler_type: type[SpeechScheduler], queued: bool
+) -> None:
+    """An aborted completion must not carry over when a request ID is reused."""
+    scheduler = scheduler_type()
+    request_id = "reused"
+    completion = IncomingMessage(request_id=request_id, type="stream_done")
+    if queued:
+        scheduler.running = True
+        scheduler.inbox.put(completion)
+    else:
+        scheduler.handle_message(completion)
+    scheduler.abort(request_id)
+    while not scheduler.inbox.empty():
+        scheduler.handle_message(scheduler.inbox.get_nowait())
+    payload = make_stage_payload(request_id=request_id)
+    scheduler.handle_message(
+        IncomingMessage(request_id=request_id, type="new_request", data=payload)
+    )
+    assert scheduler.outbox.empty()
+    scheduler.handle_message(completion)
+    assert not scheduler.outbox.get_nowait().data.data["aborted"]
+
+
+def test_abort_discards_queued_completion_after_a_text_chunk() -> None:
+    """A queued completion could resurrect a cancelled segmenter's partial text."""
+    scheduler = MingStreamingSegmenterScheduler()
+    scheduler.running = True
+    request_id = "partial"
+    chunk = StreamItem(0, text_to_uint8_tensor("hello"), "thinker")
+    scheduler.handle_message(
+        IncomingMessage(request_id=request_id, type="stream_chunk", data=chunk)
+    )
+    scheduler.inbox.put(IncomingMessage(request_id=request_id, type="stream_done"))
+    scheduler.abort(request_id)
+    while not scheduler.inbox.empty():
+        scheduler.handle_message(scheduler.inbox.get_nowait())
+    assert scheduler.outbox.empty()
+    assert request_id not in scheduler.states
 
 
 def test_client_result_builder_merges_decode_with_talker_stream():
