@@ -10493,6 +10493,11 @@ def test_repeated_desktop_state_feedback(monkeypatch, desktop, case):
 
     page, prompts = Toggle(label="Off"), []
 
+    async def screen_note(self, *args, **kwargs):
+        return "SMALL CHANGE"
+
+    monkeypatch.setattr(Executor, "screen_note", screen_note)
+
     async def deltas(self, client, image, text):
         prompts.append(text)
         if case == "speech" and len(prompts) == 3:
@@ -10516,6 +10521,8 @@ def test_repeated_desktop_state_feedback(monkeypatch, desktop, case):
         assert len(page.actions) == 4
     assert all("REPEATED STATE" not in text for text in prompts[:4])
     assert any("REPEATED STATE" in text for text in prompts) is (case == "cycle")
+    if case == "cycle":
+        assert "SMALL CHANGE REPEATED STATE" in prompts[-1]
 
 
 @pytest.mark.parametrize("listed", [True, False])

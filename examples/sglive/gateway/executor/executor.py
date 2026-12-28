@@ -966,7 +966,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and states[1] == states[3] != states[0]
                             and clicks[1:3] == clicks[3:5]
                         ):
-                            note = "REPEATED STATE: the same two clicks returned to this screen twice. Check the request before clicking again."
+                            hint = "REPEATED STATE: the same two clicks returned to this screen twice. Check the request before clicking again."
+                            note = f"{note} {hint}" if note else hint
                         else:
                             pass
                     else:
