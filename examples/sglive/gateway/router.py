@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import string
 import sys
+from typing import Protocol
 
 import httpx
 from gateway.executor.actions import TOOL_CALL, parse_tool_call
@@ -18,12 +20,20 @@ from gateway.executor.requests import (
     MODEL_TIMING,
     executor_headers,
     model_call,
+    sse_lines,
+    sse_payload,
     with_call_id,
     with_reasoning,
 )
 from gateway.model_profiles import model_profile
 from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
-from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
+from gateway.tool_calls import (
+    ToolCall,
+    ToolCallDelta,
+    ToolDefinition,
+    action_choices,
+    tool_parameters,
+)
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
 # dropped the rest of the request.
@@ -591,16 +601,94 @@ def is_dictating(log: list[str]) -> bool:
     )
 
 
+class CancelSpeculation(Protocol):
+    def __call__(self) -> None: ...
+
+
+async def read_router_stream(
+    response: httpx.Response, cancel_speculation: CancelSpeculation
+) -> dict[str, object]:
+    """Only discard a draft early. The completed choice still decides what to execute."""
+    pending: dict[int, ToolCall] = {}
+    content: list[str] = []
+    cancelled = False
+    finish = None
+    async for line in sse_lines(response):
+        payload = sse_payload(line)
+        if not payload or payload == "[DONE]":
+            continue
+        else:
+            chunk = json.loads(payload)
+        if not isinstance(chunk, dict) or chunk.get("error"):
+            raise ValueError("Invalid router stream")
+        else:
+            choices = chunk.get("choices", [])
+        if not isinstance(choices, list) or not all(
+            isinstance(choice, dict) for choice in choices
+        ):
+            raise ValueError("Invalid router choices")
+        else:
+            choices = action_choices(choices)
+        if not choices or finish:
+            continue
+        else:
+            delta = choices[0].get("delta", {})
+            finish = choices[0].get("finish_reason")
+        if not isinstance(delta, dict):
+            raise ValueError("Invalid router delta")
+        else:
+            text = delta.get("content") or ""
+            fragments = delta.get("tool_calls") or []
+        if not isinstance(text, str) or not isinstance(fragments, list):
+            raise ValueError("Invalid router content or tool calls")
+        else:
+            content.append(text)
+        for fragment in fragments:
+            ToolCallDelta.model_validate(fragment).merge_into(pending)
+        if (
+            not cancelled
+            and len(pending) == 1
+            and 0 in pending
+            and pending[0].function.name
+            in {"dictate", "press_key", "switch_tab", "ignore"}
+        ):
+            cancel_speculation()
+            cancelled = True
+        else:
+            pass
+    if finish not in ("stop", "tool_calls", "length", "content_filter"):
+        raise ValueError("Incomplete router stream")
+    else:
+        message = {
+            "content": "".join(content),
+            "tool_calls": [call.model_dump() for call in pending.values()],
+        }
+        return {"choices": [{"finish_reason": finish, "message": message}]}
+
+
 async def ask_router(
-    http: httpx.AsyncClient, base_url: str, body: dict[str, object]
+    http: httpx.AsyncClient,
+    base_url: str,
+    body: dict[str, object],
+    cancel_speculation: CancelSpeculation | None = None,
 ) -> object:
     try:
         async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
-            response = await http.post(
-                f"{base_url}/chat/completions",
-                json=with_call_id(body, call_id, base_url),
-                headers=executor_headers(),
-            )
+            url = f"{base_url}/chat/completions"
+            request = with_call_id(body, call_id, base_url)
+            headers = executor_headers()
+            reply = None
+            if cancel_speculation is None:
+                response = await http.post(url, json=request, headers=headers)
+            else:
+                async with http.stream(
+                    "POST", url, json={**request, "stream": True}, headers=headers
+                ) as response:
+                    response.raise_for_status()
+                    if "application/json" in response.headers.get("content-type", ""):
+                        await response.aread()
+                    else:
+                        reply = await read_router_stream(response, cancel_speculation)
             timing = MODEL_TIMING.get()
             if timing is not None:
                 timing.text_received()
@@ -608,7 +696,7 @@ async def ask_router(
         raise httpx.ReadTimeout(
             f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
         ) from exc
-    return response.raise_for_status().json()
+    return reply if reply is not None else response.raise_for_status().json()
 
 
 DIRECT_QUESTION = re.compile(
@@ -806,6 +894,7 @@ async def route_request(
     is_dictation_mode: bool = False,
     *,
     allow_stop: bool = False,
+    cancel_speculation: CancelSpeculation | None = None,
 ) -> dict:
     """A look has alone=True when the router found that the words need no earlier request."""
     if not is_dictation_mode and (route := instant(text)) is not None:
@@ -872,7 +961,9 @@ async def route_request(
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
+    reply = await ask_router(
+        http, base_url, with_reasoning(body, reasoning, base_url), cancel_speculation
+    )
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
