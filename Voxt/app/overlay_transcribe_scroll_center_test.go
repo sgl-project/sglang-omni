@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -78,7 +79,9 @@ func TestTranscribeLongResultScrollsInEveryPreviewMode(t *testing.T) {
 
 // TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode covers both the live
 // lines face and the compact working capsule at every card size, including the
-// compact face's Use transcript action.
+// compact face's Use transcript action. A compact title with controls is
+// centered in the room left of them; without controls it is centered over the
+// whole card, as is the live-lines working group.
 func TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode(t *testing.T) {
 	for _, size := range previewSizes(store.KindTranscribe) {
 		for _, liveLines := range []bool{false, true} {
@@ -100,9 +103,17 @@ func TestTranscribeWorkingTitleIsCenteredInEveryPreviewMode(t *testing.T) {
 				if !ok {
 					t.Fatalf("working label %q is not visible", label)
 				}
-				delta := r.X + r.W/2 - float32(a.ov.frame.Width)/2
+				wantCenter := float32(a.ov.frame.Width) / 2
+				if !liveLines && s.CanSkip {
+					skip, ok := tt.Find(i18n.T("Use transcript"))
+					if !ok {
+						t.Fatalf("no Use transcript beside working label %q", label)
+					}
+					wantCenter = (float32(layout.Pad+layout.WorkPadX) + skip.X - layout.WorkGap) / 2
+				}
+				delta := r.X + r.W/2 - wantCenter
 				if delta < -1 || delta > 1 {
-					t.Errorf("working label %q is at %+v in a %d-wide preview: center offset %.1f", label, r, a.ov.frame.Width, delta)
+					t.Errorf("working label %q is at %+v in a %d-wide preview: center offset %.1f from %.1f", label, r, a.ov.frame.Width, delta, wantCenter)
 				}
 			})
 		}

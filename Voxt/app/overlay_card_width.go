@@ -55,7 +55,9 @@ func sessionCardPreviewResultCard(pill *sessionPillViewState) sessionCardViewSta
 
 // sessionCardReservePreviewResultWidth applies the finished result's minimum
 // to the recording and working faces, and hands that same width to the answer.
-func sessionCardReservePreviewResultWidth(state *sessionOverlayViewState, model *sessionOverlayLayout, measure func(ovSized) (float32, bool)) {
+// A text-bearing compact preview also reserves the working controls it may
+// grow into, so polishing or slow work never widens it.
+func sessionCardReservePreviewResultWidth(state *sessionOverlayViewState, model *sessionOverlayLayout, measure func(ovSized) (float32, bool), compact bool) {
 	if (state.Mode != ovRecording && state.Mode != ovWorking) || state.Pill.Kind == "" {
 		return
 	}
@@ -63,6 +65,16 @@ func sessionCardReservePreviewResultWidth(state *sessionOverlayViewState, model 
 	minimum, exact := sessionCardResultMinWidth(&previewCard, measure)
 	model.Width = max(model.Width, minimum)
 	model.Exact = model.Exact && exact
+	centered := compact && state.Mode == ovRecording && state.Pill.LiveText != "" &&
+		(state.Pill.Kind == "transcribe" || state.Pill.Kind == "translate")
+	if centered {
+		pill := state.Pill
+		pill.CanSkip = pill.Kind == "transcribe"
+		pill.Slow = true
+		working, workingExact := workingCapsuleW(&pill, measure)
+		model.Width = max(model.Width, working)
+		model.Exact = model.Exact && workingExact
+	}
 	if state.Mode == ovRecording {
 		if model.LiveID == state.SessionID {
 			model.LiveWidth = max(model.LiveWidth, model.Width)
@@ -70,6 +82,24 @@ func sessionCardReservePreviewResultWidth(state *sessionOverlayViewState, model 
 			model.LiveID, model.LiveWidth = state.SessionID, model.Width
 		}
 	}
+}
+
+// workingCapsuleW is the working capsule's width (pillWorkingCapsule): the
+// glowing word from layout.WorkPadX, Use transcript while the language model
+// polishes, and the cancel once the work is slow, WorkGap apart.
+func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32, bool)) (int, bool) {
+	w, exact := measure(glowText(pill.WorkingLabel))
+	row := float32(layout.WorkPadX) + w
+	if pill.CanSkip {
+		skip, skipExact := measure(pillSkipText())
+		exact = exact && skipExact
+		row += layout.WorkGap + pillSkipWidth(skip)
+	}
+	if !pill.Slow {
+		return int(math.Ceil(float64(row + layout.WorkPadX))), exact
+	}
+	row += layout.WorkGap + layout.CtrlBtn + layout.WorkEndPad
+	return int(math.Ceil(float64(row))), exact
 }
 
 func sessionCardResultFooterTexts(card *sessionCardViewState) []ovSized {

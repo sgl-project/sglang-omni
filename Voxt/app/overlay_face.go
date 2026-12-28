@@ -184,8 +184,24 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 			glowWords(c, "ov-glow", pill.WorkingLabel, layout.WorkSize, 500, c.Now().Add(-secondsDuration(look.phase)), look.motion)
 		}
 		if centerWord {
-			// Centre the word itself, not the word and its action buttons.
-			ui.Box(c).Absolute().Left(0).Right(0).Justify(ui.Center).AlignItems(ui.Center).Children(word)
+			// Centre the word in the room left of the action buttons, not over
+			// them. The capsule's width already includes this room; the word's
+			// own full-width layer must not take the button's pointer hits.
+			right := rightPad
+			controls := float32(0)
+			if pill.CanSkip {
+				controls += pillSkipWidthAtMeasure(c)
+			}
+			if cancel {
+				if pill.CanSkip {
+					controls += layout.WorkGap
+				}
+				controls += layout.CtrlBtn
+			}
+			if controls > 0 {
+				right += layout.WorkGap + controls
+			}
+			ui.Box(c).Absolute().Left(layout.WorkPadX).Right(right).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(word)
 		} else {
 			word()
 		}
