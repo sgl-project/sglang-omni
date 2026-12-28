@@ -384,14 +384,18 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
     else:
         pass
     try:
-        if (
-            not DESKTOP
-            and key == "Escape"
-            and await page.evaluate(f"()=>!!( {OPEN_SELECT_JS})(document)")
-        ):
-            # On macOS Escape leaves a native picker open; Tab dismisses it without
-            # firing the editor's Escape keyup handler.
-            await page.keyboard.press("Tab")
+        if not DESKTOP and key == "Escape":
+            field = await page.evaluate_handle(f"()=>({OPEN_SELECT_JS})(document)")
+            field = field.as_element()
+            if field is not None:
+                # On macOS Escape leaves a native picker open; Tab dismisses it without
+                # firing the editor's Escape keyup handler. Focus the select again so
+                # Enter cannot activate the control after it.
+                await page.keyboard.press("Tab")
+                await field.evaluate("e=>e.focus()")
+                await field.dispose()
+            else:
+                await page.keyboard.press(shortcut)
         else:
             await page.keyboard.press(shortcut)
     except PlaywrightError:
@@ -1211,8 +1215,12 @@ class BrowserActions:
                 "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
                 "e.matches(':is(:open)'),!!e.querySelector('option:focus')]"
             )
-            # On macOS a picker may stay open until blur, which can also close the editor.
-            close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
+            async def dismiss_picker():
+                # Tab closes a native picker on macOS; focusing the select again
+                # keeps Enter from activating the control that follows it.
+                await select.press("Tab")
+                await select.focus()
+
             if picker_open:
                 # Escape on keyup can cancel the editor. Close first so a highlighted option cannot override the choice.
                 await self.page.keyboard.press(
@@ -1222,7 +1230,7 @@ class BrowserActions:
                 pass
             if greyed[0]:
                 if picker_open:
-                    await select.evaluate(close_picker)
+                    await dismiss_picker()
                 else:
                     pass
                 raise PlaywrightError(
@@ -1276,7 +1284,7 @@ class BrowserActions:
                 )
             if match is None:
                 if picker_open:
-                    await select.evaluate(close_picker)
+                    await dismiss_picker()
                 else:
                     pass
                 raise PlaywrightError(
@@ -1284,7 +1292,7 @@ class BrowserActions:
                 )
             if greyed[1 + labels.index(match)]:
                 if picker_open:
-                    await select.evaluate(close_picker)
+                    await dismiss_picker()
                 else:
                     pass
                 raise PlaywrightError(
@@ -1296,7 +1304,7 @@ class BrowserActions:
             if picker_open:
                 # The option can open another page, and then there is no picker left to close.
                 with suppress(PlaywrightError):
-                    await select.press("Tab")
+                    await dismiss_picker()
             else:
                 pass
         elif kind == "scroll":

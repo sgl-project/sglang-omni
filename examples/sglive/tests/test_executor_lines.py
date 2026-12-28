@@ -541,6 +541,33 @@ def test_a_highlight_cannot_override_the_requested_option(
     )
 
 
+@pytest.mark.parametrize("opening", ["click 156 150 Month", "click 40 24 Open"])
+def test_dropdown_close_keeps_enter_away_from_the_next_button(
+    monkeypatch: pytest.MonkeyPatch, opening: str
+) -> None:
+    """Tab closed the picker onto Pay, and Enter activated Pay."""
+    page_html = (
+        "<script>document.onkeyup=e=>{if(e.key==='Escape'&&!month.selectedIndex)month.remove()}</script>"
+        '<button style="position:absolute;left:10px;top:5px;width:80px;height:30px" onclick="month.showPicker()" onblur="if(!month.selectedIndex)month.remove()">Open</button>'
+        '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
+        "<option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>"
+        '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+        'onclick="document.title+=\'Pay\'">Pay</button>'
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == ""
+        assert await page.locator("select").input_value() == "July"
+        assert not await page.locator("select").evaluate("e=>e.matches(':open')")
+
+    run_script(
+        monkeypatch,
+        [opening, "select 156 150 July", "key Enter", "key Escape", "key Enter", "done"],
+        check,
+        page_html,
+    )
+
+
 @pytest.mark.parametrize(
     "option,selected",
     [("large.", "Large"), ("Large。", "Large"), ("Inc.", "Inc."), ("Inc", "Inc")],
