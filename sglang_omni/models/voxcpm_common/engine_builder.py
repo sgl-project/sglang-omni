@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -13,6 +14,10 @@ from typing import Literal
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
+from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
+from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.runtime_context import get_exec
 from sglang.srt.server_args import ServerArgs
 from transformers import PretrainedConfig
@@ -35,6 +40,11 @@ from sglang_omni.models.voxcpm_common.hf_config import (
 )
 from sglang_omni.models.voxcpm_common.model import VoxCPMModelBase
 from sglang_omni.models.voxcpm_common.model_runner import VoxCPMModelRunner
+from sglang_omni.models.voxcpm_common.scheduler import (
+    DEFAULT_LENGTH_AGING_PATCHES_PER_STEP,
+    DEFAULT_MAX_BACKFILL_BYPASSES,
+    VoxCPMScheduler,
+)
 from sglang_omni.scheduling.engine_factory import TtsEngineBuilder
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
@@ -88,12 +98,41 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
     context_length = 32768
 
     def __init__(
-        self, *, variant: str, total_gpu_memory_fraction: float | None = None
+        self,
+        *,
+        variant: str,
+        total_gpu_memory_fraction: float | None = None,
+        length_aware_scheduling: bool = False,
+        length_aging_patches_per_step: float = DEFAULT_LENGTH_AGING_PATCHES_PER_STEP,
+        max_backfill_bypasses: int = DEFAULT_MAX_BACKFILL_BYPASSES,
     ) -> None:
         if variant not in {"voxcpm", "voxcpm2"}:
             raise ValueError(f"unsupported VoxCPM variant: {variant}")
+        elif not isinstance(length_aware_scheduling, bool):
+            raise ValueError("length_aware_scheduling must be boolean")
+        elif (
+            isinstance(length_aging_patches_per_step, bool)
+            or not isinstance(length_aging_patches_per_step, (int, float))
+            or not math.isfinite(length_aging_patches_per_step)
+            or (not length_aware_scheduling and length_aging_patches_per_step < 0)
+        ):
+            raise ValueError(
+                "length_aging_patches_per_step must be finite and nonnegative"
+            )
+        elif length_aware_scheduling and length_aging_patches_per_step <= 0:
+            raise ValueError(
+                "length_aging_patches_per_step must be positive when length_aware_scheduling is enabled"
+            )
+        elif (
+            isinstance(max_backfill_bypasses, bool)
+            or not isinstance(max_backfill_bypasses, int)
+            or max_backfill_bypasses < 0
+        ):
+            raise ValueError("max_backfill_bypasses must be a nonnegative integer")
         else:
-            pass
+            self.length_aware_scheduling = length_aware_scheduling
+            self.length_aging_patches_per_step = length_aging_patches_per_step
+            self.max_backfill_bypasses = max_backfill_bypasses
         self.variant: Literal["voxcpm", "voxcpm2"] = (
             "voxcpm2" if variant == "voxcpm2" else "voxcpm"
         )
@@ -329,6 +368,56 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
     def make_abort_callback(self) -> ResetRequest:
         assert self.runner is not None
         return self.runner.reset_request
+
+    def make_scheduler(
+        self,
+        *,
+        model_worker: ModelWorker,
+        tree_cache: BasePrefixCache,
+        req_to_token_pool: ReqToTokenPool,
+        token_to_kv_pool_allocator: BaseTokenToKVPoolAllocator,
+        server_args: ServerArgs,
+        model_config: ModelConfig,
+        model_runner: VoxCPMModelRunner,
+        request_builder: RequestBuilder | None,
+        result_adapter: ResultAdapter | None,
+    ) -> OmniScheduler[VoxCPMSGLangRequestData]:
+        if not self.length_aware_scheduling:
+            return super().make_scheduler(
+                model_worker=model_worker,
+                tree_cache=tree_cache,
+                req_to_token_pool=req_to_token_pool,
+                token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+                server_args=server_args,
+                model_config=model_config,
+                model_runner=model_runner,
+                request_builder=request_builder,
+                result_adapter=result_adapter,
+            )
+        else:
+            assert self.vae is not None
+            model = model_worker.model_runner.model
+            patch_duration_seconds = (
+                int(model.model.patch_size) * int(self.vae.decoder_chunk_size)
+            ) / float(self.vae.out_sample_rate)
+            return VoxCPMScheduler(
+                patch_duration_seconds=patch_duration_seconds,
+                length_aging_patches_per_step=self.length_aging_patches_per_step,
+                max_backfill_bypasses=self.max_backfill_bypasses,
+                tp_worker=model_worker,
+                tree_cache=tree_cache,
+                req_to_token_pool=req_to_token_pool,
+                token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+                server_args=server_args,
+                model_config=model_config,
+                model_runner=model_runner,
+                request_builder=request_builder,
+                result_adapter=result_adapter,
+                abort_callback=self.make_abort_callback(),
+                request_finished_callback=self.make_request_finished_callback(),
+                **self.extra_scheduler_callbacks(),
+                **self.extra_scheduler_kwargs(),
+            )
 
     def post_scheduler_setup(
         self,
