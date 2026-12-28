@@ -214,7 +214,7 @@ func TestTaskListPanelResult(t *testing.T) {
 	answer(a, old, "old result")
 	frames(tt)
 	search, found := tt.Find("Search tasks")
-	settings, gear := tt.Find("Task settings")
+	settings, gear := tt.Find("Vocode settings")
 	start, button := tt.Find("New task")
 	if !found || !gear || !button || search.X >= settings.X || settings.X >= start.X || settings.Y > 50 {
 		t.Fatalf("task header: search %v settings %v new %v", search, settings, start)

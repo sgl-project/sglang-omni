@@ -49,7 +49,7 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 		{"features.rewrite.polishInstruction", translator.T("Polish what you say to Rewrite"), "", &s.Features.Rewrite.PolishInstruction},
 		{"features.meeting.presentationSeconds", translator.T("Longest caption in Subtitles"), sec, &s.Features.Meeting.PresentationSeconds},
 		{"features.translate.fallback", translator.T("Translate asks first"), "", &s.Features.Translate.Fallback},
-		{"features.tasksOn", translator.T("Show Tasks"), "", &s.Features.TasksOn},
+		{"features.tasksOn", translator.T("Show Vocode"), "", &s.Features.TasksOn},
 		{"features.cardSizes", translator.T("Size a card opens at"), "", &s.Features.CardSizes},
 		{"features.sessions", translator.T("Shortcuts of sessions 1 to 3"), "", (*[3]settings.Hotkey)(s.Features.Sessions[:3])},
 		{"features.meeting.powerSavingModel", translator.T("Model of power-saving meetings"), "", &s.Features.Meeting.PowerSavingModel},

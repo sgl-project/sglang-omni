@@ -245,7 +245,7 @@ func FeatureTitleFor(translator *i18n.Translator, feature string) string {
 	case hotkey.Note:
 		return translator.T("Notes")
 	case hotkey.Task:
-		return translator.T("Tasks")
+		return translator.T("Vocode")
 	case hotkey.SGLive:
 		return "SGLive"
 	case hotkey.SGLiveStop:
