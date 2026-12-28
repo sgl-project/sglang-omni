@@ -507,7 +507,7 @@ func TestTaskComputerSetting(t *testing.T) {
 			}
 			frames(tt)
 		}
-		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember mailbox sign-in") == enabled {
+		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember sign-ins") == enabled {
 			t.Fatalf("extension %v: %v", enabled, tt.Texts())
 		}
 	}

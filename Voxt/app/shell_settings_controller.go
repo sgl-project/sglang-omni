@@ -165,7 +165,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 			})
 		}()
 	}
-	if old.Overlay != new.Overlay {
+	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
 		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette {

@@ -44,6 +44,7 @@ type tasksActions interface {
 	replyTask(id, ask string, allow bool)
 	allowTaskFile(id, ask string, folder bool)
 	allowTaskReads(id, ask string)
+	allowTaskSite(id, ask string)
 	chooseTaskOption(id, ask, question, label string)
 	sendTaskAnswers(id, ask string)
 	declineTask(id, ask string)

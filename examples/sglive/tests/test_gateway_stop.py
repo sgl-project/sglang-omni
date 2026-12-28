@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from gateway import server
+from gateway.executor.executor import ActionPermission
 from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import phrases, routing, speech
@@ -344,7 +345,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             client_task = asyncio.create_task(server.client_socket(socket))
             while socket not in gateway.clients:
                 await asyncio.sleep(0)
-            gateway.executor = AsyncMock(may_act=asyncio.Event())
+            gateway.executor = AsyncMock(may_act=ActionPermission())
             gateway.task = asyncio.create_task(task_done.wait())
             gateway.task_progress = TaskProgress()
             try:
@@ -1453,6 +1454,15 @@ def test_stop_phrases_stop_the_agent() -> None:
         "不對，停",
         "哎，停一下",
         "No, stop.",
+        "SGLive, stop.",
+        "S G Live stop",
+        "小助手，停。",
+        "小助手停一下",
+        "Nora, I left your lunch in the fridge. SGLive, stop.",
+        "Nora, I left your lunch in the fridge, SGLive stop",
+        "Nora, I left your lunch in the fridge. SGLive. Stop.",
+        "妈，你们先吃吧，不用等我，小助手，停。",
+        "你们先吃吧。小助手，先停一下！",
     ):
         assert phrases.is_stop(text), text
     for text in (
@@ -1491,6 +1501,18 @@ def test_stop_phrases_stop_the_agent() -> None:
         "別點第一個，點第二個",
         "停手以后告诉我",
         "No, stop the music",
+        "SGLive, stop clicking the blue button. Use red instead.",
+        "SGLive, stop. Use red instead.",
+        "Nora, I am late. SGLive, stop clicking the blue button",
+        "小助手，停止播放音乐",
+        "小助手，别点第一个，点第二个",
+        "SGLive, don't stop",
+        "Search for SGLive stop",
+        "The bus to SGLive stop.",
+        "Nora, tell the kids to stop.",
+        "I told him he should stop, so he did",
+        "Nora, the bus did not stop.",
+        "妈，你让他停，别玩了行不行",
     ):
         assert not phrases.is_stop(text), text
 
@@ -1532,7 +1554,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_leaving_mid_sentence_releases_the_running_task(self) -> None:
         gateway = self.gateway
-        gateway.executor = AsyncMock(may_act=asyncio.Event())
+        gateway.executor = AsyncMock(may_act=ActionPermission())
         gateway.speech = [b"\0" * 64]
         gateway.pending = waiting = asyncio.create_task(asyncio.sleep(10))
         socket = AsyncMock()

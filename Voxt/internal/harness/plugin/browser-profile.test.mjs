@@ -26,8 +26,8 @@ async function tempHome(t) {
 
 test('mailbox profiles are private, exclusive, host-scoped and separate from disposable storage', async t => {
     const home = await tempHome(t);
-    for (const origin of ['http://mail.google.com', 'https://mail.google.com.example', gmail + ':8443', gmail + '/path']) {
-        await assert.rejects(acquireProfile(origin), /approved mailbox/);
+    for (const origin of ['http://mail.google.com', 'https://..', 'https://[::1]', gmail + ':8443', gmail + '/path']) {
+        await assert.rejects(acquireProfile(origin), /approved site/);
     }
     const profile = await acquireProfile(gmail);
     assert.equal(profile.dir, join(home, 'Library/Application Support/Voxt/TaskBrowser/mail.google.com'));

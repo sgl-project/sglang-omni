@@ -197,6 +197,13 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     return body
 
 
+def least_reasoning(model: str) -> str | None:
+    """The effort for a one-word answer of a model that cannot stop thinking, unless the user set how it thinks."""
+    chosen = config.request_shape.extra_body if config.request_shape else {}
+    is_set = {"thinking", "reasoning", "reasoning_effort"} & chosen.keys()
+    return None if model_profile(model).thinking_switch or is_set else "low"
+
+
 def with_more_room(body: dict) -> dict:
     """The request again after its reply was all thinking or cut off: a higher limit and less thinking."""
     roomy = dict(body)
