@@ -362,3 +362,5 @@ Meeting card	L	TestMeetingCardAfterTheEnd	none
 Meeting card	L	TestMeetingCardFrame	Dragging the real window is checked by hand only
 Meeting card	L	TestPresentationStartsWithCaptions	none
 Meeting card	L	TestMeetingIsNoVoiceMemoUnasked	none
+Meeting card	L	TestMeetingOverlayCommittedSentenceReplacesPreview	A real call's 50 ms replacement timing is checked by hand only
+Meeting card	L	TestLiveCorrectionReplacesTheCommittedSentence	none
