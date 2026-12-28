@@ -83,8 +83,9 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 				Selection: "A goroutine is a lightweight thread managed by the Go runtime.", TargetLanguage: "zh-Hans"}
 			snap(a, s)
 			reading := preview("reading")
-			if !liveLines && reading.w != 328 {
-				t.Errorf("one-line preview width = %d, want 328", reading.w)
+			if !liveLines && reading.w != 332 {
+				// The preview reserves the finished footer, including More.
+				t.Errorf("one-line preview width = %d, want 332", reading.w)
 			}
 			s.State, s.Card, s.ReadingSelection = session.Composing, true, false
 			snap(a, s)

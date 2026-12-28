@@ -442,9 +442,15 @@ TRANSACTION = re.compile(
     r"(?:删除|清除)(?:全部|所有)(?:文件|数据)|(?:注销|註銷|删除|刪除)(?:账号|账户|帳號|帳戶)|清空(?:废纸篓|垃圾箱|回收站)",
     re.I,
 )
+# Note (if212): The range holds €, ₩ and most other currency signs. Many pages write the sign after the amount.
 PRICE = re.compile(
-    r"[$€£¥￥₹]\s*\d|\d[\d,.]*\s*(?:USD|EUR|GBP|CNY|RMB|BTC|ETH|USDT|dollars?|元|美元|人民币)\b|\b(?:USD|EUR|GBP|CNY|BTC|ETH)\s*\d",
-    re.I,
+    r"[$£¥￥￦฿\u20a0-\u20cf]\s*\d|\b(?:USD|EUR|GBP|CNY|RMB|BTC|ETH)\s*\d"
+    r"|\d[,.]*\s*(?:[\u20a0-\u20cf]|(?:USD|EUR|GBP|CNY|RMB|BTC|ETH|USDT|dollars?|元|美元|人民币|円|원)\b)"
+    # Note (if212): A word can follow at once, as in 9元起 (from 9 yuan), but 元 also begins tuple, element, metadata and New Year's Day. 円 and 원 also mean circle, so they need three digits.
+    r"|\d ?美?元(?![组組素件数數类類编編旦])|\d{3}[円원]"
+    # Note (if212): In code a name or a command follows $, as in kill -9 $PID.
+    r"|\d[ \xa0]\$(?=US\b|/|$)",
+    re.I | re.M,
 )
 PLAN = re.compile(
     r"^(?:subscribe\b|upgrade\b|start (?:a )?(?:free )?trial\b|(?:立即)?(?:订阅|訂閱|升级|升級|免费试用))",
