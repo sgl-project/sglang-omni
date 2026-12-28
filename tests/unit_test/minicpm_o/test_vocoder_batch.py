@@ -48,7 +48,9 @@ class FakeToken2Wav:
         self.flow = SimpleNamespace(pre_lookahead_len=PRE_LOOKAHEAD, up_rate=UP_RATE)
         self.device = torch.device("cpu")
         self.forward_sizes: list[int] = []
-        self.captured_graphs: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+        self.captured_graphs: list[
+            tuple[tuple[int, ...], tuple[int, ...], int | None]
+        ] = []
         self.vocoder_warm_ups: list[tuple[int, int]] = []
 
     def capture_chunk_graphs(
@@ -58,8 +60,11 @@ class FakeToken2Wav:
         *,
         stream_counts: tuple[int, ...],
         frame_counts: tuple[int, ...],
+        chunk_npu_graph_vector_cores: int | None = None,
     ) -> None:
-        self.captured_graphs.append((stream_counts, frame_counts))
+        self.captured_graphs.append(
+            (stream_counts, frame_counts, chunk_npu_graph_vector_cores)
+        )
 
     def warm_up_vocoder(self, max_rows: int, max_chunk_frames: int) -> None:
         self.vocoder_warm_ups.append((max_rows, max_chunk_frames))
@@ -213,25 +218,33 @@ def test_units_finish_before_later_rounds_in_request_order() -> None:
 
 
 @pytest.mark.parametrize(
-    ("max_open_sessions", "chunk_graph_max_streams", "stream_counts", "forward_widths"),
+    (
+        "max_open_sessions",
+        "chunk_graph_max_streams",
+        "stream_counts",
+        "forward_widths",
+        "vector_cores",
+    ),
     [
-        (1, CHUNK_GRAPH_MAX_STREAMS, (1,), (2,)),
-        (2, CHUNK_GRAPH_MAX_STREAMS, (1, 2), (2,)),
-        (6, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 6), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8), (2,)),
+        (1, CHUNK_GRAPH_MAX_STREAMS, (1,), (2,), None),
+        (2, CHUNK_GRAPH_MAX_STREAMS, (1, 2), (2,), None),
+        (4, 4, (1, 2, 4), (2,), 24),
+        (6, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 6), (2,), None),
+        (CHUNK_GRAPH_MAX_STREAMS, CHUNK_GRAPH_MAX_STREAMS, (1, 2, 4, 8), (2,), None),
         (
             CHUNK_GRAPH_MAX_STREAMS + 1,
             CHUNK_GRAPH_MAX_STREAMS,
             (1, 2, 4, 8),
             (2, CHUNK_GRAPH_MAX_STREAMS + 1),
+            None,
         ),
-        (CHUNK_GRAPH_MAX_STREAMS, 1, (1,), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS + 1, 1, (1,), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
-        (1, 0, (), (2,)),
-        (2, 0, (), (2,)),
-        (6, 0, (), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS, 0, (), (2,)),
-        (CHUNK_GRAPH_MAX_STREAMS + 1, 0, (), (2, CHUNK_GRAPH_MAX_STREAMS + 1)),
+        (CHUNK_GRAPH_MAX_STREAMS, 1, (1,), (2,), None),
+        (CHUNK_GRAPH_MAX_STREAMS + 1, 1, (1,), (2, CHUNK_GRAPH_MAX_STREAMS + 1), None),
+        (1, 0, (), (2,), None),
+        (2, 0, (), (2,), None),
+        (6, 0, (), (2,), None),
+        (CHUNK_GRAPH_MAX_STREAMS, 0, (), (2,), None),
+        (CHUNK_GRAPH_MAX_STREAMS + 1, 0, (), (2, CHUNK_GRAPH_MAX_STREAMS + 1), None),
     ],
 )
 def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
@@ -239,6 +252,7 @@ def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
     stream_counts: tuple[int, ...],
     forward_widths: tuple[int, ...],
     chunk_graph_max_streams: int,
+    vector_cores: int | None,
 ) -> None:
     runtime = MiniCPMOVocoderRuntime(
         FakeCode2Wav(),
@@ -264,11 +278,19 @@ def test_warm_up_decodes_equal_and_ragged_forwards_of_every_reachable_width(
         return decode(chunks)
 
     runtime.token2wav.stream_batch = recording_stream_batch
-    runtime.warm_up(b"voice", chunk_graph_max_streams=chunk_graph_max_streams)
+    runtime.warm_up(
+        b"voice",
+        chunk_graph_max_streams=chunk_graph_max_streams,
+        chunk_npu_graph_vector_cores=vector_cores,
+    )
     window = CODEC_CHUNK_SIZE + PRE_LOOKAHEAD
     if stream_counts:
         assert runtime.token2wav.captured_graphs == [
-            (stream_counts, (CODEC_CHUNK_SIZE * UP_RATE, (window - 1) * UP_RATE))
+            (
+                stream_counts,
+                (CODEC_CHUNK_SIZE * UP_RATE, (window - 1) * UP_RATE),
+                vector_cores,
+            )
         ]
     else:
         assert runtime.token2wav.captured_graphs == []

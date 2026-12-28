@@ -198,7 +198,13 @@ def install_offline_cuda_streams(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class UnwarmedVocoderRuntime(MiniCPMOVocoderRuntime):
-    def warm_up(self, reference_audio: bytes, *, chunk_graph_max_streams: int) -> None:
+    def warm_up(
+        self,
+        reference_audio: bytes,
+        *,
+        chunk_graph_max_streams: int,
+        chunk_npu_graph_vector_cores: int | None = None,
+    ) -> None:
         pass
 
 

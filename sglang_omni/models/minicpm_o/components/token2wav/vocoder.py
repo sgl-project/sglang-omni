@@ -39,7 +39,10 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
-from sglang_omni.platforms.device_graph import freeze_gc_for_capture
+from sglang_omni.platforms.device_graph import (
+    freeze_gc_for_capture,
+    npu_graph_capture_stream,
+)
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeHook,
@@ -403,6 +406,7 @@ class Token2Wav(torch.nn.Module):
         *,
         stream_counts: tuple[int, ...],
         frame_counts: tuple[int, ...],
+        chunk_npu_graph_vector_cores: int | None = None,
     ) -> None:
         """Capture the flow's chunk loop for streams that continue this voice, or any voice with a prompt no longer.
 
@@ -410,10 +414,19 @@ class Token2Wav(torch.nn.Module):
         """
         flow_cache, _ = caches
         if self.device.type in {"cuda", "npu"}:
-            with torch.amp.autocast(
-                self.device.type, dtype=self.dtype, enabled=self.dtype != torch.float32
+            # note (GitWJW): A device-wide limit also changes HiFT STFT tiling and can break its warm-up.
+            with (
+                torch.amp.autocast(
+                    self.device.type,
+                    dtype=self.dtype,
+                    enabled=self.dtype != torch.float32,
+                ),
+                npu_graph_capture_stream(
+                    self.device, chunk_npu_graph_vector_cores
+                ) as stream,
             ):
                 self.flow.decoder.capture_chunk_graphs(
+                    capture_stream=stream,
                     stream_counts=stream_counts,
                     frame_counts=frame_counts,
                     history_capacity=prompt.prompt_mel.shape[1]
