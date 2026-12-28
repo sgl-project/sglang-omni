@@ -6,11 +6,14 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
+import torch.nn.functional as F
 from transformers import WhisperFeatureExtractor
 
 from sglang_omni.models.auk import constants as C
 from sglang_omni.models.auk.reference_encode import AuKConditionEncoder
+from sglang_omni.models.auk.vae import UpSample1d
 
 HIDDEN_SIZE = 16
 MEL_BINS = 80
@@ -60,3 +63,25 @@ def test_reference_mel_stays_float32_while_the_thinker_runs_in_bf16() -> None:
     assert hidden_states.dtype == torch.bfloat16
     assert hidden_states.shape == (2, 4, HIDDEN_SIZE)
     assert text_mask.all()
+
+
+@pytest.mark.parametrize(("ratio", "batch"), [(2, 1), (2, 3), (3, 2)])
+def test_upsampling_matches_the_grouped_transposed_convolution(
+    ratio: int, batch: int
+) -> None:
+    channels = 5
+    upsample = UpSample1d(ratio, 6 * ratio)
+    signal = torch.randn(
+        batch, channels, 40, generator=torch.Generator().manual_seed(0)
+    )
+
+    grouped = ratio * F.conv_transpose1d(
+        F.pad(signal, (upsample.pad, upsample.pad), mode="replicate"),
+        upsample.filter.expand(channels, -1, -1),
+        stride=ratio,
+        groups=channels,
+    )
+
+    torch.testing.assert_close(
+        upsample(signal), grouped[..., upsample.pad_left : -upsample.pad_right]
+    )
