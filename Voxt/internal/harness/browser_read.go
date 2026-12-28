@@ -48,8 +48,9 @@ func (a *Ask) browserTarget() (string, *url.URL) {
 
 // The plugin supplies the origin independently of the tool input.
 func (a *Ask) browserRead(origin string) bool {
+	// An open asks for the read of its page in the same step.
 	action, u := a.browserTarget()
-	if action != "read" {
+	if action != "read" && action != "open" {
 		return false
 	}
 	host := strings.ToLower(u.Host)
@@ -59,6 +60,7 @@ func (a *Ask) browserRead(origin string) bool {
 	if origin != u.Scheme+"://"+host {
 		return false
 	}
+	a.BrowserRead = true
 	// A valid read can still require a separate one-time decision.
 	if a.Matched && readableBrowserURL(*u) {
 		a.BrowserOrigin = origin

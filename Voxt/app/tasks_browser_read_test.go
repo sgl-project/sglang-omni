@@ -227,6 +227,17 @@ func TestTaskSiteGrant(t *testing.T) {
 	show(step("read query", "read", site+"/list?p=2"), true)
 	r.a.revokeTaskPermissions()
 
+	// An open asks for its page in the same step, and the card says so.
+	again := step("same step", "open", site+"/page/1")
+	again.BrowserPage, again.BrowserOrigin, again.BrowserRead = "", site, true
+	show(again, false)
+	if !r.has("Share this page’s text and controls with your task model?") {
+		t.Fatal(r.tt.Texts())
+	}
+	click(t, r.tt, "Allow this site for this turn")
+	show(step("read again", "read", site+"/page/1"), true)
+	r.a.revokeTaskPermissions()
+
 	send := step("send", "click", site+"/")
 	send.Mail = &harness.MailReview{To: "qa@example.invalid", Body: "test"}
 	for _, ask := range []harness.Ask{

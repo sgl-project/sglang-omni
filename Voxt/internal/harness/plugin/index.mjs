@@ -178,6 +178,8 @@ exec /usr/bin/mktemp "$@"
     ' (deny file-read-data file-write-unlink (require-all ' + exception + ' (require-not (literal (param "VOXT_MKTEMP"))) (require-not (subpath (param "VOXT_WORKSPACE")))' +
     // The system's public time zone data. Without it, commands use UTC.
     ' (require-not (subpath "/private/var/db/timezone"))' +
+    // Where Xcode's tools are. Without it, each python3 or git call prints errors.
+    ' (require-not (regex #"^/private/var/folders/[^/]+/[^/]+/T/xcrun_db$"))' +
     ' (require-any (subpath (param "VOXT_HOME")) (subpath "/Users") (subpath "/Volumes")' +
     ' (subpath "/private/tmp") (subpath "/private/var"))))';
   for (const method of ['spawn', 'spawnTerminal']) {

@@ -145,6 +145,13 @@ test('restoring a window with a hidden task tab and taking focus both require fr
     assert.equal(s.button.clicks, 1);
 });
 
+// A page that is still loading is not returned by the open.
+async function openOnly(s, tool) {
+    s.document.readyState = 'loading';
+    await tool.run({ action: 'open', url });
+    s.document.readyState = 'complete';
+}
+
 function toolFor(s) {
     let tool;
     const reasons = [];
@@ -162,7 +169,7 @@ function toolFor(s) {
 
 test('only verified same-origin reads offer site approval, and crossing away and back revokes it', async () => {
     const s = fixture(), tool = toolFor(s);
-    await tool.run({ action: 'open', url });
+    await openOnly(s, tool);
     await tool.run({ action: 'read', url });
     await tool.run(click);
     assert.deepEqual(tool.reasons, ['voxt-browser-action', 'voxt-browser-read:' + origin, 'voxt-browser-action']);
@@ -301,7 +308,7 @@ test('abort rejects a silent pipe and exit cleans once without waiting for inher
 
 test('a login form appearing during site approval prevents the read', async () => {
     const s = fixture(), tool = toolFor(s);
-    await tool.run({ action: 'open', url });
+    await openOnly(s, tool);
     s.approve = () => { s.document.login = true; };
     await assert.rejects(tool.run({ action: 'read', url }), /changed/);
     assert.equal(tool.reasons.at(-1), 'voxt-browser-read:' + origin);
@@ -331,7 +338,7 @@ test('unrelated detach is ignored, target detach and pipe EOF each close once', 
 
 test('only consecutive identical reads are shortened and a click requires a full snapshot', async () => {
     const s = fixture(), tool = toolFor(s);
-    await tool.run({ action: 'open', url });
+    await openOnly(s, tool);
     const read = () => tool.run({ action: 'read', url });
     const first = await read();
     assert.equal(JSON.parse(first).text, 'Inbox');
@@ -347,7 +354,7 @@ test('a long page is read in parts from the one approved snapshot', async () => 
     const read = part => tool.run({ action: 'read', url, ...(part ? { part } : {}) });
     s.document.body.innerText = 'x'.repeat(6000) + 'end';
     s.document.querySelectorAll = selector => selector === 'video' ? [] : Array(100).fill(s.button);
-    await tool.run({ action: 'open', url });
+    await openOnly(s, tool);
     await assert.rejects(read('2'), /without a part first/);
     const first = JSON.parse(await read());
     assert.deepEqual([first.text.length, first.controls.length, first.part, first.parts, first.truncated], [4096, 60, 1, 2, undefined]);
@@ -379,10 +386,11 @@ test('only an address that a page read on this site lists is reported as its lin
     const links = [node('a', { href: '/mail/list?p=2' }, 'Next'), node('a', { href: 'https://outside.example/?p=2' }, 'Away')];
     s.document.querySelectorAll = selector => selector === 'video' ? [] : links;
     const reason = async address => {
+        const asked = tool.reasons.length;
         await tool.run({ action: 'open', url: address }).catch(() => {});
-        return tool.reasons.at(-1);
+        return tool.reasons[asked];
     };
-    await tool.run({ action: 'open', url });
+    await openOnly(s, tool);
     assert.equal(await reason(listed), 'voxt-browser-action', 'nothing was read yet');
     await tool.run({ action: 'open', url });
     await tool.run({ action: 'read', url });
@@ -391,6 +399,18 @@ test('only an address that a page read on this site lists is reported as its lin
     assert.equal(await reason(listed), 'voxt-browser-link:' + origin, 'also after leaving the page that lists it');
     assert.equal(await reason('https://outside.example/?p=2'), 'voxt-browser-action');
     assert.equal(await reason(listed), 'voxt-browser-action', 'not once the task left the site');
+});
+
+test('an open returns its page under the read decision, and nothing when that cannot be asked', async () => {
+    const s = fixture(), tool = toolFor(s);
+    const page = JSON.parse(await tool.run({ action: 'open', url }));
+    assert.equal(page.controls.length, 1);
+    assert.deepEqual(tool.reasons, ['voxt-browser-action', 'voxt-browser-read:' + origin]);
+    assert.match(await tool.run({ action: 'open', url: origin + '/signin' }), /Read the requested URL separately/);
+    assert.equal(tool.reasons.length, 3, 'a sign-in page is not offered');
+    s.approve = () => tool.reasons.length < 5;
+    await assert.rejects(tool.run({ action: 'open', url }), /declined/);
+    await assert.rejects(tool.run({ action: 'read', url }), /new user request/);
 });
 
 test('a snapshot has a ceiling and says so', async () => {
@@ -418,7 +438,7 @@ test('a button is named by what it shows, so a send button is still checked', as
     const send = node('input', {}, '', { type: 'submit', value: 'Send', name: 'go' });
     const all = [send, node('button', {}, '', { type: 'submit', name: 'pay' }), node('input', {}, '', { type: 'text', name: 'city' })];
     s.document.querySelectorAll = selector => selector === 'video' ? [] : all;
-    await tool.run({ action: 'open', url });
+    await openOnly(s, tool);
     const { controls } = JSON.parse(await tool.run({ action: 'read', url }));
     assert.deepEqual(controls.map(c => c[2]), ['Send', 'city']);
     await assert.rejects(tool.run({ action: 'click', url, element: '1', label: 'Send' }), /Could not verify the sender, recipients/);
@@ -455,7 +475,7 @@ function varied(s) {
 
 test('rows, roles, links and selects are listed with what is needed to use them', async () => {
     const s = fixture(), rows = varied(s), tool = toolFor(s);
-    await tool.run({ action: 'open', url });
+    await openOnly(s, tool);
     const { controls, links } = JSON.parse(await tool.run({ action: 'read', url }));
     assert.deepEqual(links, [['Next', '/mail/next']]);
     assert.deepEqual(controls.map(([, ...rest]) => rest), [

@@ -193,6 +193,7 @@ type Ask struct {
 	MailRead      bool   `json:"-"` // main task, verified Apple Mail accessibility read
 	Matched       bool   `json:"-"` // verified tool and top-level session
 	BrowserOrigin string `json:"-"` // eligible read, verified against the plugin
+	BrowserRead   bool   `json:"-"` // to share the page, also when an open asks for it
 	ID            string
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.

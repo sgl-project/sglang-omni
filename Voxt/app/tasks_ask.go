@@ -134,6 +134,9 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	}
 	switch {
 	case step.Tool == "voxt_browser":
+		if ask.BrowserRead {
+			args.Action = "read"
+		}
 		view.describeBrowser(translator, step, args)
 		view.describeMailBrowser(translator, ask)
 		if ask.BrowserPage != "" && len(in.Snapshot.Asks) <= 1 {

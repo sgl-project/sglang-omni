@@ -25,15 +25,17 @@ var (
 	// Keep the small tool set for standalone inbox shortcuts. Any extra
 	// subject (e.g. "Gmail API") stays with the SDK.
 	mailboxRequest = regexp.MustCompile(`(?i)^(?:(?:请|帮我|请帮我)?\s*(?:查|查看|查一下|看看|打开|读取)\s*|(?:please\s+)?(?:check|read|open|summarize|count)\s+(?:my\s+)?)(?:gmail|outlook)(?:\s+inbox|\s*收件箱)?[.?!。？！]?$`)
-	webTask        = regexp.MustCompile(`(?i)^(?:please |请|帮我|请帮我)?(?:open |visit |browse |打开|访问|浏览)\s*https?://|^use voxt_browser to open `)
-	browserURL     = regexp.MustCompile(`(?i)https?://[^\s，。！？、；]+`)
+	// "在 Chrome 扩展里加一个按钮" is about code, not about a browser to use.
+	browserExtension = regexp.MustCompile(`(?i)^(?:请|帮我|请帮我|麻烦|please\s+)?\s*(?:在|in)\s*(?:the\s+|a\s+)?(?:safari|firefox|chrome)\s*(?:扩展|插件|extension|plugin|add-on)`)
+	webTask          = regexp.MustCompile(`(?i)^(?:please |请|帮我|请帮我)?(?:open |visit |browse |打开|访问|浏览)\s*https?://|^use voxt_browser to open `)
+	browserURL       = regexp.MustCompile(`(?i)https?://[^\s，。！？、；]+`)
 )
 
 // Only an explicit app chooses Safari or Firefox. A direct link can
 // use the extension but does not itself require computer control.
 func browserRequest(words string) (app string, personal, direct bool) {
 	for _, pattern := range []*regexp.Regexp{namedBrowser, browserSuffix} {
-		if match := pattern.FindStringSubmatch(words); match != nil {
+		if match := pattern.FindStringSubmatch(words); match != nil && !browserExtension.MatchString(words) {
 			app = strings.ToLower(match[1])
 			break
 		}
