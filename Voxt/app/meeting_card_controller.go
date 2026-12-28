@@ -80,7 +80,9 @@ func (a *app) meetingSwitch(s meeting.Snapshot, mode meeting.Mode, translate boo
 	}
 	// The language first: subtitles open with the last line in it.
 	if err := a.meetMgr.SetTranslate(s.ID, target, main); err != nil {
-		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
+		a.meetAction = &meetingActionError{err: err, mode: mode}
+		a.meetingLog(core.SeverityWarning, "mode: "+err.Error())
+		a.syncMeetingOverlay()
 		return
 	}
 	a.meetingSetMode(mode, func(err error) {

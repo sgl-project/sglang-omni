@@ -73,6 +73,7 @@ func (a *app) rebuildMeetingOverlay() {
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
 		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto, Size: a.meetingCardSize(area),
+		ActionError: a.meetAction,
 	})
 	if ended && after.closed {
 		a.meetOvView.Visible = false
