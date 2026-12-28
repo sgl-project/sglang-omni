@@ -3,9 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -143,47 +141,66 @@ func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, e
 		return nil, asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime init", Err: err}, c.key)
 	}
 
-	s := &realtimeStream{
-		conn:      conn,
-		model:     c.model,
-		key:       c.key,
-		inRate:    inRate,
-		events:    make(chan asr.Event, 32),
-		done:      make(chan struct{}),
-		completed: make(map[string]string),
-		deltas:    make(map[string]string),
-		startedAt: time.Now(),
+	readCtx, readCancel := context.WithCancel(ctx)
+	finishWait := c.realtimeFinishWait
+	if finishWait <= 0 {
+		finishWait = realtimeFinishWait
 	}
-	go s.readLoop(ctx)
+	s := &realtimeStream{
+		conn:       conn,
+		parent:     ctx,
+		readCtx:    readCtx,
+		readCancel: readCancel,
+		model:      c.model,
+		key:        c.key,
+		inRate:     inRate,
+		finishWait: finishWait,
+		events:     make(chan asr.Event, 32),
+		done:       make(chan struct{}),
+		abandoned:  make(chan struct{}),
+		completed:  make(map[string]string),
+		deltas:     make(map[string]string),
+		startedAt:  time.Now(),
+	}
+	go s.readLoop(readCtx)
 	return s, nil
 }
 
 type realtimeStream struct {
-	conn   *websocket.Conn
-	model  string
-	key    string
-	inRate int
-	events chan asr.Event
-	done   chan struct{}
+	conn       *websocket.Conn
+	parent     context.Context
+	readCtx    context.Context
+	readCancel context.CancelFunc
+	model      string
+	key        string
+	inRate     int
+	finishWait time.Duration
+	events     chan asr.Event
+	done       chan struct{}
+	abandoned  chan struct{}
 
 	writeMu sync.Mutex
 	mu      sync.Mutex
 	// Ordered item IDs as seen from server VAD / commits.
-	itemOrder       []string
-	seenItem        map[string]bool
-	completed       map[string]string
-	deltas          map[string]string
-	uncommittedPCM  int
-	totalSentPCM    int
-	finishing       bool
-	commitPending   bool
-	commitSent      bool
-	awaitingItemID  string
-	closed          bool
-	startedAt       time.Time
-	finishAt        time.Time
-	closeOnce       sync.Once
-	finishTimerStop func()
+	itemOrder      []string
+	seenItem       map[string]bool
+	completed      map[string]string
+	deltas         map[string]string
+	uncommittedPCM int
+	totalSentPCM   int
+	finishing      bool
+	finishNow      bool
+	timedOut       bool
+	commitErr      error
+	commitPending  bool
+	commitSent     bool
+	awaitingItemID string
+	closed         bool
+	ended          bool
+	startedAt      time.Time
+	finishAt       time.Time
+	closeOnce      sync.Once
+	finishTimer    *time.Timer
 }
 
 var _ asr.Stream = (*realtimeStream)(nil)
@@ -208,9 +225,12 @@ func (s *realtimeStream) Send(pcm []byte) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(s.writeBaseCtx(), 5*time.Second)
 	defer cancel()
 	if err := s.conn.Write(ctx, websocket.MessageText, payload); err != nil {
+		if s.parent != nil && s.parent.Err() != nil {
+			return asr.HideKey(asr.WSError(s.parent, ID, err), s.key)
+		}
 		return asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime send", Err: err}, s.key)
 	}
 	s.mu.Lock()
@@ -222,7 +242,7 @@ func (s *realtimeStream) Send(pcm []byte) error {
 
 func (s *realtimeStream) Finish() error {
 	s.mu.Lock()
-	if s.finishing || s.closed {
+	if s.finishing || s.closed || s.ended {
 		s.mu.Unlock()
 		return nil
 	}
@@ -234,6 +254,14 @@ func (s *realtimeStream) Finish() error {
 	}
 	hasText := strings.TrimSpace(s.joinedLocked()) != ""
 	allDone := s.allItemsCompletedLocked()
+	if !needCommit && hasText && allDone {
+		// All speech was already committed and transcribed by server VAD during pauses;
+		// interrupt the reader so readLoop delivers EventFinal on its own goroutine.
+		s.finishNow = true
+		s.mu.Unlock()
+		_ = s.conn.CloseNow()
+		return nil
+	}
 	s.mu.Unlock()
 
 	if needCommit {
@@ -242,26 +270,44 @@ func (s *realtimeStream) Finish() error {
 		s.mu.Lock()
 		s.commitSent = true
 		s.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(s.writeBaseCtx(), 5*time.Second)
 		err := s.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.commit"}`))
 		cancel()
 		s.writeMu.Unlock()
 		if err != nil {
-			s.emitFinalAndClose()
+			s.mu.Lock()
+			if !s.closed && !s.ended {
+				s.finishNow = true
+				s.commitErr = err
+			}
+			s.mu.Unlock()
+			_ = s.conn.CloseNow()
 			return nil
 		}
-	} else if hasText && allDone {
-		// All speech was already committed and transcribed by server VAD during pauses!
-		s.emitFinalAndClose()
-		return nil
 	}
 
 	// Hard ceiling so Stop never hangs if the server has no trailing audio to transcribe.
-	t := time.AfterFunc(realtimeFinishWait, func() {
-		s.emitFinalAndClose()
-	})
+	wait := s.finishWait
+	if wait <= 0 {
+		wait = realtimeFinishWait
+	}
 	s.mu.Lock()
-	s.finishTimerStop = func() { t.Stop() }
+	if s.closed || s.ended {
+		s.mu.Unlock()
+		return nil
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(wait, func() {
+		s.mu.Lock()
+		if s.closed || s.ended || s.finishTimer != timer {
+			s.mu.Unlock()
+			return
+		}
+		s.timedOut = true
+		s.mu.Unlock()
+		_ = s.conn.CloseNow()
+	})
+	s.finishTimer = timer
 	s.mu.Unlock()
 	return nil
 }
@@ -270,12 +316,19 @@ func (s *realtimeStream) Close() {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
-		stop := s.finishTimerStop
+		abandoned := s.abandonedChanLocked()
+		timer := s.finishTimer
+		s.finishTimer = nil
+		cancel := s.readCancel
 		s.mu.Unlock()
-		if stop != nil {
-			stop()
+		close(abandoned)
+		if timer != nil {
+			timer.Stop()
 		}
-		_ = s.conn.Close(websocket.StatusNormalClosure, "done")
+		if cancel != nil {
+			cancel()
+		}
+		_ = s.conn.CloseNow()
 	})
 	<-s.done
 }
@@ -286,7 +339,29 @@ func (s *realtimeStream) Salvage() string {
 	return strings.TrimSpace(s.joinedLocked())
 }
 
-func (s *realtimeStream) emitFinalAndClose() {
+func (s *realtimeStream) writeBaseCtx() context.Context {
+	if s.readCtx != nil {
+		return s.readCtx
+	}
+	return context.Background()
+}
+
+func (s *realtimeStream) abandonedChanLocked() chan struct{} {
+	if s.abandoned == nil {
+		s.abandoned = make(chan struct{})
+	}
+	return s.abandoned
+}
+
+func (s *realtimeStream) abandonedChan() <-chan struct{} {
+	s.mu.Lock()
+	ch := s.abandonedChanLocked()
+	s.mu.Unlock()
+	return ch
+}
+
+// deliverFinal is called only on readLoop so EventFinal delivery and close(s.events) are serialized.
+func (s *realtimeStream) deliverFinal(abandoned <-chan struct{}) {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -299,87 +374,46 @@ func (s *realtimeStream) emitFinalAndClose() {
 	}
 	s.mu.Unlock()
 
-	if text != "" {
-		s.tryEmit(asr.Event{
-			Kind: asr.EventFinal,
-			Text: text,
-			Result: asr.Result{
-				Text:    text,
-				Model:   s.model,
-				Latency: lat,
-			},
-		})
+	s.emitTerminal(asr.Event{
+		Kind: asr.EventFinal,
+		Text: text,
+		Result: asr.Result{
+			Text:    text,
+			Model:   s.model,
+			Latency: lat,
+		},
+	}, abandoned)
+}
+
+// emitTerminal delivers a final or error event on readLoop, never dropping it on a full buffer
+// unless Close abandons the stream.
+func (s *realtimeStream) emitTerminal(ev asr.Event, abandoned <-chan struct{}) {
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return
 	}
-	_ = s.conn.Close(websocket.StatusNormalClosure, "final")
+	select {
+	case <-abandoned:
+		return
+	default:
+	}
+	select {
+	case s.events <- ev:
+	case <-abandoned:
+	}
 }
 
 func (s *realtimeStream) tryEmit(ev asr.Event) {
+	// Reserve one slot so a terminal EventFinal/EventError can always be queued without blocking.
+	if cap(s.events) > 1 && len(s.events) >= cap(s.events)-1 {
+		return
+	}
 	select {
 	case s.events <- ev:
 	default:
 	}
-}
-
-func (s *realtimeStream) trackItemLocked(id string) {
-	if id == "" {
-		return
-	}
-	if s.seenItem == nil {
-		s.seenItem = make(map[string]bool)
-	}
-	if !s.seenItem[id] {
-		s.seenItem[id] = true
-		s.itemOrder = append(s.itemOrder, id)
-	}
-}
-
-func (s *realtimeStream) allItemsCompletedLocked() bool {
-	for _, id := range s.itemOrder {
-		if _, ok := s.completed[id]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *realtimeStream) joinedLocked() string {
-	var parts []string
-	for _, id := range s.itemOrder {
-		if t := strings.TrimSpace(s.completed[id]); t != "" {
-			parts = append(parts, t)
-		} else if d := strings.TrimSpace(s.deltas[id]); d != "" {
-			parts = append(parts, d)
-		}
-	}
-	return joinSegments(parts)
-}
-
-func joinSegments(parts []string) string {
-	if len(parts) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	for i, p := range parts {
-		if i > 0 {
-			prev := []rune(parts[i-1])
-			cur := []rune(p)
-			if len(prev) > 0 && len(cur) > 0 && needsSpaceBetween(prev[len(prev)-1], cur[0]) {
-				b.WriteByte(' ')
-			}
-		}
-		b.WriteString(p)
-	}
-	return b.String()
-}
-
-func needsSpaceBetween(a, b rune) bool {
-	if a == ' ' || b == ' ' || a == '\n' || b == '\n' {
-		return false
-	}
-	isCJK := func(r rune) bool {
-		return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
-	}
-	return !isCJK(a) || !isCJK(b)
 }
 
 type rtServerEvent struct {
@@ -394,30 +428,76 @@ type rtServerEvent struct {
 }
 
 func (s *realtimeStream) readLoop(ctx context.Context) {
+	abandoned := s.abandonedChan()
+	parent := s.parent
+	if parent == nil {
+		parent = ctx
+	}
 	defer func() {
 		s.mu.Lock()
-		stop := s.finishTimerStop
-		s.closed = true
+		timer := s.finishTimer
+		s.finishTimer = nil
+		s.ended = true
+		cancel := s.readCancel
 		s.mu.Unlock()
-		if stop != nil {
-			stop()
+		if timer != nil {
+			timer.Stop()
+		}
+		if cancel != nil {
+			cancel()
 		}
 		close(s.events)
 		close(s.done)
+		// Close asynchronously so an in-flight Write on s.conn cannot block Events closure.
+		go func() { _ = s.conn.CloseNow() }()
 	}()
 
 	for {
 		_, data, err := s.conn.Read(ctx)
 		if err != nil {
 			s.mu.Lock()
+			closed := s.closed
 			finishing := s.finishing
+			finishNow := s.finishNow
+			timedOut := s.timedOut
+			commitPending := s.commitPending
+			commitErr := s.commitErr
+			allDone := s.allItemsCompletedLocked()
 			text := strings.TrimSpace(s.joinedLocked())
 			s.mu.Unlock()
-			if !finishing && !errors.Is(err, context.Canceled) && text == "" {
-				s.tryEmit(asr.Event{
+			if closed {
+				return
+			}
+			if parent.Err() != nil {
+				s.emitTerminal(asr.Event{
 					Kind: asr.EventError,
-					Err:  asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime read", Err: err}, s.key),
-				})
+					Err:  asr.HideKey(asr.WSError(parent, ID, err), s.key),
+				}, abandoned)
+				return
+			}
+			st := websocket.CloseStatus(err)
+			switch {
+			case finishNow && commitErr != nil:
+				s.emitTerminal(asr.Event{
+					Kind: asr.EventError,
+					Err:  asr.HideKey(&asr.Error{Kind: asr.KindNetwork, Provider: ID, Retryable: true, Detail: "realtime commit", Err: commitErr}, s.key),
+				}, abandoned)
+			case finishNow:
+				s.deliverFinal(abandoned)
+			case timedOut && (text != "" || (!commitPending && allDone)):
+				s.deliverFinal(abandoned)
+			case timedOut:
+				s.emitTerminal(asr.Event{
+					Kind: asr.EventError,
+					Err:  &asr.Error{Kind: asr.KindNetwork, Provider: ID, Detail: "no final result in time", Retryable: true},
+				}, abandoned)
+			case finishing && !commitPending && allDone && (st == websocket.StatusNormalClosure || st == websocket.StatusGoingAway):
+				s.deliverFinal(abandoned)
+			default:
+				s.emitTerminal(asr.Event{
+					Kind: asr.EventError,
+					Err:  asr.HideKey(asr.WSError(parent, ID, err), s.key),
+				}, abandoned)
 			}
 			return
 		}
@@ -450,16 +530,32 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 			s.mu.Lock()
 			s.trackItemLocked(ev.ItemID)
 			s.completed[ev.ItemID] = strings.TrimSpace(ev.Transcript)
-			full := strings.TrimSpace(s.joinedLocked())
+			piece := strings.TrimSpace(s.completedPrefixLocked())
 			shouldFinish := s.finishing && !s.commitPending && s.allItemsCompletedLocked() && (s.awaitingItemID == "" || s.awaitingItemID == ev.ItemID)
 			s.mu.Unlock()
-			if full != "" {
-				s.tryEmit(asr.Event{Kind: asr.EventPiece, Text: full})
+			if piece != "" {
+				s.tryEmit(asr.Event{Kind: asr.EventPiece, Text: piece})
 			}
 			if shouldFinish {
-				s.emitFinalAndClose()
+				s.deliverFinal(abandoned)
 				return
 			}
+
+		case "conversation.item.input_audio_transcription.failed":
+			code, msg := "transcription_failed", "realtime transcription failed"
+			if ev.Error != nil {
+				if ev.Error.Code != "" {
+					code = ev.Error.Code
+				}
+				if ev.Error.Message != "" {
+					msg = ev.Error.Message
+				}
+			}
+			s.emitTerminal(asr.Event{
+				Kind: asr.EventError,
+				Err:  asr.HideKey(asr.Errorf(ID, asr.KindProtocol, "%s: %s", code, msg), s.key),
+			}, abandoned)
+			return
 
 		case "error":
 			code := ""
@@ -475,53 +571,16 @@ func (s *realtimeStream) readLoop(ctx context.Context) {
 				canFinish := s.allItemsCompletedLocked()
 				s.mu.Unlock()
 				if canFinish {
-					s.emitFinalAndClose()
+					s.deliverFinal(abandoned)
 					return
 				}
 				continue
 			}
-			s.tryEmit(asr.Event{
+			s.emitTerminal(asr.Event{
 				Kind: asr.EventError,
-				Err:  asr.Errorf(ID, asr.KindProtocol, "%s: %s", code, msg),
-			})
+				Err:  asr.HideKey(asr.Errorf(ID, asr.KindProtocol, "%s: %s", code, msg), s.key),
+			}, abandoned)
 			return
 		}
 	}
-}
-
-// resamplePCM16 linearly resamples mono 16-bit little-endian PCM from inRate to outRate.
-func resamplePCM16(pcm []byte, inRate, outRate int) []byte {
-	nIn := len(pcm) / 2
-	if nIn == 0 {
-		return nil
-	}
-	if inRate <= 0 || outRate <= 0 || inRate == outRate {
-		out := make([]byte, nIn*2)
-		copy(out, pcm[:nIn*2])
-		return out
-	}
-	nOut := int(int64(nIn) * int64(outRate) / int64(inRate))
-	if nOut <= 0 {
-		return nil
-	}
-	out := make([]byte, nOut*2)
-	step := float64(inRate) / float64(outRate)
-	for i := 0; i < nOut; i++ {
-		pos := float64(i) * step
-		idx := int(pos)
-		frac := pos - float64(idx)
-		s0 := float64(int16(binary.LittleEndian.Uint16(pcm[idx*2:])))
-		s1 := s0
-		if idx+1 < nIn {
-			s1 = float64(int16(binary.LittleEndian.Uint16(pcm[(idx+1)*2:])))
-		}
-		val := s0 + (s1-s0)*frac
-		if val > 32767 {
-			val = 32767
-		} else if val < -32768 {
-			val = -32768
-		}
-		binary.LittleEndian.PutUint16(out[i*2:], uint16(int16(val)))
-	}
-	return out
 }

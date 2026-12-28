@@ -71,7 +71,7 @@ def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) 
 
 @asynccontextmanager
 async def model_call(kind: str) -> AsyncIterator[str]:
-    """Gives one request to a model server its id, then records the request with its send and end times.
+    """Gives one request to a model server its id, then records the request with its send and end times and how it ended.
 
     The times are wall-clock nanoseconds, the clock of the sglang-omni request profiler, so the server's own
     records of the request can be found by its id and lined up with the gateway's.
@@ -80,8 +80,16 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     # SGLang refuses a rid in use, and another gateway may send the same client id to one server.
     call_id = f"{turn.id if turn else 'gateway'}-{kind}-{uuid.uuid4().hex[:12]}"
     sent_ns = time.time_ns()
+    # A cancelled call, as for speech that went on or a step whose stream was left, ends before the server's answer.
+    outcome = "returned"
     try:
         yield call_id
+    except (asyncio.CancelledError, GeneratorExit):
+        outcome = "cancelled"
+        raise
+    except BaseException:
+        outcome = "raised"
+        raise
     finally:
         if turn is not None:
             await turn.emit(
@@ -92,6 +100,7 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "kind": kind,
                     "sent_ns": sent_ns,
                     "ended_ns": time.time_ns(),
+                    "outcome": outcome,
                 }
             )
         else:

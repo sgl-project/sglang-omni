@@ -305,6 +305,11 @@ func (s *server) shutdown() {
 		s.idle = nil
 	}
 	p, sp := s.proc, s.spawned
+	if p == nil {
+		// The idle timer or a retirement took the process off and is
+		// stopping it: wait for that stop too.
+		p = s.loaded
+	}
 	s.proc = nil
 	s.mu.Unlock()
 	if sp != nil {
