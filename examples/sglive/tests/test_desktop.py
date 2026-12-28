@@ -10503,6 +10503,8 @@ def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
     output.latest = ("previous", 1)
     output.latest_idle_at = None
     output.status_counts = Counter()
+    output.raw_callbacks = output.valid_complete_callbacks = 0
+    output.discontinuities = 0
     monkeypatch.setattr(native.CM, "CMSampleBufferIsValid", lambda sample: True)
     monkeypatch.setattr(
         native.CM,
@@ -10528,4 +10530,5 @@ def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
             None, status, native.SC.SCStreamOutputTypeScreen
         )
     assert output.latest is None
+    assert output.latest_idle_at is None
     assert output.status_counts == {"idle": 1, "blank": 1, "suspended": 1, "stopped": 1}

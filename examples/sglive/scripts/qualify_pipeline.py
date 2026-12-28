@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import socket
@@ -48,8 +49,6 @@ config.settings = config.from_command_line()
 from gateway.executor import requests as request_module
 model_call = request_module.model_call
 call_starts = {}
-first_text = {}
-current_call = contextvars.ContextVar("qualification_call", default=None)
 @asynccontextmanager
 async def measured_call(kind):
     started = time.monotonic_ns()
@@ -57,28 +56,10 @@ async def measured_call(kind):
     try:
         async with model_call(kind) as call_id:
             call_starts[call_id] = started
-            token = current_call.set(call_id)
-            try:
-                yield call_id
-            finally:
-                current_call.reset(token)
+            yield call_id
     finally:
         call_starts.pop(call_id, None)
-        first_text.pop(call_id, None)
 request_module.model_call = measured_call
-lines = request_module.sse_lines
-async def measured_lines(reply):
-    async for line in lines(reply):
-        call_id = current_call.get()
-        if call_id and call_id not in first_text and line.startswith("data:"):
-            try:
-                data = json.loads(line[5:])
-                if any(choice.get("delta", {}).get("content") for choice in data.get("choices", [])):
-                    first_text[call_id] = time.monotonic_ns()
-            except (ValueError, AttributeError, TypeError):
-                pass
-        yield line
-request_module.sse_lines = measured_lines
 from gateway import server
 diagnostic_log = open(os.environ["SGLIVE_QUALIFICATION_DIAGNOSTICS"], "a", buffering=1)
 log_lock = threading.Lock()
@@ -89,8 +70,6 @@ def observe(event):
             if started is not None:
                 event.setdefault("sent_monotonic_ns", started)
                 event.setdefault("ended_monotonic_ns", time.monotonic_ns())
-                if event.get("first_text_ms") is None and event["id"] in first_text:
-                    event["first_text_ms"] = (first_text[event["id"]] - started) / 1e6
         turn = TURN.get()
         with log_lock:
             diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),
@@ -104,6 +83,8 @@ else:
         await broadcast(event)
     server.gateway.broadcast = measured_broadcast
 from gateway.executor.prefill import FramePrefill
+from gateway.executor.browser import changed_line
+from gateway.executor.screen import history_parts
 import hashlib
 warm = FramePrefill.warm
 claim = FramePrefill.claim
@@ -133,7 +114,10 @@ def request_parts(body):
     remaining.append({key: value for key, value in body.items() if key != "messages"})
     def digest(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).digest()
-    return tuple(map(digest, (images, controls, history, remaining))), "NO EFFECT:" in json.dumps(history)
+    latest = history[-1].splitlines() if history else []
+    feedback = history_parts(latest[changed_line(latest)])[1] if latest else ""
+    note = next((part for part in feedback.split("   ") if part.startswith("NO EFFECT:")), None)
+    return tuple(map(digest, (images, controls, history, remaining))), digest(note) if note else None
 
 def measured_warm(self, body, *args, **kwargs):
     key = request_module.request_key(body)
@@ -161,6 +145,12 @@ async def measured_claim(self, body, *args, **kwargs):
     if previous is not None and previous[1] == (turn.id if turn else None) and not getattr(reply, "outcome", None):
         current = request_parts(body)
         changes = [a != b for a, b in zip(previous[0][0], current[0])]
+        old_note, new_note = previous[0][1], current[1]
+        note_change = (
+            None if old_note == new_note else
+            "added" if old_note is None else
+            "removed" if new_note is None else "changed"
+        )
         draft_key = next(key for key, item in self.replies.items() if item is reply)
         with log_lock:
             diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),
@@ -168,7 +158,7 @@ async def measured_claim(self, body, *args, **kwargs):
             "request_key": draft_key.hex(), "claim_key": key.hex(),
             "draft_state": getattr(reply, "outcome", None) or ("sent" if reply.is_sent else "scheduled"),
             **dict(zip(("screenshot_changed", "controls_changed", "history_changed", "context_changed"), changes)),
-            "no_effect_changed": previous[0][1] != current[1]}}) + "\\n")
+            "no_effect_changed": old_note != new_note, "no_effect_change": note_change}}) + "\\n")
     return await claim(self, body, *args, **kwargs)
 
 FramePrefill.warm = measured_warm
@@ -191,7 +181,7 @@ if not hasattr(DesktopPage, "capture_sample"):
             observe({"type": "capture_timing", "count": 1,
                 "capture_source": "capture_to_jpeg_ready",
                 "capture_to_jpeg_ready_ms": elapsed if succeeded else None,
-                "capture_ms": elapsed, "capture_failed": not succeeded})
+                "capture_attempt_ms": elapsed, "capture_failed": not succeeded})
     macos.screenshot = measured_screenshot
     elements = DesktopPage.elements
     async def measured_elements(self, *args, **kwargs):
@@ -655,7 +645,13 @@ def work_summary(rows: list) -> dict:
     drafts = [e for e in events if e["type"] == "draft_timing"]
 
     def measured_sum(event_type, field):
-        values = [e[field] for e in events if e["type"] == event_type and field in e]
+        values = [
+            e[field]
+            for e in events
+            if e["type"] == event_type
+            and isinstance(e.get(field), (int, float))
+            and math.isfinite(e[field])
+        ]
         return sum(values) if values else None
 
     def count(origin, state):
@@ -699,11 +695,19 @@ def work_summary(rows: list) -> dict:
         "native_work": {
             "captures": measured_sum("capture_timing", "count"),
             "screenshot_work_ms": (
-                measured_sum("capture_timing", "capture_ms")
+                (measured_sum("capture_timing", "capture_ms") or 0)
+                + (measured_sum("capture_timing", "capture_attempt_ms") or 0)
                 + (measured_sum("capture_timing", "encoding_ms") or 0)
-                if measured_sum("capture_timing", "capture_ms") is not None
+                if any(
+                    measured_sum("capture_timing", field) is not None
+                    for field in ("capture_ms", "capture_attempt_ms", "encoding_ms")
+                )
                 else None
             ),
+            "capture_ms": measured_sum("capture_timing", "capture_ms"),
+            "materialization_ms": measured_sum("capture_timing", "materialization_ms"),
+            "encoding_ms": measured_sum("capture_timing", "encoding_ms"),
+            "materializations": measured_sum("capture_timing", "materialization_count"),
             "capture_to_jpeg_ready_ms": measured_sum(
                 "capture_timing", "capture_to_jpeg_ready_ms"
             ),

@@ -4,6 +4,7 @@ import asyncio
 import io
 import sys
 import time
+import weakref
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -43,8 +44,15 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
         def initWithFilter_configuration_delegate_(self, *args):
             return stream
 
+    class Buffer:
+        pass
+
+    buffers = []
+    materializations = []
+
     def start(done):
-        output.latest = ("frame", time.monotonic())
+        output.latest = native.StreamFrame(time.monotonic(), Buffer())
+        buffers.append(weakref.ref(output.latest.pixel_buffer))
         done(None)
 
     stream.addStreamOutput_type_sampleHandlerQueue_error_.return_value = True, None
@@ -53,6 +61,13 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     monkeypatch.setattr(native, "ScreenOutput", Output)
     monkeypatch.setattr(native.SC, "SCStream", Stream)
     capture = native.ScreenStream()
+    owned = object()
+
+    def materialize(buffer):
+        materializations.append(True)
+        return owned
+
+    capture.cgimage = materialize
     discoveries = []
 
     def discover(deadline):
@@ -62,10 +77,13 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     generation = capture.generation
     deadline = time.monotonic() + 1
     timings = {}
-    assert capture.frame((1,), discover, 0, deadline, generation, timings)[0] == "frame"
+    frame = capture.frame((1,), discover, 0, deadline, generation, timings)[0]
+    assert frame is owned and buffers[0]() is None
+    assert timings["materialization_count"] == 1
     assert timings["stream_frame_hit"] == 1
     assert timings["stream_initializations"] == 1
-    assert capture.frame((1,), discover, 0, deadline, generation)[0] == "frame"
+    assert capture.frame((1,), discover, 0, deadline, generation)[0] is owned
+    assert len(materializations) == 1
     waits = []
     real_wait = capture.condition.wait
 
@@ -84,10 +102,9 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     with pytest.raises(TimeoutError):
         capture.frame((1,), discover, fence, deadline, generation, timings)
     assert len(waits) == count and timings["stream_outcome"] == "miss_skipped"
-    output.latest = ("fresh", fence)
+    output.latest = native.StreamFrame(fence, Buffer())
     assert (
-        capture.frame((1,), discover, fence, deadline, generation, timings)[0]
-        == "fresh"
+        capture.frame((1,), discover, fence, deadline, generation, timings)[0] is owned
     )
     assert timings["stream_outcome"] == "hit_immediate"
     with pytest.raises(TimeoutError):
@@ -96,9 +113,9 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
         )
     assert len(waits) > count and timings["stream_outcome"] == "miss_waited"
     expired = capture.invalidate()
-    assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] == "frame"
+    assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] is owned
     capture.close(expired)
-    assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] == "frame"
+    assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] is owned
     capture.close()
     with pytest.raises(TimeoutError):
         capture.frame((1,), discover, 0, deadline, generation)
@@ -398,8 +415,8 @@ def test_native_visual_comparison_does_not_encode(monkeypatch):
     from gateway.executor.screen import VisualChange, classify_wait_change
     from PIL import Image
 
-    first = NativeSample(None, 0, 70, None)
-    second = NativeSample(None, 0, 70, None)
+    first = NativeSample(None, 0, 70, "screen_frame")
+    second = NativeSample(None, 0, 70, "screen_frame")
     first.image, second.image = object(), object()
     first.comparison_image = Image.new("RGB", (128, 80), "black")
     second.comparison_image = first.comparison_image.copy()
@@ -586,7 +603,7 @@ def test_first_reply_is_independent_of_post_action(monkeypatch, post_action, mat
 
 
 def test_listen_qualification_exposure():
-    from scripts.qualify_pipeline import exposure, token_usage
+    from scripts.qualify_pipeline import exposure, token_usage, work_summary
 
     events = [
         {"type": "draft_timing", "origin": "listen_prefill", "state": "sent"},
@@ -609,6 +626,56 @@ def test_listen_qualification_exposure():
     )
     assert exposure(ahead, "workflow", "M4", {}, "C", "real")["status"] == "PASS"
     assert token_usage([{"usage": None}])["cached_tokens"]["total"] is None
+    work = work_summary(
+        [
+            {
+                "events": [
+                    {"type": "capture_timing", "capture_ms": None},
+                    {"type": "capture_timing", "capture_ms": 0},
+                ]
+            }
+        ]
+    )["native_work"]
+    assert work["capture_ms"] == 0
+    assert work["materialization_ms"] is None
+
+
+def test_qualification_compares_only_the_latest_action_note():
+    import hashlib
+    import json
+
+    from gateway.executor.browser import changed_line
+    from gateway.executor.screen import history_parts
+
+    from scripts.qualify_pipeline import GATEWAY_BOOTSTRAP
+
+    source = GATEWAY_BOOTSTRAP.split("def request_parts(body):", 1)[1].split(
+        "def measured_warm", 1
+    )[0]
+    namespace = {
+        "hashlib": hashlib,
+        "json": json,
+        "changed_line": changed_line,
+        "history_parts": history_parts,
+    }
+    exec("def request_parts(body):" + source, namespace)
+    parts = namespace["request_parts"]
+
+    def body(latest):
+        text = (
+            "Actions already done for what the user now says:\n"
+            "click 1 2   NO EFFECT: earlier\n" + latest
+        )
+        return {
+            "messages": [{"role": "user", "content": [{"type": "text", "text": text}]}]
+        }
+
+    assert parts(body("click 3 4"))[1] is None
+    assert parts(body("click 3 4   NO EFFECT: now"))[1] is not None
+    assert (
+        parts(body("click 3 4   NO EFFECT: now"))[1]
+        != parts(body("click 3 4   NO EFFECT: changed"))[1]
+    )
 
 
 def test_late_diagnostics_remain_with_their_original_trial(tmp_path):

@@ -322,23 +322,16 @@ def active_displays() -> dict[int, ax.Rectangle]:
 class NativeSample(ScreenSample):
     """Keep the acquired image until a consumer needs JPEG or comparison pixels."""
 
-    def __init__(
-        self, image, acquired_at: float, quality: int, stream: ScreenStream | None
-    ):
+    def __init__(self, image, acquired_at: float, quality: int, timestamp_kind: str):
         self.image = image
         self.acquired_at = acquired_at
         self.quality = quality
-        self.stream = stream
-        self.timestamp_kind = "screen_frame" if stream else "capture_started"
-
-    @cached_property
-    def cgimage(self):
-        return self.stream.cgimage(self.image) if self.stream else self.image
+        self.timestamp_kind = timestamp_kind
 
     @cached_property
     def comparison_image(self) -> Image.Image:
-        width = Q.CGImageGetWidth(self.cgimage)
-        height = Q.CGImageGetHeight(self.cgimage)
+        width = Q.CGImageGetWidth(self.image)
+        height = Q.CGImageGetHeight(self.image)
         context = Q.CGBitmapContextCreate(
             None,
             width,
@@ -348,7 +341,7 @@ class NativeSample(ScreenSample):
             Q.CGColorSpaceCreateDeviceRGB(),
             Q.kCGImageAlphaPremultipliedLast | Q.kCGBitmapByteOrder32Big,
         )
-        Q.CGContextDrawImage(context, ((0, 0), (width, height)), self.cgimage)
+        Q.CGContextDrawImage(context, ((0, 0), (width, height)), self.image)
         raw = Q.CGBitmapContextGetData(context).as_buffer(width * height * 4)
         return Image.frombytes("RGBA", (width, height), bytes(raw)).convert("RGB")
 
@@ -368,19 +361,23 @@ class NativeSample(ScreenSample):
             return a.size == b.size and a.tobytes() == b.tobytes()
         return False
 
-    @cached_property
-    def data(self) -> bytes:
+    def encode(self) -> bytes:
         started = time.monotonic()
         output = AppKit.NSMutableData.data()
         encoder = Q.CGImageDestinationCreateWithData(output, "public.jpeg", 1, None)
         Q.CGImageDestinationAddImage(
             encoder,
-            self.cgimage,
+            self.image,
             {Q.kCGImageDestinationLossyCompressionQuality: self.quality / 100},
         )
         if not Q.CGImageDestinationFinalize(encoder):
             raise PlaywrightError("JPEG encoding failed")
         self.encoding_ms = (time.monotonic() - started) * 1000
+        return bytes(output)
+
+    @cached_property
+    def data(self) -> bytes:
+        encoded = self.encode()
         turn = TURN.get()
         if turn is not None:
             try:
@@ -395,7 +392,7 @@ class NativeSample(ScreenSample):
                 )
             except RuntimeError:
                 pass
-        return bytes(output)
+        return encoded
 
     @cached_property
     def pacing_thumbnail(self) -> Image.Image:
@@ -409,7 +406,7 @@ class NativeSample(ScreenSample):
             Q.CGColorSpaceCreateDeviceRGB(),
             Q.kCGImageAlphaPremultipliedLast | Q.kCGBitmapByteOrder32Big,
         )
-        Q.CGContextDrawImage(context, ((0, 0), (width, height)), self.cgimage)
+        Q.CGContextDrawImage(context, ((0, 0), (width, height)), self.image)
         raw = Q.CGBitmapContextGetData(context).as_buffer(width * height * 4)
         return Image.frombytes("RGBA", (width, height), bytes(raw)).convert("RGB")
 
@@ -549,9 +546,9 @@ def screenshot(
                     timings["one_shot_ms"] = (time.monotonic() - one_shot) * 1000
             if error or image is None:
                 raise PlaywrightError(f"Screen capture failed: {error}")
-            image_sample = NativeSample(image, acquired, quality, None)
+            image_sample = NativeSample(image, acquired, quality, "capture_started")
         else:
-            image_sample = NativeSample(image, acquired, quality, stream)
+            image_sample = NativeSample(image, acquired, quality, "screen_frame")
             if timings is not None:
                 timings["capture_source"] = "stream"
         if timings is not None:
@@ -569,7 +566,16 @@ def screenshot(
                     stream_stops=stream.stops,
                     stream_reads=stream.reads,
                 )
-        return image_sample if sample else image_sample.data
+        if sample:
+            return image_sample
+        encoded = image_sample.encode()
+        if timings is not None:
+            timings.update(
+                encoding_ms=image_sample.encoding_ms,
+                encoding_count=1,
+                capture_to_jpeg_ready_ms=(time.monotonic() - started) * 1000,
+            )
+        return encoded
 
 
 def bundle_id(pid: int) -> str | None:
@@ -834,6 +840,8 @@ class DesktopPage:
                 raise PlaywrightTimeoutError("Capture session ended")
             tries -= 1
             timings: dict[str, float] = {}
+            started = time.monotonic()
+            succeeded = False
             try:
                 image = await asyncio.to_thread(
                     screenshot,
@@ -846,6 +854,7 @@ class DesktopPage:
                     not_before=self.last_dispatch,
                     timings=timings,
                 )
+                succeeded = True
             except PlaywrightTimeoutError:
                 timings["capture_timeout"] = 1
                 if not tries:
@@ -853,16 +862,18 @@ class DesktopPage:
             else:
                 # One that came meanwhile can be in the picture.
                 self.leave_system_prompts()
-                turn = TURN.get()
-                if turn is not None:
-                    await turn.emit({"type": "capture_timing", "count": 1, **timings})
-                else:
-                    pass
                 return image
             finally:
-                if "capture_timeout" in timings and TURN.get():
-                    await TURN.get().emit(
-                        {"type": "capture_timing", "count": 1, **timings}
+                turn = TURN.get()
+                if turn:
+                    await turn.emit(
+                        {
+                            "type": "capture_timing",
+                            "count": 1,
+                            "capture_failed": not succeeded,
+                            "capture_ms": (time.monotonic() - started) * 1000,
+                            **timings,
+                        }
                     )
 
     async def capture_sample(

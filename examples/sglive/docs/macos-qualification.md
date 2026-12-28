@@ -28,21 +28,16 @@ The launcher checks the PyObjC frameworks and permissions before starting. Runni
 Use the exact rebased baseline and final candidate SHAs from the completion report. Replace the candidate value below with the pushed SHA. These commands run synthetic PCM through the gateway WebSocket. They exclude the native microphone and Voxt bar.
 
 ```bash
-BASE=8bbf8e60c3fd31edcc3d2d92aaa1d7f67e656479
+BASE=efddfbd058eea38e75eef65c46956d6fa6e523ca
 CANDIDATE=$(git rev-parse HEAD)
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
-  --phase M1 --mode scripted --repeats 1 --output /tmp/sglive-M1
-python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
-  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
-  --phase M2 --mode scripted --repeats 4 --output /tmp/sglive-M2
-python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
-  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
-  --phase M3 --mode scripted --repeats 4 --output /tmp/sglive-M3
-python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
-  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
-  --phase M4 --mode scripted \
+  --phase M4 --scenario workflow --mode scripted \
   --repeats 4 --output /tmp/sglive-M4
+python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
+  --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
+  --phase M3 --scenario draft --scenario pure_wait --scenario mixed_wait \
+  --mode scripted --repeats 4 --output /tmp/sglive-M3
 ```
 
 For real-model M4 qualification, set `SHARED_CONFIG` to the absolute path of the shared gateway YAML and run
@@ -50,13 +45,41 @@ For real-model M4 qualification, set `SHARED_CONFIG` to the absolute path of the
 ```bash
 python examples/sglive/scripts/qualify_macos.py --live --allow-desktop \
   --baseline-sha "$BASE" --candidate-sha "$CANDIDATE" \
-  --phase M4 --mode real --config "$SHARED_CONFIG" \
+  --phase M4 --scenario workflow --mode real --config "$SHARED_CONFIG" \
   --repeats 4 --output /tmp/sglive-M4-real
 ```
 
 M1 measures gateway startup. M2 covers immediate, 150 ms delayed and unchanged screens. M3 covers pure and mixed WAIT, a dedicated draft-eligible scenario and the workflow. The mixed WAIT fixture changes after approximately 800 ms. M4 covers Listen Prefill, a multi-action workflow and interruption. The local AppKit fixture writes task state independently of the model. Scripted responses use the controls and history in the supplied request. Each repeat alternates arm order and runs first and warm tasks. Correctness and exposure are reported separately. The launcher continues collecting repetitions when exposure is NOT_EXERCISED and stops on correctness or infrastructure failure. The model and endpoint configuration in real mode must support the repository's normal line executor, router and ASR APIs.
 
 The native stream uses a proposed maximum cadence of 30 FPS and a 50 ms fresh-frame wait. Record stream hits, misses, one-shot fallback, encoding, CPU and RSS alongside latency. The cadence is an experiment parameter and has not been established as optimal. Inspect per-turn diagnostic JSONL and reports for unavailable baseline metrics. Do not compare wall-clock model timestamps with monotonic local timestamps. For hosted models, latency is client-observed.
+
+## Targeted ownership experiment
+
+Run on an isolated, authorized Mac with Screen Recording and Accessibility permission. The fixture takes foreground focus and changes every 100 ms. The diagnostic keeps eight recent observations alive, requests a frame newer than each observation fence, and stops if the fixture loses foreground. Use the same machine, display and duration for all arms. The raw-buffer arms use the candidate's parent commit. The six-surface pool is a temporary worktree edit only.
+
+```bash
+ROOT=$(git rev-parse --show-toplevel)
+CANDIDATE=$(git rev-parse HEAD)
+RAW=$(git rev-parse "$CANDIDATE^")
+git worktree add --detach /tmp/sglive-raw3 "$RAW"
+git worktree add --detach /tmp/sglive-raw6 "$RAW"
+python3 - <<'PY'
+from pathlib import Path
+p = Path("/tmp/sglive-raw6/examples/sglive/gateway/desktop/macos.py")
+s = p.read_text()
+assert s.count("config.setQueueDepth_(3)") == 1
+p.write_text(s.replace("config.setQueueDepth_(3)", "config.setQueueDepth_(6)"))
+PY
+PYTHONPATH=/tmp/sglive-raw3/examples/sglive python "$ROOT/examples/sglive/scripts/qualify_stream.py" --allow-desktop --seconds 30 > /tmp/sglive-A.json
+PYTHONPATH=/tmp/sglive-raw6/examples/sglive python "$ROOT/examples/sglive/scripts/qualify_stream.py" --allow-desktop --seconds 30 > /tmp/sglive-B.json
+PYTHONPATH="$ROOT/examples/sglive" python "$ROOT/examples/sglive/scripts/qualify_stream.py" --allow-desktop --seconds 30 > /tmp/sglive-C.json
+git worktree remove /tmp/sglive-raw3
+git worktree remove --force /tmp/sglive-raw6
+```
+
+Inspect status snapshots for sustained complete callbacks, content changes, stalls, hit rate, materialization time, process CPU and peak RSS. Raw callback and materialization fields unavailable in the old adapter remain unknown. CPU and RSS cover the diagnostic process, excluding the fixture. Repeat in alternating order if a difference is observed. These results do not establish an end-to-end speedup.
+
+After ownership, run scripted M4 workflow, M3 draft and WAIT cases, self-hosted Listen isolation, hosted Draft and token-cost qualification, then native Voxt smoke. Use the commands above with a shared authorized configuration for real-model runs. Unaffected cases do not need repeating.
 
 Both arms are configuration-checked before launch. Baseline disables Listen-Ahead, Listen-Prefill and event-driven execution. Candidate enables event-driven execution in M3 and M4, and Listen Prefill in M4. Both arms enable `draft_steps` in M3 and M4 and router `speculate` in M4. Use a supported self-hosted vision endpoint for M4. Endpoint eligibility uses the existing private-address heuristic.
 

@@ -18,10 +18,21 @@ SCENARIOS = (
     "pure_wait",
     "mixed_wait",
     "interrupt",
+    "stream",
 )
 
 
 class Fixture(F.NSObject):
+    def animate_(self, timer):
+        self.state["stage"] += 1
+        color = (
+            A.NSColor.systemGreenColor()
+            if self.state["stage"] % 2
+            else A.NSColor.systemBlueColor()
+        )
+        self.window.contentView().layer().setBackgroundColor_(color.CGColor())
+        self.label.setStringValue_(f"Frame {self.state['stage']}")
+
     def write(self):
         if self.scenario not in ("static", "draft"):
             color = (
@@ -99,6 +110,7 @@ class Fixture(F.NSObject):
             "pure_wait": "Wait for completion.",
             "mixed_wait": "Press Advance and wait for completion.",
             "interrupt": "Press Advance and wait for completion.",
+            "stream": "Stream ownership diagnostic",
         }
         self.label = A.NSTextField.labelWithString_(instructions[self.scenario])
         self.label.setFrame_(((40, 170), (365, 26)))
@@ -125,6 +137,10 @@ class Fixture(F.NSObject):
             round(y / bounds.size.height * 1000),
         ]
         self.write()
+        if self.scenario == "stream":
+            F.NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                0.1, self, "animate:", None, True
+            )
         if self.scenario == "pure_wait":
             self.state["pending"] = True
             self.write()

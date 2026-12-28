@@ -7,6 +7,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import Future, TimeoutError
+from dataclasses import dataclass
 
 import AppKit
 import CoreMedia as CM
@@ -27,19 +28,32 @@ FRAME_STATUS_NAMES = {
 }
 
 
+@dataclass
+class StreamFrame:
+    acquired_at: float
+    pixel_buffer: object | None
+    owned_image: object | None = None
+
+
 class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutput")]):
     def stream_didOutputSampleBuffer_ofType_(self, stream, sample, output_type):
-        if output_type != SC.SCStreamOutputTypeScreen or not CM.CMSampleBufferIsValid(
-            sample
-        ):
+        if output_type != SC.SCStreamOutputTypeScreen:
             return
-        attachments = CM.CMSampleBufferGetSampleAttachmentsArray(sample, False)
-        status = attachments[0].get(SC.SCStreamFrameInfoStatus) if attachments else None
         with self.condition:
+            self.raw_callbacks += 1
+            if not CM.CMSampleBufferIsValid(sample):
+                return
+            attachments = CM.CMSampleBufferGetSampleAttachmentsArray(sample, False)
+            status = (
+                attachments[0].get(SC.SCStreamFrameInfoStatus) if attachments else None
+            )
             if status == SC.SCFrameStatusStarted:
                 self.latest = None
                 self.latest_idle_at = None
                 self.status_counts.clear()
+                self.raw_callbacks = 1
+                self.valid_complete_callbacks = 0
+                self.discontinuities += 1
             self.status_counts[FRAME_STATUS_NAMES.get(status, "unknown")] += 1
             if status in (
                 SC.SCFrameStatusBlank,
@@ -47,6 +61,8 @@ class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutpu
                 SC.SCFrameStatusStopped,
             ):
                 self.latest = None
+                self.latest_idle_at = None
+                self.discontinuities += 1
             elif status in (SC.SCFrameStatusComplete, SC.SCFrameStatusIdle):
                 timestamp = CM.CMSampleBufferGetPresentationTimeStamp(sample)
                 presented = CM.CMTimeGetSeconds(timestamp)
@@ -61,7 +77,8 @@ class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutpu
                 elif acquired_at is not None:
                     image = CM.CMSampleBufferGetImageBuffer(sample)
                     if image is not None:
-                        self.latest = image, acquired_at
+                        self.valid_complete_callbacks += 1
+                        self.latest = StreamFrame(acquired_at, image)
             self.condition.notify_all()
 
 
@@ -154,6 +171,8 @@ class ScreenStream:
                 output.condition, output.latest = self.condition, None
                 output.latest_idle_at = None
                 output.status_counts = Counter()
+                output.raw_callbacks = output.valid_complete_callbacks = 0
+                output.discontinuities = 0
                 added, error = stream.addStreamOutput_type_sampleHandlerQueue_error_(
                     output, SC.SCStreamOutputTypeScreen, self.queue, None
                 )
@@ -190,15 +209,19 @@ class ScreenStream:
                         timings["stream_outcome"] = outcome
                         timings["not_before"] = not_before
                         timings["latest_complete_at"] = (
-                            output.latest[1] if output.latest else None
+                            output.latest.acquired_at if output.latest else None
                         )
                         timings["latest_idle_at"] = output.latest_idle_at
                         timings["stream_generation"] = generation
                         timings["frame_status_counts"] = dict(output.status_counts)
+                        timings["raw_callbacks"] = output.raw_callbacks
+                        timings["valid_complete_callbacks"] = (
+                            output.valid_complete_callbacks
+                        )
                         timings["stream_wait_ms"] = (time.monotonic() - waiting) * 1000
 
                 until = min(deadline, time.monotonic() + FRAME_WAIT_S)
-                while output.latest is None or output.latest[1] < not_before:
+                while output.latest is None or output.latest.acquired_at < not_before:
                     if generation != self.generation:
                         raise TimeoutError("Capture session ended")
                     if self.missed_fence == not_before:
@@ -213,12 +236,35 @@ class ScreenStream:
                     self.condition.wait(remaining)
                 if generation != self.generation:
                     raise TimeoutError("Capture session ended")
+                frame = output.latest
+                discontinuities = output.discontinuities
+                report("hit_waited" if waited else "hit_immediate")
+            if frame.owned_image is None:
+                materialization = time.monotonic()
+                try:
+                    frame.owned_image = self.cgimage(frame.pixel_buffer)
+                    if frame.owned_image is None:
+                        raise RuntimeError("Cannot materialize screen frame")
+                    frame.pixel_buffer = None
+                finally:
+                    if timings is not None:
+                        timings["materialization_ms"] = (
+                            time.monotonic() - materialization
+                        ) * 1000
+                if timings is not None:
+                    timings["materialization_count"] = 1
+            with self.condition:
+                if (
+                    generation != self.generation
+                    or discontinuities != output.discontinuities
+                    or time.monotonic() >= deadline
+                ):
+                    raise TimeoutError("Capture session ended or interrupted")
                 self.reads += 1
                 self.missed_fence = None
-                report("hit_waited" if waited else "hit_immediate")
                 if timings is not None:
                     timings["stream_frame_hit"] = 1
-                return output.latest
+            return frame.owned_image, frame.acquired_at
         finally:
             self.lock.release()
 
@@ -226,4 +272,20 @@ class ScreenStream:
         image = Q.CIImage.imageWithCVPixelBuffer_(pixel_buffer)
         if self.context is None:
             self.context = Q.CIContext.contextWithOptions_(None)
-        return self.context.createCGImage_fromRect_(image, image.extent())
+        source = self.context.createCGImage_fromRect_(image, image.extent())
+        if source is None:
+            raise RuntimeError("Cannot create screen image")
+        width, height = Q.CGImageGetWidth(source), Q.CGImageGetHeight(source)
+        bitmap = Q.CGBitmapContextCreate(
+            None,
+            width,
+            height,
+            8,
+            width * 4,
+            Q.CGColorSpaceCreateDeviceRGB(),
+            Q.kCGImageAlphaPremultipliedLast | Q.kCGBitmapByteOrder32Big,
+        )
+        if bitmap is None:
+            raise RuntimeError("Cannot allocate screen bitmap")
+        Q.CGContextDrawImage(bitmap, ((0, 0), (width, height)), source)
+        return Q.CGBitmapContextCreateImage(bitmap)

@@ -37,11 +37,16 @@ def main() -> int:
         "--phase", choices=("M1", "M2", "M3", "M4", "all"), default="all"
     )
     parser.add_argument("--repeats", type=int, default=4)
+    parser.add_argument(
+        "--scenario", action="append", help="Run only selected live scenarios"
+    )
     parser.add_argument("--allow-desktop", action="store_true")
     parser.add_argument("--listen-isolation", action="store_true")
     options = parser.parse_args()
     if options.listen_isolation and (not options.live or options.phase != "M4"):
         parser.error("--listen-isolation requires --live --phase M4")
+    if options.scenario and not options.live:
+        parser.error("--scenario requires --live")
     if platform.system() != "Darwin":
         parser.error("qualification requires macOS")
     root = Path(__file__).resolve().parents[1]
@@ -94,6 +99,14 @@ def live(root: Path, options) -> int:
         "M3": ("pure_wait", "mixed_wait", "draft", "workflow"),
         "M4": ("workflow", "interrupt"),
     }
+    available = {
+        scenario
+        for phase, scenarios in phases.items()
+        if options.phase in ("all", phase)
+        for scenario in scenarios
+    }
+    if options.scenario and not set(options.scenario) <= available:
+        raise SystemExit("Selected scenarios do not belong to the requested phase")
     with tempfile.TemporaryDirectory() as temporary:
         temporary = Path(temporary)
         config = (
@@ -137,6 +150,8 @@ def live(root: Path, options) -> int:
                 if options.phase not in ("all", phase):
                     continue
                 for scenario in scenarios:
+                    if options.scenario and scenario not in options.scenario:
+                        continue
                     report = output / f"{phase}-{scenario}.json"
                     command = [
                         sys.executable,
