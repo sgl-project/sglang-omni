@@ -255,7 +255,7 @@ test("reused nodes restore each granted profile and attribute status only to its
     const node = app.nodes[0];
     const configuration = node.messages.findLast((message) => message.type === "config");
     const streaming = unitMilliseconds === 200;
-    assert.equal(configuration.initialSamples, streaming ? 19200 : 52800);
+    assert.equal(configuration.initialSamples, streaming ? 19200 : 43200);
     assert.equal(configuration.maxJitterSamples, streaming ? 43200 : 144000);
     assert.equal(configuration.maxSamples, 2880000);
     assert.equal(configuration.keepSamples, 2160000);

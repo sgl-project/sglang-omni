@@ -5,7 +5,7 @@ import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 import { SMPLX_MOTION, SkeletonView } from "./smplx_motion.js";
 
-const JITTER_MS = 1100;
+const JITTER_MS = 900;
 const STATUS_POLL_MS = 5000;
 const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
