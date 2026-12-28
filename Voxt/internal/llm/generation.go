@@ -210,6 +210,9 @@ func applyThinking(b map[string]any, id, model string, t Thinking) {
 			b["reasoning_effort"] = t.Effort
 		}
 	}
+	if IsCustom(id) {
+		id = Custom // an added custom server's fields are Custom's
+	}
 	switch id {
 	case "openai", Custom, "xai":
 		effort()

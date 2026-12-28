@@ -93,6 +93,7 @@ func TestGenerationThinking(t *testing.T) {
 		{"openrouter", "x/y", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning": `{"effort":"high","exclude":true}`}},
 		{"openrouter", "x/y", Thinking{Mode: ThinkOff, ExposeReasoning: true}, map[string]string{"reasoning": `{"enabled":false,"exclude":false}`}},
 		{"xai", "grok-4", Thinking{Mode: ThinkEffort, Effort: "low"}, map[string]string{"reasoning_effort": `"low"`}},
+		{"custom-2", "m", Thinking{Mode: ThinkEffort, Effort: "none"}, map[string]string{"reasoning_effort": `"none"`}}, // an added custom server's effort was dropped (#6115)
 		{"stepfun", "step-3.5-flash-2603", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": `"high"`}},
 		{"stepfun", "step-2", Thinking{Mode: ThinkEffort, Effort: "high"}, map[string]string{"reasoning_effort": ""}},
 		{"anthropic", "claude-sonnet-4-5", Thinking{Mode: ThinkBudget, Budget: 1024}, map[string]string{"thinking": `{"budget_tokens":1024,"type":"enabled"}`}},
