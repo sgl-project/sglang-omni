@@ -526,6 +526,32 @@ def test_a_window_switch_while_confirming_cancels_the_click(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "source, is_sound, goes_on",
+    [("speech", True, True), (None, True, False), ("text", False, False)],
+)
+def test_the_screen_is_captured_as_long_as_the_task_goes_on(
+    monkeypatch: pytest.MonkeyPatch, source: str | None, is_sound: bool, goes_on: bool
+) -> None:
+    patch_all(monkeypatch, "session", "DESKTOP", True)
+    patch_all(monkeypatch, "session", "MACOS", True)
+
+    async def scenario() -> None:
+        desktop = Desktop()
+        desktop.stop_capture = AsyncMock()
+        g = gateway(desktop, AsyncMock())
+        g.executor = Executor("", "fake", g.tabs, AsyncMock(), AsyncMock())
+        g.executor.may_act.set()
+        monkeypatch.setattr(g, "locked_task", lambda: "a running task")
+        g.hold(source=source, is_sound=is_sound)
+        await asyncio.sleep(0)
+        assert g.executor.may_act.is_set() is goes_on
+        assert desktop.stop_capture.await_count == (not goes_on)
+        await g.http.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_an_old_release_does_not_end_a_newer_hold() -> None:
     async def scenario() -> None:
         g = gateway(Desktop(), AsyncMock())
