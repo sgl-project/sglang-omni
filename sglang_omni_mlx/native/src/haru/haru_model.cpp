@@ -29,78 +29,6 @@ mx::array PreciseSwiglu(const mx::array &hidden, const mx::array &gate,
   return compiled({hidden, gate, normed})[0];
 }
 
-// The gated delta rule, as one Metal kernel: one thread per state row, the
-// row's keys spread over a SIMD group. Kept identical to the reference
-// implementation so both paths round the same way.
-const char kGatedDeltaSource[] = R"MSL(
-    auto n = thread_position_in_grid.z;
-    auto b_idx = n / Hv;
-    auto hv_idx = n % Hv;
-    auto hk_idx = hv_idx / (Hv / Hk);
-    constexpr int n_per_t = Dk / 32;
-
-    auto q_ = q + b_idx * T * Hk * Dk + hk_idx * Dk;
-    auto k_ = k + b_idx * T * Hk * Dk + hk_idx * Dk;
-
-    auto v_ = v + b_idx * T * Hv * Dv + hv_idx * Dv;
-    y += b_idx * T * Hv * Dv + hv_idx * Dv;
-
-    auto dk_idx = thread_position_in_threadgroup.x;
-    auto dv_idx = thread_position_in_grid.y;
-
-    auto i_state = state_in + (n * Dv + dv_idx) * Dk;
-    auto o_state = state_out + (n * Dv + dv_idx) * Dk;
-
-    float state[n_per_t];
-    for (int i = 0; i < n_per_t; ++i) {
-      auto s_idx = n_per_t * dk_idx + i;
-      state[i] = static_cast<float>(i_state[s_idx]);
-    }
-
-    auto g_ = g + b_idx * T * Hv;
-    auto beta_ = beta + b_idx * T * Hv;
-
-    for (int t = 0; t < T; ++t) {
-      float kv_mem = 0.0f;
-      for (int i = 0; i < n_per_t; ++i) {
-        auto s_idx = n_per_t * dk_idx + i;
-        state[i] = state[i] * g_[hv_idx];
-        kv_mem += state[i] * k_[s_idx];
-      }
-      kv_mem = simd_sum(kv_mem);
-
-      auto delta = (v_[dv_idx] - kv_mem) * beta_[hv_idx];
-
-      float out = 0.0f;
-      for (int i = 0; i < n_per_t; ++i) {
-        auto s_idx = n_per_t * dk_idx + i;
-        state[i] = state[i] + k_[s_idx] * delta;
-        out += state[i] * q_[s_idx];
-      }
-      out = simd_sum(out);
-      if (thread_index_in_simdgroup == 0) {
-        y[dv_idx] = static_cast<InT>(out);
-      }
-      q_ += Hk * Dk;
-      k_ += Hk * Dk;
-      v_ += Hv * Dv;
-      y += Hv * Dv;
-      g_ += Hv;
-      beta_ += Hv;
-    }
-    for (int i = 0; i < n_per_t; ++i) {
-      auto s_idx = n_per_t * dk_idx + i;
-      o_state[s_idx] = static_cast<StT>(state[i]);
-    }
-)MSL";
-
-mx::fast::CustomKernelFunction GatedDeltaKernel() {
-  static const auto kernel = mx::fast::metal_kernel(
-      "haru_gated_delta_rule", {"q", "k", "v", "g", "beta", "state_in"},
-      {"y", "state_out"}, kGatedDeltaSource);
-  return kernel;
-}
-
 std::vector<mx::array> DecayGraph(const std::vector<mx::array> &inputs) {
   const mx::array &a_log = inputs[0];
   // The sum is computed in float32: softplus(a.astype(fp32) + dt_bias).
@@ -140,52 +68,34 @@ constexpr int kQuantizationGroupSize = 64;
 constexpr int kQuantizationBits = 8;
 constexpr int kSilenceFrames = 16;
 
-// The checkpoint stores the projections one by one; a single wide matrix per
-// layer is what the matmul is fed, so the split rows stay contiguous.
-void FuseProjections(omni_common::WeightMap &weights) {
-  std::vector<std::string> prefixes;
-  const std::string suffix = ".mlp.gate_proj.weight";
-  for (const auto &[name, weight] : weights) {
-    if (name.size() > suffix.size() &&
-        name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
-      prefixes.push_back(name.substr(0, name.size() - suffix.size()));
+// Joins the projections of one input into a single matrix per group, so each
+// group takes one matmul.
+void FuseProjections(omni_common::WeightMap &weights, int layer_count) {
+  const auto fuse = [&](const std::string &module, const std::string &fused,
+                        const std::vector<std::string> &projections) {
+    if (!weights.contains(module + projections.front() + ".weight")) {
+      return;
     } else {
     }
-  }
-  const auto fuse = [&](const std::string &target,
-                        const std::vector<std::string> &parts) {
-    std::vector<mx::array> pieces;
-    for (const std::string &part : parts) {
-      if (weights.find(part) == weights.end()) {
-        return;
-      } else {
-        pieces.push_back(weights.at(part));
-      }
+    std::vector<mx::array> parts;
+    for (const std::string &projection : projections) {
+      const auto stored = weights.extract(module + projection + ".weight");
+      parts.push_back(stored.mapped());
     }
-    mx::array fused = mx::concatenate(pieces, 0);
-    mx::eval(fused);
-    for (const std::string &part : parts) {
-      weights.erase(part);
-    }
-    weights.insert_or_assign(target, fused);
+    weights.insert_or_assign(module + fused + ".weight",
+                             mx::concatenate(parts, 0));
   };
-  for (const std::string &prefix : prefixes) {
-    fuse(prefix + ".linear_attn.in_proj.weight",
-         {prefix + ".linear_attn.in_proj_qkv.weight",
-          prefix + ".linear_attn.in_proj_z.weight",
-          prefix + ".linear_attn.in_proj_b.weight",
-          prefix + ".linear_attn.in_proj_a.weight"});
-    fuse(prefix + ".self_attn.qkv.weight",
-         {prefix + ".self_attn.q_proj.weight",
-          prefix + ".self_attn.k_proj.weight",
-          prefix + ".self_attn.v_proj.weight"});
-    fuse(prefix + ".mlp.gate_up.weight",
-         {prefix + ".mlp.gate_proj.weight", prefix + ".mlp.up_proj.weight"});
+  for (int layer = 0; layer < layer_count; ++layer) {
+    const std::string prefix = "lm.layers." + std::to_string(layer);
+    fuse(prefix + ".linear_attn.", "in_proj",
+         {"in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"});
+    fuse(prefix + ".self_attn.", "qkv", {"q_proj", "k_proj", "v_proj"});
+    fuse(prefix + ".mlp.", "gate_up", {"gate_proj", "up_proj"});
   }
 }
 
-omni_common::WeightMap
-LoadWeights(const std::filesystem::path &model_directory) {
+omni_common::WeightMap LoadWeights(const std::filesystem::path &model_directory,
+                                   int layer_count) {
   omni_common::WeightMap weights =
       omni_common::LoadSafetensors(model_directory);
   PrepareCodecWeights(weights);
@@ -201,7 +111,7 @@ LoadWeights(const std::filesystem::path &model_directory) {
     }
   }
   mx::eval(prepared);
-  FuseProjections(weights);
+  FuseProjections(weights, layer_count);
   return weights;
 }
 
@@ -239,7 +149,8 @@ HaruModel::HaruModel(const std::filesystem::path &model_directory,
                      const nlohmann::json &parameters)
     : config_(HaruConfig::FromDict(parameters)),
       checkpoint_(omni_common::QuantizedCheckpoint(
-          LoadWeights(model_directory), parameters, kQuantizationGroupSize,
+          LoadWeights(model_directory, config_.lm.num_layers()), parameters,
+          kQuantizationGroupSize,
           [](const std::string &name) {
             return name.starts_with("lm.") ? kQuantizationBits : 0;
           })),
@@ -258,22 +169,19 @@ HaruModel::HaruModel(const std::filesystem::path &model_directory,
   for (int layer = 0; layer < layer_count_; ++layer) {
     const std::string prefix = "lm.layers." + std::to_string(layer);
     if (linear_layers_[layer]) {
-      linear_steps_.push_back(
+      compiled_linear_layers_.push_back(
           mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
-            return GatedDeltaStep(inputs, prefix);
+            return LinearLayer(inputs, prefix);
           }));
-      attention_projects_.emplace_back();
-      attention_finishes_.emplace_back();
+      compiled_attention_projects_.emplace_back();
+      compiled_attention_finishes_.emplace_back();
     } else {
-      linear_steps_.emplace_back();
-      attention_projects_.push_back(
+      compiled_linear_layers_.emplace_back();
+      compiled_attention_projects_.push_back(
           mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
-            const mx::array normed =
-                Fp32Norm(inputs[0], prefix + ".input_layernorm",
-                         config_.lm.rms_norm_eps);
-            return AttentionProject(normed, prefix + ".self_attn");
+            return AttentionProject(inputs[0], prefix);
           }));
-      attention_finishes_.push_back(
+      compiled_attention_finishes_.push_back(
           mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
             return std::vector<mx::array>{
                 AttentionFinish(inputs[0], inputs[1], inputs[2], prefix)};
@@ -405,26 +313,8 @@ HaruModel::GatedDeltaForward(const mx::array &x, const std::string &prefix,
   const mx::array beta = mx::sigmoid(b);
   const mx::array decay = Decay(checkpoint_.Weight(prefix + ".A_log"), a,
                                 checkpoint_.Weight(prefix + ".dt_bias"));
-  const mx::array state = recurrent_state;
-  std::vector<mx::array> updated;
-  if (mx::is_available(mx::Device(mx::Device::gpu))) {
-    updated = GatedDeltaKernel()(
-        {q, k, v, decay, beta, state},
-        {mx::Shape{batch, time, value_heads, value_head_dim}, state.shape()},
-        {q.dtype(), state.dtype()},
-        std::make_tuple(32, value_head_dim, batch * value_heads),
-        std::make_tuple(32, 4, 1),
-        {{"InT", q.dtype()},
-         {"StT", state.dtype()},
-         {"Dk", key_head_dim},
-         {"Dv", value_head_dim},
-         {"Hk", config_.lm.linear_num_key_heads},
-         {"Hv", value_heads},
-         {"T", time}},
-        std::nullopt, false, mx::default_stream(mx::default_device()));
-  } else {
-    updated = mx::fast::gated_delta_update(q, k, v, decay, beta, state);
-  }
+  const std::vector<mx::array> updated =
+      mx::fast::gated_delta_update(q, k, v, decay, beta, recurrent_state);
   const mx::array normed = mx::fast::rms_norm(
       updated[0], checkpoint_.Weight(prefix + ".norm.weight"),
       config_.lm.rms_norm_eps);
@@ -434,33 +324,9 @@ HaruModel::GatedDeltaForward(const mx::array &x, const std::string &prefix,
           next_convolution_state, updated[1]};
 }
 
-mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
-                                     const std::string &prefix,
-                                     LayerCache &cache) const {
-  const int batch = x.shape(0);
-  const int value_heads = config_.lm.linear_num_value_heads;
-  const int value_head_dim = config_.lm.linear_value_head_dim;
-  const int key_head_dim = config_.lm.linear_key_head_dim;
-  const int kernel = config_.lm.linear_conv_kernel_dim;
-  const mx::array convolution_state =
-      cache.convolution_state.has_value()
-          ? *cache.convolution_state
-          : mx::zeros({batch, kernel - 1, config_.lm.conv_dim()}, x.dtype());
-  const mx::array recurrent_state =
-      cache.recurrent_state.has_value()
-          ? *cache.recurrent_state
-          : mx::zeros({batch, value_heads, value_head_dim, key_head_dim},
-                      mx::float32);
-  std::vector<mx::array> out =
-      GatedDeltaForward(x, prefix, convolution_state, recurrent_state);
-  cache.convolution_state = out[1];
-  cache.recurrent_state = out[2];
-  return out[0];
-}
-
 std::vector<mx::array>
-HaruModel::GatedDeltaStep(const std::vector<mx::array> &inputs,
-                          const std::string &prefix) const {
+HaruModel::LinearLayer(const std::vector<mx::array> &inputs,
+                       const std::string &prefix) const {
   const mx::array &hidden = inputs[0];
   const mx::array normed =
       Fp32Norm(hidden, prefix + ".input_layernorm", config_.lm.rms_norm_eps);
@@ -475,8 +341,11 @@ HaruModel::GatedDeltaStep(const std::vector<mx::array> &inputs,
 }
 
 std::vector<mx::array>
-HaruModel::AttentionProject(const mx::array &x,
-                            const std::string &prefix) const {
+HaruModel::AttentionProject(const mx::array &hidden,
+                            const std::string &layer_prefix) const {
+  const std::string prefix = layer_prefix + ".self_attn";
+  const mx::array x = Fp32Norm(hidden, layer_prefix + ".input_layernorm",
+                               config_.lm.rms_norm_eps);
   const int batch = x.shape(0);
   const int time = x.shape(1);
   const int heads = config_.lm.num_attention_heads;
@@ -508,32 +377,6 @@ HaruModel::AttentionProject(const mx::array &x,
   return {queries, keys, values, gate};
 }
 
-mx::array HaruModel::AttentionLayer(const mx::array &x,
-                                    const std::string &prefix,
-                                    omni_common::KVCache &cache) const {
-  const int batch = x.shape(0);
-  const int time = x.shape(1);
-  const int head_dim = config_.lm.head_dim;
-  std::vector<mx::array> projected = AttentionProject(x, prefix);
-  mx::array queries = projected[0];
-  mx::array keys = projected[1];
-  const mx::array &values = projected[2];
-  const mx::array &gate = projected[3];
-  queries = mx::fast::rope(queries, rotary_dims_, false, config_.lm.rope_theta,
-                           1.0f, cache.offset());
-  keys = mx::fast::rope(keys, rotary_dims_, false, config_.lm.rope_theta, 1.0f,
-                        cache.offset());
-  const auto [cached_keys, cached_values] = cache.UpdateAndFetch(keys, values);
-  const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, cached_keys, cached_values,
-      static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5)),
-      /*window_size=*/-1, time > 1 ? "causal" : "");
-  const mx::array output =
-      mx::reshape(mx::transpose(attended, {0, 2, 1, 3}), {batch, time, -1});
-  return checkpoint_.Linear(mx::multiply(output, mx::sigmoid(gate)),
-                            prefix + ".o_proj");
-}
-
 mx::array HaruModel::AttentionFinish(const mx::array &x,
                                      const mx::array &attended,
                                      const mx::array &gate,
@@ -563,61 +406,42 @@ mx::array HaruModel::MLP(const mx::array &x, const std::string &prefix) const {
 mx::array HaruModel::Backbone(const mx::array &embeddings,
                               std::vector<LayerCache> &caches) const {
   mx::array hidden = embeddings;
-  const bool single = embeddings.shape(1) == 1;
+  // Only the one-position shape repeats, so a prompt runs uncompiled.
+  const bool is_compiled = embeddings.shape(1) == 1;
+  const float attention_scale = static_cast<float>(
+      std::pow(static_cast<double>(config_.lm.head_dim), -0.5));
   for (int layer = 0; layer < layer_count_; ++layer) {
     const std::string prefix = "lm.layers." + std::to_string(layer);
+    LayerCache &cache = caches[layer];
     if (linear_layers_[layer]) {
-      if (single) {
-        std::vector<mx::array> out =
-            linear_steps_[layer]({hidden, *caches[layer].convolution_state,
-                                  *caches[layer].recurrent_state});
-        hidden = out[0];
-        caches[layer].convolution_state = out[1];
-        caches[layer].recurrent_state = out[2];
-      } else {
-        const mx::array normed = Fp32Norm(hidden, prefix + ".input_layernorm",
-                                          config_.lm.rms_norm_eps);
-        const mx::array mixed =
-            GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer]);
-        const mx::array residual = mx::add(hidden, mixed);
-        hidden =
-            mx::add(residual,
-                    MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
-                                 config_.lm.rms_norm_eps),
-                        prefix + ".mlp"));
-      }
+      const std::vector<mx::array> inputs = {hidden, *cache.convolution_state,
+                                             *cache.recurrent_state};
+      const std::vector<mx::array> outputs =
+          is_compiled ? compiled_linear_layers_[layer](inputs)
+                      : LinearLayer(inputs, prefix);
+      hidden = outputs[0];
+      cache.convolution_state = outputs[1];
+      cache.recurrent_state = outputs[2];
     } else {
-      if (single) {
-        std::vector<mx::array> projected = attention_projects_[layer]({hidden});
-        mx::array queries = projected[0];
-        mx::array keys = projected[1];
-        const mx::array &values = projected[2];
-        const mx::array &gate = projected[3];
-        queries =
-            mx::fast::rope(queries, rotary_dims_, false, config_.lm.rope_theta,
-                           1.0f, caches[layer].attention.offset());
-        keys = mx::fast::rope(keys, rotary_dims_, false, config_.lm.rope_theta,
-                              1.0f, caches[layer].attention.offset());
-        const auto [cached_keys, cached_values] =
-            caches[layer].attention.UpdateAndFetch(keys, values);
-        const mx::array attended = mx::fast::scaled_dot_product_attention(
-            queries, cached_keys, cached_values,
-            static_cast<float>(
-                std::pow(static_cast<double>(config_.lm.head_dim), -0.5)),
-            /*window_size=*/-1, "");
-        hidden = attention_finishes_[layer]({hidden, attended, gate})[0];
-      } else {
-        const mx::array normed = Fp32Norm(hidden, prefix + ".input_layernorm",
-                                          config_.lm.rms_norm_eps);
-        const mx::array mixed = AttentionLayer(normed, prefix + ".self_attn",
-                                               caches[layer].attention);
-        const mx::array residual = mx::add(hidden, mixed);
-        hidden =
-            mx::add(residual,
-                    MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
-                                 config_.lm.rms_norm_eps),
-                        prefix + ".mlp"));
-      }
+      const std::vector<mx::array> projected =
+          is_compiled ? compiled_attention_projects_[layer]({hidden})
+                      : AttentionProject(hidden, prefix);
+      const int offset = cache.attention.offset();
+      const mx::array queries =
+          mx::fast::rope(projected[0], rotary_dims_, false,
+                         config_.lm.rope_theta, 1.0f, offset);
+      const mx::array keys =
+          mx::fast::rope(projected[1], rotary_dims_, false,
+                         config_.lm.rope_theta, 1.0f, offset);
+      const auto [cached_keys, cached_values] =
+          cache.attention.UpdateAndFetch(keys, projected[2]);
+      const mx::array attended = mx::fast::scaled_dot_product_attention(
+          queries, cached_keys, cached_values, attention_scale,
+          /*window_size=*/-1, is_compiled ? "" : "causal");
+      hidden = is_compiled
+                   ? compiled_attention_finishes_[layer](
+                         {hidden, attended, projected[3]})[0]
+                   : AttentionFinish(hidden, attended, projected[3], prefix);
     }
   }
   return Fp32Norm(hidden, "lm.norm", config_.lm.rms_norm_eps);

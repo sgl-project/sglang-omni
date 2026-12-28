@@ -78,25 +78,25 @@ private:
   // RMS norm computed in float32 with the zero-centred float32 gain.
   mx::array Fp32Norm(const mx::array &x, const std::string &prefix,
                      float eps) const;
-  mx::array GatedDeltaLayer(const mx::array &x, const std::string &prefix,
-                            LayerCache &cache) const;
-  // The Gated DeltaNet sublayer with its state as explicit inputs and outputs.
+  // Normalized input and the layer's states -> output, next convolution state
+  // and next recurrent state.
   std::vector<mx::array>
   GatedDeltaForward(const mx::array &x, const std::string &prefix,
                     const mx::array &convolution_state,
                     const mx::array &recurrent_state) const;
-  // The compiled single-position block: input norm, recurrence and MLP.
-  std::vector<mx::array> GatedDeltaStep(const std::vector<mx::array> &inputs,
-                                        const std::string &prefix) const;
-  // Normalised input -> q, k, v (heads first) and the output gate.
-  std::vector<mx::array> AttentionProject(const mx::array &x,
-                                          const std::string &prefix) const;
-  // The rest of the attention layer: output gate, residual and MLP.
+  // One Gated DeltaNet layer on {hidden, convolution state, recurrent state};
+  // returns the same three.
+  std::vector<mx::array> LinearLayer(const std::vector<mx::array> &inputs,
+                                     const std::string &prefix) const;
+  // One attention layer up to its rotary embedding: {queries, keys, values,
+  // output gate}, heads first.
+  std::vector<mx::array>
+  AttentionProject(const mx::array &hidden,
+                   const std::string &layer_prefix) const;
+  // The rest of the layer after the attention itself.
   mx::array AttentionFinish(const mx::array &x, const mx::array &attended,
                             const mx::array &gate,
                             const std::string &prefix) const;
-  mx::array AttentionLayer(const mx::array &x, const std::string &prefix,
-                           omni_common::KVCache &cache) const;
   // Dense SwiGLU feed-forward.
   mx::array MLP(const mx::array &x, const std::string &prefix) const;
   // Codec latents -> LM embedding space: fc1, RMS norm, fc2.
@@ -107,15 +107,10 @@ private:
   omni_common::Checkpoint checkpoint_;
   int layer_count_;
   std::vector<bool> linear_layers_; // per layer: Gated DeltaNet or attention
-  std::vector<
-      std::function<std::vector<mx::array>(const std::vector<mx::array> &)>>
-      linear_steps_; // compiled Gated DeltaNet blocks
-  std::vector<
-      std::function<std::vector<mx::array>(const std::vector<mx::array> &)>>
-      attention_projects_; // compiled attention projections
-  std::vector<
-      std::function<std::vector<mx::array>(const std::vector<mx::array> &)>>
-      attention_finishes_; // compiled attention output gates and MLPs
+  // Per layer, compiled for one position; empty for the other layer kind.
+  std::vector<CompiledGraph> compiled_linear_layers_;
+  std::vector<CompiledGraph> compiled_attention_projects_;
+  std::vector<CompiledGraph> compiled_attention_finishes_;
   int rotary_dims_;
   mx::array latent_scale_;
   mx::array latent_bias_;
