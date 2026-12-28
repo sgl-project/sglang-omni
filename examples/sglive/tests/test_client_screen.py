@@ -544,7 +544,10 @@ def test_a_click_by_position_needs_a_listed_control_of_that_name(
     monkeypatch: pytest.MonkeyPatch, command: str, control: int | None
 ) -> None:
     voxt = Voxt({"result": "done"})
-    _, events, asked = asyncio.run(work(monkeypatch, voxt, command, "done ok"))
+    retries = ("done ok", "done ok") if control is None else ()
+    _, events, asked = asyncio.run(
+        work(monkeypatch, voxt, command, "done ok", *retries)
+    )
     assert [act["control"] for act in voxt.acts] == ([control] if control else [])
     assert ("only a control in the Controls list" in asked[1]) == (control is None)
 
@@ -557,7 +560,9 @@ def test_the_client_is_not_asked_for_what_it_cannot_do_yet(
 ) -> None:
     """It would type the text where the user spoke, and not where the task is."""
     voxt = Voxt()
-    _, _, asked = asyncio.run(work(monkeypatch, voxt, command, "done ok"))
+    _, _, asked = asyncio.run(
+        work(monkeypatch, voxt, command, "done ok", "done ok", "done ok")
+    )
     assert voxt.acts == [] and "FAILED: only click works" in asked[1]
 
 
@@ -585,8 +590,9 @@ def test_the_model_looks_again_after_a_click_that_was_not_done(
     voxt = Voxt(output)
     # The rest of the reply was planned on the first click.
     reply = "click #2\nclick #3"
-    _, events, asked = asyncio.run(work(monkeypatch, voxt, reply, "done ok"))
-    assert len(voxt.acts) == 1 and voxt.looks == 2
+    retries = ("done ok", "done ok") if status == "failed" else ()
+    _, events, asked = asyncio.run(work(monkeypatch, voxt, reply, "done ok", *retries))
+    assert len(voxt.acts) == 1 and voxt.looks == (4 if status == "failed" else 2)
     assert told in asked[1]
     assert status in [event.get("status") for event in events]
 
