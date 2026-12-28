@@ -455,3 +455,36 @@ def test_a_pause_inside_a_sentence_does_not_send_half_a_task() -> None:
 def test_a_command_without_arguments_takes_the_turn_at_a_pause() -> None:
     before, after = calls_while_the_user_pauses(STOP_CALL)
     assert before >= 1
+
+
+def test_a_task_after_a_command_still_waits_for_the_end_of_the_turn() -> None:
+    """The user pauses inside a sentence the turn question calls unfinished, and the thinker has written stop_task and then computer_task: the command goes out at the pause, the task only once silence has ended the turn."""
+
+    async def run():
+        both = f"{STOP_CALL}\n</tool_call>\n<tool_call>\n{TASK_CALL}"
+        harness = Harness(TaskBrain(both), tools=[TASK, STOP])
+        await harness.open()
+        answered: set[str] = set()
+
+        async def answer() -> None:
+            while True:
+                for event in harness.of(FunctionCallFinished):
+                    if event.call_id not in answered:
+                        answered.add(event.call_id)
+                        await harness.session.answer_call(event.call_id, "ok")
+                    else:
+                        pass
+                await asyncio.sleep(0.02)
+
+        answering = asyncio.create_task(answer())
+        await harness.stream(np.concatenate([voice(0.8), quiet(0.6)]))
+        at_the_pause = [event.name for event in harness.of(FunctionCallFinished)]
+        await harness.stream(quiet(2.0))
+        at_the_end = [event.name for event in harness.of(FunctionCallFinished)]
+        answering.cancel()
+        await harness.session.close()
+        return at_the_pause, at_the_end
+
+    at_the_pause, at_the_end = asyncio.run(run())
+    assert at_the_pause == ["stop_task"]
+    assert at_the_end == ["stop_task", "computer_task"]

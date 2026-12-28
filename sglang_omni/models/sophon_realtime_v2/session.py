@@ -479,18 +479,32 @@ class SophonV2Session(InteractionAdapter):
                 and self.policy.reply is record
             ):
                 finished = self.policy.finished_now()
-                is_due = is_command or (
-                    finished is not None and finished >= CALL_MIN_FINISHED
-                )
+                is_finished = finished is not None and finished >= CALL_MIN_FINISHED
                 if (
-                    is_due
+                    (is_command or is_finished)
                     and self.policy.in_utt
                     and self.policy.sil_ms >= CALL_QUIET_MS
                 ):
+                    if not is_finished:
+                        # Only the command is due: the model has not said that the user is finished. The calls after it wait for the silence that ends a turn whatever the model says.
+                        record["calls_wait_until"] = (
+                            self.policy.t_sil + self.policy.c.fallback
+                        )
+                    else:
+                        pass
                     await self.carry_out(self.policy.release_now("call"))
                     return
                 else:
                     await asyncio.sleep(CALL_QUIET_POLL_S)
+            wait_until = record.get("calls_wait_until")
+            while (
+                not is_command
+                and isinstance(wait_until, float)
+                and self.policy.now() < wait_until
+                and not self.is_closed
+                and self.policy.reply is record
+            ):
+                await asyncio.sleep(CALL_QUIET_POLL_S)
 
         async def hold_call() -> None:
             # The user has begun to speak over this reply and may be barging in: the call waits until that voice stops the reply or falls quiet.
