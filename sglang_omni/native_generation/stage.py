@@ -932,14 +932,9 @@ def create_generation_scheduler(
     those routes from this process. When the native server arguments select
     native's server warmup, the stage runs it before it reports ready, as
     native's own server does, with its input under output_dir."""
-    from sglang_omni.utils.device import resolve_concrete_device
+    from sglang_omni.utils.device import resolve_native_device_index
 
-    concrete_device = resolve_concrete_device(device, gpu_id)
-    if concrete_device.index is None:
-        raise ValueError("Native generation requires an indexed accelerator")
-    else:
-        pass
-    gpu_id = concrete_device.index
+    gpu_id = resolve_native_device_index(device, gpu_id)
     if multiprocessing.current_process().daemon:
         raise RuntimeError("Native generation requires allow_child_processes=true")
     else:

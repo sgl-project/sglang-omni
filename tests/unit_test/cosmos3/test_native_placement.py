@@ -19,6 +19,7 @@ from sglang_omni.pipeline.mp_runner import build_stage_groups
 from sglang_omni.pipeline.replicas import validate_device_assignment
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.native_chat_scheduler import native_chat_server_kwargs
+from sglang_omni.utils.device import resolve_native_device_index
 
 
 def config(devices=(1, 3)):
@@ -149,6 +150,7 @@ def test_generation_factory_rejects_cpu_before_native_startup(monkeypatch):
     from sglang_omni.native_generation.stage import create_generation_scheduler
     from sglang_omni.utils import device as device_utils
 
+    monkeypatch.setattr(current_platform, "device_type", "cuda")
     monkeypatch.setattr(
         device_utils,
         "resolve_concrete_device",
@@ -334,3 +336,8 @@ def test_reasoner_memory_fraction_is_the_stage_budget(
     assert reasoner_server_keyword_arguments.get("mem_fraction_static") == (
         expected_on_xpu if is_xpu else expected_without_xpu
     )
+
+
+def test_cpu_stage_starts_native_at_its_first_bind_group(monkeypatch):
+    monkeypatch.setattr(current_platform, "device_type", "cpu")
+    assert resolve_native_device_index("cpu", 1) == 0
