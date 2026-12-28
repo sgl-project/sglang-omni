@@ -32,8 +32,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 				}
 				value = strings.Join(names, i18n.T(", "))
 			}
-			navRow(c, "models-order", i18n.T("Backup models"),
-				i18n.T("Try the next model when one fails, in your order. Each model receives the same text."), value,
+			navRow(c, "models-order", i18n.T("Backup models"), "", value,
 				func() { local.orderOpen = !local.orderOpen })
 			if local.orderOpen {
 				groupBlock(c, func() { llmOrderList(c, state.Fallback, actions, &local.order) })
