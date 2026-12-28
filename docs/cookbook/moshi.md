@@ -49,41 +49,51 @@ See [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-
 
 ### Interrupting the reply
 
-`response.cancel` ends the reply at once and keeps the conversation: the model goes on hearing the caller, stays silent for `--cancel_silence_frames` frames (12, about 1 s) and then answers under a new response. The playground's stop button sends it. The model may finish the sentence it was stopped in, because it decides itself when to talk. The [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex) has the events.
+`response.cancel` ends the reply at once and keeps the conversation. It is not available on Intel CPU. The model goes on hearing the caller and stays silent until the caller has spoken again: at least `--cancel_silence_frames` frames (12, about 1 s) and at most `--max_cancel_silence_frames` (125, 10 s). Audio that was already waiting when the cancel arrived is heard but not answered aloud. The answer to the new speech is a new response. The playground's stop button sends the event; the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex) has the details.
+
+The model decides itself what to say after that. Most of the time it answers the new question; now and then it ends its old sentence first.
 
 ### Realtime capacity on Intel XPU
 
-Every 80 ms frame passes all stages before the next one starts, so a conversation is live while a frame takes less than 80 ms.
+A conversation is live while the server takes in frames faster than one per 80 ms. On XPU the server encodes the next frame while the model still answers the last one, so a late conversation catches up sooner; at most two frames are in the pipeline, and a frame that arrives on time does not wait for another.
 
-**Verified** on 24 GB Intel Arc Pro B60 cards, one server per card, Linux 6.17, each server limited to 16 hyperthreads of a host whose other cores were partly busy. *Frame* is the server's time for one frame; *lag* is what the client sees from sending a frame to receiving its reply. A frame is late when its server time passes 80 ms.
+**Verified** on 24 GB Intel Arc Pro B60 cards, one server per card, Linux 6.17, each server limited to 16 hyperthreads. *Lag* is what the client sees from sending a frame to receiving its reply; every frame was answered in every row.
 
-| Conversation | Weights | Frames | Frame p50 / p95 / p99 | Lag p50 / p99 / max | Late frames |
-|---|---|---|---|---|---|
-| Alone, 224 s | BF16 | 2,799 of 2,799 | 69 / 73 / 74 ms | 71 / 77 / 81 ms | 0 |
-| Alone, 224 s | FP8 | 2,799 of 2,799 | 62 / 67 / 68 ms | 65 / 71 / 127 ms | 1 |
-| One busy thread on each of its CPUs, 16 s | BF16 | 199 of 199 | 70 / 81 / 83 ms | 72 / 90 / 100 ms | 13 |
-| One busy thread on each of its CPUs, 16 s | FP8 | 199 of 199 | 64 / 73 / 75 ms | 66 / 103 / 130 ms | 0 |
-| The same with `SGLANG_OMNI_SCHEDULER_SLICE_US=0` | BF16 | 155 of 199 | 64 / 315 / 320 ms | 6.7 / 9.4 / 9.5 s | 51 of 153 timed |
-| Two busy threads on each of its CPUs, 16 s | BF16 | 199 of 199 | 80 / 114 / 117 ms | 734 / 1,002 / 1,012 ms | 28 of 52 timed |
-| Two busy threads on each of its CPUs, 16 s | FP8 | 199 of 199 | 68 / 98 / 106 ms | 83 / 644 / 646 ms | 4 of 52 timed |
+| Conversation | BF16 weights | FP8 weights |
+|---|---|---|
+| Shortest time per frame, with input waiting | 57 to 59 ms | 53 ms |
+| Lag recovered per 10 s | 3.5 to 3.7 s | 5.0 s |
+| Alone, 224 s: lag p50 / p99 / max | 75 / 80 / 84 ms | 70 / 72 / 108 ms |
+| One busy thread on each of its CPUs, 16 s: max lag | 93 ms | 99 ms |
+| Two busy threads on each of its CPUs, 16 s: max lag | 109 ms | 97 ms |
+| Five busy threads on each of its CPUs, 8 s: max lag | 0.5 to 1.5 s | 0.8 to 1.1 s |
 
-- **Sessions.** One conversation per card, enforced: `max_sessions` is 1 and a second caller gets HTTP 503. Two conversations on one card took at least 119 ms per frame. Up to three servers on separate cards ran at once at the normal frame time. To serve more callers, start one server per card and send each caller to a free one.
-- **First conversation.** The warm-up conversation adds 1.5 to 5 s to the startup. The first caller then saw a lag of at most 90 ms, against 787 to 1,029 ms without it.
-- **FP8.** `--lm.engine.quantization fp8` shortens the LM step from 45 to about 40 ms. Replies stayed sensible in short conversations; no quality benchmark was run.
-- **Attention.** `--lm.engine.attention_backend intel_xpu` made no measurable difference.
-- **Interruption.** `response.done` arrived within 2.3 ms of `response.cancel` with no audio of the old reply after it, over 8 interruptions in one 48 s conversation; every caller frame was still answered.
+After the last case the conversation caught up within 1 to 4 s.
 
-**CPU load.** The LM thread waits for the card by yielding its CPU, and Linux hands the CPU to a competing thread for a whole time slice, about 3 ms, at each yield. On XPU the server therefore asks for 100 µs slices for its own threads, which needs no privilege, changes no other process and takes effect from Linux 6.12. `SGLANG_OMNI_SCHEDULER_SLICE_US` sets another length, and `0` keeps the system's. One competing thread per CPU of the server then costs a few milliseconds; two per CPU are too many for BF16 weights.
+- **Sessions.** One conversation per card, enforced: `max_sessions` is 1 and a second caller gets HTTP 503. Two conversations on one card took at least 119 ms per frame. To serve more callers, start one server per card and send each caller to a free one.
+- **First conversation.** The warm-up conversation adds 1.5 to 5 s to the startup. The first caller then saw a lag of at most 104 ms, against 787 to 1,029 ms without it.
+- **FP8.** `--lm.engine.quantization fp8` is optional; BF16 is the default and the reference. In five calls each with four factual questions, BF16 answered 15 of 20 correctly and FP8 16 of 20. That is too small a sample to call the quality equal.
+- **Interruption.** `response.done` arrived within 2.6 ms of `response.cancel`, with no audio of the old reply after it, also with 119 frames waiting. The answer to the next question began 0.07 to 0.23 s after its end.
+- **Transcript.** The first word of a sentence can be missing from the text while the audio speaks it. The model does not produce that text token.
+
+**CPU load.** The LM thread waits for the card by yielding its CPU, and Linux hands the CPU to a competing thread for a whole time slice, about 3 ms, at each yield. On XPU the server therefore asks for 100 µs slices for its own threads, which needs no privilege, changes no other process and takes effect from Linux 6.12. `SGLANG_OMNI_SCHEDULER_SLICE_US` sets another length, and `0` keeps the system's.
 
 **Recommended**, not required:
 
-- Start the server under `taskset -c <cpus>` with 16 or so CPUs that no other job uses; every stage process inherits them. `lscpu -e` lists them.
+- Start the server under `taskset -c <cpus>` with CPUs that no other job uses; every stage process inherits them. `lscpu -e` lists them. With 2 instead of 16 a frame takes about 4 ms less, because the CPUs stay warm, but other work on those 2 then has nowhere else to go.
 - Leave the NUMA node and `OMP_NUM_THREADS` alone: a server on the far node was as fast, and no stage runs OpenMP work during a conversation.
-- Prefer FP8 weights on a host with other CPU work.
 
-**Overload.** The server never drops a caller's frame, since the model has to step on each one. A conversation that fell behind catches up by the time each frame leaves of its 80 ms: BF16 weights recovered 0.9 s of lag per 10 s. It logs a warning after 12 late frames in a row, a line when it has caught up, and a summary when the conversation ends. If the load stays, the lag grows; with about 40 s of input waiting, further appends are refused with `buffer_overflow`. Lower the load, or reconnect to start again without the lag.
+**Overload.** The server never drops a caller's frame, since the model has to step on each one. If the load stays, the lag grows; with about 40 s of input waiting, further appends are refused with `buffer_overflow`. Lower the load, or reconnect to start again without the lag.
 
-CPU placement does not protect a conversation from every load. In one session of 224 s, frames took about 100 ms for the first 140 s while three test suites ran on the shared host; the lag reached 39.8 s and shrank by 0.9 s per 10 s afterwards. Every stage was slower at once, and a server with FP8 weights on another card fell behind too. The same suites repeated later had no such effect, so the cause is not known. A host shared with heavy jobs has no real-time guarantee.
+The log tells what happened. After 12 late frames in a row it warns, and while the conversation is behind it adds a line every 10 s such as:
+
+```text
+host load while behind: busiest thread scheduler-lm ran 92 ms and waited for a CPU 603 ms per second, on CPU 286 at 3599 MHz; all threads waited 999 ms per second; host load 32
+```
+
+A long wait means that other work holds the server's CPUs. A short wait with a low clock points to the host's power or thermal limit, and a short wait at a normal clock to the card. A summary of the frame ages follows when the conversation ends. For the time of each stage, use the [request profiler](../developer_reference/profiler.md).
+
+No CPU placement protects a conversation from every load. In one earlier session frames took about 100 ms for 140 s while test suites ran on the shared host, and the lag reached 39.8 s. It never happened again, so its cause is not known.
 
 ## Offline and HTTP serving
 

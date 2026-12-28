@@ -1153,9 +1153,9 @@ curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
 
 **Expected result:** The response contains `"native_full_duplex":true` and `"native_unit_ms":80`. Talk to the model through the [realtime playground](../cookbook/moshi.md#live-full-duplex-serving), which works unchanged.
 
-Every stage of a live frame replays an XPU graph: Mimi encode, the backbone, the Depformer and Mimi decode. On one B60, with a microphone streaming 80 ms frames in real time, each reply frame arrived a median 70 ms after its input frame, and conversations stayed live until they filled the context. A throwaway conversation warms every stage up before the server reports ready, which adds 1.5 to 5 s to the startup; without it the first conversation opens 0.8 to 1 s behind. With `--lm.engine.disable_cuda_graph true` a frame takes about 95 ms and the conversation falls behind the clock.
+Every stage of a live frame replays an XPU graph: Mimi encode, the backbone, the Depformer and Mimi decode. On one B60, with a microphone streaming 80 ms frames in real time, each reply frame arrived a median 75 ms after its input frame, and conversations stayed live until they filled the context. A throwaway conversation warms every stage up before the server reports ready, which adds 1.5 to 5 s to the startup; without it the first conversation opens 0.8 to 1 s behind. With `--lm.engine.disable_cuda_graph true` a frame takes about 95 ms and the conversation falls behind the clock.
 
-That leaves about 10 ms per frame to spare. `--lm.engine.quantization fp8` stores the backbone's weights in FP8 and leaves about 15 to 20 ms. See [Realtime capacity on Intel XPU](../cookbook/moshi.md#realtime-capacity-on-intel-xpu) for the measurements, CPU placement and what happens under overload.
+When input waits, a frame takes 57 to 59 ms, so a conversation that fell behind recovers about 3.5 s per 10 s. `--lm.engine.quantization fp8` stores the backbone's weights in FP8 and takes 53 ms; its answers were compared on 20 questions only. See [Realtime capacity on Intel XPU](../cookbook/moshi.md#realtime-capacity-on-intel-xpu) for the measurements, CPU placement and what happens under overload.
 
 Two conversations on one card do not keep up, with any stage placement, so leave `--max_sessions` at 1 and run one server per card; a second caller gets HTTP 503.
 
