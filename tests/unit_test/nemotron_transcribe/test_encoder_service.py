@@ -136,7 +136,18 @@ def test_repeated_audio_uses_the_cache() -> None:
     assert service.stats()["hits"] == 1
 
 
-def test_short_clips_encode_together() -> None:
+@pytest.mark.parametrize(
+    ("sample_counts", "expected_batch_sizes"),
+    [
+        ((1600, 1800), [1, 2]),
+        ((6400, 1600, 25600), [1, 2, 1]),
+        ((6400, 25600, 1600), [1, 2, 1]),
+    ],
+)
+def test_batch_length_ratio_for_short_clips(
+    sample_counts: tuple[int, ...], expected_batch_sizes: list[int]
+) -> None:
+    """A medium first clip used to let the shortest and longest share a 16:1 batch."""
     model = StubModel()
     gate = threading.Event()
     started = threading.Event()
@@ -146,15 +157,15 @@ def test_short_clips_encode_together() -> None:
     first = service.submit_item(make_item("a", 2, 1600))
     assert started.wait(timeout=2)
     pending = [
-        service.submit_item(make_item("b", 2, 1600)),
-        service.submit_item(make_item("c", 2, 1800)),
+        service.submit_item(make_item(f"clip-{i}", 2, samples))
+        for i, samples in enumerate(sample_counts)
     ]
     gate.set()
     first.result(timeout=2)
     for future in pending:
         future.result(timeout=2)
 
-    assert model.encode_batch_sizes == [1, 2]
+    assert model.encode_batch_sizes == expected_batch_sizes
 
 
 def test_long_upload_does_not_pad_a_short_clip() -> None:

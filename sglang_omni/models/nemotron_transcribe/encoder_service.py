@@ -101,13 +101,14 @@ class NemotronTranscribePreLMEncoderService(Qwen3ASRPreLMEncoderService):
             pass
         batch = [first]
         solo_samples = SOLO_WAVEFORM_SECONDS * _SAMPLE_RATE
-        if waveform_samples(first.item) > solo_samples:
+        first_samples = waveform_samples(first.item)
+        if first_samples > solo_samples:
             return batch, False
         else:
             pass
         deadline = time.monotonic() + self.max_batch_wait_s
         shutdown = False
-        first_samples = waveform_samples(first.item)
+        shortest_samples = longest_samples = first_samples
         while len(batch) < self.max_batch_size:
             try:
                 remaining = deadline - time.monotonic()
@@ -123,7 +124,13 @@ class NemotronTranscribePreLMEncoderService(Qwen3ASRPreLMEncoderService):
                 break
             else:
                 pass
-            if not clips_share_a_batch(first_samples, waveform_samples(queued.item)):
+            candidate_samples = waveform_samples(queued.item)
+            if shortest_samples == 0 or 0 < candidate_samples < shortest_samples:
+                shortest_samples = candidate_samples
+            else:
+                pass
+            longest_samples = max(longest_samples, candidate_samples)
+            if not clips_share_a_batch(shortest_samples, longest_samples):
                 self.held = queued
                 break
             else:
