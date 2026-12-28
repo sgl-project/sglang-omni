@@ -287,6 +287,8 @@ Eligible documents are ordinary .txt, .md, .csv, .tsv and .rtf files under the h
 
 **After an interruption.** If a browser or Mac action may already have run, check the result and give new instructions. Voxt also stops if it loses confirmation that a running task received your follow-up. It will not automatically submit those words again.
 
+With task folder backups off, Voxt keeps the originals of a task's changes itself. Before a command or an edit it holds a copy of the files in the task folder, and puts the original of each file that the task changed or deleted in `.trash/<date and time>/`. Files that only moved are not copied. It does this for up to 5,000 files a turn. If a file cannot be kept, the task is told to copy it before changing it. `.git`, `node_modules`, `.venv`, `venv` and `__pycache__` are not kept. Until a turn ends the copies are in `harness/home/originals` of the data folder, and a later task finishes the work if DeepSeek Harness was killed.
+
 With task folder backups on, **Undo file changes…** lets you select one file from the latest turn on a task card. Review the path before confirming. The folder comparison can include changes from other apps. Voxt keeps the displaced file in `.trash` and refuses to overwrite later edits. After restarting Voxt, use the ZIP archives to recover files manually.
 
 Voxt saves previous versions for built-in edits and writes in the backed-up folder. It also saves an existing file before an individually approved edit or write outside that folder, even when folder backups are off. A failed copy blocks that edit. Shell commands do not create individual versions.

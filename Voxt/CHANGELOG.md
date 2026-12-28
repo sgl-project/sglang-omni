@@ -31,6 +31,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### Changed
 - **Fewer browser prompts in Tasks**: Allow this site for this turn covers opening and reading the pages of one site, also from the first page a task opens. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Clicking, typing, signing in and sending still ask.
 - **Tasks that read web pages cost less**: opening a page also asks for its content, page details are listed briefly, and earlier reads stay unchanged so that the model provider bills them at its lower price for repeated input.
+- **Everyday tasks cost less, and Voxt itself keeps the originals of changed files**: Voxt now saves the original in `.trash` when a task changes or deletes a file, also from a command. Before, the model had to copy it first, which took extra steps.
 - **The reading font also applies to the main window**. Fresh installs use Serif (Charter, with Songti SC for Chinese); existing documents with an empty font keep Sans, and Sans, Serif and Mono remain available.
 - **The sidebar has a Features group** with Notes, Meetings, Tasks and SGLive. History moved up, under Home. Settings → Appearance can turn off Notes and Meetings, which was only in the settings file.
 - **Dictionary and Snippets are under Across features** in the sidebar, as every feature uses them. The group was called Yours.
@@ -116,6 +117,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Switching from a narrow task to a result** no longer widens the window. With sessions on, task and result cards now have the same minimum width.
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
 
+- **An addition while a task writes a text no longer hides the text**: the card could end with “It is done” instead of the finished text.
 ### 中文
 
 #### 新增
@@ -144,6 +146,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 #### 变更
 - **任务里的浏览器少弹确认**：“本轮允许此网站”包含打开和读取同一网站的网页，任务打开第一页时就能选。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。点击、填写、登录和发送仍会询问。
 - **读网页的任务更省钱**：打开网页时一并请求读取内容，网页信息用更短的写法，之前读过的内容保持不变，模型服务商会按重复输入的低价计费。
+- **日常任务更省钱，改过的文件由 Voxt 自动留原件**：任务修改或删除文件时，Voxt 会把原件存进 `.trash`，用命令改的也一样。以前要靠模型自己先复制，步骤更多。
 - **阅读字体现在也作用于主界面**：新安装默认使用衬线（Charter，中文回退 Songti SC）；旧文档字体值为空时保持无衬线，无衬线、衬线和等宽选项都保留。
 - **侧边栏新增「功能」一组**：笔记、会议、任务和 SGLive 都在这里，历史移到首页下面。设置 → 外观里可以关掉笔记和会议，以前只能改设置文件。
 - **词典和片段归到「跨功能」**：侧边栏里原来的「我的」改名，因为每个功能都会用到它们。
@@ -220,6 +223,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从窄任务卡片切到结果卡片时，窗口不再突然变宽**。打开会话后，任务卡片和结果卡片的最小宽度相同。
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。
 
+- **写文字时中途补充要求，不会再丢掉写好的文字**：卡片上以前可能只剩一句“已经写好了”。
 ## [2.2.0] - 2026-12-09
 
 ### Added
