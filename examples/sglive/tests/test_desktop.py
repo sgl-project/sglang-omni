@@ -741,6 +741,25 @@ def test_chrome_suggestions_window_is_not_the_foreground() -> None:
     assert macos.front_window(windows, 9, page) == (0, (0, 0, 0, 0))
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS window list")
+def test_a_zero_height_fullscreen_window_is_not_the_foreground() -> None:
+    def window(number: int, pid: int, x: int, y: int, width: int, height: int) -> dict:
+        return {
+            "kCGWindowNumber": number,
+            "kCGWindowOwnerPID": pid,
+            "kCGWindowLayer": 0,
+            "kCGWindowBounds": {"X": x, "Y": y, "Width": width, "Height": height},
+        }
+
+    page = (0.0, 0.0, 1600.0, 1000.0)
+    zero = window(111489, 7, 0, -32, 1600, 0)
+    real = window(111483, 7, 0, 0, 1600, 1000)
+    other = window(5, 8, 0, 0, 1600, 1000)
+    assert macos.front_window([zero, real, other], 7, page) == (111483, page)
+    assert macos.front_window([zero, real, other], 7, None) == (111483, page)
+    assert macos.front_window([zero], 7, page) == (0, (0, 0, 0, 0))
+
+
 # Two displays side by side, tops aligned: a 2560x1440 main display and a 1600x1000 display to its left.
 DUAL = {1: (0, 0, 2560, 1440), 2: (-1600, 0, 0, 1000)}
 
