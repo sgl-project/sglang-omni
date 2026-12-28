@@ -13,6 +13,7 @@ import torch
 import yaml
 from huggingface_hub import hf_hub_download
 
+import sglang_omni.platforms as platforms
 from sglang_omni.client.types import DiarizationResult, DiarizationSegment
 from sglang_omni.models.nemotron_diarization.model import NemotronDiarizationModel
 
@@ -189,8 +190,13 @@ def load_diarization_model(
         raise ValueError(
             f"Unknown diarization profile {profile!r}, use one of {list(PROFILES)}"
         )
-    elif device.type not in ("cuda", "xpu"):
-        raise ValueError("Nemotron 3 diarization requires a CUDA or XPU device")
+    elif device.type not in ("cuda", "xpu") and not (
+        device.type == platforms.current_platform.device_type == "cpu"
+    ):
+        raise ValueError(
+            "Nemotron 3 diarization requires a CUDA or XPU device; "
+            "set SGLANG_USE_CPU_ENGINE=1 to serve on CPU"
+        )
     else:
         pass
     checkpoint = resolve_nemo_checkpoint(model_path)

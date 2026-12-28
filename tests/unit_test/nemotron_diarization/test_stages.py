@@ -171,6 +171,14 @@ def test_unsupported_deployments_fail_before_loading(
         load_diarization_model(
             "missing/repository.nemo", device=torch.device("xpu"), profile="offline"
         )
+    with monkeypatch.context() as cpu_host:
+        cpu_host.setattr(
+            platforms, "current_platform", SimpleNamespace(device_type="cpu")
+        )
+        with pytest.raises(FileNotFoundError):
+            load_diarization_model(
+                "missing/repository.nemo", device=torch.device("cpu"), profile="offline"
+            )
     monkeypatch.setattr(stages, "load_diarization_model", load)
     for concurrency in [0, True]:
         with pytest.raises(ValueError, match="max_concurrency must be a positive"):
