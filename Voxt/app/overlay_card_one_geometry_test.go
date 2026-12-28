@@ -109,17 +109,44 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 								}
 								wantWidth := wantContentWidth + 2*layout.Pad
 								first := frames[0]
+								answerStart := -1
+								for i, frame := range frames {
+									if frame.step == "result" {
+										answerStart = i
+										break
+									}
+								}
 								// A one-line preview without a saved recording frame has its
 								// own content-driven width; it still has to keep that width
 								// through the answer instead of resizing to the card default.
 								checkConfiguredWidth := liveLines || step > 0 || dragged
-								for _, frame := range frames {
+								for i, frame := range frames {
+									if answerStart >= 0 && i >= answerStart {
+										// The result may widen a too-narrow compact preview only
+										// in its first frame. Once streaming or finishing, its width
+										// and left edge stay fixed.
+										firstAnswer := frames[answerStart]
+										if frame.x != first.x || frame.width != firstAnswer.width {
+											t.Errorf("%s resized a started result from x=%d width=%d to x=%d width=%d; all frames: %+v",
+												frame.step, first.x, firstAnswer.width, frame.x, frame.width, frames)
+										}
+										continue
+									}
 									if checkConfiguredWidth && frame.width != wantWidth {
 										t.Errorf("%s used window width %d, want %d from the card's size setting; all frames: %+v", frame.step, frame.width, wantWidth, frames)
 									}
 									if frame.x != first.x || frame.width != first.width {
 										t.Errorf("%s moved the window from x=%d width=%d to x=%d width=%d (content %d → %d); all frames: %+v",
 											frame.step, first.x, first.width, frame.x, frame.width, first.contentWidth, frame.contentWidth, frames)
+									}
+								}
+								if answerStart > 0 {
+									firstAnswer := frames[answerStart]
+									if liveLines && firstAnswer.width != first.width {
+										t.Errorf("live-lines result changed width from %d to %d", first.width, firstAnswer.width)
+									}
+									if firstAnswer.width < first.width {
+										t.Errorf("result shrank from %d to %d", first.width, firstAnswer.width)
 									}
 								}
 							})

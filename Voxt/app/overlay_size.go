@@ -251,9 +251,16 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			break
 		}
 		width := sessionCardConfiguredWidth(card, input.WorkArea, input.Overlay.Margin)
+		controlsExact := true
 		if previewWidth, ok := sessionCardPreviewWidth(state.SessionID, card, input.Memory); ok {
-			// Measure and draw the answer at the preview's width.
+			// Measure and draw the answer at the preview's width. With captions
+			// off its compact preview may be narrower than the result controls;
+			// grow only that inherited width, once, to the measured content minimum.
 			width = previewWidth
+			if !input.Overlay.LiveLines {
+				minimum, exact := sessionCardResultMinWidth(card, measureWidth)
+				width, controlsExact = max(width, minimum), exact
+			}
 		}
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
 		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark, input.Overlay.ReadingFont)
@@ -270,7 +277,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			model.CardScrolls = body > fixed || model.CardScrolls
 			body = fixed
 		}
-		model.Width, model.Height, model.Exact, model.StreamHeight = width, chrome+body, exact, streamHeight
+		model.Width, model.Height, model.Exact, model.StreamHeight = width, chrome+body, exact && controlsExact, streamHeight
 		if len(card.Sessions) > 0 && input.WorkArea.Height > 0 && model.Height > input.WorkArea.Height {
 			model.Height, model.CardScrolls = input.WorkArea.Height, true
 		}
@@ -525,6 +532,14 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 			texts = append(texts, liveTextKey(pill.LiveText, layoutState.ReadingFont))
 		}
 	case ovAnswer:
+		if card := state.Card; card != nil {
+			if key, label, _, _ := cardMain(card); key != "" {
+				texts = append(texts, cardResultMainText(label))
+			}
+			if sessionCardLanguageCapsule(card) {
+				texts = append(texts, cardResultLanguageText(card.LanguageLabel))
+			}
+		}
 		for index := 0; index < sessionCardBlockCount(state.Card); index++ {
 			text, title, quote := sessionCardBlockText(sessionCardBlockAt(state.Card, index), layoutState.Width, layoutState.DarkFace, layoutState.ReadingFont)
 			texts = append(texts, text)
