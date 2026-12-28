@@ -32,7 +32,9 @@ from gateway.executor.prefill import (
 from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server, request_key
 from gateway.executor.screen import (
+    BRIEF_NOTE,
     CONTROL_NOTES,
+    NO_EFFECT_NOTE,
     OPEN_NOTE,
     OPENING_NOTE,
     REPEATED_BATCHES,
@@ -186,7 +188,11 @@ PAGE_CHANGE_CHARS = 300
 
 
 def without_page_change(line: str) -> str:
-    """A line of the history without the note of page_change."""
+    """A fleeting page message should not reset the repeat limit."""
+    if line.startswith("click "):
+        action, _, note = line.partition("   ")
+        if note.startswith(BRIEF_NOTE):
+            return f"{action}   {NO_EFFECT_NOTE}"
     return re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
 
 
@@ -1376,7 +1382,23 @@ class BrowserActions:
             note = await self.screen_note(
                 sample, previous_shot, history, clicked_at, last_batch, repetitions
             )
-            change = page_change(self.page_lines, await self.read_page_lines())
+            lines = await self.read_page_lines()
+            change = page_change(self.page_lines, lines)
+            if self.preview_text is not None:
+                if lines is None or self.tabs.is_loading():
+                    self.preview_text = None
+                elif change:
+                    # Keep a single addition, not a clock replacing its old value.
+                    self.preview_text = (
+                        change
+                        if self.preview_text in ("", change)
+                        and set(self.page_lines) < set(lines)
+                        and (
+                            note.startswith("SMALL CHANGE:")
+                            or not looks_same(sample, previous_shot)
+                        )
+                        else None
+                    )
             seen = history.copy()
             if seen and note:
                 seen[-1] += f"   {note}"

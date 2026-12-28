@@ -69,6 +69,8 @@ from gateway.executor.prefill import FramePrefill
 from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
+    BRIEF_NOTE,
+    NO_EFFECT_NOTE,
     SCROLL_WAIT_S,
     SMALL_CHANGE_REPEATS,
     STOPPED_NOTE,
@@ -294,6 +296,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     dump_index: int = field(default=0, init=False)
     # The text of the page at the last step.
     page_lines: list[str] | None = field(default=None, init=False)
+    # None rules out a receipt for this step. An empty string means none has appeared yet.
+    preview_text: str | None = field(default=None, init=False)
     # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
     click_count: tuple[int, int] | None = None
     # Empty unless another complete group is requested and its first round has been observed.
@@ -422,6 +426,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         action_id = 0
         last_screen_action_id = None
         last_context = None
+        last_view = None
         last_screen_history_index: int | None = None
         last_screen_tool_id: str | None = None
         if self.http is not None:
@@ -471,6 +476,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     history[: last_screen_history_index + 1]
                     if last_screen_history_index is not None
                     else []
+                )
+                self.preview_text = (
+                    ""
+                    if needs_settle
+                    and self.prefill
+                    and last_screen_action_id is not None
+                    and clicked_at
+                    and screen_history
+                    and screen_history[-1].startswith("click ")
+                    and self.page_lines
+                    and previous_shot is not None
+                    and previous_shot.data
+                    else None
                 )
                 settled_shot, settled_page = None, None if DESKTOP else self.page
                 ordinary_deadline = None
@@ -771,6 +789,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     pass
                 page_lines = await self.read_page_lines()
                 change = page_change(self.page_lines, page_lines)
+                if self.prefill:
+                    view = (
+                        self.page,
+                        self.page.url,
+                        self.tabs.generation,
+                        self.tabs.main_frame_revision,
+                        self.may_act.generation,
+                    )
+                    if (
+                        self.preview_text
+                        and note == NO_EFFECT_NOTE
+                        and page_lines == self.page_lines
+                        and view == last_view
+                        and not self.tabs.is_loading()
+                    ):
+                        note = BRIEF_NOTE + " ".join(self.preview_text.split())
+                    last_view = view
                 self.page_lines = page_lines
                 feedback = "   ".join(filter(None, (note, change)))
                 # An observed wait may suppress its user-facing note, but an
@@ -978,6 +1013,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     )
                 ):
+                    no_change = (
+                        "left no lasting visible change."
+                        if any(
+                            history_parts(history[i])[1].startswith(BRIEF_NOTE)
+                            for i in screen_action_history_indices[-3:]
+                        )
+                        else "has no effect."
+                    )
                     # Note (Jiaxin Deng): this model does not recover from a no-op by itself; it repeated one click 20 times.
                     await self.emit(
                         {
@@ -1000,7 +1043,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else (
                                         "failed three times without changing the screen."
                                         if repeated_failure
-                                        else "has no effect."
+                                        else no_change
                                     )
                                 )
                             ),
