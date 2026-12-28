@@ -41,8 +41,9 @@ Start with the [repository documentation workflow](../../../docs/README.md). For
 - Run the checker from the repository root with the merge base, the head, the page, and any subpage that received moved material:
 
   ```bash
+  base=$(git merge-base origin/main HEAD)
   python .claude/skills/sglang-omni-cookbook/scripts/check_cookbook_refactor.py \
-    origin/main WORKTREE docs/cookbook/<page>.md [docs/cookbook/<page>/<subpage>.md ...]
+    "$base" WORKTREE docs/cookbook/<page>.md [docs/cookbook/<page>/<subpage>.md ...]
   ```
 
   It fails on a changed fenced block, a changed value cell in a kept table row, a lost anchor that another page or the page itself still links to, a duplicate anchor, and a relative link whose file or fragment does not resolve. A block that gains, loses or reorders a line has changed, even when every old line still appears somewhere on the page. The checker aligns repeated commands with the blocks around them before looking for moves. Replacing either copy in the repeated launch example fails when the original copy is missing and a different block of the same language occupies its place. A missing copy with nothing in its place triggers a removal warning.

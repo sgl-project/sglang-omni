@@ -3,14 +3,17 @@
 
 Run from the repository root with the merge base and the head of the change:
 
+    base=$(git merge-base origin/main HEAD)
     python .claude/skills/sglang-omni-cookbook/scripts/check_cookbook_refactor.py \
-        origin/main HEAD docs/cookbook/nemotron3_5_asr.md
+        "$base" HEAD docs/cookbook/nemotron3_5_asr.md
 
 HEAD may be any revision, or WORKTREE to read the uncommitted files.
 When a refactor moves material into subpages, name them after the page so that
 blocks and rows found there count as kept rather than removed:
 
-    ... origin/main WORKTREE docs/cookbook/fishaudio_drama3.md \
+    base=$(git merge-base origin/main HEAD)
+    python .claude/skills/sglang-omni-cookbook/scripts/check_cookbook_refactor.py \
+        "$base" WORKTREE docs/cookbook/fishaudio_drama3.md \
         docs/cookbook/fishaudio_drama3/tuning.md docs/cookbook/fishaudio_drama3/reference.md
 
 The script compares the base and head versions of every named page and reports:
