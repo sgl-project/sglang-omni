@@ -67,6 +67,14 @@ func TestPromptScript(t *testing.T) {
 			}
 		}
 	}
+	// Taiwan's words are only for the user's own speech in Traditional.
+	for main, want := range map[string]bool{"zh-Hant": true, "zh-Hans": false} {
+		in := dictation
+		in.MainLanguage = main
+		if got := strings.Contains(build(in), "「視頻」寫成「影片」"); got != want {
+			t.Errorf("%s: Taiwan's words %v, want %v", main, got, want)
+		}
+	}
 	for _, main := range []string{"zh", "yue", "yue-Hant"} {
 		in := dictation
 		in.MainLanguage = main

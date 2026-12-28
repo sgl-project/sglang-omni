@@ -118,7 +118,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Switching from a narrow task to a result** no longer widens the window. With sessions on, task and result cards now have the same minimum width.
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
 - **Traditional Chinese is no longer converted twice**: text already in Traditional stays as it is (干擾 became 幹擾).
-- **Traditional Chinese has its own clean-up, translation and Rewrite prompts**: with Traditional chosen, the rules are in Traditional with Taiwan's words and examples, apart from the Simplified ones. Converted text uses the characters Taiwan writes (裡, 為, 著, not 裏, 爲, 着).
+- **Traditional Chinese has its own clean-up, translation and Rewrite prompts**: with Traditional chosen, the rules are in Traditional with Taiwan's words and examples, apart from the Simplified ones. Clean-up writes Mainland terms as Taiwan says them (視頻 becomes 影片), but not names or quotes. Converted text uses the characters Taiwan writes (裡, 為, 著, not 裏, 爲, 着).
 
 ### 中文
 
@@ -226,7 +226,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **从窄任务卡片切到结果卡片时，窗口不再突然变宽**。打开会话后，任务卡片和结果卡片的最小宽度相同。
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。
 - **繁体中文不会再被转换一次**：已经是繁体的文字保持原样（“干擾”曾变成“幹擾”）。
-- **繁体中文有自己的整理、翻译和改写提示词**：选择繁体时，规则用繁体写成，用词和例子按台湾习惯，不再和简体共用。转换出的文字使用台湾的字形（裡、為、著，不是裏、爲、着）。
+- **繁体中文有自己的整理、翻译和改写提示词**：选择繁体时，规则用繁体写成，用词和例子按台湾习惯，不再和简体共用。整理时把大陆用语换成台湾的说法（“視頻”写成“影片”），专有名词和引用的原话不改。转换出的文字使用台湾的字形（裡、為、著，不是裏、爲、着）。
 
 ## [2.2.0] - 2026-12-09
 
