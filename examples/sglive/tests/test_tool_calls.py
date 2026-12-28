@@ -162,9 +162,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         for desktop, macos, remote, platform, dictation, expected in (
             (True, False, False, "win32", False, True),
             (False, False, False, "win32", False, False),
-            (True, True, False, "darwin", False, False),
+            (True, True, False, "darwin", False, True),
             (True, False, True, "win32", False, False),
+            (True, True, True, "darwin", False, False),
             (True, False, False, "win32", True, False),
+            (True, True, False, "darwin", True, False),
         ):
 
             def respond(request: httpx.Request) -> httpx.Response:
