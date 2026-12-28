@@ -43,6 +43,7 @@ from sglang.srt.model_executor.cuda_graph_config import (
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.runtime_context import get_context, override_platform
 from sglang.srt.server_args import ServerArgs
+from transformers import AutoProcessor
 
 from sglang_omni import platforms
 from sglang_omni.comm import stage_io
@@ -58,6 +59,7 @@ from sglang_omni.models.qwen3_omni.components.thinker_model import (
 )
 from sglang_omni.models.qwen3_tts import config as qwen3_tts_config
 from sglang_omni.models.qwen3_tts import engine_builder as qwen3_engine_builder
+from sglang_omni.models.qwen3_tts import prompt_frontend
 from sglang_omni.models.qwen3_tts import request_builders as qwen3_request_builders
 from sglang_omni.models.qwen3_tts import stages as qwen3_stages
 from sglang_omni.models.qwen3_tts import streaming_vocoder as qwen3_streaming_vocoder
@@ -483,26 +485,30 @@ def test_qwen3_tts_speech_tokenizer_is_loaded_once_per_process_key(
         "model_type",
         "vocoder_attn_implementation",
         "shares_engine_speech_tokenizer",
+        "expect_talker_tokenizer",
     ),
     [
-        (False, "base", None, True),
-        (True, "base", None, True),
-        (False, "custom_voice", None, True),
-        (False, "base", "eager", False),
-        (False, "custom_voice", "eager", False),
-        (False, "base", None, False),
+        (False, "base", None, True, True),
+        (True, "base", None, True, True),
+        (False, "base", "eager", False, True),
+        (False, "base", None, False, True),
+        (False, "custom_voice", None, True, False),
+        (False, "custom_voice", "eager", False, False),
+        (False, "voice_design", None, True, False),
+        (False, "voice_design", "eager", False, False),
+        (False, "future_variant", "eager", False, True),
+        (False, None, "eager", False, True),
     ],
 )
-def test_qwen3_tts_engine_attaches_its_process_speech_tokenizer_before_the_pool(
+def test_qwen3_tts_engine_only_attaches_a_tokenizer_for_reference_encoding(
     monkeypatch: pytest.MonkeyPatch,
     disable_cuda_graph: bool,
-    model_type: str,
+    model_type: str | None,
     vocoder_attn_implementation: str | None,
     shares_engine_speech_tokenizer: bool,
+    expect_talker_tokenizer: bool,
 ) -> None:
-    from transformers import AutoProcessor
-
-    from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
+    """CustomVoice and VoiceDesign used to load a second tokenizer with a separate vocoder."""
 
     loads: list[str] = []
     predictor_captures: list[tuple] = []
@@ -617,12 +623,18 @@ def test_qwen3_tts_engine_attaches_its_process_speech_tokenizer_before_the_pool(
     finally:
         qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
 
-    assert (talker.speech_tokenizer is vocoder.tokenizer) is (
-        vocoder_attn_implementation is None
-    )
-    assert loads == ["/ckpt/speech_tokenizer"] * (
-        1 if vocoder_attn_implementation is None else 2
-    )
+    assert isinstance(vocoder.tokenizer, FakeQwen3TTSTokenizer)
+    if expect_talker_tokenizer:
+        assert isinstance(talker.speech_tokenizer, FakeQwen3TTSTokenizer)
+        assert (talker.speech_tokenizer is vocoder.tokenizer) is (
+            vocoder_attn_implementation is None
+        )
+        assert loads == ["/ckpt/speech_tokenizer"] * (
+            1 if vocoder_attn_implementation is None else 2
+        )
+    else:
+        assert talker.speech_tokenizer is None
+        assert loads == ["/ckpt/speech_tokenizer"]
     assert float32_encoders == (
         [(talker.speech_tokenizer, "/ckpt")] if model_type == "base" else []
     )
@@ -644,10 +656,6 @@ def test_qwen3_tts_engine_probes_silence_ids_only_for_base(
     expected_ids: list[int],
     expected_frames: int,
 ) -> None:
-    from transformers import AutoProcessor
-
-    from sglang_omni.models.qwen3_tts.engine_builder import Qwen3TtsEngineBuilder
-
     encoded_batches: list[int] = []
 
     class FakeSpeechTokenizer:
@@ -2410,6 +2418,7 @@ def test_qwen3_tts_preprocessing_pool_thread_stays_on_the_stream_card(
     class FakeModel:
         model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
         tts_model_type = "base"
+        speech_tokenizer = fake_speech_tokenizer()
 
         def build_prompt_constants(self) -> Qwen3TTSPromptConstants:
             return placeholder_prompt_constants()
@@ -10332,7 +10341,6 @@ def test_qwen3_tts_engine_accepts_64_batch_policy_and_enables_cuda_graph(
 ) -> None:
     install_fake_sglang(monkeypatch)
     monkeypatch.setattr("sglang_omni.platforms.current_platform.is_cpu", lambda: False)
-    from transformers import AutoProcessor
     from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
     from transformers.utils import generic
 
@@ -11404,17 +11412,22 @@ def test_qwen3_tts_config_loads_frontend_only_outside_engine_process(
     }
 
 
-@pytest.mark.parametrize("model_type", ["base", "custom_voice"])
+@pytest.mark.parametrize(
+    ("model_type", "expect_tokenizer"),
+    [
+        ("base", True),
+        ("custom_voice", False),
+        ("voice_design", False),
+        ("CustomVoice", False),
+        (" Voice-Design ", False),
+        ("future_variant", True),
+        (None, True),
+    ],
+)
 def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
-    monkeypatch: pytest.MonkeyPatch, model_type: str
+    monkeypatch: pytest.MonkeyPatch, model_type: str | None, expect_tokenizer: bool
 ) -> None:
-    """The split recipe's load_frontend=True path is the only caller of the
-    standalone frontend loader; the default topology never reaches it."""
-    import transformers
-
-    from sglang_omni.models.qwen3_tts import prompt_frontend
-    from sglang_omni.platforms import current_platform
-
+    """Split preprocessing used to load a reference tokenizer even for text-only prompts."""
     seen: dict[str, object] = {}
 
     class FakeFrontend:
@@ -11443,9 +11456,7 @@ def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
     monkeypatch.setattr(
         qwen3_stages, "load_qwen3_tts_generate_defaults", lambda ckpt: {}
     )
-    monkeypatch.setattr(
-        transformers.AutoProcessor, "from_pretrained", lambda *a, **k: "processor"
-    )
+    monkeypatch.setattr(AutoProcessor, "from_pretrained", lambda *a, **k: "processor")
     monkeypatch.setitem(
         sys.modules,
         "qwen_tts",
@@ -11461,9 +11472,13 @@ def test_qwen3_tts_split_preprocessing_loads_the_frontend_on_the_placed_gpu(
 
     assert seen["device"] == "cuda:1"
     assert seen["dtype"] is torch.bfloat16
-    assert seen["tokenizer"] == ("tok", "cuda:1")
     assert seen["context"]["standalone"] is True
-    assert seen["float32_encoder"] is (model_type == "base")
+    if expect_tokenizer:
+        assert seen["tokenizer"] == ("tok", "cuda:1")
+        assert seen["float32_encoder"] is (model_type == "base")
+    else:
+        assert "tokenizer" not in seen
+        assert "float32_encoder" not in seen
 
 
 @pytest.mark.skipif(current_platform.is_cpu(), reason="GPU placement test")
@@ -11617,8 +11632,6 @@ def test_qwen3_tts_icl_prompts_match_fresh_embeddings() -> None:
 
 def test_qwen3_tts_prompt_frontend_loads_only_prompt_weights(tmp_path) -> None:
     from safetensors.torch import save_file
-
-    from sglang_omni.models.qwen3_tts import prompt_frontend
 
     talker = SimpleNamespace(
         vocab_size=6,
@@ -12502,6 +12515,37 @@ def reference_graph_stats(
     }
 
 
+def test_qwen3_tts_switch_to_custom_voice_releases_reference_service() -> None:
+    """Switching to CustomVoice must retire the old reference worker and reject encoding."""
+    previous = make_prompt_frontend()
+    previous.load_speech_tokenizer(fake_speech_tokenizer())
+    frontend = make_prompt_frontend()
+    wrapper = SimpleNamespace()
+    qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+    try:
+        service = qwen3_request_builders.get_qwen3_tts_adhoc_reference_service(
+            previous, wrapper
+        )
+        worker = service.hook.ref_code_batcher.thread
+        assert worker.is_alive()
+        qwen3_request_builders.set_qwen3_tts_preprocessing_context(
+            model=frontend, wrapper=wrapper
+        )
+        assert not worker.is_alive()
+        context = qwen3_request_builders.get_qwen3_tts_preprocessing_context()
+        assert context.model is frontend
+        with pytest.raises(RuntimeError, match="reference encoding.*speech tokenizer"):
+            qwen3_request_builders.get_qwen3_tts_adhoc_reference_service(
+                frontend, wrapper
+            )
+        restored = qwen3_request_builders.get_qwen3_tts_adhoc_reference_service(
+            previous, wrapper
+        )
+        assert restored.hook.ref_code_batcher.thread.is_alive()
+    finally:
+        qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
+
+
 def test_qwen3_tts_reference_encoder_stats_read_the_encoders_preprocessing_uses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -12560,18 +12604,26 @@ def test_qwen3_tts_reference_encoder_stats_read_the_encoders_preprocessing_uses(
 
 
 @pytest.mark.parametrize(
-    ("tts_model_type", "graph_bucket_frames"),
-    [("base", (32, 64)), ("custom_voice", ())],
+    ("tts_model_type", "has_tokenizer", "expected_captures"),
+    [
+        ("base", True, [(32, 64)]),
+        ("future_variant", True, [()]),
+        ("custom_voice", True, [()]),
+        ("custom_voice", False, []),
+        ("voice_design", False, []),
+    ],
 )
 def test_qwen3_tts_only_base_captures_reference_encoder_graphs(
     monkeypatch: pytest.MonkeyPatch,
     tts_model_type: str,
-    graph_bucket_frames: tuple[int, ...],
+    has_tokenizer: bool,
+    expected_captures: list[tuple[int, ...]],
 ) -> None:
     requested_bucket_frames: list[tuple[int, ...]] = []
 
     class FakeModel:
         model = SimpleNamespace(codec_embedding=torch.nn.Embedding(1, 4))
+        speech_tokenizer = fake_speech_tokenizer() if has_tokenizer else None
 
         def build_prompt_constants(self) -> Qwen3TTSPromptConstants:
             return placeholder_prompt_constants()
@@ -12595,7 +12647,7 @@ def test_qwen3_tts_only_base_captures_reference_encoder_graphs(
     finally:
         qwen3_request_builders.clear_qwen3_tts_preprocessing_context()
 
-    assert requested_bucket_frames == [graph_bucket_frames]
+    assert requested_bucket_frames == expected_captures
 
 
 @pytest.mark.parametrize(

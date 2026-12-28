@@ -126,6 +126,14 @@ def load_float32_encoder_weights(
             pass
 
 
+def talker_requires_speech_tokenizer(model_type: str | None) -> bool:
+    """Keep reference encoding available unless the variant rules it out."""
+    return normalize_qwen3_tts_model_type(model_type) not in {
+        "custom_voice",
+        "voice_design",
+    }
+
+
 def load_qwen3_tts_tokenizer(
     model_path: str,
     *,
@@ -146,8 +154,7 @@ def load_qwen3_tts_tokenizer(
     checkpoint_dir = _resolve_checkpoint(model_path)
     tokenizer_path = os.path.join(checkpoint_dir, "speech_tokenizer")
     torch_dtype = getattr(torch, dtype) if isinstance(dtype, str) else dtype
-    # note(ratish): one copy per process. The vocoder loads it first and the
-    # engine attaches the same object, so it is resident before the KV pool is sized.
+    # note(ratish): the vocoder loads first, so a colocated reference encoder can reuse its copy before the KV pool is sized.
     key = (tokenizer_path, str(device), str(torch_dtype), attn_implementation)
     with _SPEECH_TOKENIZERS_LOCK:
         tokenizer = _SPEECH_TOKENIZERS.get(key)
@@ -376,19 +383,22 @@ def load_standalone_preprocessing_context(
     frontend = load_qwen3_tts_prompt_frontend(
         checkpoint_dir, device=device, dtype=torch_dtype
     )
-    speech_tokenizer = load_qwen3_tts_tokenizer(
-        checkpoint_dir,
-        device=device,
-        dtype=dtype,
-        attn_implementation=attn_implementation,
-        float32_encoder=frontend.tts_model_type == "base",
-    )
-    frontend.load_speech_tokenizer(speech_tokenizer)
-    if frontend.speaker_encoder_graph_runner is not None:
-        frontend.speaker_encoder_graph_runner.capture(
-            DEFAULT_QWEN3_TTS_REFERENCE_ENCODER_BUCKET_FRAMES,
-            speech_tokenizer.model.encode_downsample_rate,
+    if talker_requires_speech_tokenizer(frontend.tts_model_type):
+        speech_tokenizer = load_qwen3_tts_tokenizer(
+            checkpoint_dir,
+            device=device,
+            dtype=dtype,
+            attn_implementation=attn_implementation,
+            float32_encoder=frontend.tts_model_type == "base",
         )
+        frontend.load_speech_tokenizer(speech_tokenizer)
+        if frontend.speaker_encoder_graph_runner is not None:
+            frontend.speaker_encoder_graph_runner.capture(
+                DEFAULT_QWEN3_TTS_REFERENCE_ENCODER_BUCKET_FRAMES,
+                speech_tokenizer.model.encode_downsample_rate,
+            )
+        else:
+            pass
     else:
         pass
     processor = AutoProcessor.from_pretrained(checkpoint_dir, fix_mistral_regex=True)

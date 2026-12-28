@@ -307,6 +307,7 @@ def set_qwen3_tts_preprocessing_context(
 ) -> None:
     """Register model objects used by the preprocessing stage."""
 
+    global _ADHOC_REFERENCE_SERVICE_ENTRY
     global _PREPROCESSING_CONTEXT
     stream = (
         torch.get_device_module(device).Stream(device=device)
@@ -331,16 +332,21 @@ def set_qwen3_tts_preprocessing_context(
             device=codec_embedding_weight.device,
         )
     with _PREPARED_REQUESTS_LOCK:
-        get_qwen3_tts_adhoc_reference_service_locked(
-            model,
-            wrapper,
-            # note (ratish): only Base checkpoints encode references, so the others capture no encoder graphs.
-            graph_bucket_frames=(
-                reference_encoder_graph_bucket_frames
-                if model.tts_model_type == "base"
-                else ()
-            ),
-        )
+        if model.speech_tokenizer is not None:
+            get_qwen3_tts_adhoc_reference_service_locked(
+                model,
+                wrapper,
+                graph_bucket_frames=(
+                    reference_encoder_graph_bucket_frames
+                    if model.tts_model_type == "base"
+                    else ()
+                ),
+            )
+        elif _ADHOC_REFERENCE_SERVICE_ENTRY is not None:
+            _ADHOC_REFERENCE_SERVICE_ENTRY[1].close()
+            _ADHOC_REFERENCE_SERVICE_ENTRY = None
+        else:
+            pass
         _PREPROCESSING_CONTEXT = Qwen3TTSPreprocessingContext(
             model=model,
             wrapper=wrapper,
@@ -1487,6 +1493,13 @@ def get_qwen3_tts_adhoc_reference_service_locked(
     CachedVoicePrompt,
 ]:
     global _ADHOC_REFERENCE_SERVICE_ENTRY
+    if model.speech_tokenizer is None:
+        raise RuntimeError(
+            "Qwen3-TTS reference encoding requires a loaded speech tokenizer "
+            f"for model type {model.tts_model_type!r}"
+        )
+    else:
+        pass
     owner = (id(model), id(wrapper))
     entry = _ADHOC_REFERENCE_SERVICE_ENTRY
     if entry is None or entry[0] != owner:

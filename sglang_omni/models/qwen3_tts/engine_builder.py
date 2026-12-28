@@ -374,17 +374,24 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         # note(ratish): the tokenizer and the predictor graphs live for the whole
         # process, so they are attached before sglang reads free memory for the pool.
         model = model_worker.model_runner.model
-        speech_tokenizer = qwen3_stages.load_qwen3_tts_tokenizer(
-            checkpoint_dir,
-            device=device,
-            dtype=self.dtype,
-            attn_implementation=self.attn_implementation,
-            float32_encoder=model.tts_model_type == "base",
-        )
-        model.load_speech_tokenizer(speech_tokenizer)
+        if qwen3_stages.talker_requires_speech_tokenizer(model.tts_model_type):
+            speech_tokenizer = qwen3_stages.load_qwen3_tts_tokenizer(
+                checkpoint_dir,
+                device=device,
+                dtype=self.dtype,
+                attn_implementation=self.attn_implementation,
+                float32_encoder=model.tts_model_type == "base",
+            )
+            model.load_speech_tokenizer(speech_tokenizer)
+        else:
+            speech_tokenizer = None
         # note (luojiaxuan): only Base checkpoints serve x-vector clones, so the
         # other variants skip the probe and the per-step mask.
-        if self.leading_silence_mask_frames > 0 and model.tts_model_type == "base":
+        if (
+            self.leading_silence_mask_frames > 0
+            and model.tts_model_type == "base"
+            and speech_tokenizer is not None
+        ):
             # note (ratish): the probe runs this thread's first GEMM on the device, and a cuBLAS workspace made inside its float32 activations keeps them reserved when the KV pool is sized.
             if current_platform.is_cuda():
                 torch.cuda.current_blas_handle()
@@ -425,7 +432,10 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
             return
         else:
             pass
-        if model.speaker_encoder_graph_runner is not None:
+        if (
+            speech_tokenizer is not None
+            and model.speaker_encoder_graph_runner is not None
+        ):
             model.speaker_encoder_graph_runner.capture(
                 self.reference_encoder_cuda_graph_bucket_frames,
                 speech_tokenizer.model.encode_downsample_rate,
