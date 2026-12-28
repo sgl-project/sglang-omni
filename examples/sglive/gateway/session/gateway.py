@@ -423,7 +423,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 continue
             sender = self.browser_senders.get(client)
             if sender is not None:
-                writable = sender.enqueue(event["type"], text)
+                writable = sender.enqueue(event["type"], text, event.get("speech_id"))
                 if writable is not None:
                     blocked.append(writable)
                 else:
