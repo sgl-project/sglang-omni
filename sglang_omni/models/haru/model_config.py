@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 import math
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 
 class CodecConfig(BaseModel):
@@ -55,6 +56,7 @@ class BackboneConfig(BaseModel):
 class HaruConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    model_type: Literal["haru"] = "haru"
     sample_rate: int = 24_000
     frame_samples: int = 3200
     latent_dim: int = 64
@@ -63,3 +65,13 @@ class HaruConfig(BaseModel):
     lm: BackboneConfig
     codec: CodecConfig = CodecConfig()
     head: HeadConfig = HeadConfig()
+
+    @model_validator(mode="after")
+    def validate_codec_frame_size(self) -> Self:
+        if self.codec.frame_samples != self.frame_samples:
+            raise ValueError(
+                f"codec ratios produce {self.codec.frame_samples} samples per frame, "
+                f"but the checkpoint declares {self.frame_samples}"
+            )
+        else:
+            return self

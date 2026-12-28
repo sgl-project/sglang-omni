@@ -985,7 +985,8 @@ that happened to contain an older version of the test.
   model with bias-selected experts. Runner tests cover which steps replay the
   decode CUDA graph and how conversations borrow codec streams and prompts.
   Codec and sampling tests cover frame-by-frame codec output against the whole
-  clip and which tokens the repetition penalty reaches. Tests run on CPU without
+  clip and which tokens the repetition penalty reaches. Config tests cover which
+  `config.json` files the loader refuses. Tests run on CPU without
   model weights and require SGLang, but do not start an engine.
 
 - `unit_test/nemotron_voicechat/`: NemotronLabs VoiceChat request frame-count
