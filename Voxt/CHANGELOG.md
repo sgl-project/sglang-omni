@@ -30,7 +30,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
-- The OpenAI API key model menu now includes GPT-6 Luna, GPT-6.1 Terra, GPT-6.2 Sol and GPT-6.3 Astra.
+- The OpenAI API key preset now defaults to GPT-6 Luna and also offers GPT-6.1 Terra, GPT-6.3 Astra and GPT-6.2 Sol.
 - **The reading font also applies to the main window**. Fresh installs use Serif (Charter, with Songti SC for Chinese); existing documents with an empty font keep Sans, and Sans, Serif and Mono remain available.
 - **The sidebar has a Features group** with Notes, Meetings, Tasks and SGLive. History moved up, under Home. Settings → Appearance can turn off Notes and Meetings, which was only in the settings file.
 - **Dictionary and Snippets are under Across features** in the sidebar, as every feature uses them. The group was called Yours.
@@ -145,7 +145,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
-- 使用 API 密钥接入 OpenAI 时，语言模型菜单新增 GPT-6 Luna、GPT-6.1 Terra、GPT-6.2 Sol 和 GPT-6.3 Astra。
+- 使用 API 密钥接入 OpenAI 时，语言模型默认使用 GPT-6 Luna，也可选择 GPT-6.1 Terra、GPT-6.3 Astra 和 GPT-6.2 Sol。
 - **阅读字体现在也作用于主界面**：新安装默认使用衬线（Charter，中文回退 Songti SC）；旧文档字体值为空时保持无衬线，无衬线、衬线和等宽选项都保留。
 - **侧边栏新增「功能」一组**：笔记、会议、任务和 SGLive 都在这里，历史移到首页下面。设置 → 外观里可以关掉笔记和会议，以前只能改设置文件。
 - **词典和片段归到「跨功能」**：侧边栏里原来的「我的」改名，因为每个功能都会用到它们。

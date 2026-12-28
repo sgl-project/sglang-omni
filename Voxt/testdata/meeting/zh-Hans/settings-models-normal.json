@@ -744,7 +744,7 @@
                 "id": "openai",
                 "account": "llm.openai",
                 "name": "OpenAI",
-                "model": "gpt-4.1-mini",
+                "model": "gpt-6-luna",
                 "where": "",
                 "configured": false,
                 "missing": "key",

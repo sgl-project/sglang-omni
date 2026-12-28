@@ -225,7 +225,7 @@ func TestOpenAIStreaming(t *testing.T) {
 	if resp.Text != "Hello" || strings.Join(deltas, "|") != "Hel|lo" || resp.Usage.TotalTokens != 5 || resp.Model != "m1" {
 		t.Fatalf("resp %+v deltas %q", resp, deltas)
 	}
-	if b := f.requests()[0].Body; b["stream"] != true || b["stream_options"] == nil || b["model"] != "gpt-4.1-mini" {
+	if b := f.requests()[0].Body; b["stream"] != true || b["stream_options"] == nil || b["model"] != "gpt-6-luna" {
 		t.Fatalf("body %v", b)
 	}
 	if _, err := c.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "hi"}}, FirstTokenTimeout: 1 << 30}); err != nil {
