@@ -387,14 +387,11 @@ class HaruWarmSessionPool:
                 expired = event.code == CLOSE_REASON_SESSION_IDLE_TIMEOUT
                 if expired:
                     logger.info(
-                        "Prepared Haru session expired (%s); invalidating warm slot",
-                        event.message,
+                        f"Prepared Haru session expired ({event.message}); invalidating warm slot"
                     )
                 else:
                     logger.warning(
-                        "Prepared Haru session failed (%s): %s",
-                        event.code,
-                        event.message,
+                        f"Prepared Haru session failed ({event.code}): {event.message}"
                     )
                 self.schedule_invalidation(adapter, limits, expired=expired)
             else:

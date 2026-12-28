@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from typing import Protocol
 
 from fastapi import WebSocket
 
@@ -25,6 +26,10 @@ RealtimeConnection = (
 )
 
 
+class ShutdownHandler(Protocol):
+    def __call__(self) -> Awaitable[None]: ...
+
+
 @dataclass(frozen=True)
 class RealtimeDeployment:
     capabilities: Capabilities
@@ -34,7 +39,7 @@ class RealtimeDeployment:
     max_connections: int = 128
     # note (Junnan Li): called once with the warmup timeout in seconds, before the server reports ready.
     warmup: Callable[[float], Awaitable[None]] | None = None
-    shutdown: Callable[[], Awaitable[None]] | None = None
+    shutdown: ShutdownHandler | None = None
 
     def __post_init__(self) -> None:
         if type(self.max_connections) is not int or self.max_connections < 1:
