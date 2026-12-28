@@ -2116,6 +2116,30 @@ def test_click_checks_the_button_activated_by_a_label(
 
 
 @pytest.mark.parametrize(
+    "markup,waits",
+    [
+        ("<label for=go>Next</label><button id=go>Next</button>", False),
+        ("<label for=go>Next</label><button id=go>Save</button>", True),
+        ("<label for=go>Save</label><button id=go>Next</button>", True),
+        ("<label for=go>Save</label><input id=go type=checkbox>", False),
+        (
+            "<label for=go>Next</label><form method=post><button id=go>Next</button></form>",
+            True,
+        ),
+    ],
+)
+def test_a_label_waits_for_the_words_as_its_button_does(
+    markup: str, waits: bool
+) -> None:
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "click", "x": 40, "y": 40}
+        assert await runner.may_lose(action, ()) is waits
+
+    run_on_page(f"<style>label{{{PLACE}}}#go{{display:none}}</style>{markup}", check)
+
+
+@pytest.mark.parametrize(
     "change",
     [
         "document.querySelector('label').htmlFor = 'other'",

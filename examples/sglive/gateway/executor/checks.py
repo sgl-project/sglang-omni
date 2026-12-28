@@ -645,11 +645,12 @@ class PageChecks:
         else:
             try:
                 (waits, link, labels) = await self.read_pressed(
-                    f"e=>{{{PRESSED_JS}const b=up(e,'{PLAIN_BUTTONS}');"
+                    f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
+                    f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
                     "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
                     "b.form.matches('form[method=post i]'));"
                     f"return [posts||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
-                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),...said(b).map(s=>s||'')]]}}",
+                    f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
                 )
             except PlaywrightError:
