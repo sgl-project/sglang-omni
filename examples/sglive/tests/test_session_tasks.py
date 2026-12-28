@@ -4,6 +4,7 @@ The replies of the models are scripted. Every task also has a wrong variant, whi
 """
 
 import asyncio
+import html
 import json
 import re
 import subprocess
@@ -262,6 +263,8 @@ def test_double_click_on_review_does_not_pay(
     [
         ("row", "Documents", "Documents (selected)", [1, 2], 0),
         ("button", "Open", "Open", [1, 2], 0),
+        ("button", "Format painter", "Format painter", [1, 2], 0),
+        ("button", "Format disk", "Format disk", [1], 1),
         ("button", "Review", "Confirm", [1], 0),
         ("button", "Pay $20", "Pay $20", [1], 1),
     ],
@@ -286,6 +289,79 @@ def test_double_click_on_a_redrawn_target(
             await ask(gateway, f"Double-click {before}.")
             assert await page.evaluate("clicks") == clicks
             assert len(client.of("confirm_request")) == questions
+
+    asyncio.run(run())
+
+
+ICON = '<svg width="40" height="40"><path class="pen" d="M0 0h40v40z"/></svg>'
+
+
+@pytest.mark.parametrize(
+    "button,change,clicks",
+    [
+        (f"<button>{ICON}</button>", "", [1, 2]),
+        (f"<button>{ICON}</button>", "button.className = 'active'", [1, 2]),
+        (f"<div role=button>{ICON}</div>", "button.ariaPressed = 'true'", [1, 2]),
+        (f"<button>{ICON}</button>", "button.innerHTML = '<svg></svg>'", [1]),
+        (
+            f"<button>{ICON}</button>",
+            "button.querySelector('path').setAttribute('class', 'card')",
+            [1],
+        ),
+        (
+            f"<button>{ICON}</button>",
+            "button.replaceWith(button.cloneNode(true))",
+            [1],
+        ),
+        (f"<button>{ICON}</button>", "button.ariaLabel = 'Confirm'", [1]),
+        # The icon of an empty button is drawn by its own class, and the one of a component inside its shadow root.
+        ("<button class=pen></button>", "button.className = 'card'", [1]),
+        (
+            "<button><span></span></button>",
+            "button.firstChild.attachShadow({mode: 'open'}).innerHTML = '<svg></svg>'",
+            [1],
+        ),
+        (
+            "<div role=button><span></span></div>",
+            "button.attachShadow({mode: 'open'}).innerHTML = '<svg></svg><slot></slot>'",
+            [1],
+        ),
+        (f"<form><button>{ICON}</button></form>", "", [1]),
+    ],
+)
+@pytest.mark.parametrize("framed", [False, True])
+def test_double_click_on_a_button_without_a_name(
+    monkeypatch: pytest.MonkeyPatch,
+    button: str,
+    change: str,
+    clicks: list[int],
+    framed: bool,
+) -> None:
+    """The format painter of a spreadsheet stays on only after both clicks, and often has no name."""
+    content = f"""<style>button,[role=button]{{position:fixed;inset:0}}</style>{button}
+<script>const clicks = []; document.onsubmit = () => false; document.onclick = event => {{
+    clicks.push(event.detail);
+    const button = event.target.closest('button,[role=button]');
+    if (clicks.length === 1) {{ {change} }}
+}}</script>"""
+    if framed:
+        content = (
+            '<iframe style="position:fixed;inset:0;width:100%;height:100%;border:0"'
+            f' srcdoc="{html.escape(content)}"></iframe>'
+        )
+    else:
+        pass
+
+    async def reply(prompt: str, step: int) -> str:
+        return "double 500 500" if step == 1 else "done"
+
+    async def run() -> None:
+        async with session(content) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Double-click the format painter.")
+            assert await page.frames[-1].evaluate("clicks") == clicks
+            status = "succeeded" if len(clicks) == 2 else "uncertain"
+            assert client.of("action")[0]["status"] == status
 
     asyncio.run(run())
 
@@ -1130,6 +1206,66 @@ def test_browser_says_when_there_is_no_page_to_go_back_or_forward_to(
 
 
 @pytest.mark.parametrize(
+    ("shortcut", "case", "asks"),
+    [
+        ("Alt+ArrowLeft", "no_history", False),
+        ("Alt+ArrowRight", "no_history", False),
+        ("Alt+ArrowLeft", "same_document", False),
+        ("Alt+ArrowRight", "same_document", False),
+        ("Alt+ArrowRight", "other_document", True),
+    ],
+)
+def test_browser_back_and_forward_confirm_only_when_leaving_the_document(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    shortcut: str,
+    case: str,
+    asks: bool,
+) -> None:
+    """Back/forward shortcuts must not confirm with no history entry or within the same document."""
+    script_shortcut(monkeypatch, False, shortcut)
+    editor = tmp_path / "editor.html"
+    editor.write_text(
+        "<title>editor</title><textarea id=note></textarea><script>window.onbeforeunload=event=>{"
+        "if(note.value)event.preventDefault()}</script>"
+    )
+    other = tmp_path / "other.html"
+    other.write_text("<title>other</title>")
+
+    async def run() -> None:
+        async with session("", [False]) as (gateway, client, page):
+            await page.goto(editor.as_uri())
+            if case == "same_document":
+                await page.evaluate("location.hash='notes'")
+                if shortcut == "Alt+ArrowRight":
+                    await page.go_back()
+            elif case == "other_document":
+                await page.goto(other.as_uri())
+                await page.go_back()
+            await page.fill("textarea", "unsaved")
+            await page.evaluate("document.activeElement.blur()")
+            await ask(gateway, f"Press {shortcut}")
+            assert bool(client.of("confirm_request")) is asks
+            assert await page.input_value("textarea") == "unsaved"
+            if case == "no_history":
+                (action, *_) = client.of("action")
+                where = "back" if shortcut == "Alt+ArrowLeft" else "forward"
+                assert action["status"] == "failed"
+                assert action["message"] == f"there is no page to go {where} to"
+            elif case == "same_document":
+                expected_url = (
+                    editor.as_uri() + "#notes"
+                    if shortcut == "Alt+ArrowRight"
+                    else editor.as_uri()
+                )
+                assert page.url == expected_url
+            else:
+                assert page.url == editor.as_uri()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     "draft,fragment,answer,leaves",
     [
         ("unsaved", False, False, False),
@@ -1284,6 +1420,59 @@ def test_browser_types_into_a_date_field_after_a_click_on_its_picker(
             assert await page.input_value("input") == value
             is_open = "e=>CSS.supports('selector(:open)')&&e.matches(':open')"
             assert not await page.locator("input").evaluate(is_open)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("kind", "text", "value"),
+    [("date", "2026-03-05", "2026-03-05"), ("time", "2:30 PM", "14:30")],
+)
+def test_browser_fills_a_date_or_time_field_focused_after_a_click(
+    kind: str, text: str, value: str
+) -> None:
+    """A dialog that focuses a date or time field after the click still sets its value instead of typing raw keys."""
+
+    async def run() -> None:
+        content = (
+            '<button id=open onclick="setTimeout(()=>{dialog.hidden=false;field.focus()}, 150)">Open</button>'
+            f"<div id=dialog hidden><input id=field type={kind}></div>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            runner.may_act.set()
+            box = await page.locator("#open").bounding_box()
+            width, height = runner.image_size
+            await runner.execute(
+                {
+                    "action": "click",
+                    "x": round((box["x"] + box["width"] / 2) / width * 1000),
+                    "y": round((box["y"] + box["height"] / 2) / height * 1000),
+                    "element": "Open",
+                }
+            )
+            await runner.execute({"action": "type", "text": text})
+            assert await page.input_value("#field") == value
+
+    asyncio.run(run())
+
+
+def test_browser_rejects_a_readonly_date_field_without_fill_timeout() -> None:
+    """A read-only date input must fail like a read-only text input instead of timing out in fill()."""
+
+    async def run() -> None:
+        content = '<input id=field type=date readonly value="2026-01-01">'
+        async with session(content) as (_, _, page):
+            await page.focus("#field")
+            assert not await executor_browser.fill_time_field(page, "2026-03-05")
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            runner.may_act.set()
+            with pytest.raises(PlaywrightError, match=executor_browser.NOT_TYPED):
+                await asyncio.wait_for(
+                    runner.execute({"action": "type", "text": "2026-03-05"}),
+                    timeout=2.5,
+                )
+            assert await page.input_value("#field") == "2026-01-01"
 
     asyncio.run(run())
 

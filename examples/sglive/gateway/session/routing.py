@@ -110,6 +110,8 @@ class Routing:
     listen_ahead: ListenAhead | None
     speech: list[bytes]
     pending_audio: bytes
+    speech_caption: int | None = None
+    pending_caption: tuple[asyncio.Task, dict] | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -785,6 +787,7 @@ class Routing:
                 }
             )
         finally:
+            self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
             else:
@@ -914,9 +917,27 @@ class Routing:
             pass
         return {"action": "look" if verdict == "change" else verdict}
 
+    def transcript(self, text: str, partial: bool) -> dict:
+        event = {"type": "user_text", "text": text, "partial": partial}
+        # A stop heard on its own does not include the carried audio.
+        if (
+            not partial
+            and self.pending is asyncio.current_task()
+            and self.pending_text is None
+            and self.speech_caption is not None
+            and not is_stop(text)
+        ):
+            event["caption_id"] = self.speech_caption
+        return event
+
+    def clear_pending_caption(self) -> None:
+        if self.pending_caption and self.pending_caption[0] is asyncio.current_task():
+            self.pending_caption = None
+
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
-            await self.broadcast({"type": "user_text", "text": text, "partial": False})
+            self.clear_pending_caption()
+            await self.broadcast(self.transcript(text, False))
 
     async def route_utterance(
         self,
@@ -930,14 +951,19 @@ class Routing:
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
+        if DESKTOP and stopping and from_text:
+            await self.stop("voice", since, typed_stop=text)
+            return
         partial = not final.is_set() and not stopping
         progress = (
             self.held_progress
             if not stopping and question_id is None and REQUEST_ID.get() is None
             else None
         )
-        transcript = {"type": "user_text", "text": text, "partial": partial}
+        transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
+            if partial and not DESKTOP and self.pending is asyncio.current_task():
+                self.pending_caption = self.pending, self.transcript(text, False)
             await self.broadcast(transcript)
         else:
             pass

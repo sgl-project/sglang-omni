@@ -479,6 +479,11 @@ class Speech:
             pass
 
     async def on_mic(self, pcm: bytes) -> None:
+        # Note (guoeho): Give a scheduled stop a turn before a buffered microphone packet can replace it in hold.
+        if self.pending_text and is_stop(self.pending_text):
+            await asyncio.sleep(0)
+        else:
+            pass
         if self.microphone_held:
             return
         seconds = len(pcm) / 2 / MIC_RATE
@@ -554,6 +559,9 @@ class Speech:
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
                 self.speech_question_id = question_id
+                # Only a transcript of the full previous audio can revise its conversation row.
+                if not self.carried or len(self.carried) != len(self.pending_audio):
+                    self.speech_caption = self.input_generation
                 if not self.carried:
                     self.speech_offer = self.offer
                 else:
