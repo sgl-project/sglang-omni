@@ -1,0 +1,10 @@
+# SGLang patches for the XPU build
+
+The XPU image and the [XPU installation guide](../../../docs/other_platforms/installation_xpu.md#sglang-installed-separately) build SGLang v1.0.0 from source and apply these patches to the checkout with `git apply` before installing it. Each patch is a `git format-patch` of the SGLang runtime change only (its tests stay in the SGLang pull request). Drop a patch when the pinned SGLang contains its change; with no patch left, delete this directory, the `git apply` step in `docker/xpu.Dockerfile` and in the guide, and the `docker/patches/sglang` entries in `.github/workflows/omni-xpu-ci.yaml` and `.github/workflows/omni-xpu-docker-release.yaml` (path filters and image fingerprint).
+
+The patches change the SGLang build that every model in the XPU image uses. 0001 takes effect only for online FP8 (`quantization: fp8`) of a BF16 MoE checkpoint on XPU, which the other XPU example configs do not use. 0002 changes how the torch sampler zeroes filtered probabilities for every model that samples through it; the sampled tokens are identical.
+
+| Patch | Why | Source | Drop when |
+|---|---|---|---|
+| `0001-xpu-fp8-quantize-online-fp8-moe-experts-while-loading.patch` | Online FP8 of a BF16 MoE checkpoint on XPU quantizes the experts while they load, so loading no longer needs the full BF16 expert size on the card. Without it the MiniCPM-o 5.5 thinker does not fit two 32 GB cards. | sgl-project/sglang#52960 (in SGLang v1.0.1) | the pin moves to SGLang v1.0.1 or later |
+| `0002-sampler-zero-filtered-probabilities-with-masked_fill.patch` | The torch top-k / top-p / min-p sampler zeroed filtered probabilities by boolean-index assignment, which reads the mask on the host, so an XPU graph cannot capture the sampling step and the MiniCPM-o talker sampled eagerly. `masked_fill_` gives bitwise identical results without the host read. | Equivalent to sgl-project/sglang#47941 (also sgl-project/sglang#43525). | the pinned SGLang includes sgl-project/sglang#47941 (v1.0.1 does not) |

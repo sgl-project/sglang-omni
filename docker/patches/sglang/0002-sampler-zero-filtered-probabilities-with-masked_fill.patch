@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuwen Hu <54161268+Oscilloscope98@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 17:47:15 +0000
+Subject: [PATCH] [Fix] sampler: zero filtered probabilities with masked_fill_
+ (v1.0.0)
+
+top_k_top_p_min_p_sampling_from_probs_torch zeroed filtered probabilities with
+boolean-index assignment (probs_sort[mask] = 0.0). That form counts the mask on
+the host before it writes, so a device graph capture of the sampling step fails
+(XPU: UR_RESULT_ERROR_UNSUPPORTED_FEATURE) and callers fall back to eager
+sampling. masked_fill_ writes the zeros through the mask without a
+data-dependent shape, so the sampling step can be captured. The filters still
+run in the same order on the same values, so outputs are bitwise identical.
+
+Equivalent to sgl-project/sglang#47941 (also sgl-project/sglang#43525).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ python/sglang/srt/layers/sampler.py | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/python/sglang/srt/layers/sampler.py b/python/sglang/srt/layers/sampler.py
+index cb93887a5d..a2f783ba0b 100644
+--- a/python/sglang/srt/layers/sampler.py
++++ b/python/sglang/srt/layers/sampler.py
+@@ -858,15 +858,18 @@ def top_k_top_p_min_p_sampling_from_probs_torch(
+     else:
+         probs_sort, probs_idx = probs.sort(dim=-1, descending=True)
+     probs_sum = torch.cumsum(probs_sort, dim=-1)
+-    probs_sort[
++    # masked_fill_, not boolean-index assignment: the latter counts the mask on the
++    # host, which a device graph capture cannot do.
++    probs_sort.masked_fill_(
+         torch.arange(0, probs_sort.shape[-1], device=probs.device).view(1, -1)
+-        >= top_ks.view(-1, 1)
+-    ] = 0.0
+-    probs_sort[(probs_sum - probs_sort) > top_ps.view(-1, 1)] = 0.0
++        >= top_ks.view(-1, 1),
++        0.0,
++    )
++    probs_sort.masked_fill_((probs_sum - probs_sort) > top_ps.view(-1, 1), 0.0)
+ 
+     if need_min_p_sampling:
+         min_p_thresholds = probs_sort[:, 0] * min_ps
+-        probs_sort[probs_sort < min_p_thresholds.view(-1, 1)] = 0.0
++        probs_sort.masked_fill_(probs_sort < min_p_thresholds.view(-1, 1), 0.0)
+ 
+     if sampling_seed is None:
+         sampled_index = torch.multinomial(probs_sort, num_samples=1)

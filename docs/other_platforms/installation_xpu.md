@@ -77,13 +77,14 @@ It cannot be pinned even as a range: every published wheel requires `flashinfer_
 ```bash
 git clone https://github.com/sgl-project/sglang && cd sglang
 git checkout v1.0.0   # the pinned release
+git apply /path/to/sglang-omni/docker/patches/sglang/*.patch   # XPU fixes not in v1.0.0
 cd python && cp pyproject_xpu.toml pyproject.toml
 pip install -e . --no-build-isolation --extra-index-url https://download.pytorch.org/whl/xpu --extra-index-url https://docs.sglang.io/whl/xpu/
 pip install --no-deps xgrammar==0.1.33
 ```
 
 Use that commit: the XPU port targets this SGLang revision's APIs and does not carry
-version-compatibility shims. A VCS requirement (`pip install "sglang @ git+…"`) does **not** work:
+version-compatibility shims. The patches in [`docker/patches/sglang`](https://github.com/sgl-project/sglang-omni/tree/main/docker/patches/sglang) carry XPU fixes that v1.0.0 lacks, as the Docker image applies them; its README says when each one can go. A VCS requirement (`pip install "sglang @ git+…"`) does **not** work:
 pip reads the checkout's `python/pyproject.toml`, which pins CUDA torch; only the swap above
 selects `+xpu`.
 
@@ -1607,13 +1608,67 @@ Keep the thinker at 0.80 when the talker and Code2Wav share its card: at 0.88 an
 ran the card out of memory. For text output only, serve with `--text-only` and
 `--thinker.engine.mem_fraction_static 0.85` instead.
 
-The talker's sampling graph does not capture on XPU: startup logs
+The talker's sampling graph captures on XPU with the SGLang sampler patch that the
+[SGLang install](#sglang-installed-separately) step and the Docker image apply. Without it, startup logs
 `MiniCPM-o talker sampling graph capture failed; sampling eagerly` with a
 `UR_RESULT_ERROR_UNSUPPORTED_FEATURE` traceback, and the talker then samples eagerly. See
 the [MiniCPM-o cookbook](../cookbook/minicpm_o.md) for chat with speech output, image and
 audio input, and voice cloning.
 
 **Expected result:** Play `out.wav` to hear the input text.
+
+### MiniCPM-o 5.5 (omni chat, speech and full duplex, two XPUs)
+
+MiniCPM-o 5.5 runs on two 32 GB cards (tested on 2x Arc Pro B70) with the thinker as one TP=2 engine across both. Its BF16 thinker weights alone exceed the memory of two 32 GB cards, so the XPU configs quantize the thinker's text backbone to FP8 online; the encoders, the talker and the vocoders keep their own precision. Online FP8 of this MoE thinker needs SGLang patch 0001 (sgl-project/sglang#52960), which the [SGLang install](#sglang-installed-separately) step applies. Each form has its own config:
+
+| Form | Config | Endpoints |
+|---|---|---|
+| Chat, text output | `examples/configs/minicpm_o5_5_chat_tp2_xpu.yaml` | `/v1/chat/completions` |
+| Chat and text to speech | `examples/configs/minicpm_o5_5_speech_tp2_xpu.yaml` | `/v1/chat/completions`, `/v1/audio/speech` |
+| Full duplex | `examples/configs/minicpm_o5_5_session_tp2_xpu.yaml` | `/v1/realtime` |
+| Full-duplex Agent (FC) | `examples/configs/minicpm_o5_5_duplex_fc_tp2_xpu.yaml` | `/v1/realtime` |
+
+**Launch**
+
+```bash
+# chat (text output)
+ZE_AFFINITY_MASK=0,1 sgl-omni serve --config examples/configs/minicpm_o5_5_chat_tp2_xpu.yaml \
+  --model-path /path/to/MiniCPM-o-5_5 --host 0.0.0.0 --port 8000
+
+# chat with speech output and text to speech
+ZE_AFFINITY_MASK=0,1 sgl-omni serve --config examples/configs/minicpm_o5_5_speech_tp2_xpu.yaml \
+  --model-path /path/to/MiniCPM-o-5_5 --host 0.0.0.0 --port 8000
+
+# full duplex (the reference audio sets the voice; use a file from the checkpoint's assets/)
+ZE_AFFINITY_MASK=0,1 sgl-omni serve --config examples/configs/minicpm_o5_5_session_tp2_xpu.yaml \
+  --model-path /path/to/MiniCPM-o-5_5 --reference_audio /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav \
+  --enable-realtime --host 0.0.0.0 --port 8000
+
+# full-duplex Agent (FC)
+ZE_AFFINITY_MASK=0,1 sgl-omni serve --config examples/configs/minicpm_o5_5_duplex_fc_tp2_xpu.yaml \
+  --model-path /path/to/MiniCPM-o-5_5 --reference_audio /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav \
+  --enable-realtime --host 0.0.0.0 --port 8000
+```
+
+**Request**
+
+```bash
+curl -s -X POST http://localhost:8000/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"openbmb/MiniCPM-o-5_5","input":"Hello from Intel XPU.","voice":"default","language":"English"}' \
+  -o out.wav
+```
+
+Chat requests, the full-duplex client and the FC tool flow are the same as on CUDA; see the [MiniCPM-o cookbook](../cookbook/minicpm_o.md).
+
+The configs differ from the CUDA ones only where two 32 GB cards need it: FP8 thinker, memory fractions and stage placement, the talker's KV budget and Code2Wav batch bounds in the speech config, and Code2Wav's `torch.compile` switches off (validated on CUDA only). The full-duplex configs raise oneDNN's primitive cache (`ONEDNN_PRIMITIVE_CACHE_CAPACITY`, a value in the environment wins) so the variable-length vocoder chunks do not rebuild kernels during a session. The speech flow replays its chunk loop from XPU graphs, as on CUDA. The [attention kernel workaround](#attention-kernel-workaround-torch-earlier-than-216) applies.
+
+Known limits:
+
+- The full-duplex session config (`minicpm_o5_5_session_tp2_xpu.yaml`, TP=2) serves one session in real time on 2x Arc Pro B70. It accepts a second concurrent session (`max_sessions: 2`).
+- The context is 32768 tokens per request (prompt plus `max_tokens`); longer requests get HTTP 400.
+- Chat `tools` are not supported by the MiniCPM-o chat path; use the full-duplex Agent (FC) protocol for tool calls.
+- Voice cloning takes the reference from the request's `ref_audio`; reference audio in the system message reaches the thinker but does not set the voice.
 
 ### MiniMax Music 3 (text-to-music, two XPUs)
 **Launch**

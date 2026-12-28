@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+# MiniCPM-o 5.5 Omni Agent (FC) full-duplex deployment on two Intel XPUs with a TP=2 thinker.
+# The thinker runs as one TP=2, EP=2 engine with one rank per card; perception shares
+# card 0 with thinker rank 0, the talker and the speech stage share card 1 with thinker rank 1.
+#
+#   ZE_AFFINITY_MASK=<card a>,<card b> sgl-omni serve \
+#     --config examples/configs/minicpm_o5_5_duplex_fc_tp2_xpu.yaml --model-path <checkpoint> \
+#     --enable-realtime
+#
+# Eager decode: add --thinker.engine.disable_decode_cuda_graph true and
+# --talker.engine.disable_decode_cuda_graph true. Without them both engines
+# capture their decode graphs, which is the platform default on XPU.
+config_cls: MiniCPMODuplexPipelineConfig
+model_path: /path/to/MiniCPM-o-5_5
+max_sessions: 2
+reference_audio: /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav
+window:
+  sliding_window_mode: basic
+  basic_window_high_tokens: 8000
+  basic_window_low_tokens: 6000
+  cut_strategy: kv_only
+sampling:
+  duplex_protocol: fc
+  greedy: true
+  max_new_tokens_per_unit: 24
+  non_spoken_budget_while_listening: 45
+  non_spoken_budget_while_speaking: 25
+  tts_pad_protocol: revised
+  force_listen_count: 0
+  strict_unit: true
+  log_prob: true
+  listen_speak_decision_mode: binary
+  speak_threshold: 0.3
+# Top-level speech settings, not fields of stages.speech. n_timesteps should match the checkpoint.
+speech:
+  dtype: float16
+  n_timesteps: 5
+# Variable-length vocoder chunks build many oneDNN primitives; the default cache of 1024
+# cannot hold them all, so they would be rebuilt. A value set in the environment wins.
+env_defaults:
+  ONEDNN_PRIMITIVE_CACHE_CAPACITY: "16384"
+# Colocated stages on each card share it by time slicing.
+mps: "off"
+stages:
+  perception:
+    process: perception
+    gpu: 0
+    gpu_memory_fraction: 0.12
+  thinker:
+    # A TP stage must run in its own process, apart from the pipeline stages.
+    process: thinker
+    gpu: [0, 1]
+    tp_size: 2
+    # Budget per card, weights included: one rank's FP8 weights, the KV pool and the
+    # linear-attention state. The fraction leaves each card room for the colocated
+    # stages and the runtime's own memory and still gives a KV pool far larger than
+    # the session windows need. A larger fraction nearly fills the card holding the
+    # talker and speech stages.
+    gpu_memory_fraction: 0.58
+    engine:
+      # The BF16 thinker weights alone exceed two 32 GB cards; online FP8
+      # quantization of the text backbone makes them fit.
+      quantization: fp8
+      # Expert parallelism requires tp_size > 1.
+      ep_size: 2
+      # A hybrid backbone cannot restore its linear-attention state from the radix cache;
+      # the thinker builder also sets this automatically when it detects the backbone.
+      disable_radix_cache: true
+  talker:
+    process: talker
+    gpu: 1
+    gpu_memory_fraction: 0.15
+    engine:
+      disable_radix_cache: true
+  speech:
+    process: speech
+    # Card 1 rather than the CUDA config's GPU 0: card 0 already holds perception
+    # beside thinker rank 0, so this spreads the colocated stages over both cards.
+    gpu: 1
+    gpu_memory_fraction: 0.15

@@ -81,7 +81,11 @@ RUN pip install --no-cache-dir --extra-index-url ${TORCH_XPU_INDEX} \
 # SGLang's XPU manifest pins the SYCL kernel wheel itself. An isolated build would
 # download torch again and compile Rust extensions this image never loads, so it
 # builds against the torch installed above, without setuptools-rust.
+# The XPU fixes in docker/patches/sglang are applied to the checkout first; that
+# directory's README gives each patch's source and when to drop it.
+COPY docker/patches/sglang /workspace/sglang-patches
 RUN git clone --branch ${SGLANG_XPU_BRANCH} --single-branch ${SGLANG_XPU_REPO} sglang \
+    && git -C sglang apply /workspace/sglang-patches/*.patch \
     && cd sglang/python \
     && cp pyproject_xpu.toml pyproject.toml \
     && pip install --no-cache-dir 'setuptools>=77.0.0' setuptools-scm wheel \

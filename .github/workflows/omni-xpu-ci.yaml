@@ -13,7 +13,8 @@ run-name: >-
 # booleans: `xpu` gates the whole pipeline so PRs that touch no XPU path
 # skip cleanly (skip = pass, so this workflow can safely become a required
 # status check), and `image` distinguishes source-only PRs from PRs that
-# change image inputs (docker/xpu.Dockerfile or pyproject_xpu.toml).
+# change image inputs (docker/xpu.Dockerfile, pyproject_xpu.toml or the
+# SGLang patches in docker/patches/sglang).
 #
 # preflight (ubuntu-latest) enforces the PR gate: fetches live label/draft
 # state, blocks draft PRs, resolves the CI labels (xpu-ci runs with
@@ -26,7 +27,8 @@ run-name: >-
 # reap root-owned droppings from prior bind-mount runs that would otherwise
 # fail actions/checkout, then builds locally when image inputs changed,
 # otherwise pulls intel/sglang-omni-xpu-dev:img-<fp>, where <fp> is a
-# 12-char sha256 of docker/xpu.Dockerfile + pyproject_xpu.toml -- so the
+# 12-char sha256 of docker/xpu.Dockerfile + pyproject_xpu.toml +
+# docker/patches/sglang/* -- so the
 # pulled image is content-bound to the PR's own inputs and cannot drift
 # from a stale :latest. Falls back to a local build if the fingerprint is
 # not yet published (registry outage, or a source-only PR racing ahead of
@@ -129,9 +131,11 @@ jobs:
               - 'pyproject_xpu.toml'
               - 'scripts/xpu/**'
               - 'docker/xpu.Dockerfile'
+              - 'docker/patches/sglang/**'
               - '.github/workflows/omni-xpu-ci.yaml'
             image:
               - 'docker/xpu.Dockerfile'
+              - 'docker/patches/sglang/**'
               - 'pyproject_xpu.toml'
 
   secbot-gate:
@@ -289,7 +293,7 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          fp=$(sha256sum docker/xpu.Dockerfile pyproject_xpu.toml | sha256sum | cut -c1-12)
+          fp=$(sha256sum docker/xpu.Dockerfile pyproject_xpu.toml docker/patches/sglang/* | sha256sum | cut -c1-12)
           echo "PUBLISHED_IMAGE=${PUBLISHED_IMAGE_REPO}:img-${fp}" >> "$GITHUB_ENV"
 
       - name: Pull XPU docker image
