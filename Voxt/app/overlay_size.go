@@ -223,6 +223,16 @@ type sessionOverlayLayoutInput struct {
 	StablePreview bool
 }
 
+// sessionCardPreviewWidth is the width a Translate or Rewrite preview owns
+// for the answer that follows it in the same session.
+func sessionCardPreviewWidth(sessionID string, card *sessionCardViewState, memory sessionOverlayLayoutMemory) (int, bool) {
+	if card == nil || memory.LiveID != sessionID || memory.LiveWidth <= 0 ||
+		(card.Kind != "translate" && card.Kind != "rewrite") {
+		return 0, false
+	}
+	return memory.LiveWidth, true
+}
+
 // sessionOverlayLayoutFor computes the native face model without owning an
 // app or a window.
 func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverlayLayoutInput) sessionOverlayLayout {
@@ -260,12 +270,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		if len(card.Sessions) > 0 && input.WorkArea.Width > 0 {
 			width = min(width, input.WorkArea.Width)
 		}
-		preview := input.Memory.LiveID == state.SessionID && input.Memory.LiveWidth > 0 &&
-			(card.Kind == "translate" || card.Kind == "rewrite")
-		if preview {
-			// The stable transcription preview owns the width for the whole
-			// request. Measure and draw the answer at that same width.
-			width = input.Memory.LiveWidth
+		if previewWidth, ok := sessionCardPreviewWidth(state.SessionID, card, input.Memory); ok {
+			// Measure and draw the answer at the preview's width.
+			width = previewWidth
 		}
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
 		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark, input.Overlay.ReadingFont)

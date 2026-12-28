@@ -49,6 +49,9 @@ type Want struct {
 	// when the card is at a fixed size: the fill size's width follows
 	// the work area, so it is not one of CardSizes' literals.
 	CardFill int
+	// CardWidth is a width owned by the transcription preview that preceded
+	// the answer. It replaces the fixed-size check for that answer.
+	CardWidth int
 }
 
 // Ink is what the picture shows, in DIPs from the face's top left.
@@ -267,11 +270,17 @@ func Check(img image.Image, scale float64, want Want) (Ink, []string) {
 		failf("the face is %.1f×%.1f, not %d×%d", k.faceW, k.faceH, want.W, want.H)
 	}
 	if want.Card {
-		cardWidth := func(s layout.CardSize) bool { return math.Abs(k.faceW-float64(s.W)) <= ovInkSizeTol }
-		fill := want.CardFill > 0 && math.Abs(k.faceW-float64(want.CardFill)) <= ovInkSizeTol
-		fill = fill || cardWidth(layout.CardSize{W: layout.CardLongW})
-		if !fill && !slices.ContainsFunc(layout.CardSizes[:], cardWidth) {
-			failf("the card is %.1f wide, not a card size's width (%v, fill %d)", k.faceW, layout.CardSizes, want.CardFill)
+		if want.CardWidth > 0 {
+			if math.Abs(k.faceW-float64(want.CardWidth)) > ovInkSizeTol {
+				failf("the card is %.1f wide, not its preview's width %d", k.faceW, want.CardWidth)
+			}
+		} else {
+			cardWidth := func(s layout.CardSize) bool { return math.Abs(k.faceW-float64(s.W)) <= ovInkSizeTol }
+			fill := want.CardFill > 0 && math.Abs(k.faceW-float64(want.CardFill)) <= ovInkSizeTol
+			fill = fill || cardWidth(layout.CardSize{W: layout.CardLongW})
+			if !fill && !slices.ContainsFunc(layout.CardSizes[:], cardWidth) {
+				failf("the card is %.1f wide, not a card size's width (%v, fill %d)", k.faceW, layout.CardSizes, want.CardFill)
+			}
 		}
 		// The first row now contains the result and the close button.
 		if k.inkT < 7 || k.inkT > layout.CardPadTop+layout.CardBtn/2 {

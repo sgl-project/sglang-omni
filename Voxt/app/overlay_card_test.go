@@ -185,7 +185,7 @@ func TestAnswerCardStates(t *testing.T) {
 				st.apply(a)
 				a.overlaySync()
 				v := a.cachedCard()
-				if a.ov.mode != ovAnswer || !a.ov.shown || a.ov.passThrough || a.ov.w != cardWidthForTest(&v) {
+				if a.ov.mode != ovAnswer || !a.ov.shown || a.ov.passThrough || a.ov.w != cardWidthForTest(a, &v) {
 					t.Fatalf("%s: %s shown %v pass %v %d wide", st.name, a.ov.mode, a.ov.shown, a.ov.passThrough, a.ov.w)
 				}
 				body, _ := a.cardBodyHeight(&v)
@@ -325,7 +325,11 @@ func TestAnswerCardInk(t *testing.T) {
 		a.overlaySync()
 		img := renderOverlay(t, a)
 		v := a.cachedCard()
-		k, bad := ink.Check(img, 2, cardInkWant(ink.Want{W: a.ov.w, H: a.ov.h}, &v))
+		want := cardInkWant(ink.Want{W: a.ov.w, H: a.ov.h}, &v)
+		if width, ok := a.cardPreviewWidth(&v); ok {
+			want.CardWidth = width
+		}
+		k, bad := ink.Check(img, 2, want)
 		for _, b := range bad {
 			t.Errorf("%s: %s", st.name, b)
 		}
@@ -609,7 +613,7 @@ func TestCardHeaderFits(t *testing.T) {
 				renderOverlay(t, a)
 				tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
 				frames(tt)
-				right := float32(layout.Pad + layout.AnswerW - layout.CardPadX)
+				right := float32(layout.Pad + a.ov.w - layout.CardPadX)
 				prev, rowY := float32(-1), float32(-1)
 				for _, label := range c.actions {
 					r, ok := tt.Find(i18n.T(label))
@@ -619,7 +623,7 @@ func TestCardHeaderFits(t *testing.T) {
 					if r.Y > rowY+layout.CardBtn { // the next row
 						prev, rowY = -1, r.Y
 					}
-					if r.X < prev || r.X+r.W > right+0.5 && label != "Close" || r.X+r.W > layout.Pad+layout.AnswerW-6 || r.H > layout.CardFootH+0.5 {
+					if r.X < prev || r.X+r.W > right+0.5 && label != "Close" || r.X+r.W > float32(layout.Pad+a.ov.w-6) || r.H > layout.CardFootH+0.5 {
 						t.Errorf("%q at %+v (after %v, the card's padding at %v)", label, r, prev, right)
 					}
 					prev = r.X + r.W
@@ -678,8 +682,12 @@ func TestCardDragged(t *testing.T) {
 	}
 }
 
-// cardWidthForTest is a small card's width: a long result's is its own.
-func cardWidthForTest(card *sessionCardViewState) int {
+// cardWidthForTest is a small card's width: a long result's is its own, or
+// the transcription preview's width when the answer follows that preview.
+func cardWidthForTest(a *app, card *sessionCardViewState) int {
+	if width, ok := a.cardPreviewWidth(card); ok {
+		return width
+	}
 	if card.Long {
 		return layout.CardLongW
 	}

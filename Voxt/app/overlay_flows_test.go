@@ -262,6 +262,7 @@ func TestOverlayFlows(t *testing.T) {
 			var modes []string
 			var anchor *ovFlowStep
 			card := false
+			previewW := 0
 			for i, s := range f.steps {
 				if s.mode == ovHidden {
 					continue
@@ -277,8 +278,9 @@ func TestOverlayFlows(t *testing.T) {
 				switch s.mode {
 				case ovAnswer:
 					card = true
-					if s.w != layout.AnswerW && s.w != layout.CardLongW {
-						t.Errorf("step %v: the card is %d wide, not %d or %d", s, s.w, layout.AnswerW, layout.CardLongW)
+					fromPreview := previewW > 0 && (strings.HasPrefix(fl.name, "translate") || strings.HasPrefix(fl.name, "rewrite"))
+					if s.w != layout.AnswerW && s.w != layout.CardLongW && (!fromPreview || s.w != previewW) {
+						t.Errorf("step %v: the card is %d wide, not %d, %d, or its preview's width %d", s, s.w, layout.AnswerW, layout.CardLongW, previewW)
 					}
 					// Translate's and Rewrite's answers write into the card
 					// (#3644); every other result comes in the card when it
@@ -296,6 +298,7 @@ func TestOverlayFlows(t *testing.T) {
 						t.Errorf("step %v: the working capsule is %d×%d, want %d high and small", s, s.w, s.h, layout.WorkH)
 					}
 				case ovRecording:
+					previewW = s.w
 					if card {
 						t.Errorf("step %v: back to the pill after the card", s)
 					}

@@ -336,11 +336,21 @@ func abs(v int) int { return max(v, -v) }
 // waveform's row even on both sides; the text under it, scrolled when it
 // is wider than its line. A notice's icon is coloured, not ink: only its
 // size is checked.
+func (a *app) cardPreviewWidth(card *sessionCardViewState) (int, bool) {
+	return sessionCardPreviewWidth(a.ov.projection.view.SessionID, card, sessionOverlayLayoutMemory{
+		LiveID: a.ov.live.id, LiveWidth: a.ov.live.w,
+	})
+}
+
 func (a *app) overlayInkWant() ink.Want {
 	w := ink.Want{W: a.ov.w, H: a.ov.h}
 	if a.ov.mode == ovAnswer {
 		a.refreshSessionOverlay(time.Now())
-		return cardInkWant(w, a.ov.projection.view.Card)
+		want := cardInkWant(w, a.ov.projection.view.Card)
+		if width, ok := a.cardPreviewWidth(a.ov.projection.view.Card); ok {
+			want.CardWidth = width
+		}
+		return want
 	}
 	if a.ov.mode != ovRecording && a.ov.mode != ovWorking {
 		return w
