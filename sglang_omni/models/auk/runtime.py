@@ -170,7 +170,13 @@ def warmup_flow(
         # item carries no rope positions, and without a reference it carries no
         # attention bias either. The frame count shares no model axis, so
         # dynamo cannot duck-size it to one and guard the audio length on it.
-        for batch, ref in ((1, 0), (1, 32), (2, 32)):
+        shapes = [(1, 0), (1, 32), (2, 32)]
+        if device.type == "cpu":
+            # An unguided batch without references compiles once more, which holds up its requests for over 10 s on CPU.
+            shapes.append((2, 0))
+        else:
+            pass
+        for batch, ref in shapes:
             items = warmup_items(flow, device, batch=batch, frames=72, ref=ref, text=16)
             flow.sample_batch(items, **one_step)
         if step_graph is not None:

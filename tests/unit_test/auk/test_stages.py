@@ -342,9 +342,10 @@ def test_the_warmup_covers_a_request_that_carries_no_reference(
         items[0] for items in batches if len(items) == 1 and not items[0].ref_length
     ]
     assert lone and lone[0].ref_latent is None
-    # The other two guards dynamo separates: a reference, and a padded batch.
+    # The other guards dynamo separates: a reference, and a padded batch, which on CPU is warmed without references too.
     assert {(len(items), bool(items[0].ref_length)) for items in batches} == {
         (1, False),
         (1, True),
         (2, True),
+        (2, False),
     }
