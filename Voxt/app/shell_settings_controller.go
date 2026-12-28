@@ -78,15 +78,17 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	hotkey.Settle(&new.Features) // the file may have been written by hand
 	a.settingsRevision++
 	a.featureRevision++
-	if old.Appearance.Palette != new.Appearance.Palette {
+	paletteChanged := old.Appearance.Palette != new.Appearance.Palette || old.Appearance.Background != new.Appearance.Background
+	if paletteChanged {
 		before := old
 		before.Appearance.Palette = new.Appearance.Palette
+		before.Appearance.Background = new.Appearance.Background
 		if reflect.DeepEqual(before, new) {
 			// A preview save can arrive after other settings were edited.
 			// Apply only the fields it owns to the live settings.
-			palette := a.prefs.Appearance.Palette
+			palette, background := a.prefs.Appearance.Palette, a.prefs.Appearance.Background
 			a.syncSavedPalette(&a.prefs.Appearance)
-			if a.prefs.Appearance.Palette != palette {
+			if a.prefs.Appearance.Palette != palette || a.prefs.Appearance.Background != background {
 				a.invalidatePaletteOverlays()
 			}
 			return
@@ -95,6 +97,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if a.paletteSavePending {
 		// An earlier background save can publish after a newer accent.
 		new.Appearance.Palette = a.prefs.Appearance.Palette
+		new.Appearance.Background = a.prefs.Appearance.Background
 	}
 	// The live detail width moves only on the main thread (a drag save or
 	// a reset); a notification published before a reset must not restore it.
@@ -168,7 +171,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
 		a.overlayStyleChanged()
 	}
-	if old.Appearance.Palette != new.Appearance.Palette {
+	if paletteChanged {
 		a.invalidatePaletteOverlays()
 	}
 	if old.Appearance.Font != new.Appearance.Font {

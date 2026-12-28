@@ -263,11 +263,16 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			for _, g := range state.Groups {
 				items := func() {
 					for _, p := range g.Pages {
+						selected := p.Path == *local.nav
+						side.Accent, side.AccentText = k.Text70, k.Text
+						if selected {
+							side.Accent, side.AccentText = t.Accent, k.OnAccent
+						}
 						c.SetTheme(&side)
-						item := ui.SidebarItem(c, p.Path, navIcon(p.Path).Get(p.Path == *local.nav), p.Title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
+						item := ui.SidebarItem(c, p.Path, navIcon(p.Path).Get(selected), p.Title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
 						c.SetTheme(t)
-						if p.Path == *local.nav {
-							item.Background(k.Pressed).FontWeight(600)
+						if selected {
+							item.Background(k.Accent).TextColor(k.OnAccent).FontWeight(600)
 						}
 						if p.Badge != "" {
 							item.Children(func() {

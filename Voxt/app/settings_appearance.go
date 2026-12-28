@@ -22,12 +22,17 @@ type settingsAppearanceLocalUI struct {
 	sidebarOpen     bool
 	featureControls bool
 
-	colorPalette     ui.Color // the picker's colour
-	colorPaletteOf   string   // the saved palette colorPalette was last set from
-	colorEditorOpen  bool
-	colorPanelNative bool   // the system panel, rather than the fallback picker, is in use
-	colorPanelColor  string // the colour last sent to the system panel
+	colorPalette      ui.Color // the picker's accent colour
+	colorPaletteOf    string   // the saved accent colorPalette was last set from
+	colorBackground   ui.Color // the picker's background colour
+	colorBackgroundOf string   // the saved background colorBackground was last set from
+	colorTarget       int      // 0: accent, 1: background
+	colorEditorOpen   bool
+	colorPanelNative  bool   // the system panel, rather than the fallback picker, is in use
+	colorPanelColor   string // the colour last sent to the system panel
 }
+
+const paletteTargetBackground = 1
 
 // showSystemColorPanel opens the system panel and reports whether this
 // platform has one. Tests replace it; other platforms keep the picker.
@@ -158,32 +163,63 @@ func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsA
 	})
 }
 
-// paletteSettings is the Color row: Default or Custom opens the system
-// color panel on macOS, or the fallback picker elsewhere, with previews of
-// the palette in light and dark.
+// paletteSettings is the Color row: recommended pairs, or a custom accent
+// and background through the system panel on macOS or the fallback picker.
 func paletteSettings(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
 	title := i18n.T("Accent colour")
-	if !settingsSearchShows(title, "Color palette") {
+	if !settingsSearchShows(title, "Color palette", "Background colour", "Palette presets") {
 		return
 	}
-	choose := func(color ui.Color) {
+	chooseAccent := func(color ui.Color) {
 		color.A = 255
 		local.colorPalette = color
 		local.colorPaletteOf = fmt.Sprintf("#%02x%02x%02x", color.R, color.G, color.B)
-		actions.setPaletteColor(local.colorPaletteOf)
+		actions.setPaletteColors(local.colorPaletteOf, state.Background)
 		c.Invalidate()
 	}
+	chooseBackground := func(color ui.Color) {
+		color.A = 255
+		local.colorBackground = color
+		local.colorBackgroundOf = fmt.Sprintf("#%02x%02x%02x", color.R, color.G, color.B)
+		actions.setPaletteColors(state.Palette, local.colorBackgroundOf)
+		c.Invalidate()
+	}
+	choose := func(color ui.Color) {
+		if local.colorTarget == paletteTargetBackground {
+			chooseBackground(color)
+			return
+		}
+		chooseAccent(color)
+	}
 	openPanel := func() {
-		local.colorPanelNative = showSystemColorPanel(local.colorPalette, choose)
+		color := local.colorPalette
+		if local.colorTarget == paletteTargetBackground {
+			color = local.colorBackground
+		}
+		local.colorPanelNative = showSystemColorPanel(color, choose)
 		if local.colorPanelNative {
 			local.colorPanelColor = local.colorPaletteOf
+			if local.colorTarget == paletteTargetBackground {
+				local.colorPanelColor = local.colorBackgroundOf
+			}
 		}
 	}
 	if local.colorPaletteOf != state.Palette {
 		// Reset color, a failed save or another window changed it.
 		local.colorPalette, local.colorPaletteOf = ui.Hex(state.Palette), state.Palette
 	}
-	if local.colorPanelNative && local.colorEditorOpen && local.colorPanelColor != local.colorPaletteOf {
+	if local.colorBackgroundOf != state.Background {
+		local.colorBackgroundOf = state.Background
+		local.colorBackground = ui.Hex("#ffffff")
+		if state.Background != "" {
+			local.colorBackground = ui.Hex(state.Background)
+		}
+	}
+	currentPanelColor := local.colorPaletteOf
+	if local.colorTarget == paletteTargetBackground {
+		currentPanelColor = local.colorBackgroundOf
+	}
+	if local.colorPanelNative && local.colorEditorOpen && local.colorPanelColor != currentPanelColor {
 		openPanel()
 	}
 	t := c.Theme()
@@ -197,6 +233,18 @@ func paletteSettings(c *ui.Context, state settingsAppearanceViewState, actions s
 			value := i18n.T("Custom")
 			if state.Palette == "" || state.Palette == state.DefaultPalette {
 				value = i18n.T("Default")
+			}
+			for _, preset := range state.Presets {
+				if preset.ID == "default" {
+					continue
+				}
+				if preset.Accent == state.Palette && preset.Background == state.Background {
+					value = preset.Name
+					break
+				}
+			}
+			if state.Background != "" {
+				ui.Box(c).Size(px(t, 12), px(t, 12)).Radius(px(t, 6)).Background(ui.Hex(state.Background)).Shrink(0)
 			}
 			if state.Palette != "" {
 				ui.Box(c).Size(px(t, 12), px(t, 12)).Radius(px(t, 6)).Background(ui.Hex(state.Palette)).Shrink(0)
@@ -213,22 +261,66 @@ func paletteSettings(c *ui.Context, state settingsAppearanceViewState, actions s
 		}
 		panel := parts.Panel(func() {
 			ui.Row(c).Wrap().Gap(px(t, sp4)).AlignItems(ui.Start).Children(func() {
-				reset := func() {
-					if quietButton(c.Key("palette-reset"), icons.Refresh, i18n.T("Reset color")).Disabled(state.Palette == state.DefaultPalette).Clicked() {
-						actions.setPaletteColor(state.DefaultPalette)
+				ui.Column(c).Basis(px(t, 246)).Grow(1).Gap(px(t, sp2)).Children(func() {
+					ui.Row(c).Wrap().Gap(px(t, sp2)).Children(func() {
+						for _, preset := range state.Presets {
+							preset := preset
+							button := ui.ButtonBase(c.Key("palette-preset-"+preset.ID)).Height(px(t, 30)).Padding(px(t, 4), px(t, 6)).Gap(px(t, 6)).Radius(px(t, radiusControl)).Background(k.Fill).Border(hairline, k.Line).Label(preset.Name)
+							button.Children(func() {
+								background := preset.Background
+								if background == "" {
+									defaultBackground := paletteTokensMode("", t.Dark, false).Bg
+									background = fmt.Sprintf("#%02x%02x%02x", defaultBackground.R, defaultBackground.G, defaultBackground.B)
+								}
+								ui.Box(c).Size(px(t, 24), px(t, 16)).Radius(px(t, 4)).Background(ui.Hex(background)).Border(hairline, k.Line).Center().Shrink(0).Children(func() {
+									ui.Box(c).Size(px(t, 7), px(t, 7)).Radius(px(t, 3.5)).Background(ui.Hex(preset.Accent)).Shrink(0)
+								})
+								ui.Text(c, preset.Name).FontSize(px(t, fsMicro)).TextColor(k.Text2).SingleLine().Shrink(0)
+							})
+							if button.Clicked() {
+								actions.setPaletteColors(preset.Accent, preset.Background)
+							}
+						}
+					})
+					resetColors := func() {
+						if local.colorTarget == paletteTargetBackground {
+							actions.setPaletteColors(state.Palette, "")
+							return
+						}
+						actions.setPaletteColors(state.DefaultPalette, state.Background)
 					}
-				}
-				if local.colorPanelNative {
+					reset := func() {
+						if local.colorTarget == paletteTargetBackground {
+							if quietButton(c.Key("palette-reset-background"), icons.Refresh, i18n.T("Reset background")).Disabled(state.Background == "").Clicked() {
+								resetColors()
+							}
+							return
+						}
+						if quietButton(c.Key("palette-reset"), icons.Refresh, i18n.T("Reset color")).Disabled(state.Palette == state.DefaultPalette).Clicked() {
+							resetColors()
+						}
+					}
 					reset()
-				} else {
-					picker := ui.OpaqueColorPicker(c.Key("theme-color"), &local.colorPalette, reset).Width(px(t, 246)).Label(title)
-					if picker.Changed() {
-						choose(local.colorPalette)
+					if segmented(c.Key("palette-target"), &local.colorTarget, title, i18n.T("Background colour")).Label(title).Changed() && local.colorPanelNative {
+						openPanel()
 					}
-				}
+					if !local.colorPanelNative {
+						color := &local.colorPalette
+						pickerTitle := title
+						if local.colorTarget == paletteTargetBackground {
+							color = &local.colorBackground
+							pickerTitle = i18n.T("Background colour")
+						}
+						picker := ui.OpaqueColorPicker(c.Key("theme-color"), color, reset).Width(px(t, 246)).Label(pickerTitle)
+						if picker.Changed() {
+							choose(*color)
+						}
+					}
+				})
 				ui.Column(c).Basis(px(t, 158)).Grow(1).Gap(px(t, sp2)).Label(i18n.T("Preview")).Children(func() {
-					palettePreview(c, state.Palette, false, i18n.T("Light"))
-					palettePreview(c, state.Palette, true, i18n.T("Dark"))
+					palettePreview(c, state.Palette, state.Background, false, false, i18n.T("Light"))
+					palettePreview(c, state.Palette, state.Background, true, false, i18n.T("Dark"))
+					palettePreview(c, state.Palette, state.Background, true, true, i18n.T("Pure black"))
 				})
 			})
 		})
@@ -238,9 +330,9 @@ func paletteSettings(c *ui.Context, state settingsAppearanceViewState, actions s
 	})
 }
 
-func palettePreview(c *ui.Context, color string, dark bool, label string) {
+func palettePreview(c *ui.Context, accent, background string, dark, black bool, label string) {
 	t := c.Theme()
-	k := paletteTokens(color, dark)
+	k := paletteTokensFor(accent, background, dark, black)
 	ui.Column(c).Height(px(t, 92)).Radius(px(t, radiusCard)).Border(hairline, k.PopLine).Background(k.Bg).Clip().Children(func() {
 		ui.Row(c).Height(px(t, 25)).Shrink(0).Padding(0, px(t, sp3)).AlignItems(ui.Center).Gap(px(t, sp2)).Children(func() {
 			ui.Box(c).Size(px(t, 7), px(t, 7)).Radius(px(t, 3.5)).Background(k.Accent).Shrink(0)

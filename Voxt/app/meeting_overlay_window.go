@@ -84,10 +84,11 @@ func (a *app) rebuildMeetingOverlay() {
 
 func (a *app) meetingOverlayStyle() meetingOverlayFaceStyle {
 	return meetingOverlayFaceStyle{
-		alpha:   layout.FaceAlpha(a.prefs.Overlay.Opacity),
-		palette: a.prefs.Appearance.Palette,
-		font:    settings.ResolveFont(a.prefs.Appearance.Font),
-		dark:    a.prefs.Overlay.Dark,
+		alpha:      layout.FaceAlpha(a.prefs.Overlay.Opacity),
+		palette:    a.prefs.Appearance.Palette,
+		background: a.prefs.Appearance.Background,
+		font:       settings.ResolveFont(a.prefs.Appearance.Font),
+		dark:       a.prefs.Overlay.Dark,
 	}
 }
 

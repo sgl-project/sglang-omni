@@ -54,6 +54,7 @@ type sessionOverlayLayout struct {
 	Width, Height int
 	Radius, Alpha float32
 	Palette       string
+	Background    string
 	ReadingFont   string
 	DarkFace      bool // note (luojiaxuan): settings.Overlay.Dark
 	BlackFace     bool // settings.Appearance.Theme == black
@@ -115,7 +116,7 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	context.SetTheme(sessionCardTheme(layoutState.Palette, layoutState.DarkFace, layoutState.BlackFace, state.Mode == ovAnswer))
+	context.SetTheme(sessionCardThemeWithBackground(layoutState.Palette, layoutState.Background, layoutState.DarkFace, layoutState.BlackFace, state.Mode == ovAnswer))
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -175,10 +176,14 @@ func overlayTheme(palette string, dark bool) *ui.Theme {
 }
 
 func overlayThemeMode(palette string, dark, black bool) *ui.Theme {
+	return overlayThemeColors(palette, "", dark, black)
+}
+
+func overlayThemeColors(palette, background string, dark, black bool) *ui.Theme {
 	theme := *ui.LightTheme()
 	if dark || black {
 		theme = *ui.DarkTheme()
 	}
-	styleThemeMode(&theme, palette, black)
+	styleThemeColors(&theme, palette, background, black)
 	return &theme
 }

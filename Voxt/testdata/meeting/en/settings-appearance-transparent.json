@@ -29,7 +29,7 @@
       {
         "id": "appearance",
         "title": "Appearance",
-        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+        "english": "Appearance theme color palette background presets transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "audio",
@@ -258,7 +258,40 @@
         }
       ],
       "palette": "#b25280",
-      "default_palette": "#0d9384"
+      "default_palette": "#0d9384",
+      "background": "",
+      "presets": [
+        {
+          "id": "default",
+          "name": "Classic",
+          "accent": "#0d9384",
+          "background": ""
+        },
+        {
+          "id": "teal",
+          "name": "Teal",
+          "accent": "#0d9384",
+          "background": "#eaf5f1"
+        },
+        {
+          "id": "midnight",
+          "name": "Midnight",
+          "accent": "#2bcfac",
+          "background": "#101817"
+        },
+        {
+          "id": "violet",
+          "name": "Violet",
+          "accent": "#6b4fd8",
+          "background": "#f3efff"
+        },
+        {
+          "id": "amber",
+          "name": "Amber",
+          "accent": "#a35a00",
+          "background": "#fff5df"
+        }
+      ]
     }
   }
 }

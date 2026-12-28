@@ -7,7 +7,11 @@ package main
 // puts them into MyGo's Theme, so that MyGo's widgets follow them; views
 // read the rest with tok(t).
 
-import "github.com/egoist/mygo/ui"
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // Radii, DIPs at 100 % (scale them with px).
 const (
@@ -93,7 +97,11 @@ func makeTokens(dark bool, b brand) *tokens {
 }
 
 func makeTokensMode(dark bool, b brand, black bool) *tokens {
-	black = black && dark
+	return makeTokensBackground(dark, b, black, nil)
+}
+
+func makeTokensBackground(dark bool, b brand, black bool, background *ui.Color) *tokens {
+	black = black && dark && (background == nil || *background == ui.Hex("#000000"))
 	k := &tokens{
 		ink: ui.RGB(14, 28, 25), shade: ui.RGB(10, 40, 34), shadeK: .45,
 		Bg: ui.Hex("#F3F7F5"), Sidebar: ui.RGBA(226, 236, 232, .9), Pop: ui.RGBA(255, 255, 255, .97), PopWindow: ui.RGBA(255, 255, 255, 1),
@@ -123,11 +131,33 @@ func makeTokensMode(dark bool, b brand, black bool) *tokens {
 		k.Raised = ui.Hex("#181818")
 		k.Subtle, k.NodeHover = k.Ink(.035), k.Ink(.07)
 	}
+	if background != nil {
+		k.Bg = *background
+		k.Pop = background.Alpha(.97)
+		k.PopWindow = *background
+		k.Sidebar = background.Alpha(.9)
+		k.Raised = background.Mix(ui.RGB(255, 255, 255), .04)
+		if contrastRatio(ui.RGB(14, 28, 25), *background) > contrastRatio(ui.RGB(255, 255, 255), *background) {
+			k.Raised = background.Mix(ui.RGB(14, 28, 25), .04)
+		}
+		k.Subtle = k.Raised
+		k.ink = readableInk(*background, dark)
+	}
 	k.PopLine, k.SubtleLine, k.Field = k.Ink(.14), k.Ink(subtleLine), k.Shade(.25)
 	k.RowHover, k.Hover, k.Fill, k.Pressed, k.Line = k.Ink(.05), k.Ink(.06), k.Ink(.08), k.Ink(.12), k.Ink(.07)
 	k.Text, k.Text70, k.Text2, k.Text3 = k.Ink(.88), k.Ink(.70), k.Ink(.50), k.Ink(.40)
 	k.Accent, k.AccentHover, k.AccentPressed, k.OnAccent = b.accent, b.hover, b.pressed, b.on
 	k.AccentInk, k.Live, k.AccentSoft = b.ink, b.live, b.soft
+	if background != nil || black {
+		k.Text = k.Ink(readableOpacity(k.Bg, k.ink, .88, 4.5))
+		k.Text70 = k.Ink(readableOpacity(k.Bg, k.ink, .70, 4.5))
+		k.Text2 = k.Ink(readableOpacity(k.Bg, k.ink, .50, 4.5))
+		k.Text3 = k.Ink(readableOpacity(k.Bg, k.ink, .40, 4.5))
+		k.PopLine = k.Ink(readableOpacity(k.Bg, k.ink, .14, 3))
+		k.SubtleLine = k.Ink(readableOpacity(k.Bg, k.ink, .10, 3))
+		k.Line = k.Ink(readableOpacity(k.Bg, k.ink, .07, 3))
+		k.AccentInk = readableColorOn(k.Accent, k.Bg, 4.5)
+	}
 	return k
 }
 
@@ -151,8 +181,24 @@ func tok(t *ui.Theme) *tokens {
 	black := t.Dark && t.Background == ui.Hex("#000000")
 	defaults := paletteTokensMode("", t.Dark, black)
 	accent := ui.RGB(t.Focus.R, t.Focus.G, t.Focus.B)
-	if accent != defaults.Accent && t.Focus == accent.Alpha(focusAlpha) && t.Selection == accent.Alpha(.22) {
-		return makeTokensMode(t.Dark, customBrand(accent, t.Dark), black)
+	customAccent := accent != defaults.Accent && t.Focus == accent.Alpha(focusAlpha) && t.Selection == accent.Alpha(.22)
+	background := ""
+	if t.Background != defaults.Bg {
+		background = fmt.Sprintf("#%02x%02x%02x", t.Background.R, t.Background.G, t.Background.B)
+	}
+	if customAccent || background != "" {
+		brand := defaultLightBrand
+		if t.Dark {
+			brand = defaultDarkBrand
+		}
+		if customAccent {
+			brand = customBrand(accent, t.Dark)
+		}
+		if background != "" {
+			backgroundColor := ui.Hex(background)
+			return makeTokensBackground(t.Dark, brand, black, &backgroundColor)
+		}
+		return makeTokensMode(t.Dark, brand, black)
 	}
 	return defaults
 }
@@ -163,7 +209,11 @@ func styleTheme(th *ui.Theme, palette string) {
 }
 
 func styleThemeMode(th *ui.Theme, palette string, black bool) {
-	styleThemeTokens(th, paletteTokensMode(palette, th.Dark, black))
+	styleThemeColors(th, palette, "", black)
+}
+
+func styleThemeColors(th *ui.Theme, palette, background string, black bool) {
+	styleThemeTokens(th, paletteTokensFor(palette, background, th.Dark, black))
 }
 
 func styleThemeTokens(th *ui.Theme, k *tokens) {

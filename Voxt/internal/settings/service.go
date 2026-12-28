@@ -176,6 +176,12 @@ func normalize(s Settings) Settings {
 	if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Palette, "#"), 16, 24); err != nil || len(ap.Palette) != 7 || ap.Palette[0] != '#' {
 		ap.Palette = DefaultPalette
 	}
+	ap.Background = strings.ToLower(strings.TrimSpace(ap.Background))
+	if ap.Background != "" {
+		if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Background, "#"), 16, 24); err != nil || len(ap.Background) != 7 || ap.Background[0] != '#' {
+			ap.Background = ""
+		}
+	}
 	ap.WindowTransparency = min(max(ap.WindowTransparency, MinWindowTransparency), MaxWindowTransparency)
 	best := 1.0 // snap the scale to the nearest offered one
 	for _, v := range Scales {

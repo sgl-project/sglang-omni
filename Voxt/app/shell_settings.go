@@ -88,6 +88,10 @@ func settingsSectionIcon(id string) icons.Icon {
 // spacing (sizes of our own scale with px), and the design tokens
 // (ui_tokens.go) over MyGo's colours.
 func applyTheme(c *ui.Context, theme string, scale float64, palette, readingFont string) {
+	applyThemeBackground(c, theme, scale, palette, "", readingFont)
+}
+
+func applyThemeBackground(c *ui.Context, theme string, scale float64, palette, background, readingFont string) {
 	sys := c.Theme()
 	th := *sys
 	forceDark := theme == "dark" || theme == "black"
@@ -106,7 +110,7 @@ func applyTheme(c *ui.Context, theme string, scale float64, palette, readingFont
 		th.FontSize *= s
 		th.Spacing *= s
 	}
-	styleThemeMode(&th, palette, theme == "black")
+	styleThemeColors(&th, palette, background, theme == "black")
 	th.Font = readingFont
 	c.SetTheme(&th)
 }

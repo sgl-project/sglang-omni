@@ -78,7 +78,7 @@ func (a *app) syncLangMenu() {
 		return
 	}
 	if menu.win == nil {
-		content := sessionLanguageMenuContent(
+		content := sessionLanguageMenuContentWithBackground(
 			func() sessionMenuViewState {
 				a.refreshSessionOverlay(time.Now())
 				if a.ov.projection.view.Menu == nil {
@@ -86,7 +86,7 @@ func (a *app) syncLangMenu() {
 				}
 				return *a.ov.projection.view.Menu
 			},
-			func() string { return a.prefs.Appearance.Palette },
+			func() (string, string) { return a.prefs.Appearance.Palette, a.prefs.Appearance.Background },
 			func() bool { return a.prefs.Overlay.Dark },
 			a,
 			&a.ov.ui,

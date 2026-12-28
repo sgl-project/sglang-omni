@@ -140,29 +140,29 @@ type rewriteBoxViewState struct {
 	CanRetry      bool    // the last send failed: the header's Try again
 	// SelectionAppName is the app the selection is from ("": not known,
 	// the quote says "Selected text").
-	SelectionAppName                string
-	SelectionBlock                  boxTextSegment
-	Text                            string
-	TextSegments                    []boxTextSegment
-	Thumbnails                      []*boxBitmap
-	ImageInfo                       []boxImageInfo
-	ManualImages                    int
-	VoiceLine                       string
-	VoiceLive                       bool // VoiceLine is what is being said: it shows in the composer's field
-	EditorPlaceholder               string
-	Subtitle                        string
-	SubtitleError                   bool
-	NoticeAction, NoticeActionLabel string
-	CanSend                         bool
-	EnterSends                      bool // Enter sends: not while it records with Settings › Shortcuts' Return switch off
-	Limit                           bool
-	FocusText                       bool
-	ShowTip                         bool
-	Radius                          float32
-	Alpha                           float32
-	Palette, ReadingFont            string
-	DarkFace                        bool // note (luojiaxuan): settings.Overlay.Dark
-	BlackFace                       bool // settings.Appearance.Theme == black
+	SelectionAppName                 string
+	SelectionBlock                   boxTextSegment
+	Text                             string
+	TextSegments                     []boxTextSegment
+	Thumbnails                       []*boxBitmap
+	ImageInfo                        []boxImageInfo
+	ManualImages                     int
+	VoiceLine                        string
+	VoiceLive                        bool // VoiceLine is what is being said: it shows in the composer's field
+	EditorPlaceholder                string
+	Subtitle                         string
+	SubtitleError                    bool
+	NoticeAction, NoticeActionLabel  string
+	CanSend                          bool
+	EnterSends                       bool // Enter sends: not while it records with Settings › Shortcuts' Return switch off
+	Limit                            bool
+	FocusText                        bool
+	ShowTip                          bool
+	Radius                           float32
+	Alpha                            float32
+	Palette, Background, ReadingFont string
+	DarkFace                         bool // note (luojiaxuan): settings.Overlay.Dark
+	BlackFace                        bool // settings.Appearance.Theme == black
 }
 
 // rewriteBoxActions are the input box's user intents.

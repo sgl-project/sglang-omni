@@ -351,14 +351,24 @@ func TestSnapshotsPalettePreviews(t *testing.T) {
 			}
 		}
 		a.colorEditorOpen = true
-		for _, preview := range []struct{ mode, color string }{
-			{settings.ThemeLight, "#b25280"},
-			{settings.ThemeDark, "#3979c5"},
-			{settings.ThemeTransparent, "#9664c4"},
+		for _, preview := range []struct{ mode, color, background string }{
+			{settings.ThemeLight, "#b25280", ""},
+			{settings.ThemeDark, "#3979c5", ""},
+			{settings.ThemeBlack, "#b25280", ""},
+			{settings.ThemeTransparent, "#9664c4", ""},
+			{settings.ThemeLight, "#b25280", "#eaf5f1"},
+			{settings.ThemeDark, "#3979c5", "#101817"},
+			{settings.ThemeBlack, "#2bcfac", "#101817"},
 		} {
-			a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme, s.Appearance.Palette = preview.mode, preview.color })
+			a.updateSettings(func(s *settings.Settings) {
+				s.Appearance.Theme, s.Appearance.Palette, s.Appearance.Background = preview.mode, preview.color, preview.background
+			})
 			tt.SetDark(preview.mode != settings.ThemeLight)
-			save(preview.mode)
+			name := preview.mode
+			if preview.background != "" {
+				name += "-custom-background"
+			}
+			save(name)
 		}
 		a.colorEditorOpen = false
 		save("collapsed")

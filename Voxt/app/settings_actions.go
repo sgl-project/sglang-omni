@@ -25,6 +25,7 @@ type settingsAppearanceActions interface {
 	setTasksFeatureOn(on bool)
 	setSGLiveOn(on bool)
 	setPaletteColor(color string) // "#0d9384"
+	setPaletteColors(accent, background string)
 }
 
 type settingsPrivacyActions interface {

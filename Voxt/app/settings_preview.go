@@ -57,7 +57,7 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 		}
 		row := ui.Row(c.Key("place")).Absolute().Left(0).Right(0).Height(h).Justify(ui.Center)
 		row.Top(row.Animate("y", y, previewMove)).Children(func() {
-			c.SetTheme(overlayTheme(state.Palette, style.Dark))
+			c.SetTheme(overlayThemeColors(state.Palette, state.Background, style.Dark, false))
 			ui.Box(c.Key("bar")).Size(w, h).Shrink(0).PassThrough().Children(func() {
 				ui.Box(c).Absolute().Fill().Radius(overlay.Radius).Material(glass.Blur{Radius: 8})
 				face := ui.Column(c.Key("face")).Absolute().Left(0).Top(0).Right(0).Bottom(0)

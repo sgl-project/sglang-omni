@@ -88,19 +88,26 @@ func (a *app) setFeatureOn(id string, on bool) {
 	})
 }
 
-// syncSavedPalette puts the saved accent in appearance, unless one is
+// syncSavedPalette puts the saved colours in appearance, unless a change is
 // still being saved.
 func (a *app) syncSavedPalette(appearance *settings.Appearance) {
 	if !a.paletteSavePending {
-		appearance.Palette = a.settings.Get().Appearance.Palette
+		saved := a.settings.Get().Appearance
+		appearance.Palette = saved.Palette
+		appearance.Background = saved.Background
 	}
 }
 
 func (a *app) setPaletteColor(color string) {
-	if a.prefs.Appearance.Palette == color {
+	a.setPaletteColors(color, a.prefs.Appearance.Background)
+}
+
+func (a *app) setPaletteColors(accent, background string) {
+	if a.prefs.Appearance.Palette == accent && a.prefs.Appearance.Background == background {
 		return
 	}
-	a.prefs.Appearance.Palette = color
+	a.prefs.Appearance.Palette = accent
+	a.prefs.Appearance.Background = background
 	a.settingsRevision++
 	a.paletteSavePending = true
 	a.invalidatePaletteOverlays()
@@ -109,7 +116,8 @@ func (a *app) setPaletteColor(color string) {
 	a.async(func() {
 		err := store.Update(context.Background(), func(s *settings.Settings) {
 			if a.paletteRevision.Load() == revision {
-				s.Appearance.Palette = color
+				s.Appearance.Palette = accent
+				s.Appearance.Background = background
 			}
 		})
 		a.post(func() {
@@ -118,8 +126,9 @@ func (a *app) setPaletteColor(color string) {
 			}
 			a.paletteSavePending = false
 			if err != nil {
-				saved := store.Get().Appearance.Palette
-				a.prefs.Appearance.Palette = saved
+				saved := store.Get().Appearance
+				a.prefs.Appearance.Palette = saved.Palette
+				a.prefs.Appearance.Background = saved.Background
 				a.settingsRevision++
 				a.invalidatePaletteOverlays()
 				a.toast(i18n.T("Could not save the settings: %v", err))

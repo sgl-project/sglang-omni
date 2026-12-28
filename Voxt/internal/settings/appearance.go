@@ -2,12 +2,13 @@ package settings
 
 // Appearance: the main window's visual settings.
 type Appearance struct {
-	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
-	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
-	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
-	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
-	Font               string  `json:"font,omitempty"`     // "serif" (fresh default) | "" (sans) | "mono"
-	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
+	Theme              string  `json:"theme"`                // "system" | "light" | "dark" | "transparent"
+	Palette            string  `json:"palette"`              // user-selected color as #rrggbb
+	Background         string  `json:"background,omitempty"` // optional user-selected background as #rrggbb
+	WindowTransparency int     `json:"windowTransparency"`   // percent, used in transparent mode
+	Scale              float64 `json:"scale"`                // UI scale, 0.9–1.25 (1 = 100 %)
+	Font               string  `json:"font,omitempty"`       // "serif" (fresh default) | "" (sans) | "mono"
+	ReduceMotion       bool    `json:"reduceMotion"`         // in addition to the system setting
 	// Opening plays Voxt's mark at each start of the app (on by default),
 	// in OpeningMillis: one of OpeningLengths.
 	Opening       bool `json:"opening"`

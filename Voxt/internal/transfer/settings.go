@@ -50,7 +50,7 @@ var fields = func() map[string]field {
 	add(Preferences, "count", 6, "features.transcribe.recleanSentences")
 	add(Models, "model", 1, "features.translate.fallback")
 	add(Appearance, "theme", 1, "appearance.theme")
-	add(Appearance, "color", 1, "appearance.palette")
+	add(Appearance, "color", 1, "appearance.palette", "appearance.background")
 	add(Appearance, "bool", 1, "appearance.reduceMotion", "overlay.showTime", "overlay.hideLiveText", "overlay.liveLines")
 	add(Appearance, "position", 1, "overlay.position")
 	add(Appearance, "opacity", 1, "overlay.opacity")

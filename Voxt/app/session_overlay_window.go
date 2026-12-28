@@ -302,6 +302,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay.Opacity)
 	model.Palette = a.prefs.Appearance.Palette
+	model.Background = a.prefs.Appearance.Background
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
 	model.BlackFace = a.prefs.Appearance.Theme == settings.ThemeBlack

@@ -37,12 +37,13 @@ type taskPanelActions interface {
 // taskPanelLook is how the panel draws: Voxt's palette, the face's
 // radius and alpha, motion.
 type taskPanelLook struct {
-	Palette string
-	Dark    bool // the dark face, or the light one
-	Black   bool // settings.Appearance.Theme == black
-	Radius  float32
-	Alpha   float32
-	Motion  bool
+	Palette    string
+	Background string
+	Dark       bool // the dark face, or the light one
+	Black      bool // settings.Appearance.Theme == black
+	Radius     float32
+	Alpha      float32
+	Motion     bool
 }
 
 func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
@@ -54,7 +55,7 @@ func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanel
 }
 
 func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look taskPanelLook) {
-	c.SetTheme(sessionCardTheme(look.Palette, look.Dark, look.Black, true))
+	c.SetTheme(sessionCardThemeWithBackground(look.Palette, look.Background, look.Dark, look.Black, true))
 	defer c.Root().Background(ui.Transparent)
 	if !look.Motion {
 		c.DisableAnimations()

@@ -180,7 +180,7 @@ func (a *app) syncTaskPanel() {
 }
 
 func (a *app) taskPanelLook() taskPanelLook {
-	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
+	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Background: a.prefs.Appearance.Background, Dark: a.prefs.Overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
 		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion()}
 }
 

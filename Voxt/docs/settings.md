@@ -134,6 +134,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 |---|---|---|---|---|
 | `appearance.theme` | string | `system` | `system`, `light`, `dark`, `black`, `transparent` (else `system`); `black` is the neutral dark main-window palette | Theme |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
+| `appearance.background` | string | absent (the selected theme) | `#rrggbb` for a custom background (else the selected theme) | Accent colour → Background colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
 | `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |

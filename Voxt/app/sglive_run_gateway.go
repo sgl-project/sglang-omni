@@ -62,8 +62,8 @@ func (a *app) sgliveStyle() sglive.BarStyle {
 	case settings.OverlayDark(a.prefs, a.systemDark):
 		style.Theme = settings.ThemeDark
 	}
-	if a.prefs.Appearance.Palette != settings.DefaultPalette {
-		ink := paletteTokensMode(a.prefs.Appearance.Palette, style.Theme != settings.ThemeLight, style.Theme == settings.ThemeBlack).AccentInk
+	if a.prefs.Appearance.Palette != settings.DefaultPalette || a.prefs.Appearance.Background != "" {
+		ink := paletteTokensFor(a.prefs.Appearance.Palette, a.prefs.Appearance.Background, style.Theme != settings.ThemeLight, style.Theme == settings.ThemeBlack).AccentInk
 		style.Accent = fmt.Sprintf("#%02x%02x%02x", ink.R, ink.G, ink.B)
 	}
 	return style

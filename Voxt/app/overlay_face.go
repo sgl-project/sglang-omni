@@ -44,7 +44,11 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 // translation, Rewrite and Vocode cards. hideScrollbar is for cards that fade
 // overflowing content instead; the live recording preview keeps its scrollbar.
 func sessionCardTheme(palette string, dark, black, hideScrollbar bool) *ui.Theme {
-	theme := overlayThemeMode(palette, dark, black)
+	return sessionCardThemeWithBackground(palette, "", dark, black, hideScrollbar)
+}
+
+func sessionCardThemeWithBackground(palette, background string, dark, black, hideScrollbar bool) *ui.Theme {
+	theme := overlayThemeColors(palette, background, dark, black)
 	if hideScrollbar {
 		theme.Scrollbar = ui.Transparent
 	}
