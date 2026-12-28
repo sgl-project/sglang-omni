@@ -124,7 +124,7 @@ func TestMeetingShortcutRecordsInPlace(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/meetings")
 	frames(tt)
-	clickControl(t, tt, "Start or end a meeting Not set")
+	clickControl(t, tt, "Shortcut Not set")
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyM)
 	frames(tt)
 	if got := a.settings.Get().Features.Meeting.Hotkeys; len(got) != 1 || got[0].Keys != "Control+Option+M" {
