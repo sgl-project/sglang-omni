@@ -14,19 +14,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-func homeShareCardRun(img *image.RGBA, y, x int) (float32, float32) {
-	c := img.RGBAAt(x, y)
-	left := x
-	for left > 0 && img.RGBAAt(left-1, y) == c {
-		left--
-	}
-	right := x + 1
-	for right < img.Bounds().Dx() && img.RGBAAt(right, y) == c {
-		right++
-	}
-	return float32(left), float32(right)
-}
-
 func absFloat(v float32) float32 {
 	if v < 0 {
 		return -v
