@@ -18,6 +18,23 @@ The BF16 weights occupy approximately 57 GiB before KV cache and runtime allocat
 
 For Intel GPUs, follow the [Hy-SimulMT XPU recipe](../other_platforms/installation_xpu.md#hy-simulmt-speech-translation-multi-xpu-tensor-parallel): 24 GB cards need the stage sharded across four of them.
 
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), including its [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload); Hy-SimulMT needs no extra packages. The checkpoint is not gated and downloads on the first start. Then serve with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path tencent/Hy-SimulMT-30B-A3B \
+  --enable-realtime \
+  --port 8000
+```
+
+The requests below work unchanged. The audio encoder and the decoder both run on CPU in BF16 with SGLang's AMX attention and expert kernels, without graph capture. The output head runs in FP32, as the checkpoint asks. `--asr.factory.dtype float32` is refused at startup, because SGLang's CPU kernels have no FP32 path.
+
+The process holds about 70 GiB of RAM: the weights plus a 12 GiB KV pool, which is one full 8,192-token context for each of the 16 running requests. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+The server binds one NUMA node and starts one OpenMP thread for each of its physical cores. To choose the node, set `SGLANG_OMNI_CPU_NUMA_MAP="asr=1"`; see [NUMA placement](../other_platforms/installation_cpu.md#numa). Keep other busy processes off that node: they slow decoding several times over.
+
 ## Translate an audio file
 
 For Chinese speech to English text, use the audio translation endpoint:
