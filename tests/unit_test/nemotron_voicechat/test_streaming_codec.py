@@ -472,6 +472,32 @@ def test_decode_runs_without_the_state_lock() -> None:
     assert lock_free_during_decode == [True]
 
 
+def test_abort_after_batch_filtering_does_not_recreate_stream_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A queued chunk restarted a cancelled stream after its state had been cleared."""
+    decoder = FrameLocalDecoder()
+    scheduler = NemotronCode2WavScheduler(
+        decoder, "cpu", chunk_frames=(1,), compute_fn=None, max_batch_size=8
+    )
+    deliver(scheduler, [stream_chunk("b", 0, make_codes(1))])
+    process_batch = scheduler.on_stream_chunk_batch
+
+    def abort_before_planning(items: list[tuple[str, StreamItem]]) -> None:
+        scheduler.abort("b")
+        process_batch(items)
+
+    monkeypatch.setattr(scheduler, "on_stream_chunk_batch", abort_before_planning)
+    outputs = deliver(
+        scheduler,
+        [stream_chunk("a", 0, make_codes(1)), stream_chunk("b", 1, make_codes(2)[1:])],
+    )
+
+    assert "b" not in scheduler.states
+    assert [(output.request_id, output.type) for output in outputs] == [("a", "stream")]
+    assert decoder.calls == [1, 1]
+
+
 def test_a_request_aborted_during_decode_gets_no_audio() -> None:
     class AbortingDecoder(FrameLocalDecoder):
         def decode_batch(self, codes_BTQ: torch.Tensor) -> torch.Tensor:

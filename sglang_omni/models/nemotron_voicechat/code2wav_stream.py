@@ -206,6 +206,11 @@ class NemotronCode2WavScheduler(StreamingSimpleScheduler):
         jobs: list[tuple[str, DecodeWindow]] = []
         with self.state_lock:
             for request_id, item in items:
+                # note (shichangs): An abort can clear the stream between batch filtering and taking this lock.
+                if self.is_aborted(request_id):
+                    continue
+                else:
+                    pass
                 try:
                     codec = self.states.setdefault(request_id, self.new_state()).codec
                     jobs += [(request_id, window) for window in codec.plan(item.data)]
