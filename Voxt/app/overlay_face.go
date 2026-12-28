@@ -76,7 +76,7 @@ func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
 	if pill.Frame.W > 0 {
 		lines = (h-layout.LinesHeight(0))/layout.LineH + 1
 	}
-	return linesWrap(pill, w), float32(lines * layout.LineH)
+	return linesWrap(w), float32(lines * layout.LineH)
 }
 
 // overlayPill is the capture bar: one
@@ -87,15 +87,19 @@ func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
 // scrolls in the bar). The first line is reserved before speech. The thin line
 // lies on its bottom edge.
 func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
-	if state.Mode != ovRecording {
-		if look.lines && state.Pill.LockedText != "" {
-			pillWorkingLines(c, state, look, actions)
+	pill := &state.Pill
+	words := pill.LockedText
+	if state.Mode == ovRecording {
+		words = pill.LiveText
+	}
+	if state.Mode != ovRecording || pill.Title == pill.WorkingLabel {
+		if look.lines && words != "" {
+			pillWorkingLines(c, state, words, look, actions)
 		} else {
 			pillWorkingCapsule(c, state, look, actions)
 		}
 		return
 	}
-	pill := &state.Pill
 	text := pill.LiveText
 	if pill.LiveHint && pill.Starting {
 		text = "" // what it waits for: the starting icon says it
@@ -191,7 +195,7 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 // pillWorkingLines is the bar while it works on words the recording showed:
 // the recording's face at its size, those words where they were, and the
 // glowing word in its row (× once the work is slow).
-func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLook, actions sessionOverlayActions) {
+func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, words string, look pillLook, actions sessionOverlayActions) {
 	pill := &state.Pill
 	ui.Column(c).Fill().AlignItems(ui.Stretch).Justify(ui.Start).Gap(layout.LiveGap).Padding(layout.PillPadY-layout.Border, layout.PillPadX-layout.Border).Clip().Children(func() {
 		ui.Row(c.Key("ov-working")).Height(layout.RowH).Shrink(0).Gap(layout.WorkGap).AlignItems(ui.Center).Children(func() {
@@ -209,7 +213,7 @@ func pillWorkingLines(c *ui.Context, state *sessionOverlayViewState, look pillLo
 				pillControls(c, false, pill.CancelTip, actions)
 			}
 		})
-		liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, pill.LockedText, true, look)
+		liveLines(c.Key("ov-lines"), look.scroll, state.SessionID, words, true, look)
 	})
 }
 

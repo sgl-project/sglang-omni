@@ -181,9 +181,6 @@ func (a *app) syncBoxMaterial() {
 
 // boxSync shows, hides or refreshes the box's window. Main thread.
 func (a *app) boxSync() {
-	if card := a.boxCardView(); card != nil && card.Long {
-		a.box.wide = true
-	}
 	a.boxShare.store(a.boxTextContent(), a.box.images)
 	a.boxShare.suppressAutomatic(a.box.selectionSuppressed, a.box.automaticImageSuppressed)
 	// Insert pastes the answer: the card is out of the way meanwhile.
@@ -402,7 +399,7 @@ func (a *app) boxSizeW() int {
 		}
 	}
 	card := sessionCardViewState{
-		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame, Long: a.box.wide,
+		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame,
 	}
 	return sessionCardConfiguredWidth(&card, a.box.area, a.prefs.Overlay.Margin)
 }

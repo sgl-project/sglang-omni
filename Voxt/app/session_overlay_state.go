@@ -158,7 +158,7 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 	selected := usesRecordingPreview(input.Snapshot)
 	snapshot := pillSessionFor(input.Snapshot, input.HideLiveText, input.PillNoteID, input.PillNoteText)
 	title := uitext.KindTitleFor(translator, snapshot.Kind)
-	if input.Mode == ovRecording && snapshot.State == session.Composing && selected {
+	if input.Mode == ovRecording && selected && snapshot.State != session.Reading && snapshot.State != session.Recording {
 		title = pillWorkingWord(translator, snapshot)
 	}
 	state := sessionPillViewState{
