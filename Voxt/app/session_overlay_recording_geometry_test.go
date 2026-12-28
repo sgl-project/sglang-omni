@@ -20,9 +20,9 @@ type recordingGeometryFrame struct {
 
 // TestRecordingPreviewGeometrySequence follows the shortcut's real event order:
 // Selection is empty while Reading, then arrives, then the model composes and
-// returns a result. Translate and Rewrite keep one stable transcription preview
-// before the first words, then stream into the answer card; Transcribe is the
-// control for the unchanged voice flow.
+// returns a result. Every kind keeps the transcription preview's width and left
+// edge when the answer card opens. Translate and Rewrite keep one stable
+// transcription preview before the first words, then stream into the answer card.
 func TestRecordingPreviewGeometrySequence(t *testing.T) {
 	for _, kind := range store.Kinds {
 		for _, selected := range []bool{false, true} {
@@ -108,6 +108,20 @@ func TestRecordingPreviewGeometrySequence(t *testing.T) {
 					result := sequence[len(sequence)-1]
 					if result.mode != ovAnswer || !a.answer.open {
 						t.Errorf("result did not open the answer card in place: %+v", result)
+					}
+					if kind != store.KindTranscribe && liveLines { // a pill is narrower than a card
+						previewIndex := 0
+						for i, frame := range sequence[:len(sequence)-1] {
+							if frame.mode == ovRecording {
+								previewIndex = i
+							}
+						}
+						preview := sequence[previewIndex]
+						for _, frame := range sequence[previewIndex+1:] {
+							if frame.w != preview.w || frame.x != preview.x {
+								t.Errorf("%s changed the preview width or left edge: preview=%+v frame=%+v", frame.step, preview, frame)
+							}
+						}
 					}
 				})
 			}
