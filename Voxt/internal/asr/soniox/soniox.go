@@ -50,12 +50,12 @@ const (
 
 // Client is a configured Soniox real-time + async batch ASR client. Goroutine-safe.
 type Client struct {
-	endpoint     string
-	restEndpoint string
-	model        string
-	key          string
-	http         *http.Client
-	restClient   *http.Client
+	endpoint         string
+	restEndpoint     string
+	model            string
+	key              string
+	stream           *bool
+	http, restClient *http.Client
 }
 
 var _ asr.Streamer = (*Client)(nil)
@@ -78,11 +78,11 @@ func New(cfg asr.Config) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
-		endpoint:   ep,
-		model:      model,
-		key:        key,
-		http:       asr.WSClient(cfg.HTTPClient),
-		restClient: cfg.HTTPClient,
+		endpoint: ep,
+		model:    model,
+		key:      key,
+		stream:   cfg.Stream,
+		http:     asr.WSClient(cfg.HTTPClient), restClient: cfg.HTTPClient,
 	}, nil
 }
 
@@ -95,7 +95,7 @@ func (c *Client) Model() string { return c.model }
 func (c *Client) Caps() asr.Caps {
 	return asr.Caps{
 		File:   true,
-		Stream: true,
+		Stream: c.stream == nil || *c.stream,
 		Hints:  true,
 		Prompt: true,
 	}
@@ -236,6 +236,9 @@ func isControlToken(tok string) bool {
 
 // Open dials Soniox's real-time WebSocket endpoint and sends the initial JSON config.
 func (c *Client) Open(ctx context.Context, req asr.StreamRequest) (asr.Stream, error) {
+	if c.stream != nil && !*c.stream {
+		return nil, asr.Errorf(ID, asr.KindConfig, "non-streaming upload was selected")
+	}
 	if req.SampleRate <= 0 {
 		req.SampleRate = asr.SampleRate
 	}

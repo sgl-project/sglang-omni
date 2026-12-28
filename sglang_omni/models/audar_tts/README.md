@@ -12,6 +12,8 @@ skip the extra and follow the
 [XPU install guide](../../../docs/other_platforms/installation_xpu.md#audar-tts-v1-turbo-arabic-tts-with-voice-cloning-single-xpu),
 which builds llama.cpp with SYCL.
 
+For Intel Xeon CPU, skip the extra and follow the [CPU install guide](../../../docs/other_platforms/installation_cpu.md#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu).
+
 Start the server with the explicit config because the Turbo Hugging Face repo
 contains GGUF weights and no Transformers `config.json`:
 

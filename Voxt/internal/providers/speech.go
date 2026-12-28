@@ -21,6 +21,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/doubao"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/soniox"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
@@ -52,6 +53,8 @@ type Speech struct {
 	// server) takes no key (SpeechKeyOptional).
 	KeyOptional bool   `json:"keyOptional,omitempty"`
 	KeyURL      string `json:"keyURL,omitempty"` // where to get a key
+	// NoPrompt: the service accepts no free-text recognition prompt.
+	NoPrompt bool `json:"noPrompt,omitempty"`
 	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
 	Basic bool `json:"basic,omitempty"`
 	// SupportsContext reports whether the provider materially uses dictionary
@@ -200,16 +203,72 @@ func SpeechKeyOptional(p settings.Provider) bool {
 	return err == nil && u.Host != "" && core.IsLoopback(u.Hostname())
 }
 
+// openAISpeech reports whether NewASR builds an OpenAI-compatible client,
+// whose Realtime support depends on the configured endpoint and model.
+func openAISpeech(pr Speech) bool {
+	switch pr.ID {
+	case openai.ID, CustomASR, FireworksASR, GroqASR, MiniMaxASR, MistralASR, MOSSASR, OpenRouterASR, SiliconFlowASR, StepFunASR, ZhipuASR:
+		return true
+	}
+	return false
+}
+
+// SpeechRoutes reports which routes a setup can use, independently of its
+// key. It is also the UI's capability query: no client is opened.
+func SpeechRoutes(p settings.Provider) (stream, file bool) {
+	pr, ok := LookupSpeech(p.ID)
+	if !ok {
+		return false, false
+	}
+	model := SpeechModel(p)
+	stream = pr.Streams(model)
+	if openAISpeech(pr) {
+		endpoint := strings.TrimSpace(p.Endpoint)
+		if endpoint == "" {
+			endpoint = pr.Endpoint
+		}
+		stream = stream || openai.SupportsRealtime(endpoint, model)
+	}
+	file = !pr.Streams(model) || pr.ID == soniox.ID || pr.ID == muse.ID
+	return stream, file
+}
+
+// SpeechStreaming reports the route the setup currently selects. nil keeps
+// the route the service used before the option existed.
+func SpeechStreaming(p settings.Provider) bool {
+	stream, _ := SpeechRoutes(p)
+	if p.Stream != nil {
+		return *p.Stream && stream
+	}
+	return stream
+}
+
 // NewASR is the client of a speech setup with its key, over client (nil:
 // a direct one). It fails when the setup's endpoint is not allowed (wss://
-// for streams, https:// for uploads; plain only on loopback) or it has no
-// key.
+// for streams, https:// for uploads; plain only on loopback), it has no
+// key, or an explicit streaming choice is not supported by this model.
 func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider, error) {
+	c, err := newASR(p, key, client)
+	if err != nil {
+		return nil, err
+	}
+	if p.Stream != nil {
+		if *p.Stream && !c.Caps().Stream {
+			return nil, asr.Errorf(p.ID, asr.KindConfig, "streaming is not supported for this speech service and model")
+		}
+		if !*p.Stream && !c.Caps().File {
+			return nil, asr.Errorf(p.ID, asr.KindConfig, "non-streaming upload is not supported for this speech service and model")
+		}
+	}
+	return c, nil
+}
+
+func newASR(p settings.Provider, key string, client *http.Client) (asr.Provider, error) {
 	pr, ok := LookupSpeech(p.ID)
 	if !ok {
 		return nil, asr.Errorf(p.ID, asr.KindConfig, "unknown speech service %q", p.ID)
 	}
-	cfg := asr.Config{Endpoint: p.Endpoint, Model: SpeechModel(p), Key: key, AppID: p.AppID, HTTPClient: client}
+	cfg := asr.Config{Endpoint: p.Endpoint, Model: SpeechModel(p), Key: key, AppID: p.AppID, Stream: p.Stream, HTTPClient: client}
 	switch pr.ID {
 	case openai.ID:
 		return openai.New(cfg)
@@ -247,6 +306,8 @@ func NewASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 		return mimo.New(cfg)
 	case gemini.ID:
 		return gemini.New(cfg)
+	case muse.ID:
+		return muse.New(cfg)
 	}
 	return nil, asr.Errorf(p.ID, asr.KindConfig, "unknown speech service %q", p.ID)
 }
@@ -263,7 +324,14 @@ func TestSpeech(ctx context.Context, p settings.Provider, key string, client *ht
 	res := TestResult{At: time.Now()}
 	c, err := NewASR(p, key, client)
 	if err == nil {
-		_, err = asr.Recognize(ctx, c, asr.Silence(time.Second), "", nil, "", asr.Feed{})
+		silence := asr.Silence(time.Second)
+		// Test the realtime address shown in the dialog even when the
+		// service also supports uploading finished recordings.
+		if st, ok := c.(asr.Streamer); ok && c.Caps().Stream && c.Caps().File {
+			_, err = asr.StreamAll(ctx, st, asr.StreamRequest{SampleRate: asr.SampleRate}, silence, asr.Feed{Pace: 1})
+		} else {
+			_, err = asr.Recognize(ctx, c, silence, "", nil, "", asr.Feed{})
+		}
 	}
 	res.Latency, res.Err = time.Since(res.At), err
 	return res

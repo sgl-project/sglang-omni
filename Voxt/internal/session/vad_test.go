@@ -17,8 +17,27 @@ func speech(n int) bool { return n >= 20 && n < 30 || n >= 50 && n < 55 }
 
 const speechFrames = 75
 
-// TestNoSpeechNotSent: a recording without speech ends with "nothing
-// was heard". A file transcriber gets no request. A stream gets no
+// TestNothingHeardSaysWhy: silence and a muted input end alike, without a
+// trace in the history, but for what they say.
+func TestNothingHeardSaysWhy(t *testing.T) {
+	for want, level := range map[string]float64{ProblemNoSpeech: 0.0005, ProblemMicMuted: 0} {
+		t.Run(want, func(t *testing.T) {
+			h := newHarness(t, &fakeFile{text: "never"}, &fakeLLM{text: "never"}, nil)
+			h.audio.voice, h.audio.speaks = tone(asr.BytesPerSecond/10, 220, level), func(int) bool { return true }
+			id := h.start()
+			h.speak(id, 15)
+			end := h.rec.wait(t)
+			if end.State != Done || end.Problem == nil || end.Problem.Code != want || !end.Problem.HeardNothing() {
+				t.Fatalf("end %s, %+v", end.State, end.Problem)
+			}
+			if e := h.hist.all(); len(e) != 0 || end.Recording {
+				t.Errorf("kept %+v", e)
+			}
+		})
+	}
+}
+
+// TestNoSpeechNotSent: a recording without speech ends without a word. A file transcriber gets no request. A stream gets no
 // Finish, even if it started receiving audio after the hold.
 func TestNoSpeechNotSent(t *testing.T) {
 	t.Run("file", func(t *testing.T) {
@@ -38,7 +57,7 @@ func TestNoSpeechNotSent(t *testing.T) {
 		if got := statesString(h.states()); got != "recording recognizing done" {
 			t.Errorf("states %s", got)
 		}
-		if e := h.hist.all(); len(e) != 1 || e[0].SentMS != 0 || e[0].AudioMS < 1000 {
+		if e := h.hist.all(); len(e) != 0 || end.Recording {
 			t.Errorf("history %+v", e)
 		}
 		if !h.logged("no speech") {
@@ -86,8 +105,8 @@ func TestNoSpeechNotSent(t *testing.T) {
 		if sent <= 0 || end.Timings.Sent != sent {
 			t.Errorf("sent %v, snapshot records %v", sent, end.Timings.Sent)
 		}
-		if entries := h.hist.all(); len(entries) != 1 || entries[0].SentMS != sent.Milliseconds() {
-			t.Errorf("history %+v, sent %v", entries, sent)
+		if entries := h.hist.all(); len(entries) != 0 {
+			t.Errorf("history %+v", entries)
 		}
 		if !h.logged("no speech") {
 			t.Errorf("logs %q", h.logs)

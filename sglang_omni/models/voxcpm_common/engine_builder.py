@@ -255,13 +255,16 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         decoder.decode_policy = (
             "zero_context" if self.variant == "voxcpm2" else "window"
         )
-        if device.startswith("cuda"):
+        if device.startswith(("cuda", "xpu")):
             # note (koppx): The 16 kHz VoxCPM 1.0 checkpoint repeats short prompts with fused inference.
             if self.variant == "voxcpm2" or self.vae.out_sample_rate != 16000:
                 model.model.prepare_for_inference(compile_local=True)
                 self.vae.optimize_for_inference(
                     cast_decoder_bf16=self.variant == "voxcpm2"
                 )
+            elif device.startswith("xpu"):
+                # note (siju-samuel): folding weight_norm stops XPU recomputing the AudioVAE weights on every decode.
+                self.vae.optimize_for_inference()
             else:
                 pass
             if self.variant == "voxcpm2":
@@ -280,7 +283,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
                         dtype=torch.float32,
                     )
                 )
-            torch.cuda.synchronize()
+            torch.get_device_module(device).synchronize()
         else:
             pass
 

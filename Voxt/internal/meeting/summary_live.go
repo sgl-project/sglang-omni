@@ -60,8 +60,10 @@ type liveSummary struct {
 	asked  int           // parts asked
 	parts  []Summary     // append: each part's summary, in order
 	failed bool          // a part's turn failed
-	tail   chan struct{} // closed when the last part asked is done
-	conv   conversation
+	// unnamed: a part was asked without speakers, as nobody but the user had spoken.
+	unnamed bool
+	tail    chan struct{} // closed when the last part asked is done
+	conv    conversation
 }
 
 type summaryLine struct {
@@ -139,6 +141,8 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 				s.language = language
 			}
 		}
+		named := OthersSpoke(sofar)
+		s.unnamed = s.unnamed || !named
 		before, done := s.tail, make(chan struct{})
 		s.tail = done
 		go func() {
@@ -155,7 +159,7 @@ func (s *liveSummary) advance(chat SummaryChat, fixed map[string]string) {
 					Content: RenderSummaryPrompt(s.template, language, TranscriptRecord(sofar, nil), settings.Or(s.chars, SummaryChars(to)))}}})
 				return
 			}
-			answer, err := s.turn(s.ctx, chat, fmt.Sprintf(liveSummaryPart, n, partClock(from))+RenderSummaryPrompt(s.template, language, TranscriptRecord(part, nil), 0), nil)
+			answer, err := s.turn(s.ctx, chat, fmt.Sprintf(liveSummaryPart, n, partClock(from))+RenderSummaryPrompt(s.template, language, transcriptRecord(part, nil, named), 0), nil)
 			sum, perr := ParseSummary(answer)
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -207,9 +211,13 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 	}
 	s.mu.Lock()
 	from, asked, failed, parts, language := s.from, s.asked, s.failed, slices.Clone(s.parts), s.language
-	sent := s.sent
+	sent, unnamed := s.sent, s.unnamed
 	s.mu.Unlock()
 	if s.mode == summaryLiveWarm || asked == 0 || failed { // warm: the cache is the service's, once the last warm-up is in
+		return Summary{}, false
+	}
+	named := OthersSpoke(segs)
+	if named && unnamed { // the turns so far do not say whose words they had
 		return Summary{}, false
 	}
 	// Live turns use anonymous labels. A new name or a changed attribution
@@ -230,7 +238,7 @@ func (s *liveSummary) finish(ctx context.Context, chat SummaryChat, segs []Segme
 	if language == "" {
 		language = s.name(segs)
 	}
-	record := TranscriptRecord(segs[n:], names)
+	record := transcriptRecord(segs[n:], names, named)
 	if s.mode == summaryLiveNotes {
 		answer, err := s.turn(ctx, chat, fmt.Sprintf(liveSummaryWhole, partClock(from))+RenderSummaryPrompt(s.template, language, record, chars), draft)
 		if err != nil {

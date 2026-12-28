@@ -612,6 +612,27 @@ def collect_embedded_components(repo_root: Path) -> list[dict[str, str]]:
             }
         )
 
+    # 5. On-device Qwen3.5-0.8B clean-up weights (Luoke Labs, Apache-2.0)
+    if (repo_root / "ios" / "scripts" / "coreai-08b.sha256").is_file() and apache_text:
+        entries.append(
+            {
+                "id": "embedded:luokelabs-qwen3.5-0.8b-coreai-ane",
+                "name": "Qwen3.5-0.8B-Base-CoreAI-ANE",
+                "author": "Luoke Labs",
+                "url": "https://huggingface.co/luokelabs/Qwen3.5-0.8B-Base-CoreAI-ANE",
+                "licenseName": "Apache-2.0",
+                "licenseText": (
+                    "Qwen3.5-0.8B-Base for the Apple Neural Engine (Core AI tree-entry build)\n"
+                    "Copyright 2026 Luoke Labs\n\n"
+                    "This product is a modified version of Qwen3.5-0.8B-Base\n"
+                    "(https://huggingface.co/Qwen/Qwen3.5-0.8B-Base),\n"
+                    "Copyright 2026 Alibaba Cloud, licensed under the Apache License, Version 2.0.\n\n"
+                    "Voxt stores the token embeddings without their NumPy header and the tokenizer as GGUF.\n\n"
+                    + apache_text
+                ),
+            }
+        )
+
     return entries
 
 

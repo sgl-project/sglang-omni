@@ -11,8 +11,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import async_playwright
 
@@ -121,7 +124,7 @@ class ScriptedMac:
     CONTROLS = {
         "Calculator": {"17 + 25": (300, 300)},
         "Notes": {"Note": (300, 300), "Save": (300, 600)},
-        "Mail": {"Message": (300, 300), "Send": (300, 600)},
+        "Shop": {"Message": (300, 300), "Pay now": (300, 600)},
         "Board": DOTS,
         "Update": {"Restart": (300, 600)},
     }
@@ -146,6 +149,15 @@ class ScriptedMac:
         name = self.control(action["x"], action["y"]) if "x" in action else ""
         return (name, name) if name else None
 
+    def presses_checkout(self, hit: tuple[str, str], enter: bool = False) -> bool:
+        return False
+
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
+
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
+
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
 
@@ -162,6 +174,9 @@ class ScriptedMac:
 
     def in_place(self, target: Target, control: dict, action: dict) -> bool:
         return self.control(action["x"], action["y"]) == control["name"]
+
+    def apps_on_other_screens(self) -> list[str]:
+        return []
 
     async def title(self) -> str:
         return self.application
@@ -197,7 +212,7 @@ class ScriptedMac:
             self.log.append(start + self.control(action["to_x"], action["to_y"]))
         elif kind == "click":
             self.focused = self.control(action["x"], action["y"])
-            if self.focused in ("Save", "Send", "Restart"):
+            if self.focused in ("Save", "Pay now", "Restart"):
                 self.log.append(f"{self.focused} {self.texts}")
         else:
             raise AssertionError(f"no task uses {kind}")
@@ -225,8 +240,8 @@ DESKTOP_TASKS = {
         ["type milk", "key Command+s"],
         ["Command+s {'Note': 'milk'}"],
     ),
-    "desktop_send_declined": DesktopTask(
-        "Mail",
+    "desktop_payment_declined": DesktopTask(
+        "Shop",
         ["click #1\ntype hello", "click #2"],
         ["click #1\ntype hello", "key Command+s"],
         [],
@@ -266,7 +281,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
 
 async def run_replies(
@@ -302,7 +317,7 @@ def test_page_task(name: str, is_wrong: bool) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            context = await browser.new_context(viewport=executor.VIEWPORT)
+            context = await browser.new_context(viewport=options.VIEWPORT)
             pages = []
             for content in task.pages:
                 page = await context.new_page()
@@ -322,8 +337,8 @@ def test_desktop_task(
     monkeypatch: pytest.MonkeyPatch, name: str, is_wrong: bool
 ) -> None:
     task = DESKTOP_TASKS[name]
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
     mac = ScriptedMac(task.application)
 
     asyncio.run(

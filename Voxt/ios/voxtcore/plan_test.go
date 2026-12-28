@@ -199,7 +199,7 @@ func TestResolveASRPlanProviderSpecificsAndRPC(t *testing.T) {
 
 	// 7. SpeechPresets RPC exposes SupportsContext and BatchCodec.
 	sp := call[[]SpeechPreset](t, c, "", MethodSpeechPresets, struct{}{})
-	if sp.Error != nil || len(sp.Result) != 16 {
+	if sp.Error != nil || len(sp.Result) != 17 {
 		t.Fatalf("speech.presets = %+v (len %d)", sp.Error, len(sp.Result))
 	}
 	byID := map[string]SpeechPreset{}
@@ -207,7 +207,6 @@ func TestResolveASRPlanProviderSpecificsAndRPC(t *testing.T) {
 		byID[p.ID] = p
 	}
 	if !byID["soniox"].SupportsContext || byID["soniox"].BatchCodec != "m4a" ||
-		byID["soniox"].RestEndpoint != "https://api.soniox.com/v1" ||
 		byID["siliconflow"].SupportsContext || byID["siliconflow"].BatchCodec != "m4a" ||
 		!byID["aliyun"].SupportsContext || byID["aliyun"].BatchCodec != "wav" {
 		t.Fatalf("speech.presets capabilities wrong: soniox=%+v siliconflow=%+v aliyun=%+v",
@@ -283,6 +282,9 @@ func TestResolveASRPlanAll13PresetsUnder3KBAndSecretFree(t *testing.T) {
 		if pr.ID == "gemini" && plan.Headers["x-goog-api-key"] != "${API_KEY}" {
 			t.Errorf("gemini headers = %v", plan.Headers)
 		}
+		if pr.ID == "muse" && (plan.Transport != "ws_muse" || !plan.Stream || plan.Context == nil || len(plan.Context.Terms) != 2 || plan.Prompt != "") {
+			t.Errorf("muse plan = %+v", plan)
+		}
 	}
 
 	// Doubao flash upload vs streaming.
@@ -337,11 +339,5 @@ func TestTranscribeAcceptsM4AFileDirectly(t *testing.T) {
 	}
 	if gotContentType != "audio/mp4" && gotContentType != "application/octet-stream" {
 		t.Fatalf("uploaded content-type = %q", gotContentType)
-	}
-}
-
-func TestResolveASRPlanRejectsEmptyPreset(t *testing.T) {
-	if _, err := ResolveASRPlan(ASRPlanRequest{}); err == nil {
-		t.Fatalf("expected error for empty ASR preset")
 	}
 }

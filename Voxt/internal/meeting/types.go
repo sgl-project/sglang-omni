@@ -117,6 +117,7 @@ type Snapshot struct {
 	LiveSystemEnd   time.Duration `json:"-"`
 	Segments        []Segment
 	Translate       string
+	AutomaticTarget bool
 	Presenting      bool
 	Captions        []Caption
 	CaptionMissed   bool
@@ -130,6 +131,7 @@ type Snapshot struct {
 
 // StartRequest names a new meeting.
 type StartRequest struct {
+	MicDevices    []string // preferred inputs, retained across pause and reconnect
 	Mode          Mode
 	Lang          string
 	CaptionTarget string // empty keeps ordinary meeting translation manual
@@ -144,6 +146,9 @@ type Config struct {
 	Store       store.Meetings
 	Dir         string // parent of per-meeting folders (<data>/meetings)
 	Settings    func() settings.Meeting
+	// Others are the languages that also go into the main one when live
+	// translation follows Translate's Automatic; nil: none.
+	Others func() []string
 	// LiveOnly reports whether an ending meeting keeps its live transcript
 	// (Power-saving meeting mode setting). If true, the final pass skips
 	// recognition; correction, summary and audio retention still run.
@@ -189,6 +194,8 @@ type Config struct {
 	// Context is what the language model corrects a transcript with;
 	// nil for none.
 	Context func(ctx context.Context) TranscriptContext
+	// SpeechSettings supplies the same prompt preferences as dictation.
+	SpeechSettings func() (settings.Settings, string)
 	// LLM opens the language model for summary and live translation.
 	LLM func(ctx context.Context, id string) (SummaryChat, error)
 	// LLMIsLocal says whether the language model id is served on this Mac

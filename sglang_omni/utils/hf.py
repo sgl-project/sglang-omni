@@ -520,7 +520,7 @@ def try_resolve_arch_from_auk_layout(
             cached = hf_hub_download(
                 repo_id=model_path, filename=filename, revision=revision
             )
-        except Exception:
+        except Exception:  # noqa: S112  # probe next candidate config filename
             continue
         architecture = auk_architecture_from_config(cached)
         if architecture is not None:

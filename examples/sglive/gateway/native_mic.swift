@@ -7,9 +7,21 @@ let frameBytes = 2_048 * MemoryLayout<Int16>.size
 let tapFrames: AVAudioFrameCount = 1_024
 let maximumQueuedBuffers = 8
 let startupTimeoutSeconds: Double = 4
+let voiceProcessingEnabled = !CommandLine.arguments.contains("--no-voice-processing")
 
 func report(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    _ = try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
+}
+
+func configureMicrophoneConverter(_ converter: AVAudioConverter, voiceProcessing: Bool) {
+    if voiceProcessing {
+        // Note (Jinyan): VPIO needs explicit uplink selection because downmixing its extra channels can be silent.
+        converter.downmix = false
+        converter.channelMap = [0]
+    } else {
+        converter.downmix = true
+    }
+    converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
 }
 
 final class NativeMicrophone {
@@ -28,6 +40,22 @@ final class NativeMicrophone {
 
     func start() {
         let input = engine.inputNode
+        if voiceProcessingEnabled {
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                guard input.isVoiceProcessingEnabled else {
+                    finish("ERROR voice processing unavailable", code: 3)
+                    return
+                }
+                var ducking = AVAudioVoiceProcessingOtherAudioDuckingConfiguration()
+                ducking.enableAdvancedDucking = true
+                ducking.duckingLevel = .min
+                input.voiceProcessingOtherAudioDuckingConfiguration = ducking
+            } catch {
+                finish("ERROR voice processing unavailable", code: 3)
+                return
+            }
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             finish("ERROR microphone has no usable input format", code: 3)
@@ -42,8 +70,7 @@ final class NativeMicrophone {
             finish("ERROR microphone format cannot be converted", code: 3)
             return
         }
-        converter.downmix = true
-        converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
+        configureMicrophoneConverter(converter, voiceProcessing: voiceProcessingEnabled)
         self.converter = converter
         outputFormat = output
         configurationObserver = NotificationCenter.default.addObserver(
@@ -186,6 +213,9 @@ final class NativeMicrophone {
     }
 }
 
+#if NATIVE_MIC_CONVERTER_TEST
+try ConverterFixture.main()
+#else
 let microphone = NativeMicrophone()
 signal(SIGPIPE, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
@@ -222,3 +252,4 @@ case .denied, .restricted:
 }
 
 dispatchMain()
+#endif
