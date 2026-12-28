@@ -107,7 +107,20 @@ BF16 is the default. Two LM engine flags switch the backbone to FP8, separately 
 
 FP8 weights are the speed option: they halve the weight memory and raise throughput by 14–18%, at 6–10 ms more first-audio latency. On A100 they run as weight-only Marlin and raise C1 throughput by 27%. FP8 KV is the capacity option: a KV budget holds twice the positions, with no speed gain. On 416 English prompts at C8, every FP8 option stayed within 0.10 UTMOS and 1 WER point of BF16.
 
-These results cover offline requests, not full-duplex sessions. FP8 KV was tested only on H100 with FA3, and its scales are fixed at 1.0.
+### Full-duplex sessions
+
+In realtime sessions FP8 saves memory, but on L40S it did not make the server faster. With one open session, FP8 weights quadrupled the units that miss the 80 ms deadline:
+
+| Flags | Peak GPU memory | Late units | Unit lag, p50 / p90 / p99 | First audio, p50 |
+|---|---:|---:|---:|---:|
+| None (BF16) | 26.9 GiB | 3.9% | 69 / 75 / 86 ms | 103 ms |
+| `--lm.engine.quantization fp8` | 20.9 GiB | 16.2% | 68 / 90 / 110 ms | 110 ms |
+| `--lm.engine.kv_cache_dtype fp8_e4m3` | 21.9 GiB | 6.8% | 70 / 76 / 91 ms | 106 ms |
+| Both | 15.9 GiB | 17.5% | 70 / 93 / 116 ms | 113 ms |
+
+*One session at a time on one L40S with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4`, 20,480 KV positions, 20 Full-Duplex-Bench v1.5 pairs, mean of two runs on fresh servers.*
+
+No precision kept late units under 1% on this machine, so FP8 did not raise the number of sessions it can serve. Use it in sessions to fit a smaller memory budget. Its effect on the quality of full-duplex conversations was not measured, and the scales of FP8 KV are fixed at 1.0.
 
 ## Known limitations
 
