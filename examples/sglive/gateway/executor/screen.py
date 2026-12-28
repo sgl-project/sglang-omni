@@ -428,7 +428,7 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     else:
-        return "NO EFFECT: the screen did not change"
+        return NO_EFFECT_NOTE
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
@@ -436,6 +436,8 @@ def no_effect(
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
+EDITOR_NOTE = "EDITOR FOCUSED: the text cursor is at the clicked position."
+NO_EFFECT_NOTE = "NO EFFECT: the screen did not change"
 CONTROL_NOTES = {
     "field": FIELD_NOTE,
     "slider": "; that is a slider, now at {}",

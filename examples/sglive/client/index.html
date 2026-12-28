@@ -383,7 +383,7 @@ const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${l
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
-let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "", confirmationId;
+let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "";
 let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
@@ -1002,7 +1002,17 @@ ws.onmessage = (message) => {
   }
   if (e.type === "confirm_request") {
     clearSubtitle();
-    confirmationId = e.id;
+    // note (shichangs): A mouse or Space press on the previous question must not finish on the next one.
+    for (const id of ["yes", "no"]) {
+      const previous = $(id);
+      const button = previous.cloneNode(true);
+      button.onclick = () => {
+        if ($(id) !== button) return;
+        send({ type: "confirm", id: e.id, ok: id === "yes" });
+        $("confirm").style.display = "none";
+      };
+      previous.replaceWith(button);
+    }
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
     showText($("confirmText"), () => texts.confirmAction(describe(e.action), e));
@@ -1080,8 +1090,6 @@ ws.onmessage = (message) => {
 
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
-$("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true }); $("confirm").style.display = "none"; };
-$("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
 $("text").oninput = () => {
   if (!$("text").value.trim()) { draftBound = false; draftQuestionId = null; }
   else if (!draftBound || draftQuestionId !== pendingQuestionId) { draftBound = true; draftQuestionId = pendingQuestionId; }

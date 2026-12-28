@@ -53,7 +53,7 @@ if sys.platform == "darwin":
     import AppKit
     import Quartz as Q
     from gateway.desktop import accessibility as ax
-    from gateway.desktop import macos, macos_input, page_answer
+    from gateway.desktop import macos, macos_input, macos_volume, page_answer
 elif sys.platform == "win32":
     from gateway.desktop import uia
     from gateway.desktop import windows as windows_desktop
@@ -11313,6 +11313,115 @@ def test_safari_does_not_queue_a_click_on_a_hung_page(
     assert "down" not in events
     asyncio.run(page.act(target, action))
     assert events.count("down") == (2 if kind == "double_click" else 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+@pytest.mark.parametrize("percent", [-1, 0, 52, 100, 101])
+def test_macos_volume_checks_range_and_reads_back(
+    monkeypatch: pytest.MonkeyPatch, percent: int
+) -> None:
+    calls: list[tuple[str, float]] = []
+    library = Mock()
+    monkeypatch.setattr(macos_volume, "load_coreaudio", lambda: library)
+    monkeypatch.setattr(macos_volume, "default_output_device", lambda _lib: 71)
+    monkeypatch.setattr(macos_volume, "ensure_settable", lambda *_args: None)
+    monkeypatch.setattr(
+        macos_volume,
+        "write_scalar",
+        lambda _lib, _dev, _prop, value: calls.append(("write", value)),
+    )
+    monkeypatch.setattr(
+        macos_volume,
+        "read_scalar",
+        lambda _lib, _dev, _prop: (calls.append(("read", 0.53)) or 0.53),
+    )
+
+    if 0 <= percent <= 100:
+        assert macos_volume.set_volume(percent) == 53
+        assert calls == [("write", percent / 100), ("read", 0.53)]
+    else:
+        with pytest.raises(ValueError, match="between 0 and 100"):
+            macos_volume.set_volume(percent)
+        assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+@pytest.mark.parametrize(
+    "current, delta, target, expected_writes",
+    [
+        (40, 12, 52, [0.52]),
+        (95, 10, 100, [1.0]),
+        (100, 5, 100, []),
+        (0, -5, 0, []),
+    ],
+)
+def test_macos_relative_volume_clamps_and_skips_noop(
+    monkeypatch: pytest.MonkeyPatch,
+    current: int,
+    delta: int,
+    target: int,
+    expected_writes: list[float],
+) -> None:
+    writes: list[float] = []
+    reported = current / 100
+    library = Mock()
+    monkeypatch.setattr(macos_volume, "load_coreaudio", lambda: library)
+    monkeypatch.setattr(macos_volume, "default_output_device", lambda _lib: 71)
+    monkeypatch.setattr(macos_volume, "ensure_settable", lambda *_args: None)
+
+    def fake_write(_lib, _dev, _prop, value: float) -> None:
+        nonlocal reported
+        writes.append(value)
+        reported = value
+
+    monkeypatch.setattr(macos_volume, "write_scalar", fake_write)
+    monkeypatch.setattr(macos_volume, "read_scalar", lambda *_args: reported)
+    assert macos_volume.set_volume(delta, relative=True) == target
+    assert writes == expected_writes
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+@pytest.mark.parametrize(
+    "current, requested, expected_writes",
+    [
+        (False, True, [True]),
+        (True, True, []),
+        (True, False, [False]),
+    ],
+)
+def test_macos_mute_sets_explicit_state_and_reads_back(
+    monkeypatch: pytest.MonkeyPatch,
+    current: bool,
+    requested: bool,
+    expected_writes: list[bool],
+) -> None:
+    writes: list[bool] = []
+    reported = current
+    library = Mock()
+    monkeypatch.setattr(macos_volume, "load_coreaudio", lambda: library)
+    monkeypatch.setattr(macos_volume, "default_output_device", lambda _lib: 71)
+    monkeypatch.setattr(macos_volume, "ensure_settable", lambda *_args: None)
+
+    def fake_write(_lib, _dev, _prop, value: bool) -> None:
+        nonlocal reported
+        writes.append(value)
+        reported = value
+
+    monkeypatch.setattr(macos_volume, "write_mute", fake_write)
+    monkeypatch.setattr(macos_volume, "read_mute", lambda *_args: reported)
+    assert macos_volume.set_muted(requested) is requested
+    assert writes == expected_writes
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+def test_macos_volume_rejects_missing_property_device() -> None:
+    library = Mock(AudioObjectHasProperty=Mock(return_value=0))
+    prop = macos_volume.address(
+        macos_volume.K_AUDIO_HARDWARE_SERVICE_PROPERTY_VIRTUAL_MAIN_VOLUME,
+        macos_volume.K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT,
+    )
+    with pytest.raises(RuntimeError, match="does not expose volume"):
+        macos_volume.ensure_settable(library, 71, prop, "volume")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

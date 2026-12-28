@@ -29,7 +29,7 @@ from gateway.executor.actions import (
     risky_control,
 )
 from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
     BUTTON_LABEL_JS,
@@ -335,8 +335,8 @@ class PageChecks:
         )
         activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
-        # on Windows without action_hits, the focused control's name is all there is to judge by.
-        if DESKTOP and (MACOS or not activates or hasattr(self.page, "action_hits")):
+        # on another desktop the focused control's name is all there is to judge by.
+        if DESKTOP and (MACOS or WINDOWS or not activates):
             return named
         elif (
             action["action"] not in ("click", "double_click", "drag", "long_press")
@@ -542,6 +542,24 @@ class PageChecks:
         if self.send_buttons and self.send_buttons[-1][0] is action:
             self.handles.append(self.send_buttons.pop()[1])
 
+    async def send_button(self, action: dict) -> JSHandle | None:
+        element = await self.innermost(*(self.pixel(action) if "x" in action else ()))
+        if element is None:
+            return None
+        else:
+            # A chat can use one Send button for a whole conversation. Keep the draft in
+            # the page and only compare it when there is one unambiguous message field.
+            enter = presses_enter(action)
+            return await self.answered(
+                element.evaluate_handle(
+                    f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
+                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
+                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
+                    "const field=fields?.length===1?fields[0]:null;"
+                    "return {b,form:b.form,label:t(b),field,text:field?.value??field?.innerText??''}}"
+                )
+            )
+
     async def repeated_send(self, action: dict) -> bool:
         """Two drafts can have identical Send buttons. Compare the buttons, even if they moved."""
         matching = [done for done in self.irreversible if same_target(done, action)]
@@ -551,23 +569,11 @@ class PageChecks:
             if same_target(sent, action)
         ]
         try:
-            element = await self.innermost(
-                *(self.pixel(action) if "x" in action else ())
-            )
-            if element is None:
+            button = await self.send_button(action)
+            if button is None:
                 return bool(matching or prior)
-            # A chat can use one Send button for a whole conversation. Keep the draft in
-            # the page and only compare it when there is one unambiguous message field.
-            enter = presses_enter(action)
-            button = await self.answered(
-                element.evaluate_handle(
-                    f"e=>{{{PRESS_TARGET_JS}const {{target:b}}=pressTarget(e,{json.dumps(enter)},{json.dumps('x' in action)});"
-                    "if(!b)return null;const fields=(b.form||b.parentElement)?.querySelectorAll("
-                    "'input:not([type]),input[type=text],textarea,[contenteditable=true]');"
-                    "const field=fields?.length===1?fields[0]:null;"
-                    "return {b,field,text:(field?.value??field?.innerText??'').trim()}}"
-                )
-            )
+            else:
+                pass
             # A counter such as "(2)", "?tab=comments", "#comments" or a lesser heading does not make it another item.
             item = await self.answered(
                 button.evaluate(
@@ -583,7 +589,7 @@ class PageChecks:
                     repeats = await self.answered(
                         button.evaluate(
                             "(now,s)=>!now||!s||(s.b.isConnected?s.b===now.b&&"
-                            "(!now.text||s.field!==now.field||s.text===now.text):null)",
+                            "(!now.text.trim()||s.field!==now.field||s.text.trim()===now.text.trim()):null)",
                             old,
                         )
                     )
@@ -674,13 +680,13 @@ class PageChecks:
             return False
         else:
             pass
-        has_hits = MACOS or (DESKTOP and hasattr(self.page, "action_hits"))
+        has_hits = MACOS or WINDOWS
         hits = await self.page.action_hits(target, action) if has_hits else ()
         risky_hit = next(
             (entry for entry in hits if entry and risky_control(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
-        if not MACOS and hit:
+        if WINDOWS and hit:
             if hit[1]:
                 action["target"] = " ".join(hit[1].split())[:60]
             if getattr(hit[0], "disabled", False):
@@ -877,6 +883,28 @@ class PageChecks:
                 pressed.evaluate("same=>same()")
             ):
                 raise PlaywrightError("The confirmation target changed")
+            if sensitive and self.send_buttons and self.send_buttons[-1][0] is action:
+                # An edit before the question is a new draft. An edit during it needs a fresh decision.
+                # A row that is no button has nothing to compare here.
+                current = await self.send_button(action)
+                if current is None:
+                    unchanged = False
+                else:
+                    self.handles.append(current)
+                    unchanged = await self.answered(
+                        current.evaluate(
+                            "(now,old)=>!old||!!now&&now.b===old.b&&now.form===old.form&&now.label===old.label&&"
+                            "now.field===old.field&&now.text===old.text",
+                            self.send_buttons[-1][1],
+                        )
+                    )
+                if not unchanged:
+                    self.forget_press(action)
+                    raise PlaywrightError("The confirmation target changed")
+                else:
+                    pass
+            else:
+                pass
             if sensitive and not DESKTOP and addresses != await self.addresses(action):
                 raise PlaywrightError("The confirmation target changed")
             else:
@@ -897,7 +925,6 @@ class PageChecks:
         if (
             has_hits
             and sensitive
-            and hasattr(self.page, "same_hits")
             and not self.page.same_hits(
                 target, hits, await self.page.action_hits(target, action)
             )

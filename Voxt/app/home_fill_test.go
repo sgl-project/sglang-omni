@@ -11,40 +11,102 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-// TestHomeActivityHeatmapFillsCard: the heatmap keeps the compact cell size
-// the B layout started with, fills the activity card's content width with more
-// weeks as it grows, and keeps its right padding.
+// TestHomeActivityHeatmapFillsCard: the heatmap reaches the activity card's
+// right padding instead of stopping at its old fixed width.
 func TestHomeActivityHeatmapFillsCard(t *testing.T) {
-	a, tt := homeTester(t)
-	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
-	now := time.Now()
-	a.act.log.Add(now, activity.Result{})
-	a.act.gen++
-	translator := i18n.NewTranslator("en")
-	label := homeActivityDate(translator, now) + " " + homeActivityCount(translator, 1)
-
-	calendar := calendarTester(a)
-	frames(calendar)
-	today, ok := calendar.Find(label)
+	state := buildHomeViewState(i18n.NewTranslator("en"), homeFixtureInput())
+	tt := ui.NewTester(func(c *ui.Context) {
+		pageColumn(c).Children(func() {
+			fillCard(c.Key("home-activity")).Children(func() {
+				ui.Column(c).Gap(px(c.Theme(), activityGap)).MinWidth(0).Children(func() {
+					homeActivityCalendar(c, state.Activity, nil)
+				})
+			})
+		})
+	}, 816, 500)
+	frames(tt)
+	monday, ok := tt.Find("M")
 	if !ok {
-		t.Fatalf("no labelled activity square %q in %q", label, calendar.Texts())
+		t.Fatalf("no activity weekdays in %q", tt.Texts())
 	}
-	if absFloat(today.W-12) > 0.01 || absFloat(today.H-12) > 0.01 {
-		t.Errorf("activity cell %.2f×%.2f, want 12×12", today.W, today.H)
+	img := tt.Image()
+	y := int(monday.Y + monday.H/2)
+	inside := int(monday.X) - 2
+	if inside < 0 || inside >= img.Bounds().Dx() {
+		t.Fatalf("weekday at %v is outside the image", monday)
 	}
+	cardColor := img.RGBAAt(inside, y)
+	cardLeft, _ := homeShareCardRun(img, y, inside)
+	cardRight := -1
+	for x := img.Bounds().Dx() - 1; x > inside; x-- {
+		if img.RGBAAt(x, y) == cardColor {
+			cardRight = x + 1
+			break
+		}
+	}
+	if cardRight < 0 {
+		t.Fatal("no activity card background at the window's right")
+	}
+	gridRight := cardRight
+	for x := cardRight - 1; x > inside; x-- {
+		if img.RGBAAt(x, y) != cardColor {
+			gridRight = x + 1
+			break
+		}
+	}
+	padding := monday.X - cardLeft
+	if want := float32(cardRight) - padding; absFloat(float32(gridRight)-want) > 1 {
+		t.Errorf("heatmap right edge %.1f, card inner right edge %.1f (card %.1f…%.1f, padding %.1f)",
+			float32(gridRight), want, cardLeft, float32(cardRight), padding)
+	}
+}
 
-	// The share card shares the same cell size. Its active day is solid
-	// accent, so the pixel check also covers insightsCalendar itself.
-	face := homeShareCardTestFace()
-	img := ui.Render(func(c *ui.Context) {
-		c.SetTheme(ui.LightTheme())
-		homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
-	}, insightsCardW, insightsCardH, 1)
-	accent := rgbaOf(paletteTokensMode("", false, false).Accent)
-	// Rounded cells have a fully solid core; their outer rows are antialiased.
-	if !hasSolidCell(img, accent, 12, 4) {
-		t.Errorf("the Home share card has no 12pt heatmap cell")
-	}
+// TestHomeHeatmapsStayCompact checks the shared renderers, so every placement
+// of a heatmap keeps the same per-cell ceiling.
+func TestHomeHeatmapsStayCompact(t *testing.T) {
+	t.Run("activity", func(t *testing.T) {
+		a, tt := homeTester(t)
+		untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
+		now := time.Now()
+		a.act.log.Add(now, activity.Result{})
+		a.act.gen++
+		translator := i18n.NewTranslator("en")
+		label := homeActivityDate(translator, now) + " " + homeActivityCount(translator, 1)
+		calendar := calendarTester(a)
+		frames(calendar)
+		today, ok := calendar.Find(label)
+		if !ok {
+			t.Fatalf("no labelled activity square %q in %q", label, calendar.Texts())
+		}
+		if absFloat(today.W-12) > 0.01 || absFloat(today.H-12) > 0.01 {
+			t.Errorf("activity cell %.2f×%.2f, want 12×12", today.W, today.H)
+		}
+	})
+
+	t.Run("Home share card", func(t *testing.T) {
+		face := homeShareCardTestFace()
+		img := ui.Render(func(c *ui.Context) {
+			c.SetTheme(ui.LightTheme())
+			homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
+		}, insightsCardW, insightsCardH, 1)
+		accent := rgbaOf(paletteTokensMode("", false, false).Accent)
+		if !hasSolidCell(img, accent, 12, 4) {
+			t.Error("the Home share card has no 12pt heatmap cell")
+		}
+	})
+
+	t.Run("deck share card", func(t *testing.T) {
+		face := homeShareCardTestFace()
+		inks := insightsThemeInks(face.Theme)
+		img := ui.Render(func(c *ui.Context) {
+			// The deck's days card used to pass 17pt cells here. The shared
+			// renderer must keep them compact no matter where it is placed.
+			insightsCalendar(c, &face, inks, 2*time.Second, 17, 4, 4.5, true)
+		}, 600, 300, 1)
+		if hasSolidCell(img, rgbaOf(inks.Accent), 13, 4) {
+			t.Error("a heatmap cell wider than 12pt survived the shared renderer's cap")
+		}
+	})
 }
 
 func hasSolidCell(img *image.RGBA, want color.RGBA, width, height int) bool {
@@ -149,7 +211,7 @@ func TestHomeFillSectionOrder(t *testing.T) {
 			t.Errorf("width %d: wrong section order: activity y=%.1f, button y=%.1f, recent y=%.1f, row y=%.1f, share y=%.1f",
 				width, activity.Y, button.Y, recent.Y, row.Y, share.Y)
 		}
-		left, right := share.X, share.X+share.W
+		left, right := share.X-insightsPad, share.X+share.W+insightsPad
 		recentLeft, _ := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(recent.X)+2)
 		_, recentRight := homeShareCardRun(tt.Image(), int(row.Y+row.H/2), int(right)-10)
 		if absFloat(recentLeft-left) > 2 || absFloat(recentRight-right) > 2 {
