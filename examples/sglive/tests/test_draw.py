@@ -734,7 +734,7 @@ def test_a_page_that_changes_with_each_stroke_gets_the_whole_drawing(
     on_page(check)
 
 
-def test_no_stroke_is_lost_when_thinking_comes_against_the_setting(
+def test_only_the_answer_is_drawn_when_thinking_comes_against_the_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     go_on, _ = written_slowly(
@@ -749,7 +749,7 @@ def test_no_stroke_is_lost_when_thinking_comes_against_the_setting(
         gateway.executor.reasoning = "none"
         await gateway.executor.run("Draw lines")
         strokes = await page.evaluate("strokes")
-        assert [stroke[0][1] for stroke in strokes][-2:] == [300, 400]
+        assert [stroke[0][1] for stroke in strokes] == [300, 400]
 
     on_page(check)
 

@@ -191,6 +191,15 @@ def path_in(reply: str) -> str:
     return " ".join(SVG_PATH.findall(after_thinking(reply)) or SVG_PATH.findall(reply))
 
 
+def is_on_its_own_line(reply: str) -> bool:
+    """Whether the path starts a line, as in an answer, and is not a trial within a sentence of the thinking."""
+    reply = after_thinking(ActionText().feed(reply))
+    path = SVG_PATH.search(reply)
+    return path is not None and not reply[: path.start()].rpartition("\n")[2].strip(
+        " `"
+    )
+
+
 def unsent(strokes: list[str], sent: list[str]) -> list[str]:
     """The strokes to draw next: all of them if the ones already sent turned out to be thinking and not the answer."""
     is_answer = strokes[: len(sent)] == sent
@@ -1227,8 +1236,10 @@ class ModelCalls:
                 async for delta in deltas:
                     reply += delta
                     # Note (Jiaxin Deng): thinking sent as text has trial paths in it, so only a reply known to be without it is drawn early.
-                    if "M" in delta and (
-                        self.reasoning == "none" or self.last_reasoning
+                    if (
+                        "M" in delta
+                        and (self.reasoning == "none" or self.last_reasoning)
+                        and is_on_its_own_line(reply)
                     ):
                         written = STROKE_START.split(path_in(reply))[1:-1]
                         if rest := unsent(written, sent):
