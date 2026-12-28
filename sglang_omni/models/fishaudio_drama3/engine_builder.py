@@ -87,6 +87,7 @@ from sglang_omni.scheduling.engine_factory import (
     SGLangGenerationEngineBuilder,
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 FISH_OMNI_ARCHITECTURE = "FishOmniModel"
@@ -198,6 +199,16 @@ class Drama3EngineBuilder(SGLangGenerationEngineBuilder[Drama3RequestData]):
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         overrides.setdefault("page_size", 1)
         overrides.setdefault("tp_size", self.tp_size)
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         attention_backends = {

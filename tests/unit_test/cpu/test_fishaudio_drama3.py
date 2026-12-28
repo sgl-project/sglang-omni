@@ -14,13 +14,17 @@ from sglang.srt.layers.moe.fused_moe_triton import FusedMoE
 from sglang.srt.layers.quantization import CPU_QUANTIZATION_METHODS
 from sglang.srt.utils import cpu_has_amx_support
 
-from sglang_omni.models.fishaudio_drama3 import quantization
+from sglang_omni.models.fishaudio_drama3 import engine_builder, quantization
 from sglang_omni.models.fishaudio_drama3.engine_builder import Drama3EngineBuilder
 from sglang_omni.models.fishaudio_drama3.quantization import (
     ExpertDenseInt4Config,
     ExpertFp8Config,
 )
 from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.scheduling.stage_kv_budget import (
+    consume_stage_kv_cache_bytes,
+    stage_kv_cache_budget,
+)
 
 CONTEXT_LENGTH = 1024
 GROUP_SIZE = 128
@@ -74,6 +78,36 @@ def pack_int4(
 
 def relative_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
     return ((actual.float() - expected).norm() / expected.norm()).item()
+
+
+@pytest.mark.parametrize(
+    ("is_cpu", "written_tokens", "kv_cache_bytes", "expected"),
+    [
+        (True, None, None, 3 * CONTEXT_LENGTH),
+        (True, 4096, None, 4096),
+        (True, None, 2 * 1024**3, None),
+        (False, None, None, None),
+    ],
+)
+def test_cpu_kv_pool_holds_one_context_per_running_request(
+    monkeypatch: pytest.MonkeyPatch,
+    is_cpu: bool,
+    written_tokens: int | None,
+    kv_cache_bytes: int | None,
+    expected: int | None,
+) -> None:
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: is_cpu)
+    builder = Drama3EngineBuilder(context_length=CONTEXT_LENGTH, max_running_requests=8)
+    overrides: dict[str, object] = {
+        "max_running_requests": 3,
+        "max_total_tokens": written_tokens,
+    }
+
+    with stage_kv_cache_budget("tts_engine", kv_cache_bytes):
+        builder.adjust_overrides(overrides)
+        consume_stage_kv_cache_bytes()
+
+    assert overrides["max_total_tokens"] == expected
 
 
 def test_sglangs_cpu_registry_resolves_both_checkpoints(
