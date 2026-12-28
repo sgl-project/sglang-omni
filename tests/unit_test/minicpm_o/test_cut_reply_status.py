@@ -12,12 +12,13 @@ from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
 from sglang_omni.models.minicpm_o.talker_session import TalkerAdapter
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.serve.realtime.output import ResponseFinished
+from tests.unit_test.fixtures.minicpm_o_sessions import (
+    HIDDEN_SIZE,
+    TALKER_MAX_REQUEST_LENGTH,
+    talker_model,
+)
 
 IDENTITY = SessionIdentity("session", 0)
-HIDDEN_SIZE = 4
-CODEC_VOCAB_SIZE = 16
-# note (0xtoward): The checkpoint's talker request limit; these few units never roll the history over.
-TALKER_MAX_REQUEST_LENGTH = 4095
 
 
 class Unit(NamedTuple):
@@ -48,17 +49,6 @@ FULL = CODEC_CHUNK_SIZE
 REPLY = Unit(True, FULL)
 OWING_TURN_END = Unit(True, FULL, is_model_turn_end=True)
 SILENT_RESET = Spoken(False, 0, False, False, reset_history=True)
-
-
-def talker_model() -> SimpleNamespace:
-    return SimpleNamespace(
-        codec_eos_id=CODEC_VOCAB_SIZE - 1,
-        num_audio_tokens=CODEC_VOCAB_SIZE,
-        emb_text=torch.nn.Embedding(8, HIDDEN_SIZE),
-        projector_semantic=torch.nn.Linear(HIDDEN_SIZE, HIDDEN_SIZE),
-        audio_bos_token_id=1,
-        normalize_projected_hidden=True,
-    )
 
 
 def run_talker(units: list[Unit]) -> list[Spoken]:
