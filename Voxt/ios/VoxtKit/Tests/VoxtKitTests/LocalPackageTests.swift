@@ -444,7 +444,8 @@ extension LocalEnginesTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
             let downloader = try #require(ModelDownloader.forBuild(catalog: build.catalogData, baseURL: build.base.absoluteString,
-                                                                   models: models, root: root.appendingPathComponent("staging"), configuration: configuration))
+                                                                   models: models, root: root.appendingPathComponent("staging"), configuration: configuration,
+                                                                   freeBytes: unlimitedFreeBytes))
             LocalInstall.register(models: models, downloaded: downloader.readyFolder, refused: { ModelDownloader.refusedCleanup(in: models, catalog: build.catalogData) })
             return downloader
         }
