@@ -93,7 +93,7 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovHidden
 	case card && a.answer.inserting:
 		return ovHidden
-	case live && !a.answer.open && usesRecordingPreview(snapshot):
+	case live && !a.answer.open && !a.box.open && !a.writingAnswer() && usesRecordingPreview(snapshot):
 		// Translate and Rewrite write over the transcription preview. Do not
 		// close it for a working capsule or a streaming card too early.
 		return ovRecording

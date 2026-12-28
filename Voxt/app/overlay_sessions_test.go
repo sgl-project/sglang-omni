@@ -286,7 +286,7 @@ func TestOverlayCheckSteps(t *testing.T) {
 			want[st.name] = ovAnswer
 		}
 		if st.name == "draft" {
-			want[st.name] = ovRecording // selected-text Translate writes in its preview first
+			want[st.name] = ovAnswer // selected-text Translate streams into the card
 		}
 	}
 	var first mygo.Rectangle

@@ -154,18 +154,21 @@ func TestSettingsPlaceAfterADrag(t *testing.T) {
 	}
 }
 
-// TestLongSourceOpensWide: selected Translate keeps its preview while the
-// answer is written, then opens a card as wide as the long result needs.
+// TestLongSourceOpensWide: selected Translate streams into the card and
+// reserves the wide face for the long source before the result arrives.
 func TestLongSourceOpensWide(t *testing.T) {
 	source := strings.Repeat("The release moves to Thursday. ", 12)
 	for _, tc := range []struct {
 		draft string
 		wantW int
-	}{{"发布", layout.AnswerW}, {strings.Repeat("发布推迟到周四。", 30), layout.CardLongW}} {
+	}{{"发布", layout.CardLongW}, {strings.Repeat("发布推迟到周四。", 30), layout.CardLongW}} {
 		a, _, _ := newTestApp(t)
 		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Card: true, Selection: source, Draft: tc.draft})
-		if a.ov.mode != ovRecording {
-			t.Errorf("with %d characters written: %s, want the transcription preview", len([]rune(tc.draft)), a.ov.mode)
+		if a.ov.mode != ovAnswer {
+			t.Errorf("with %d characters written: %s, want the streaming answer card", len([]rune(tc.draft)), a.ov.mode)
+		}
+		if card := a.cachedCard(); !card.Writing || !strings.HasPrefix(tc.draft, cardTextForTest(card)) {
+			t.Errorf("with %d characters written: card %q (writing %v), want the streamed draft", len([]rune(tc.draft)), cardTextForTest(card), card.Writing)
 		}
 		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Card: true,
 			Selection: source, Result: tc.draft, Delivery: deliver.ReasonCard})

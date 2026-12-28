@@ -240,9 +240,9 @@ func flowSettings(st *settings.Settings) {
 
 // TestOverlayFlows: every flow from its shortcut to its result, each step
 // of the overlay recorded (10-15, third round): the anchor never moves.
-// Translate and Rewrite keep the transcription preview until the answer card,
-// while Transcribe still ends on its working capsule. No flow goes back to a
-// pill after its card. A follow-up stays in its card.
+// Translate and Rewrite stream into the answer card, while Transcribe still
+// ends on its working capsule. No flow goes back to a pill after its card.
+// A follow-up stays in its card.
 func TestOverlayFlows(t *testing.T) {
 	want := map[string]string{
 		"transcribe":                    "recording working",
@@ -251,9 +251,9 @@ func TestOverlayFlows(t *testing.T) {
 		"translate-speech-not-inserted": "recording answer",
 		"translate-selection":           "recording answer", // the card's Replace
 		"translate-selection-readonly":  "recording answer",
-		"rewrite":                       "recording answer",
-		"rewrite-selection":             "recording answer",
-		"rewrite-no-card":               "recording",
+		"rewrite":                       "answer",
+		"rewrite-selection":             "answer",
+		"rewrite-no-card":               "",
 		"follow-up":                     "answer",
 	}
 	for _, fl := range overlayFlows() {

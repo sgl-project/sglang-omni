@@ -5,13 +5,12 @@
     "revision": 2,
     "session_id": "shot30",
     "state": "composing",
-    "mode": "recording",
+    "mode": "answer",
     "pill": {
-      "kind": "translate",
-      "title": "翻译中",
-      "working_label": "翻译中",
-      "lang_text": "→ 简体中文",
-      "elapsed_text": "0:00",
+      "kind": "",
+      "title": "",
+      "working_label": "",
+      "elapsed_text": "",
       "levels": [
         0,
         0,
@@ -33,8 +32,70 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_think": false,
-      "cancel_tip": "取消 Esc"
+      "can_think": false
+    },
+    "card": {
+      "id": "shot30",
+      "kind": "translate",
+      "title": "翻译",
+      "target_name": "Slack",
+      "language": "zh-Hans",
+      "language_label": "简体中文",
+      "thinking": {},
+      "size_step": 0,
+      "levels": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "blocks": null,
+      "live": [
+        {
+          "key": "live-answer",
+          "kind": "body",
+          "turn": 0,
+          "text": "goroutine 是由 Go 运行时管理的",
+          "live": true,
+          "selectable": true
+        },
+        {
+          "key": "",
+          "kind": "",
+          "turn": 0,
+          "text": "",
+          "selectable": false
+        }
+      ],
+      "live_count": 1,
+      "busy": true,
+      "recording": false,
+      "writing": true,
+      "conversation": false,
+      "failed": false,
+      "copied": false,
+      "heard": false,
+      "can_insert": false,
+      "can_copy": false,
+      "can_follow_up": false,
+      "can_stop": false,
+      "can_stop_answer": true,
+      "can_retry": false,
+      "can_language": false,
+      "show_thinking": false,
+      "can_think": false
     }
   },
   "session_ui": {

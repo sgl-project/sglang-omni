@@ -126,7 +126,7 @@ func cardCheckSteps(lang string) []ovCheckStep {
 		return func(a *app) { a.sess = s; a.openAnswer(s) }
 	}
 	return []ovCheckStep{
-		// The model writes: selected text keeps its preview until the result.
+		// The model writes: selected text streams into the answer card.
 		{"draft", func(a *app) {
 			a.answer, a.followUp = answerCard{}, ""
 			a.sess = tr(lang+"-t1", session.Composing, "", string([]rune(short)[:len([]rune(short))/2]), lang)

@@ -88,9 +88,9 @@ func TestRewritePage(t *testing.T) {
 	openInstructions(t, a, tt)
 }
 
-// TestOverlayWriting: selected-text and speech Translate keep the transcription
-// preview until the answer card, a failure waits in the card with Try again,
-// and a follow-up records over the card.
+// TestOverlayWriting: selected-text and speech Translate stream into the
+// answer card, a failure waits in the card with Try again, and a follow-up
+// records over the card.
 func TestOverlayWriting(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	previewH := layout.PillH
@@ -108,13 +108,11 @@ func TestOverlayWriting(t *testing.T) {
 		t.Errorf("selection %s %dx%d %q text %q", a.ov.mode, a.ov.w, a.ov.h, a.ov.projection.view.Pill.Title, liveLineText(a.sess))
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你好", Card: true, TargetLanguage: "zh-Hans"})
-	if a.ov.mode != ovRecording || a.ov.h != previewH || a.ov.projection.view.Pill.Title != "Translating" {
-		t.Errorf("streaming selection left the preview: %s %dx%d %+v", a.ov.mode, a.ov.w, a.ov.h, a.ov.projection.view.Pill)
+	if a.ov.mode != ovAnswer {
+		t.Errorf("the selection's draft did not stream into the card: %s", a.ov.mode)
 	}
-	// The preview stays put while the draft arrives; the pill line keeps the
-	// selection, not the draft.
-	if v := a.cardNow(); a.ov.mode != ovRecording || a.answer.open || v.writing || v.text != "" || liveLineText(a.sess) != "Hi" {
-		t.Errorf("the draft before the answer card: %s %+v text %q", a.ov.mode, v, liveLineText(a.sess))
+	if v := a.cardNow(); !v.writing || v.text != "你好" {
+		t.Errorf("the streaming selection: %+v", v)
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Selection: "Hi", Result: "你好", Card: true, Delivery: deliver.ReasonCard, TargetLanguage: "zh-Hans"})
 	if !a.answer.open || a.answer.input.Selection != "Hi" || a.answer.lang != "zh-Hans" {

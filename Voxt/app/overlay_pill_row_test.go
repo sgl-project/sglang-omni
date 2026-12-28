@@ -149,8 +149,9 @@ func TestPillHasNoRecordingTime(t *testing.T) {
 }
 
 // TestLivePreviewWorkingTitle keeps the status centered even when Cancel appears.
+// Translate's recording preview is covered by TestSelectedTextTranslationKeepsPreview.
 func TestLivePreviewWorkingTitle(t *testing.T) {
-	for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+	for _, kind := range []store.Kind{store.KindTranscribe} {
 		a, _, _ := newTestApp(t)
 		s := session.Snapshot{ID: "voice", State: session.Recording, Kind: kind, Partial: "Meet at three"}
 		snap(a, s)

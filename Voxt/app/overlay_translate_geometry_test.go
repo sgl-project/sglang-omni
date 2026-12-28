@@ -19,9 +19,9 @@ type translateGeometryFrame struct {
 }
 
 // TestSelectedTranslationGeometrySequence records the overlay through a
-// selected translation and its redo. One transcription-width preview says
-// Translating, without a working capsule or a hidden frame, and expands into
-// the answer card only when the result arrives.
+// selected translation and its redo. The preview is stable before the first
+// words, then the answer card streams them without a working capsule or a
+// hidden frame and keeps its geometry when the result arrives.
 func TestSelectedTranslationGeometrySequence(t *testing.T) {
 	for _, liveLines := range []bool{false, true} {
 		t.Run(fmt.Sprintf("live-lines-%v", liveLines), func(t *testing.T) {
@@ -61,6 +61,17 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 				}
 				return frame
 			}
+			stream := func(step, draft string) translateGeometryFrame {
+				frame := record(step)
+				if frame.mode != ovAnswer {
+					t.Errorf("%s: mode=%s, want the streaming answer card: %+v", step, frame.mode, sequence)
+				}
+				card := a.cachedCard()
+				if shown := cardTextForTest(card); !card.Writing || shown == "" || !strings.HasPrefix(draft, shown) {
+					t.Errorf("%s: card shows %q (writing %v), want the streamed draft %q", step, shown, card.Writing, draft)
+				}
+				return frame
+			}
 			checkResult := func(step string, streamed, done translateGeometryFrame) {
 				t.Helper()
 				if done.w != streamed.w || done.h != streamed.h || done.x != streamed.x || done.y != streamed.y {
@@ -81,7 +92,7 @@ func TestSelectedTranslationGeometrySequence(t *testing.T) {
 			for _, n := range []int{8, 64, 152} {
 				s.Draft = strings.Repeat("早上好，团队。", n)
 				snap(a, s)
-				preview("stream")
+				stream("stream", s.Draft)
 			}
 			s.State, s.Result, s.Delivery = session.Done, s.Draft, deliver.ReasonCard
 			snap(a, s)
