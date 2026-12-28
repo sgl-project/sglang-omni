@@ -6,23 +6,32 @@ import asyncio
 import collections
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 
 import httpx
 from gateway.config import settings
 from gateway.executor.requests import (
     executor_headers,
+    model_call,
     request_key,
     screen_upload,
     sse_lines,
     sse_payload,
+    with_call_id,
 )
+from gateway.tool_calls import action_choices
 
 # Send a screenshot taken while a click settles. A step that would send the same request then uses the finished reply, and one with the same screenshot only decodes.
 DRAFT_STEPS = settings.draft_steps
 # When the early frames of a settle are taken. Many pages have finished in the first one; the second one takes its place if the page went on changing.
 PREFILL_AT_S = (0.0, 0.125)
+# The same for a hosted endpoint, where a frame is sent only if the click changed the page, the frame before looks the same and nothing is loading. Of 245 clicks on 24 public sites, 74 would send one, and 7 of these would go unused.
+HOSTED_FRAMES_AT_S = (0.0, 0.06, 0.125, 0.25)
 LOADS_TIMEOUT_S = 0.2
+ADMISSION_RECHECK_DELAY_S = 0.040
+ADMISSION_RECHECK_TIMEOUT_S = 0.020
+ADMISSION_RECHECK_MARGIN_S = 0.010
 # Note (Jiaxin Deng): a request between two chunks of its prefill is in none of the request counts, only in the tokens.
 LOAD_COUNTS = (
     "num_running_reqs",
@@ -42,7 +51,8 @@ def carries_text(line: str) -> bool:
         except json.JSONDecodeError:
             return False
     return not data.get("error") and any(
-        (choice.get("delta") or {}).get("content") for choice in data.get("choices", [])
+        (choice.get("delta") or {}).get("content")
+        for choice in action_choices(data.get("choices", []))
     )
 
 
@@ -60,7 +70,7 @@ def finished(lines: list[str]) -> bool:
     reasons = [
         choice.get("finish_reason")
         for data in chunks
-        for choice in data.get("choices", [])
+        for choice in action_choices(data.get("choices", []))
     ]
     return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
 
@@ -129,8 +139,11 @@ class FramePrefill:
     replies: dict[bytes, DraftReply] = field(default_factory=dict)
     # Whether the request may write its whole reply, for a step that turns out to send the same one.
     drafts = True
+    # When settle takes its early frames, and whether it sends one only once the page has answered and is still.
+    frames_at_s = PREFILL_AT_S
+    waits_for_still_page = False
 
-    def warm(self, body: dict) -> None:
+    def warm(self, body: dict, *, retry_until: float | None = None) -> None:
         """Sends a request early, in place of the one before it, whose screen has changed since."""
         key = request_key(body)
         if key in self.inflight or key in self.warmed:
@@ -141,39 +154,91 @@ class FramePrefill:
             self.close()
         reply = self.replies[key] = DraftReply()
         reply.writing = self.inflight[key] = asyncio.create_task(
-            self.send(key, body, reply, is_replacing)
+            self.send(key, body, reply, is_replacing, retry_until=retry_until)
         )
 
     async def busy(self) -> bool:
         """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
+        return await self.load_busy(LOADS_TIMEOUT_S) is True
+
+    async def load_busy(self, timeout_s: float) -> bool | None:
+        """Return the reported load, or None when idle cannot be confirmed."""
         reply = await self.client.get(
             f"{self.base_url}/loads",
             headers=executor_headers(self.key_variable),
-            timeout=LOADS_TIMEOUT_S,
+            timeout=timeout_s,
         )
         try:
             loads = reply.json()["loads"] if reply.is_success else []
-            return any(load.get(count) for load in loads for count in LOAD_COUNTS)
+            if any(load.get(count) for load in loads for count in LOAD_COUNTS):
+                return True
+            required = ("num_running_reqs", "num_waiting_reqs", "num_total_tokens")
+            if (
+                reply.status_code == 200
+                and isinstance(loads, list)
+                and loads
+                and all(
+                    isinstance(load, dict)
+                    and all(count in load and load[count] == 0 for count in required)
+                    and all(load[count] == 0 for count in LOAD_COUNTS if count in load)
+                    for load in loads
+                )
+            ):
+                return False
+            return None
         except (ValueError, KeyError, TypeError, AttributeError):
-            return False
+            return None
 
     async def send(
-        self, key: bytes, body: dict, draft: DraftReply, is_replacing: bool
+        self,
+        key: bytes,
+        body: dict,
+        draft: DraftReply,
+        is_replacing: bool,
+        *,
+        retry_until: float | None = None,
     ) -> None:
         try:
             # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
             if not is_replacing and await self.busy():
-                return
+                loop = asyncio.get_running_loop()
+                if (
+                    retry_until is None
+                    or retry_until - loop.time()
+                    < ADMISSION_RECHECK_DELAY_S + ADMISSION_RECHECK_TIMEOUT_S
+                ):
+                    return
+                await asyncio.sleep(ADMISSION_RECHECK_DELAY_S)
+                remaining_s = retry_until - loop.time()
+                if remaining_s <= 0:
+                    return
+                try:
+                    async with asyncio.timeout(
+                        min(remaining_s, ADMISSION_RECHECK_TIMEOUT_S)
+                    ):
+                        load_busy = await self.load_busy(
+                            min(remaining_s, ADMISSION_RECHECK_TIMEOUT_S)
+                        )
+                except (TimeoutError, httpx.HTTPError):
+                    return
+                if load_busy is not False or loop.time() >= retry_until:
+                    return
             else:
-                draft.is_sent = True
-                self.sent += 1
+                pass
+            draft.is_sent = True
+            self.sent += 1
             # Streamed, so closing the connection aborts a cancelled prefill on the server.
             async with (
                 screen_upload(self.emit),
+                model_call("draft") if self.drafts else nullcontext() as call_id,
                 self.client.stream(
                     "POST",
                     f"{self.base_url}/chat/completions",
-                    json=body if self.drafts else {**body, "max_tokens": 1},
+                    json=(
+                        with_call_id(body, call_id, self.base_url)
+                        if call_id is not None
+                        else {**body, "max_tokens": 1}
+                    ),
                     headers=executor_headers(self.key_variable),
                 ) as reply,
             ):
@@ -230,3 +295,14 @@ class FramePrefill:
             else:
                 pass
         self.inflight.clear()
+
+
+class HostedDraft(FramePrefill):
+    """At most one early request for each wait, as a hosted endpoint may charge for one that no step uses."""
+
+    frames_at_s = HOSTED_FRAMES_AT_S
+    waits_for_still_page = True
+
+    async def busy(self) -> bool:
+        """A hosted endpoint does not report its load, and asking takes a round trip."""
+        return False

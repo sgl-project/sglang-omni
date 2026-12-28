@@ -10,7 +10,7 @@
       "All",
       "Transcribe",
       "Translate",
-      "Ask"
+      "Rewrite"
     ],
     "keep_history": true,
     "settings_available": true,
@@ -19,9 +19,9 @@
     "empty": {
       "search": false,
       "kind": "rewrite",
-      "title": "No answers yet",
+      "title": "No rewrites yet",
       "body": "Answers show up here with your instruction",
-      "action_label": "Set up Ask"
+      "action_label": "Set up Rewrite"
     }
   }
 }

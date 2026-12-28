@@ -17,6 +17,7 @@ import uvicorn
 from fastapi import FastAPI
 from gateway import config
 from gateway.child_process import is_credential
+from gateway.model_profiles import model_profile
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
@@ -50,18 +51,21 @@ class StartLine(BaseModel):
 
 
 class Command(BaseModel):
-    """Every later line: one of the three."""
+    """Every later line has one of these."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     mic: bool | None = None
     hold: bool | None = None
     stop: Literal[True] | None = None
+    # For a shortcut that both stops a task and turns the microphone on or off: the value is for the microphone.
+    stop_or_mic: bool | None = None
+    stop_keys: str | None = Field(None, max_length=100)
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
-        if [self.mic, self.hold, self.stop].count(None) != 2:
-            raise ValueError("Give one of mic, hold and stop")
+        if len(self.model_dump(exclude_none=True)) != 1:
+            raise ValueError("Give one command")
         else:
             return self
 
@@ -113,7 +117,7 @@ def set_credentials(key: str) -> None:
             pass
     settings = config.settings
     os.environ["EXECUTOR_API_KEY"] = key
-    if settings.vision_model.startswith("claude-"):
+    if model_profile(settings.vision_model).anthropic_api:
         os.environ["ANTHROPIC_API_KEY"] = key
         os.environ["ANTHROPIC_BASE_URL"] = settings.vision_base_url.removesuffix("/v1")
     else:
@@ -230,8 +234,25 @@ class SupervisedServer(uvicorn.Server):
         elif command.stop:
             # Past the queue: a stop does not wait for a microphone that opens or a hold that begins.
             self.loop.call_soon_threadsafe(self.gateway.on_input, True)
+        elif command.stop_or_mic is not None:
+            self.loop.call_soon_threadsafe(self.stop_or_set_mic, command.stop_or_mic)
+        elif command.stop_keys is not None:
+            self.loop.call_soon_threadsafe(
+                self.gateway.set_stop_keys, command.stop_keys
+            )
         else:
             self.loop.call_soon_threadsafe(self.commands.put_nowait, command)
+
+    def stop_or_set_mic(self, on: bool) -> None:
+        if not self.gateway.is_working():
+            self.commands.put_nowait(Command(mic=on))
+            return
+        self.gateway.on_input(True)
+        # The supervisor expects to hear of the microphone, which stays as it is.
+        if self.gateway.mic_pending:
+            self.owes_mic_event = True
+        else:
+            self.report_mic(self.gateway.mic_active)
 
     def let_go_of_mouse(self) -> None:
         """For a stuck event loop, whose task cannot end its own click or drag."""

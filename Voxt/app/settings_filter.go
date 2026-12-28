@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -25,9 +26,19 @@ var settingsFind struct {
 	reveal bool
 }
 
+// settingsSearchIndexing builds another section for global results: matches
+// are collected, but their controls stay hidden and do not join Find's count.
+var (
+	settingsSearchIndexing     bool
+	settingsSearchIndexResults []string
+)
+
 // settingsName is a row's or heading's name, the matches of Find in
 // settings marked.
 func settingsName(c *ui.Context, name string) ui.Element {
+	if settingsSearchIndexing {
+		return ui.Text(c, name)
+	}
 	f := &settingsFind
 	m := len(findFolded(name, f.query))
 	if m == 0 {
@@ -52,9 +63,53 @@ func settingsSearchShows(parts ...string) bool {
 		return false
 	}
 	if settingsSearchQuery != "" {
-		settingsSearchHits++
+		if settingsSearchIndexing {
+			settingsSearchIndexResults = append(settingsSearchIndexResults, parts[0])
+		} else {
+			settingsSearchHits++
+		}
 	}
 	return true
+}
+
+// settingsGlobalSearchResults lists matches from every section except the one
+// already showing. Choosing one keeps the query, so the destination shows and
+// locates the same row through the section's own search.
+func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	query := strings.TrimSpace(local.Form.search)
+	// Typing changes the form after this frame's model; the next frame has
+	// every other section's state.
+	if query == "" || state.SearchSectionStates == nil {
+		return
+	}
+	current := strings.TrimPrefix(state.Path, "/")
+	for _, section := range state.Sections {
+		if section.ID == current {
+			continue
+		}
+		savedQuery := settingsSearchQuery
+		settingsSearchQuery = query
+		settingsSearchIndexing = true
+		settingsSearchIndexResults = nil
+		ui.Column(c.Key("settings-search-index-" + section.ID)).Invisible().Height(0).Children(func() {
+			settingsSectionContent(c, section.ID, state, actions, local)
+		})
+		results := settingsSearchIndexResults
+		settingsSearchIndexResults = nil
+		settingsSearchQuery = savedQuery
+		if len(results) != 0 {
+			id := section.ID
+			settingGroup(c, section.Title, func() {
+				for i, title := range results {
+					navRowMark(c, "settings-search-result-"+id+"-"+strconv.Itoa(i), title, "", "", nil, func() {
+						local.Form.find.cur, local.Form.find.step = 0, 1
+						actions.navigate("/settings/" + id)
+					})
+				}
+			})
+		}
+		settingsSearchIndexing = false
+	}
 }
 
 // settingsTextMatches reports whether every word of query is in parts, or

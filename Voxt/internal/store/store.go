@@ -375,6 +375,8 @@ type Meetings interface {
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
 	ReplaceSegments(ctx context.Context, seq int64, src SegmentSource, segs []MeetingSegment) error
+	// FillSpeakerLabels only fills empty remote labels on an unchanged recording.
+	FillSpeakerLabels(context.Context, Meeting, []MeetingSegment, map[int]string) (bool, error)
 	// SaveMatchedTracks saves both tracks together only if the meeting still
 	// has the same recording, names and transcript as when matching started.
 	SaveMatchedTracks(ctx context.Context, before Meeting, previous []MeetingSegment, tracks map[SegmentSource]MatchedTrack) (bool, error)

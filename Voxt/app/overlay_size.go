@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
@@ -57,7 +58,7 @@ func linesWrap(pill *sessionPillViewState, w int) float32 {
 }
 
 // linesFace is the bar's size with text in lines, its row rowW wide: as
-// high as the text, up to ten whole lines or the size the user dragged it
+// high as the text, up to eight whole lines or the size the user dragged it
 // to.
 func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionOverlayLayoutInput) (int, int, bool) {
 	w, most := max(layout.LinesW, rowW), layout.LinesHeight(layout.LinesMax*layout.LineH)
@@ -130,7 +131,11 @@ func pillRowFit(pill *sessionPillViewState, scene float32, measure func(ovSized)
 		add(min(scene, layout.SceneMaxW))
 	}
 	if pill.LangText != "" {
-		add(chipW(width(langText(pill.LangText))))
+		chip := chipW(width(langText(pill.LangText)))
+		if pill.Title == pill.WorkingLabel {
+			chip -= langArrowW // the working title has no language menu arrow
+		}
+		add(chip)
 	}
 	add(layout.CtrlW)
 	if pill.TabHint != "" {
@@ -142,11 +147,16 @@ func pillRowFit(pill *sessionPillViewState, scene float32, measure func(ovSized)
 }
 
 // workingCapsuleW is the working capsule's width (pillWorkingCapsule): the
-// glowing word from layout.WorkPadX, and the cancel once the work is slow,
-// WorkGap apart.
+// glowing word from layout.WorkPadX, Use transcript while the language model
+// polishes, and the cancel once the work is slow, WorkGap apart.
 func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32, bool)) (int, bool) {
 	w, exact := measure(glowText(pill.WorkingLabel))
 	row := float32(layout.WorkPadX) + w
+	if pill.CanSkip {
+		skip, skipExact := measure(pillSkipText())
+		exact = exact && skipExact
+		row += layout.WorkGap + pillSkipWidth(skip)
+	}
 	if !pill.Slow {
 		return int(math.Ceil(float64(row + layout.WorkPadX))), exact
 	}
@@ -156,6 +166,21 @@ func workingCapsuleW(pill *sessionPillViewState, measure func(ovSized) (float32,
 
 func glowText(text string) ovSized { return ovSized{text, layout.WorkSize, 500, 0, "", 0} }
 
+// pillSkipText matches cardPrimary's cardLabel, so the native width and the
+// button drawn in the pill use the same measurement.
+func pillSkipText() ovSized {
+	return ovSized{i18n.T("Use transcript"), layout.CardHintSize, 600, 0, "", 0}
+}
+
+// pillSkipWidth includes cardPrimary's horizontal padding and border.
+func pillSkipWidth(textWidth float32) float32 { return textWidth + 20 }
+
+// pillSkipWidthAtMeasure is the drawn button's width at c's text scale.
+func pillSkipWidthAtMeasure(c *ui.Context) float32 {
+	w, _ := c.MeasureText(0, pillSkipText().span())
+	return pillSkipWidth(w)
+}
+
 // pillRowMax is the widest the pill's row is (the row holds the
 // mode, the quote, the hint and the languages; the live line under it
 // stays at most layout.LiveTextW).
@@ -164,14 +189,16 @@ const pillRowMax = 440 + langArrowW
 func noticeText(text string) ovSized { return ovSized{text, layout.NoticeSize, 0, 0, "", 0} }
 
 type sessionOverlayLayoutStyle struct {
-	Position    string  `json:"position"`
-	Opacity     float64 `json:"opacity"`
-	Radius      float64 `json:"radius"`
-	Margin      float64 `json:"margin"`
-	ShowTime    bool    `json:"show_time"`
-	LiveLines   bool    `json:"live_lines"`
-	Dark        bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
-	ReadingFont string  `json:"reading_font,omitempty"`
+	Position     string  `json:"position"`
+	Opacity      float64 `json:"opacity"`
+	Radius       float64 `json:"radius"`
+	Margin       float64 `json:"margin"`
+	ShowTime     bool    `json:"show_time"`
+	LiveLines    bool    `json:"live_lines"`
+	HideLiveText bool    `json:"hide_live_text,omitempty"`
+	Black        bool    `json:"black,omitempty"`
+	Dark         bool    `json:"dark,omitempty"` // note (luojiaxuan): settings.Overlay.Dark
+	ReadingFont  string  `json:"reading_font,omitempty"`
 }
 
 type sessionOverlayLayoutMemory struct {
@@ -191,6 +218,9 @@ type sessionOverlayLayoutInput struct {
 	PreviewHeights map[string]int
 	Reveal         bool
 	Resizing       bool // the recording bar's edge is held
+	// StablePreview keeps the preview's first width while its working title
+	// replaces the mode name.
+	StablePreview bool
 }
 
 // sessionOverlayLayoutFor computes the native face model without owning an
@@ -199,7 +229,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 	model := sessionOverlayLayout{
 		Radius: float32(input.Overlay.Radius), Alpha: layout.FaceAlpha(input.Overlay.Opacity),
 		ReadingFont: input.Overlay.ReadingFont,
-		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark,
+		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark, BlackFace: input.Overlay.Black,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
 		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, LiveHeight: input.Memory.LiveHeight, LiveFaceW: input.Memory.LiveFaceW, StreamHeight: input.Memory.StreamHeight,
 	}
@@ -227,6 +257,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		} else if card.Long {
 			width = min(max(width, layout.CardLongW), layout.CardFillW(input.WorkArea, input.Overlay.Margin))
 		}
+		if len(card.Sessions) > 0 && input.WorkArea.Width > 0 {
+			width = min(width, input.WorkArea.Width)
+		}
 		bodyMax := sessionOverlayCardBodyMax(card, input.WorkArea.Height, input.Overlay.Margin)
 		body, streamHeight, exact := sessionOverlayCardBodyHeight(state.SessionID, card, measureHeight, input.PreviewHeights, bodyMax, input.Memory.StreamHeight, width, input.Overlay.Dark, input.Overlay.ReadingFont)
 		if drawn, ok := input.Measured[cardContentKey(card, width-resultCloseSpace, input.Overlay.Dark, input.Overlay.ReadingFont)]; ok && !sessionCardGrowing(card) {
@@ -243,6 +276,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			body = fixed
 		}
 		model.Width, model.Height, model.Exact, model.StreamHeight = width, chrome+body, exact, streamHeight
+		if len(card.Sessions) > 0 && input.WorkArea.Height > 0 && model.Height > input.WorkArea.Height {
+			model.Height, model.CardScrolls = input.WorkArea.Height, true
+		}
 	case ovNotice:
 		model.Width, model.Height = layout.NoticeW, layout.PillH
 		if notice := state.Notice; notice != nil {
@@ -282,7 +318,12 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			var exact bool
 			model.Width, model.Height, exact = linesFace(pill, text, rowW, input)
 			if text == "" || hint {
-				model.Height = layout.PillH // the row alone, until the first word
+				// Reserve the first line while waiting, unless live text is off.
+				if input.Overlay.HideLiveText {
+					model.Height = layout.PillH
+				} else if !input.Resizing {
+					model.Height = layout.LiveH
+				}
 				break
 			}
 			model.Exact = model.Exact && exact
@@ -322,6 +363,12 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		}
 	} else if model.LiveID != state.SessionID {
 		model.LiveID, model.LiveWidth = "", 0
+	}
+	if input.StablePreview && state.Mode == ovRecording {
+		if input.Memory.LiveID == state.SessionID && input.Memory.LiveWidth > 0 {
+			model.Width = input.Memory.LiveWidth
+		}
+		model.LiveID, model.LiveWidth = state.SessionID, model.Width
 	}
 	if state.Mode != ovAnswer {
 		model.Radius = min(model.Radius, float32(model.Height)/2)

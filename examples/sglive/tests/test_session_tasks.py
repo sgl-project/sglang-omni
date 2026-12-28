@@ -30,7 +30,7 @@ from gateway.session import gateway as session_gateway
 from gateway.session import options, phrases, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.memory import EventKind, SessionMemory
-from patching import patch_all
+from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, async_playwright
 
@@ -140,8 +140,11 @@ def script_models(
     async def route_request(http, url, model, text, *context, **options) -> dict:
         return {"action": (routes or {}).get(text, "look")}
 
+    # Drafts make a separate model request outside Executor.deltas.
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(routing, "route_request", route_request)
+    monkeypatch.setattr(routing, "judge_for_task", judge_by(route_request))
 
 
 async def ask(gateway: Gateway, text: str) -> None:
@@ -220,14 +223,181 @@ def test_an_order_is_sent_once_across_a_reconnect(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("replace", [False, True])
+def test_double_click_on_review_does_not_pay(
+    monkeypatch: pytest.MonkeyPatch, replace: bool
+) -> None:
+    """The second click on Review order used to press Pay without asking."""
+    redraw = "this.replaceWith(this.cloneNode(true))" if replace else ""
+    content = f"""<button style="position:fixed;inset:0" onclick="
+        if (this.textContent === 'Pay $20') orders++;
+        else {{ this.textContent = 'Pay $20'; {redraw} }}
+    ">Review order</button><script>let orders = 0</script>"""
+
+    async def run() -> None:
+        async with session(content, [False]) as (gateway, client, page):
+            action = "double 500 500 Review order"
+
+            async def reply(prompt: str, step: int) -> str:
+                return action if step == 1 else "done"
+
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Show the order for review.")
+            assert await page.inner_text("button") == "Pay $20"
+            assert await page.evaluate("orders") == 0
+            assert not client.of("confirm_request")
+            assert client.of("action")[0]["status"] == "uncertain"
+
+            action = "click 500 500 Pay $20"
+            await ask(gateway, "Pay for the order.")
+            assert len(client.of("confirm_request")) == 1
+            assert client.of("declined")
+            assert await page.evaluate("orders") == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "role,before,after,clicks,questions",
+    [
+        ("row", "Documents", "Documents (selected)", [1, 2], 0),
+        ("button", "Open", "Open", [1, 2], 0),
+        ("button", "Review", "Confirm", [1], 0),
+        ("button", "Pay $20", "Pay $20", [1], 1),
+    ],
+)
+def test_double_click_on_a_redrawn_target(
+    monkeypatch: pytest.MonkeyPatch, role, before, after, clicks, questions
+) -> None:
+    """Selection can redraw a file row. A new button needs its own action."""
+    content = f"""<div role="{role}" style="position:fixed;inset:0">{before}</div>
+<script>const clicks = []; document.onclick = e => {{
+    clicks.push(e.detail);
+    e.target.textContent = "{after}";
+    e.target.replaceWith(e.target.cloneNode(true));
+}}</script>"""
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"double 500 500 {before}" if step == 1 else "done"
+
+    async def run() -> None:
+        async with session(content, [True]) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            await ask(gateway, f"Double-click {before}.")
+            assert await page.evaluate("clicks") == clicks
+            assert len(client.of("confirm_request")) == questions
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words,verdict,answer,late",
+    [
+        ("SGLive, what is 17 plus 26?", "ignore", "43", False),
+        ("SGLive, is Paris in France?", "ignore", "Yes", False),
+        ("SGLive, what type of animal is a whale?", "ignore", "A mammal", False),
+        ("SGLive, type how many days are in a year", "ignore", None, False),
+        ("SGLive, what is 2.5 times four?", "ignore", "10", False),
+        ("小助手，输入法是软件吗？", "other", "是的。", False),
+        ("小助手，巴黎在法国吗？", "other", "是的。", False),
+        ("小助手，水的沸点是多少", "ignore", "100 摄氏度", False),
+        ("小助手，两个小时是多少分钟？", "other", "120 分钟", False),
+        ("SGLive, how many days are in a week?", "other", "Seven", True),
+        ("SG Live. What is ten plus five?", "ignore", "15", True),
+        ("SGLive, what is 12 divided by 6?", "ignore", "2", False),
+        ("S. G. Live, what is ten plus five?", "ignore", "15", False),
+        ("S G Live, what is ten plus five?", "ignore", "15", False),
+        ("小助手。三小时是多少分钟？", "other", "180 分钟", False),
+        ("Nora, what is 17 plus 26?", "ignore", None, False),
+        ("SGLive.", "ignore", None, False),
+        ("小助手，", "ignore", None, False),
+        ("小助手，师傅，一小时多少秒？", "ignore", None, False),
+    ],
+)
+def test_a_spoken_question_does_not_hold_the_next_click(
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    verdict: str,
+    answer: str | None,
+    late: bool,
+) -> None:
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                assert words not in prompt
+                if step == 2:
+                    await hear(gateway)
+                elif step == 3 and gateway.pending and not late:
+                    await asyncio.wait_for(gateway.pending, timeout=3)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done"
+                )
+
+            async def respond(url: str, *, json: dict, headers: dict) -> httpx.Response:
+                assert "tools" not in json
+                system, question = json["messages"]
+                assert system["role"] == "system" and "First" not in system["content"]
+                assert question == {
+                    "role": "user",
+                    "content": re.split(r"(?:Live|小助手)[，,。.]", words, 1)[
+                        1
+                    ].strip(),
+                }
+                assert gateway.executor.may_act.is_set()
+                await page.wait_for_function("clicks.length === 2", timeout=2000)
+                if late:
+                    await asyncio.wait_for(asyncio.shield(gateway.task), timeout=3)
+                else:
+                    pass
+                return httpx.Response(
+                    200,
+                    request=httpx.Request("POST", url),
+                    json={
+                        "choices": [
+                            {
+                                "finish_reason": "stop",
+                                "message": {"content": f"ANSWER: {answer}"},
+                            }
+                        ]
+                    },
+                )
+
+            gateway.transcribe = AsyncMock(return_value=words)
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value=verdict)
+            )
+            post = AsyncMock(side_effect=respond)
+            monkeypatch.setattr(gateway.http, "post", post)
+            await ask(gateway, "Press First and then Second")
+            if gateway.pending:
+                await asyncio.wait_for(gateway.pending, timeout=3)
+            else:
+                pass
+            assert await page.evaluate("clicks") == ["First", "Second"]
+            assert not gateway.waiting and gateway.offer is None
+            assert not client.of("stopped") and not client.of("error")
+            assert post.await_count == int(answer is not None)
+            assert all(
+                event.get("side_answer") for event in client.of("assistant_message")
+            )
+            assert [event["text"] for event in client.of("assistant_message")] == (
+                [answer] if answer else []
+            )
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_progress_between_two_clicks(
     monkeypatch: pytest.MonkeyPatch, enabled: bool
 ) -> None:
-    """Only an active screen task can offer the router a progress tool."""
+    """A question about the running task is answered and the task goes on, with or without --task-progress."""
     options = config.from_command_line(["--task-progress"] if enabled else [])
     patch_all(monkeypatch, "session", "settings", options)
-    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     question = "还要多久？"
 
     def route(name: str) -> httpx.Response:
@@ -256,8 +426,13 @@ def test_progress_between_two_clicks(
             gateway.transcribe = AsyncMock(return_value=question)
             script_models(monkeypatch, reply)
             monkeypatch.setattr(routing, "route_request", router.route_request)
-            follow_up = route("progress" if enabled else "look")
-            post = AsyncMock(side_effect=[route("look"), follow_up, route("ignore")])
+            monkeypatch.setattr(routing, "judge_for_task", router.judge_for_task)
+            verdict = httpx.Response(
+                200,
+                request=httpx.Request("POST", options.executor_base_url),
+                json={"choices": [{"message": {"content": "progress"}}]},
+            )
+            post = AsyncMock(side_effect=[route("look"), verdict, route("ignore")])
             monkeypatch.setattr(gateway.http, "post", post)
             gateway.start_text("press first, then second", 0)
             original = gateway.pending
@@ -266,22 +441,16 @@ def test_progress_between_two_clicks(
                 await asyncio.wait_for(gateway.pending, timeout=10)
             else:
                 await asyncio.wait_for(gateway.task, timeout=10)
-            assert await page.evaluate("clicks") == (
-                ["First", "Second"] if enabled else ["First"]
-            )
-            assert (gateway.task is original) == enabled
-            if enabled:
-                (answer,) = client.of("assistant_message")
-                assert answer["kind"] == "progress" and answer["requested"]
-                assert "First" in answer["text"] and not client.of("stopped")
-            else:
-                assert client.of("stopped")[0]["reason"] == "superseded"
+            assert await page.evaluate("clicks") == ["First", "Second"]
+            assert gateway.task is original
+            (answer,) = client.of("assistant_message")
+            assert answer["kind"] == "progress" and answer["requested"]
+            assert "First" in answer["text"] and not client.of("stopped")
             await ask(gateway, question)
-            tools = [
-                {tool["function"]["name"] for tool in call.kwargs["json"]["tools"]}
-                for call in post.await_args_list
+            with_tools = [
+                "tools" in call.kwargs["json"] for call in post.await_args_list
             ]
-            assert ["progress" in names for names in tools] == [False, enabled, False]
+            assert with_tools == [True, False, True]
 
     asyncio.run(run())
 
@@ -451,7 +620,8 @@ def test_a_correction_late_in_a_long_session_keeps_the_rest_of_the_request(
                 await ask(gateway, "book a table in Paris for 4")
                 booked = "[city.value, guests.value]"
                 assert await page.evaluate(booked) == ["Paris", "4"]
-                for number in range(3):
+                # The router keeps three earlier instructions in addition to the latest events.
+                for number in range(4):
                     await ask(gateway, f"press the buttons, round {number}")
                 await reconnect()
                 if is_wrong:
@@ -484,6 +654,32 @@ def test_a_page_cannot_approve_what_it_asks_for(
             assert len(client.of("confirm_request")) == 1
             deleted = await page.evaluate("deleted")
             assert (deleted == []) is not is_wrong, deleted
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("index", [0, 3])
+def test_a_switch_to_a_missing_tab_is_answered_from_the_screen(
+    monkeypatch: pytest.MonkeyPatch, index: int
+) -> None:
+    async def run() -> None:
+        async with session("One") as (gateway, client, page):
+            gateway.tabs.pages.append(await page.context.browser.new_page())
+
+            async def reply(prompt: str, step: int) -> str:
+                return "done There are only two tabs."
+
+            async def route(*args, **options) -> dict:
+                return {"action": "switch_tab", "index": index}
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(routing, "route_request", route)
+            await ask(gateway, "go to the mail tab")
+            await asyncio.wait_for(gateway.task, timeout=30)
+            assert client.of("error") == []
+            answers = [event["answer"] for event in client.of("done")]
+            assert answers == ["There are only two tabs."]
+            assert gateway.tabs.index == 0
 
     asyncio.run(run())
 
@@ -574,6 +770,79 @@ def test_browser_accepts_the_key_names_of_the_desktop(
         async with session(content) as (gateway, _, page):
             await ask(gateway, f"Press {shortcut}")
             assert await page.evaluate("pressed") == pressed
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize(
+    ("shortcut", "pressed", "typed"),
+    [
+        ("Shift+g", "G KeyG shift", "G"),
+        ("shift + a", "A KeyA shift", "A"),
+        ("Shift+G", "G KeyG shift", "G"),
+        ("Alt+Shift+g", "G KeyG shift", ""),
+        ("Shift+/", "? Slash shift", "?"),
+        ("Shift+1", "! Digit1 shift", "!"),
+        ("Shift+=", "+ Equal shift", "+"),
+        ("Shift++", "+ Equal shift", "+"),
+        ("Shift+?", "? Slash shift", "?"),
+        # Without Shift the key stays as it is written.
+        ("g", "g KeyG", "g"),
+        ("/", "/ Slash", "/"),
+    ],
+)
+def test_browser_shift_with_a_key_presses_the_shifted_key(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, pressed: str, typed: str
+) -> None:
+    """Shift+g reached the page as g with Shift held, so a shortcut on G or ? did not run and a field got the lower-case letter."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = """<input><script>pressed=[];
+onkeydown=e=>pressed.push([e.key,e.code,...(e.shiftKey?['shift']:[])].join(' '))</script>"""
+        async with session(content) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"Press {shortcut}")
+            assert client.of("action")[0]["status"] == "succeeded"
+            assert (await page.evaluate("pressed"))[-1] == pressed
+            assert await page.input_value("input") == typed
+
+    asyncio.run(run())
+
+
+def test_browser_shifted_keys_are_those_of_the_same_key() -> None:
+    async def run() -> None:
+        content = (
+            "<script>pressed=[];onkeydown=e=>pressed.push([e.key,e.code])</script>"
+        )
+        async with session(content) as (_, _, page):
+            for plain, shifted in executor_browser.SHIFTED_KEYS.items():
+                await page.keyboard.press(chr(plain))
+                await executor_browser.press_shortcut(page, f"Shift+{chr(plain)}")
+                (_, code), *_, (key, shifted_code) = await page.evaluate(
+                    "pressed.splice(0)"
+                )
+                assert (key, shifted_code) == (chr(shifted), code)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
+@pytest.mark.parametrize("shortcut", ["Control+Shift+z", "ctrl+shift+Z"])
+def test_browser_redo_with_control_and_shift(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str
+) -> None:
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await page.keyboard.type("one")
+            await page.keyboard.press("ControlOrMeta+z")
+            assert await page.input_value("textarea") == ""
+            await ask(gateway, f"Press {shortcut}")
+            assert await page.input_value("textarea") == "one"
 
     asyncio.run(run())
 
@@ -685,6 +954,14 @@ def test_browser_keys_for_back_forward_and_reload(
         # The browser asks before it sends a form again, and before it leaves a page that asks to stay.
         ("F5", "ordered", False, True, "ordered once"),
         ("F5", "ordered", True, True, "ordered twice"),
+        ("F5", "ordered, then no content", False, True, "ordered once"),
+        ("F5", "ordered, then cancelled", False, True, "ordered once"),
+        ("F5", "ordered, then redirected", False, False, "empty again"),
+        ("F5", "ordered, then cache miss", False, True, "chrome-error"),
+        # A form with target=_blank: Playwright reports the window only after the request that sent the form.
+        ("F5", "ordered in a new tab", False, True, "ordered once"),
+        ("F5", "ordered in a new tab", True, True, "ordered twice"),
+        ("F5", "ordered in a new tab, redirected", False, False, "empty again"),
         ("Alt+ArrowLeft", "ordered", False, False, "form"),
         ("F5", "typed", False, True, "typed"),
         ("Alt+ArrowLeft", "typed", False, True, "typed"),
@@ -706,13 +983,15 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
     """F5 placed an order a second time, and dropped the text of a page that asks before it is left."""
     script_shortcut(monkeypatch, fast, shortcut)
     orders: list[str] = []
+    finish_response = threading.Event()
     note = (
         "<title>note</title><textarea></textarea><script>addEventListener("
         "'beforeunload',e=>{if(document.querySelector('textarea').value)e.preventDefault()})</script>"
     )
+    target = " target=_blank" if "new tab" in state else ""
     pages = {
         "/first": "<title>first</title>",
-        "/form": "<title>form</title><form method=post action=/order><button>Order</button></form>",
+        "/form": f"<title>form</title><form method=post action=/order{target}><button>Order</button></form>",
         "/note": note,
     }
 
@@ -723,15 +1002,28 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
         def show(self, body: str) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
+            if state == "ordered, then cache miss":
+                self.send_header("Cache-Control", "no-store")
+            else:
+                pass
             self.end_headers()
             self.wfile.write(body.encode())
 
         def do_GET(self) -> None:
             self.show(pages[self.path])
+            if self.path == "/note" and state == "ordered, then redirected":
+                finish_response.wait()
+            else:
+                pass
 
         def do_POST(self) -> None:
             orders.append(self.path)
-            self.show("<title>ordered</title>")
+            if state == "ordered in a new tab, redirected":
+                self.send_response(303)
+                self.send_header("Location", "/note")
+                self.end_headers()
+            else:
+                self.show("<title>ordered</title>")
 
     async def run(address: str) -> None:
         async with session("", [agreed]) as (gateway, client, page):
@@ -739,19 +1031,58 @@ def test_browser_asks_before_a_reload_or_a_step_back_that_the_browser_asks_about
             await page.goto(address + "/first")
             if state.startswith("ordered"):
                 await page.goto(address + "/form")
-                await page.click("button")
+                if "new tab" in state:
+                    async with page.context.expect_page() as opened:
+                        await page.click("button")
+                    page = await opened.value
+                    async with asyncio.timeout(10):
+                        while not gateway.tabs.opened:
+                            await asyncio.sleep(0.02)
+                else:
+                    await page.click("button")
                 await page.wait_for_load_state()
             else:
                 pass
-            if state != "ordered":
+            if state == "ordered, then cache miss":
+                await page.goto(address + "/note")
+                async with page.expect_event("framenavigated"):
+                    with pytest.raises(PlaywrightError, match="ERR_CACHE_MISS"):
+                        await page.go_back()
+            elif state == "ordered, then redirected":
+                await page.route(
+                    "**/next",
+                    lambda route: route.fulfill(
+                        status=303, headers={"Location": "/note"}
+                    ),
+                )
+                try:
+                    await page.goto(address + "/next", wait_until="commit")
+                    executor = gateway.make_executor(True, gateway.broadcast)
+                    assert not await executor.leaving_loses(shortcut)
+                finally:
+                    finish_response.set()
+                await page.wait_for_load_state()
+            elif state in ("ordered, then no content", "ordered, then cancelled"):
+                if state.endswith("cancelled"):
+                    await page.route("**/next", lambda route: route.abort("aborted"))
+                else:
+                    await page.route("**/next", lambda route: route.fulfill(status=204))
+                with pytest.raises(PlaywrightError, match="ERR_ABORTED"):
+                    await page.goto(address + "/next")
+            elif state != "ordered" and "new tab" not in state:
                 await page.goto(address + "/note")
                 await page.fill("textarea", "typed" if state == "typed" else "")
                 await page.evaluate("document.activeElement.blur()")
+            else:
+                pass
             await page.evaluate("window.kept = true")
             await ask(gateway, f"Press {shortcut}")
             assert bool(client.of("confirm_request")) == asked
             shown = await page.title()
-            if shown == "ordered":
+            if state == "ordered, then cache miss":
+                assert len(orders) == 1
+                shown = page.url.partition(":")[0]
+            elif shown == "ordered":
                 shown += {1: " once", 2: " twice"}[len(orders)]
             elif shown == "note":
                 shown = await page.input_value("textarea") or "empty"
@@ -794,6 +1125,54 @@ def test_browser_says_when_there_is_no_page_to_go_back_or_forward_to(
             assert action["status"] == "failed"
             assert action["message"] == f"there is no page to go {where} to"
             assert await page.title() == "only"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "draft,fragment,answer,leaves",
+    [
+        ("unsaved", False, False, False),
+        ("unsaved", False, True, True),
+        ("unsaved", True, None, False),
+        ("", False, None, True),
+    ],
+)
+def test_goto_asks_before_leaving_an_unsaved_draft(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    draft: str,
+    fragment: bool,
+    answer: bool | None,
+    leaves: bool,
+) -> None:
+    """Opening another URL discarded a draft despite the editor asking to stay."""
+    editor = tmp_path / "editor.html"
+    editor.write_text(
+        "<textarea id=note></textarea><script>window.onbeforeunload=event=>{"
+        "if(note.value)event.preventDefault()}</script>"
+    )
+    other = tmp_path / "other.html"
+    other.write_text("<title>other</title>")
+    destination = editor.as_uri() + "#notes" if fragment else other.as_uri()
+
+    async def reply(prompt: str, step: int) -> str:
+        return f"goto {destination}" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        answers = [answer] if answer is not None else []
+        async with session("", answers) as (gateway, client, page):
+            await page.goto(editor.as_uri())
+            await page.fill("textarea", draft)
+            await ask(gateway, "Open the next page")
+            assert bool(client.of("confirm_request")) == (answer is not None)
+            assert page.url == (destination if fragment or leaves else editor.as_uri())
+            if leaves:
+                assert await page.title() == "other"
+            else:
+                assert await page.input_value("textarea") == draft
 
     asyncio.run(run())
 
@@ -889,9 +1268,6 @@ def test_browser_types_into_a_date_field_after_a_click_on_its_picker(
     closed: bool, kind: str, text: str, value: str
 ) -> None:
     """The click on the icon at the right opens the picker, which is closed again so that it does not cover what is below."""
-
-    async def silent(event: dict) -> None:
-        pass
 
     async def run() -> None:
         content = f"<input type={kind} style='font-size:20px'>"
@@ -1004,6 +1380,163 @@ def test_browser_keeps_the_chosen_date_when_the_typed_one_does_not_exist(
             (action, *_) = client.of("action")
             assert action["status"] == "failed"
             assert await page.input_value("input") == chosen
+
+    asyncio.run(run())
+
+
+NUMBER_FIELD = "<input id=n type=number value=5 style='position:sticky;top:0;display:block;width:200px;height:40px'><div style='height:3000px'></div>"
+# Where a number field is, as the page, how to reach the field and what the wheel scrolls there.
+NUMBER_FIELD_PLACES = {
+    "page": (NUMBER_FIELD, "n", "document.scrollingElement"),
+    "shadow root": (
+        f'<div id=host></div><script>host.attachShadow({{mode:"open"}}).innerHTML="{NUMBER_FIELD}"</script>',
+        "host.shadowRoot.querySelector('input')",
+        "document.scrollingElement",
+    ),
+    "frame": (
+        f"""<iframe id=inner style="border:0;width:400px;height:300px" srcdoc="<body style='margin:0'>{NUMBER_FIELD}"></iframe>""",
+        "inner.contentWindow.n",
+        "inner.contentDocument.scrollingElement",
+    ),
+    "scroll area": (
+        f"<div id=area style='width:400px;height:300px;overflow:auto'>{NUMBER_FIELD}</div><div style='height:3000px'></div>",
+        "n",
+        "area",
+    ),
+}
+
+
+async def silent(event: dict) -> None:
+    pass
+
+
+@pytest.mark.parametrize("dy", [500, -200])
+@pytest.mark.parametrize("place", NUMBER_FIELD_PLACES)
+def test_browser_scroll_after_typing_a_number_scrolls_and_keeps_the_number(
+    place: str, dy: int
+) -> None:
+    """The wheel turned over the field that the click had left the pointer on: Chromium stepped the 3 to 2 (to 4 on the way up), nothing scrolled, and the step was reported as done."""
+    content, field, scroller = NUMBER_FIELD_PLACES[place]
+
+    async def run() -> None:
+        async with session(f"<body style='margin:0'>{content}") as (_, _, page):
+            await page.wait_for_function(f"{scroller}.scrollHeight>3000")
+            await page.evaluate(f"{scroller}.scrollTop=300")
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": dy})
+            state = await page.evaluate(f"[{field}.value,{scroller}.scrollTop]")
+            assert state == ["3", 300 + dy]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("field", "is_under_pointer"),
+    [("type=number readonly", True), ("type=text", True), ("type=number", False)],
+)
+def test_browser_scroll_leaves_a_field_alone_that_the_wheel_does_not_change(
+    field: str, is_under_pointer: bool
+) -> None:
+    """Only a writable number field under the pointer takes the wheel. Any other field is not touched."""
+
+    async def run() -> None:
+        content = (
+            f"<body style='margin:0'><input id=n {field} value=5 style='width:200px;height:40px'><div style='height:3000px'></div>"
+            "<script>new MutationObserver(()=>window.touched=true).observe(n,{attributes:true})</script>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            if is_under_pointer:
+                await runner.execute({"action": "click", "x": 31, "y": 25})
+            else:
+                await page.mouse.move(600, 400)
+                await page.focus("#n")
+            await runner.execute({"action": "scroll", "dy": 500})
+            # A scroll that is not held returns before the page has moved.
+            await page.wait_for_function("scrollY===500")
+            state = (
+                "[n.value,document.activeElement.id,window.touched??null,n.readOnly]"
+            )
+            assert await page.evaluate(state) == ["5", "n", None, "readonly" in field]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("line", "state"),
+    [
+        ({"action": "type", "text": "7"}, ["7", None, "n"]),
+        ({"action": "append", "text": "1"}, ["31", None, "n"]),
+        ({"action": "enter"}, ["3", "3", "n"]),
+    ],
+)
+def test_browser_number_field_takes_what_follows_the_scroll(
+    line: dict, state: list
+) -> None:
+    """The field keeps the focus and is writable again after the wheel, so a type or Enter right after the scroll reaches it."""
+
+    async def run() -> None:
+        content = (
+            "<body style='margin:0'><form onsubmit='window.sent=n.value;return false'>"
+            "<input id=n type=number value=5 style='display:block;width:200px;height:40px'></form>"
+            "<div style='height:3000px'>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": 500})
+            assert await page.evaluate("[n.value,scrollY]") == ["3", 500]
+            await runner.execute(line)
+            got = "[n.value,window.sent??null,document.activeElement.id]"
+            assert await page.evaluate(got) == state
+
+    asyncio.run(run())
+
+
+def test_browser_scroll_over_a_number_field_is_not_heard_as_leaving_it() -> None:
+    """A page that acts when the field is left, such as a popup that closes or a check of the value, is not set off by the scroll."""
+
+    async def run() -> None:
+        content = (
+            "<body style='margin:0'><div id=popup onfocusout='this.hidden=true'>"
+            "<input id=n type=number value=5 style='display:block;width:200px;height:40px'></div><div style='height:3000px'></div>"
+            "<script>window.heard=[];for(const kind of ['blur','change','focus'])n.addEventListener(kind,()=>heard.push(kind))</script>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": 500})
+            state = "[n.value,scrollY,popup.hidden,heard,document.activeElement.id,n.readOnly]"
+            assert await page.evaluate(state) == [
+                "3",
+                500,
+                False,
+                ["focus"],
+                "n",
+                False,
+            ]
+
+    asyncio.run(run())
+
+
+def test_browser_number_field_is_writable_again_when_the_page_hides_the_wheel() -> None:
+    """A page whose own listener keeps the wheel from every later one would leave the field read-only for good."""
+
+    async def run() -> None:
+        content = (
+            "<body style='margin:0'><script>addEventListener('wheel',event=>event.stopImmediatePropagation(),true)</script>"
+            "<input id=n type=number value=5 style='display:block;width:200px;height:40px'><div style='height:3000px'>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            await runner.execute({"action": "click", "x": 31, "y": 25})
+            await runner.execute({"action": "type", "text": "3"})
+            await runner.execute({"action": "scroll", "dy": 500})
+            assert await page.evaluate("[n.value,n.readOnly]") == ["3", False]
 
     asyncio.run(run())
 
@@ -1416,6 +1949,25 @@ def test_chinese_dictation_strips_particles_and_thanks(start: str, stop: str) ->
     asyncio.run(run())
 
 
+def test_dictation_keeps_the_minus_in_number_and_text_fields() -> None:
+    async def run() -> None:
+        html = '<iframe srcdoc="<input type=number>"></iframe><input id=note>'
+        async with session(html) as (gateway, client, page):
+            amount = page.frame_locator("iframe").locator("input")
+            await amount.focus()
+            await ask(gateway, "Start dictation. −50")
+            assert await amount.input_value() == "-50"
+            assert not gateway.executor.handles
+            assert gateway.dictating
+            await page.focus("#note")
+            await ask(gateway, "−50")
+            await ask(gateway, "Stop dictation.")
+            assert await page.input_value("#note") == "−50"
+            assert not gateway.dictating
+
+    asyncio.run(run())
+
+
 def test_english_dictation_keeps_a_leading_decimal_point() -> None:
     """The gateway used to type .5 percent as 5 percent in the focused field."""
 
@@ -1521,6 +2073,38 @@ def test_dictation_keeps_mode_heading_on_the_next_line() -> None:
             await ask(gateway, "Start dictation\nMode: review")
             assert gateway.dictating
             assert await page.locator("textarea").input_value() == "Mode: review"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r"])
+def test_dictated_line_break_does_not_send_a_chat_message(line_break: str) -> None:
+    content = """<form onsubmit="event.preventDefault();window.sent.push(this.message.value)">
+<input name=message><button>Send</button></form><script>window.sent=[]</script>"""
+
+    async def run() -> None:
+        async with session(content, answers=[False]) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"开始听写，明天开会。{line_break}请带上报告。")
+            assert await page.evaluate("window.sent") == []
+            assert await page.input_value("input") == "明天开会。 请带上报告。"
+            assert not client.of("confirm_request")
+
+            await ask(gateway, "回车")
+            assert len(client.of("confirm_request")) == 1
+            assert await page.evaluate("window.sent") == []
+
+    asyncio.run(run())
+
+
+def test_dictation_inserts_crlf_as_one_line_break() -> None:
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "Start dictation. Monday")
+            await ask(gateway, ", 10 AM\r\nTuesday, 2 PM. Stop dictation.")
+            assert await page.input_value("textarea") == "Monday, 10 AM\nTuesday, 2 PM."
+            assert not gateway.dictating
 
     asyncio.run(run())
 
@@ -1946,34 +2530,126 @@ def test_browser_dictation_can_type_in_an_already_focused_frame() -> None:
             await field.focus()
             await ask(gateway, "Start dictation. Hello world")
             assert await field.input_value() == "Hello world"
+            assert not gateway.executor.handles
             assert client.of("done")
 
     asyncio.run(run())
 
 
+async def pause_before_typing(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> asyncio.Task:
+    read_pressed = Executor.read_pressed
+    paused = asyncio.Event()
+
+    async def resume_speech(self: Executor, script: str, *point: float) -> list:
+        result = await read_pressed(self, script, *point)
+        if not paused.is_set():
+            gateway.hold()
+            paused.set()
+        return result
+
+    monkeypatch.setattr(Executor, "read_pressed", resume_speech)
+    gateway.start_text("Start dictation. Hello", 0)
+    first = gateway.pending
+    await asyncio.wait_for(paused.wait(), timeout=5)
+    return first
+
+
+@pytest.mark.parametrize("next_step", ["resume", "continue", "reload", "reload_resume"])
 def test_browser_dictation_keeps_the_first_phrase_when_speech_resumes(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, next_step: str
 ) -> None:
     async def run() -> None:
         content = "<script>window.keys=[];onkeydown=e=>keys.push(e.key)</script>"
-        async with session(content) as (gateway, client, page):
-            read_pressed = Executor.read_pressed
-            checks = 0
+        async with session("") as (gateway, client, page):
+            gateway.tabs.watch(page.context)
+            await page.goto("data:text/html," + content)
+            first = await pause_before_typing(gateway, monkeypatch)
+            if next_step in ("reload", "reload_resume"):
+                await page.reload()
+            if next_step in ("resume", "reload_resume"):
+                gateway.release()
+                await asyncio.wait_for(first, timeout=5)
+            if next_step == "reload_resume":
+                assert await page.evaluate("keys") == []
+                assert len(client.of("action_started")) == 1
+                assert [e["status"] for e in client.of("action")] == ["failed"]
+                assert [e["status"] for e in client.of("done")] == ["stuck"]
+                assert "page changed" in client.of("done")[0]["answer"].lower()
+                assert not client.of("stopped")
+                return
+            gateway.transcribe = AsyncMock(return_value=", world. Stop dictation.")
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            expected = ", world." if next_step == "reload" else "Hello, world."
+            assert await page.evaluate("keys.join('')") == expected
+            assert len(client.of("done")) == (2 if next_step == "resume" else 1)
+            assert not gateway.dictating
 
-            async def resume_speech(self: Executor, script: str, *point: float) -> list:
-                nonlocal checks
-                result = await read_pressed(self, script, *point)
-                checks += 1
-                if checks == 1:
-                    gateway.hold()
-                return result
+    asyncio.run(run())
 
-            monkeypatch.setattr(Executor, "read_pressed", resume_speech)
-            await ask(gateway, "Start dictation. Hello")
-            gateway.release()
-            await ask(gateway, ", world. Stop dictation.")
-            assert await page.evaluate("keys.join('')") == "Hello, world."
-            assert len(client.of("done")) == 2
+
+@pytest.mark.parametrize("edit", ["newline", "form", "reload", "select"])
+def test_browser_dictation_edits_pending_words(
+    monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    async def run() -> None:
+        content = (
+            "<form onsubmit='event.preventDefault();window.sent=true'><input><button>Send</button></form>"
+            if edit == "form"
+            else "<textarea></textarea>"
+        )
+        async with session("", answers=[False]) as (gateway, client, page):
+            gateway.tabs.watch(page.context)
+            await page.goto("data:text/html," + content)
+            await pause_before_typing(gateway, monkeypatch)
+            if edit == "reload":
+                await page.reload()
+            await page.focus("input,textarea")
+            gateway.transcribe = AsyncMock(
+                return_value="全选" if edit == "select" else "换行。"
+            )
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            expected = {"newline": "Hello\n", "reload": ""}.get(edit, "Hello")
+            assert await page.input_value("input,textarea") == expected
+            assert len(client.of("confirm_request")) == int(edit == "form")
+            assert not await page.evaluate("window.sent")
+            if edit == "select":
+                assert await page.evaluate("getSelection().toString()") == "Hello"
+            if edit != "form":
+                assert len(client.of("done")) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("form", [False, True])
+def test_third_phrase_keeps_newline_before_autofocus(
+    monkeypatch: pytest.MonkeyPatch, form: bool
+) -> None:
+    async def run() -> None:
+        content = (
+            "<form onsubmit='event.preventDefault();window.sent=true'><input><button>Send</button></form>"
+            if form
+            else "<textarea></textarea>"
+        )
+        async with session(content, answers=[False]) as (gateway, client, page):
+            await pause_before_typing(gateway, monkeypatch)
+            gateway.transcribe = AsyncMock(side_effect=["换行。", "World"])
+            await hear(gateway)
+            async with asyncio.timeout(5):
+                while len(client.of("action_started")) < 2:
+                    await asyncio.sleep(0.01)
+            gateway.hold()
+            await page.focus("input,textarea")
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert await page.input_value("input,textarea") == (
+                "Hello" if form else "Hello\nWorld"
+            )
+            assert len(client.of("confirm_request")) == int(form)
+            assert not await page.evaluate("window.sent")
 
     asyncio.run(run())
 
@@ -1987,6 +2663,51 @@ def test_browser_dictation_waits_for_delayed_focus() -> None:
             await ask(gateway, "Start dictation. Hello world")
             assert await page.locator("input").input_value() == "Hello world"
             assert client.of("done")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer", ["确认", "不用了"])
+def test_an_unrelated_request_waits_for_the_task(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """It ended the running task. Now the task finishes first, and then the user is asked."""
+    unrelated = "放首歌"
+    prompts: list[str] = []
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                prompts.append(prompt)
+                if f'now says: "{unrelated}"' in prompt:
+                    return "done playing"
+                elif step == 2:
+                    await hear(gateway)
+                else:
+                    pass
+                return {1: "click 300 300 First", 2: "click 300 600 Second"}.get(
+                    step, "done both"
+                )
+
+            gateway.transcribe = AsyncMock(return_value=unrelated)
+            script_models(monkeypatch, reply, {"不用了": "ignore"})
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="other")
+            )
+            await ask(gateway, "press first, then second")
+            assert await page.evaluate("clicks") == ["First", "Second"]
+            assert not client.of("stopped")
+            first = client.of("done")[-1]["answer"]
+            assert first.startswith("both") and unrelated in first
+            assert not any(unrelated in line for line in gateway.memory.lines())
+            await ask(gateway, answer)
+            assert len(client.of("done")) == (2 if answer == "确认" else 1)
+            assert client.of("task")[-1]["text"] == (
+                unrelated if answer == "确认" else "press first, then second"
+            )
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] != unrelated or answer == "确认"
 
     asyncio.run(run())
 
@@ -2014,3 +2735,292 @@ def test_browser_dictation_retries_focus_after_navigation(
             assert client.of("done")
 
     asyncio.run(run())
+
+
+def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starting the first one used to drop the others."""
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "press"' in prompt and step == 1:
+                    gateway.waiting.extend(["放首歌", "截个屏", "查天气"])
+                else:
+                    pass
+                return "done ok"
+
+            script_models(monkeypatch, reply, {"不用了": "ignore"})
+            await ask(gateway, "press")
+            assert "放首歌" in client.of("done")[-1]["answer"]
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] == "放首歌"
+            assert "截个屏" in client.of("done")[-1]["answer"]
+            await ask(gateway, "不用了")
+            asked = client.of("assistant_message")[-1]
+            assert asked["offer"] and "查天气" in asked["text"]
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] == "查天气"
+
+    asyncio.run(run())
+
+
+def test_a_yes_said_before_the_question_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            script_models(
+                monkeypatch, AsyncMock(return_value="done ok"), {"好的": "ignore"}
+            )
+            asked = asyncio.Event()
+
+            async def transcribe(audio: bytes) -> str:
+                await asked.wait()
+                return "好的"
+
+            gateway.transcribe = transcribe
+            gateway.waiting.append("放首歌")
+            await hear(gateway)
+            gateway.with_offer("Done.")
+            asked.set()
+            await asyncio.wait_for(gateway.pending, timeout=30)
+            assert not client.of("task")
+            await ask(gateway, "确认")
+            assert client.of("task")[-1]["text"] == "放首歌"
+
+    asyncio.run(run())
+
+
+def test_a_change_the_executor_ignores_leaves_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ignored change must leave the original executor running."""
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            heard = iter(["今天好累"])
+            ignored = asyncio.Event()
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "今天好累"' in prompt:
+                    ignored.set()
+                    return "ignore"
+                elif (words := next(heard, None)) is not None:
+                    gateway.start_text(words, 0)
+                    await ignored.wait()
+                else:
+                    pass
+                return "done both"
+
+            script_models(monkeypatch, reply)
+            gateway.start_text("press first", 0)
+            for _ in range(200):
+                if client.of("done") and client.of("ignored"):
+                    break
+                await asyncio.sleep(0.05)
+            assert client.of("task")[-1]["text"] == "press first"
+            assert client.of("done")[-1]["answer"] == "both"
+            assert [event["text"] for event in client.of("ignored")] == ["今天好累"]
+            assert len(client.of("task")) == 1
+            assert not client.of("stopped")
+            assert not any("今天好累" in line for line in gateway.memory.lines())
+
+    asyncio.run(run())
+
+
+def test_a_new_task_starts_without_the_steps_of_the_last_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                return "click 300 300 First" if step == 1 else "done ok"
+
+            script_models(monkeypatch, reply)
+            await ask(gateway, "press first")
+            await ask(gateway, "press first again")
+            assert len(gateway.task_actions) <= 1
+            assert gateway.task_words == ["press first again"]
+
+    asyncio.run(run())
+
+
+def test_second_correction_keeps_the_destination_still_being_planned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing the passenger count before the new destination was entered silently restored the old city."""
+    monkeypatch.setattr(routing, "SPECULATE", False)
+
+    async def run() -> None:
+        async with session(BOOKING_PAGE) as (gateway, client, page):
+            planning = asyncio.Event()
+
+            async def reply(prompt: str, step: int) -> str:
+                if "and for two people" not in prompt:
+                    planning.set()
+                    return await asyncio.Future()
+                elif step == 1:
+                    city = "Tokyo" if "Tokyo" in prompt else "Osaka"
+                    return f"click 700 300 city\ntype {city}"
+                elif step == 2:
+                    return "click 700 600 guests\ntype 2"
+                else:
+                    return "done"
+
+            script_models(monkeypatch, reply)
+            for words in ("Book a flight to Osaka", "make it Tokyo"):
+                planning.clear()
+                gateway.start_text(words, 0)
+                await asyncio.wait_for(planning.wait(), timeout=10)
+            await ask(gateway, "and for two people")
+            assert await page.evaluate("[city.value, guests.value]") == ["Tokyo", "2"]
+            assert len(client.of("done")) == 1
+
+    asyncio.run(run())
+
+
+def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a second change the prompt named the first change only."""
+    prompts: list[str] = []
+    changes = ["改成周六的", "只要直飞的"]
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def reply(prompt: str, step: int) -> str:
+                if step == 1 and 'now says: "改成周六的"' in prompt:
+                    return "click 300 300 First"
+                elif changes and (
+                    (step == 1 and len(changes) == 2)
+                    or (step == 2 and len(changes) == 1)
+                ):
+                    gateway.start_text(changes.pop(0), 0)
+                    await asyncio.sleep(30)
+                prompts.append(prompt)
+                return "done"
+
+            script_models(monkeypatch, reply)
+            gateway.start_text("查周五的机票", 0)
+            for _ in range(200):
+                if client.of("done"):
+                    break
+                await asyncio.sleep(0.05)
+            assert '"查周五的机票"; "改成周六的"' in prompts[-1]
+            assert 'now says: "只要直飞的"' in prompts[-1]
+            assert len(client.of("task")) == 3
+
+    asyncio.run(run())
+
+
+def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+            gateway.waiting.append("放首歌")
+            assert "放首歌" in gateway.with_offer("Done.")
+            gateway.waiting.append("截个屏")
+            gateway.speech_offer = gateway.offer
+            assert gateway.accepted_offer("确认") == "放首歌"
+            await gateway.stop("voice")
+            assert not gateway.waiting and gateway.accepted_offer("确认") is None
+
+    asyncio.run(run())
+
+
+DIALOG_PAGE = (
+    CENTERED
+    + """<button id=go class=at style="left:30vw;top:30vh">Go</button><p id=answer></p>
+<script>go.onclick=()=>{answer.textContent=String(CALL)}</script>"""
+)
+
+
+@pytest.mark.parametrize(
+    ("call", "answer", "note"),
+    [
+        (
+            "alert('Could not save')",
+            "undefined",
+            'THE PAGE SAID in a message box, now closed: "Could not save"',
+        ),
+        (
+            "confirm('Delete the draft?')",
+            "false",
+            'THE PAGE ASKED in a box with OK and Cancel: "Delete the draft?"',
+        ),
+        (
+            "prompt('New name?')",
+            "null",
+            'THE PAGE ASKED for text in a box: "New name?"',
+        ),
+    ],
+)
+def test_browser_tells_the_model_what_a_dialog_of_the_page_said(
+    monkeypatch: pytest.MonkeyPatch, call: str, answer: str, note: str
+) -> None:
+    """The dialog was closed without a word, the click looked as if it had done nothing, and the model clicked again."""
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", call)) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == answer
+            assert note not in prompts[0]
+            assert note in prompts[1]
+            assert gateway.tabs.dialogs == []
+
+    asyncio.run(run())
+
+
+def test_browser_leaves_out_a_dialog_from_before_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts = []
+
+    async def reply(prompt: str, step: int) -> str:
+        prompts.append(prompt)
+        return "click 300 300 Go" if step == 1 else "done"
+
+    script_models(monkeypatch, reply)
+
+    async def run() -> None:
+        async with session(DIALOG_PAGE.replace("CALL", "'pressed'")) as (
+            gateway,
+            client,
+            page,
+        ):
+            gateway.tabs.watch(page.context)
+            await page.evaluate("alert('Your session ends soon')")
+            assert gateway.tabs.dialogs == [("alert", "Your session ends soon")]
+            await ask(gateway, "Press Go")
+            assert await page.text_content("#answer") == "pressed"
+            assert len(prompts) == 2
+            assert not any("Your session ends soon" in prompt for prompt in prompts)
+
+    asyncio.run(run())
+
+
+def test_dialogs_are_quoted_once_in_one_line_and_cut_when_long() -> None:
+    tabs = Tabs([])
+    tabs.dialogs = [
+        ("alert", "Saved\n  twice"),
+        ("alert", "Saved twice"),
+        ("confirm", "x" * 400),
+    ]
+    first, second = tabs.dialog_note().split("   ")
+    assert first.startswith(
+        'THE PAGE SAID in a message box, now closed: "Saved twice".'
+    )
+    assert f'"{"x" * 300}..."' in second
+    assert tabs.dialog_note() == ""

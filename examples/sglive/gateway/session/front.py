@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import websockets
+from gateway.executor.options import PREVIEW_SCALE
 from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
 from gateway.session.options import FRONT_WS
 
@@ -35,6 +36,9 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+CONVERSATION_GENERATION: ContextVar[int | None] = ContextVar(
+    "CONVERSATION_GENERATION", default=None
+)
 MAX_REQUEST_ID_CHARACTERS = 64
 
 
@@ -57,15 +61,20 @@ class Front:
             pass
 
     async def front_send(self, event: dict) -> None:
+        front = self.front
+        if front is None:
+            return
+        else:
+            pass
         try:
-            await self.front.send(
+            await front.send(
                 json.dumps({"event_id": f"gw-{time.monotonic_ns()}", **event})
             )
         except Exception as exc:
-            self.front = None
-            self.hooks.on_front_lost()
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
+            if self.front is not front:
+                return
+            else:
+                self.reset_front()
             # Note (Jiaxin Deng): a request that replaces a task can find the front closed; that is not the request's error.
             token = REQUEST_ID.set(None)
             try:
@@ -75,15 +84,56 @@ class Front:
             finally:
                 REQUEST_ID.reset(token)
 
-    async def close_front(self) -> None:
-        if self.front_task:
+    async def front_inject(self, text: str, *, role: str = "system") -> bool:
+        cleaned = text.strip()[:3000]
+        if not self.front or not self.front_supports_inject or not cleaned:
+            return False
+        await self.front_send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": cleaned}],
+                },
+            }
+        )
+        return self.front is not None
+
+    def reset_front(self) -> None:
+        self.front = None
+        self.hooks.on_front_lost()
+        self.front_delegate_ready = False
+        self.delegate_call_id = None
+        self.front_seq = 0
+        self.front_supports_inject = False
+        self.mic_ms = 0.0
+
+    def start_front(self) -> None:
+        if FRONT_WS and self.clients and self.front_task is None:
+            self.front_task = asyncio.create_task(self.front_loop())
+        else:
+            pass
+
+    def cancel_front(self) -> None:
+        """Stop forwarding immediately but keep the single session slot until the socket closes."""
+        if self.front_task is not None and not self.front_task.cancelling():
             self.front_task.cancel()
-            await asyncio.gather(self.front_task, return_exceptions=True)
-            self.front_task = self.front = None
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
-            self.front_seq = 0
-            self.mic_ms = 0.0
+            self.reset_front()
+        else:
+            pass
+
+    async def close_front(self) -> None:
+        task = self.front_task
+        if task is not None:
+            self.cancel_front()
+            await asyncio.gather(task, return_exceptions=True)
+            if self.front_task is task:
+                self.front_task = None
+            else:
+                pass
+        else:
+            pass
 
     async def send_delegate_output(self, call_id: str, output: str) -> None:
         if self.front is None:
@@ -176,6 +226,15 @@ class Front:
                         if kind == "session.updated" and self.front is not front:
                             self.front = front
                             self.front_delegate_ready = FRONT_DELEGATE
+                            granted = (
+                                event.get("session", {})
+                                .get("sglang", {})
+                                .get("granted")
+                                or {}
+                            )
+                            self.front_supports_inject = bool(
+                                granted.get("supports_text_injection")
+                            )
                             await self.broadcast(
                                 {
                                     "type": "front_ready",
@@ -227,12 +286,7 @@ class Front:
                     {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
-            self.front = None
-            self.hooks.on_front_lost()
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
-            self.front_seq = 0
-            self.mic_ms = 0.0
+            self.reset_front()
             await asyncio.sleep(1)
 
     async def frame_loop(self) -> None:
@@ -258,7 +312,9 @@ class Front:
             try:
                 page = self.tabs.page
                 url = page.url
-                shot = await page.screenshot(type="jpeg", quality=55, timeout=2000)
+                shot = await page.screenshot(
+                    type="jpeg", quality=55, timeout=2000, **PREVIEW_SCALE
+                )
                 if preview:
                     titles = await self.tabs.titles()
                 if self.tabs.page is not page or page.url != url:

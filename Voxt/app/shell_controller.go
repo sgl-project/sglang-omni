@@ -292,6 +292,7 @@ func (a *app) openWindow() {
 		opts.AutoHideMenuBar = true
 	}
 	a.win = mygo.NewWindow(opts)
+	a.win.OnFocus(func() { a.post(a.resumeTaskPermissions) })
 	a.life = a.win
 	a.maybeOnboard()        // onboarding.go: the setup guide, on the first start
 	a.offerLegacy()         // legacy_import.go: the previous Voxt's data, for who set up without the guide's card
@@ -317,6 +318,7 @@ func (a *app) shellModel(now time.Time) *shellViewState {
 	model := &a.shellViewModel
 	*model = shellViewState{
 		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale,
+		ReadingFont:   settings.ResolveFont(a.prefs.Appearance.Font),
 		AccentPalette: a.prefs.Appearance.Palette,
 		Transparent:   a.prefs.Appearance.Theme == settings.ThemeTransparent,
 		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,
