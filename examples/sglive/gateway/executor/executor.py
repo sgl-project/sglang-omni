@@ -1857,6 +1857,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 dispatch_screenshots=dispatch_screenshots,
                             )
                         )
+                        sends = action["action"] == "click" and SENDS.fullmatch(
+                            one_word(action.get("element") or "")
+                        )
+                        before_send = shot
+                        if (
+                            sends
+                            and DESKTOP
+                            and not moved
+                            and len(results) > communication_results
+                        ):
+                            # Note (Jiaxin Deng): the step's screenshot can be older than the draft, which would then look
+                            # like the page's answer to the press.
+                            before_send = await self.screenshot()
                         action_origin = (
                             ScreenSample(
                                 dispatch_screenshots[-1]
@@ -1942,15 +1955,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 ScreenSample(shot), ScreenSample(send_shot)
                             ):
                                 send_needs_check = False
-                            if send_needs_check and (
-                                presses_focused(action)
-                                or (
-                                    action["action"] == "click"
-                                    and SENDS.fullmatch(
-                                        one_word(action.get("element") or "")
-                                    )
-                                )
-                            ):
+                            if send_needs_check and (presses_focused(action) or sends):
                                 raise PlaywrightError(
                                     "Send was not confirmed on the page; do not retry it"
                                 )
@@ -2128,9 +2133,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append(history[-1])
                         if (
                             status == "succeeded"
-                            and action["action"] == "click"
+                            and sends
                             and execution_method in ("accessibility", "pointer")
-                            and SENDS.fullmatch(one_word(action.get("element") or ""))
                         ):
                             # A press can report success without the
                             # page receiving it. Check before claiming anything about it.
@@ -2138,7 +2142,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             while True:
                                 after = await self.screenshot()
                                 reacted = reacted_to_send(
-                                    ScreenSample(shot), ScreenSample(after), pixel
+                                    ScreenSample(before_send),
+                                    ScreenSample(after),
+                                    pixel,
                                 )
                                 if reacted or monotonic() >= deadline:
                                     break
@@ -2152,7 +2158,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 )
                                 send_needs_check = True
                                 unseen_send = message
-                                send_shot = shot
+                                send_shot = before_send
                                 send_pixel = pixel
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"

@@ -18,10 +18,10 @@ from gateway.executor import executor, model
 from gateway.executor import prompts as executor_prompts
 from gateway.executor import wait as executor_wait
 from gateway.executor.executor import IGNORED, Ask, Executor
-from gateway.executor.screen import ScreenSample, looks_same, reacted_to_send
+from gateway.executor.screen import ScreenSample, reacted_to_send
 from gateway.executor.tabs import Tabs
 from patching import patch_all
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
 
 
@@ -310,10 +310,21 @@ def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
     assert events[-1]["status"] == "completed"
 
 
-def chat_screen(sent: bool = False, caret: bool = False, hover: bool = False) -> bytes:
+def chat_screen(
+    sent: bool = False,
+    caret: bool = False,
+    hover: bool = False,
+    draft: bool = False,
+    note: str = "",
+) -> bytes:
     image = Image.new("RGB", (1280, 800), "white")
     draw = ImageDraw.Draw(image)
-    draw.rectangle((280, 730, 1170, 780), outline="dimgray" if caret else "silver")
+    draw.rectangle(
+        (280, 730, 1170, 780), outline="black" if caret else "silver", width=3
+    )
+    font = ImageFont.load_default(13)
+    draw.text((320, 746), "See you tomorrow at ten" if draft else "", "black", font)
+    draw.text((300, 600), note, "black", font)
     draw.rectangle((1185, 735, 1255, 775), fill="mediumblue" if hover else "blue")
     if sent:
         draw.rectangle((1190, 100, 1250, 134), fill="palegreen")
@@ -326,13 +337,18 @@ def chat_screen(sent: bool = False, caret: bool = False, hover: bool = False) ->
 
 @pytest.mark.parametrize(
     ("after", "expected"),
-    [(chat_screen(sent=True), True), (chat_screen(hover=True), False)],
+    [
+        (chat_screen(sent=True, draft=True), True),
+        (chat_screen(note="Sent: See you tomorrow", draft=True), True),
+        (chat_screen(), True),
+        (chat_screen(hover=True, draft=True), False),
+    ],
 )
-def test_a_short_chat_message_is_seen_but_a_lit_button_is_not(
+def test_a_short_message_or_a_line_of_text_is_seen_but_a_lost_focus_is_not(
     after: bytes, expected: bool
 ) -> None:
-    before = ScreenSample(chat_screen(caret=True))
-    assert looks_same(before, ScreenSample(after))
+    """On a Mac every normal send was called unconfirmed: the filter against thin lines dropped the text too."""
+    before = ScreenSample(chat_screen(caret=True, draft=True))
     assert reacted_to_send(before, ScreenSample(after), (1220.4, 755.5)) is expected
 
 
@@ -478,6 +494,33 @@ def test_a_short_message_that_shows_up_late_confirms_the_send(
     agent.may_act.set()
     assert asyncio.run(agent.run("回复好的，然后发出去")) == "已回复并发送。"
     assert agent.execute.await_count == 1
+
+
+def test_a_draft_typed_in_the_same_reply_is_no_sign_of_a_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step's screenshot was older than the draft, so the draft itself looked like the page's answer."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 943 正文\ntype See you tomorrow at ten\nclick 953 944 发送\n",
+            "done 已回复并发送。\n",
+            "done 没有发送成功。\n",
+        ],
+    )
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    typed = []
+
+    async def execute(action: dict) -> dict:
+        typed.append(action["action"] == "type")
+        return {"execution_method": "accessibility"}
+
+    agent.execute = execute
+    agent.emit = AsyncMock()
+    agent.screenshot = AsyncMock(side_effect=lambda: chat_screen(draft=any(typed)))
+    agent.may_act.set()
+    assert asyncio.run(agent.run("回复明天十点见，然后发出去")) == "没有发送成功。"
+    assert len(typed) == 3
 
 
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(
