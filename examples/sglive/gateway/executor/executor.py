@@ -1719,9 +1719,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             pending_frame = None
                             chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
                             retry_note = (
-                                f"progress 正在重试 {give_up_retries}/2：上一次尝试失败，请看截图换办法。"
+                                f"progress 正在重试 {give_up_retries}/2"
                                 if chinese
-                                else f"progress Retrying {give_up_retries}/2: the previous attempt failed, see the screenshot and try another approach."
+                                else f"progress Retrying {give_up_retries}/2"
                             )
                             history.append(retry_note)
                             await self.emit(

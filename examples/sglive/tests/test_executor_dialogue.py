@@ -1472,12 +1472,12 @@ def test_a_give_up_is_retried_with_a_new_screenshot_then_succeeds(
 ) -> None:
     agent, prompts, closed = line_executor(
         monkeypatch,
-        ["ignore", "click 500 500 Advance", "done Finished."],
+        ["ignore", "done Finished."],
     )
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == "Finished."
     assert any("Retrying 1/2" in prompt for prompt in prompts)
-    assert len(agent.metrics) == 1
+    assert len(agent.metrics) == 0
 
 
 def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1545,4 +1545,13 @@ def test_a_user_decline_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     agent.may_act.set()
     asyncio.run(agent.run("Do it"))
     assert agent.declined
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+@pytest.mark.parametrize("answer", ["Bob 周五来不了", "小明没有完成作业", "下雪停运"])
+def test_a_normal_answer_is_not_retried(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, [f"done {answer}"])
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == answer
+    assert len(prompts) == 1
     assert not any("Retrying" in prompt for prompt in prompts)
