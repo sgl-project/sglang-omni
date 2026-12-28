@@ -90,6 +90,18 @@ class NemotronTranscribePreLMEncoderService(Qwen3ASRPreLMEncoderService):
     def output_hidden_size(model: NemotronTranscribeForConditionalGeneration) -> int:
         return int(model.perception.proj.out_features)
 
+    def fail_worker(
+        self,
+        exc: Exception,
+        current_batch: list[QueueEntry[MultimodalDataItem, torch.Tensor]],
+    ) -> None:
+        if self.held is not None:
+            current_batch = [*current_batch, self.held]
+            self.held = None
+        else:
+            pass
+        super().fail_worker(exc, current_batch)
+
     def next_batch(
         self,
     ) -> tuple[list[QueueEntry[MultimodalDataItem, torch.Tensor]], bool]:

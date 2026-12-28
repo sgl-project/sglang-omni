@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -198,6 +199,36 @@ def test_batched_failure_retries_each_item() -> None:
         future.result(timeout=2)
 
     assert model.encode_batch_sizes == [1, 2, 1, 1]
+
+
+def test_fatal_worker_error_reaches_deferred_clip_and_its_follower() -> None:
+    """A worker exit left the next clip and repeated requests for it waiting forever."""
+    model = StubModel()
+    gate = threading.Event()
+    started = threading.Event()
+    model.encode_gate = gate
+    model.encode_started = started
+    model.fail_multi_item = True
+    service = make_service(model)
+    first = service.submit_item(make_item("first", 2, 1600))
+    assert started.wait(timeout=2)
+    pending = [
+        service.submit_item(make_item("short-a", 2, 1600)),
+        service.submit_item(make_item("short-b", 2, 1600)),
+        service.submit_item(make_item("long", 4, 16000)),
+        service.submit_item(make_item("long", 4, 16000)),
+        service.submit_item(make_item("queued", 2, 1600)),
+    ]
+    with patch.object(
+        service, "retry_batch", side_effect=RuntimeError("policy failed")
+    ):
+        gate.set()
+        service.close()
+
+    first.result(timeout=0)
+    for future in pending:
+        with pytest.raises(RuntimeError, match="policy failed"):
+            future.result(timeout=0)
 
 
 def test_single_item_failure_does_not_stop_the_worker() -> None:
