@@ -501,6 +501,7 @@ type fakeBoxWindow struct {
 	hidden, destroyed, offSpace bool
 	focused                     bool
 	style                       mygo.VibrancyStyle
+	material                    mygo.Vibrancy
 	bounds                      mygo.Rectangle
 }
 
@@ -512,6 +513,7 @@ func (f *fakeBoxWindow) Show()                                 {}
 func (f *fakeBoxWindow) Focus()                                {}
 func (f *fakeBoxWindow) Hide()                                 { f.hidden = true }
 func (f *fakeBoxWindow) Destroy()                              { f.destroyed = true }
+func (f *fakeBoxWindow) SetVibrancy(material mygo.Vibrancy)    { f.material = material }
 func (f *fakeBoxWindow) SetVibrancyStyle(s mygo.VibrancyStyle) { f.style = s }
 
 // TestRewriteBoxCloseClosesWindow: Esc drops the box's state, but the

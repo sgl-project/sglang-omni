@@ -188,6 +188,8 @@ Opening once per major version	L	TestOpeningPlaysOncePerVersion	A real quit and 
 Opening once per major version	L	TestOpeningOff	none
 Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
+Session card material	L	TestCardMaterialSetting	none
+Session card material	L	TestSessionCardsShareOneFaceLook	The system blur over another app's desktop is checked by hand only
 Settings and appearance	L	TestAppearanceFont	none
 Main window reading font	L	TestMainWindowReceivesReadingFont	none
 Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	none

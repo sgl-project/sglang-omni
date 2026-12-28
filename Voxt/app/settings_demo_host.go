@@ -23,7 +23,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 		if appearance := state.Appearance; appearance != nil {
 			host.settingsForm.settingsAppearanceLocalUI = settingsAppearanceLocalUI{
-				theme: appearance.Theme, scale: appearance.Scale, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
+				theme: appearance.Theme, cardMaterial: appearance.CardMaterial, scale: appearance.Scale, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
 				sidebar: append([]sidebarSetting(nil), appearance.Sidebar...),
 			}
 		}
@@ -261,6 +261,10 @@ func (host *meetingDemoHost) changeShortcutPrompt(path string) {
 
 func (host *meetingDemoHost) setPaletteColor(color string) {
 	host.record("setPaletteColor %s", color)
+}
+
+func (host *meetingDemoHost) setCardMaterial(material string) {
+	host.record("setCardMaterial %s", material)
 }
 
 func (host *meetingDemoHost) setMuteOutput(on bool) { host.record("setMuteOutput %t", on) }

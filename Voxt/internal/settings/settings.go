@@ -354,7 +354,7 @@ func Defaults() Settings {
 	return Settings{
 		Version:    Version,
 		General:    General{MenuBar: true, CloseToTray: true},
-		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Font: FontSerif, Opening: true, OpeningMillis: DefaultOpeningMillis},
+		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, CardMaterial: DefaultCardMaterial, WindowTransparency: DefaultWindowTransparency, Scale: 1, Font: FontSerif, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
 		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},

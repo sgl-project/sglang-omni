@@ -41,6 +41,10 @@ const (
 	ThemeTransparent = "transparent"
 	DefaultPalette   = "#0d9384"
 
+	CardMaterialOpaque  = "opaque"
+	CardMaterialFrosted = "frosted"
+	DefaultCardMaterial = CardMaterialFrosted
+
 	// Window transparency applies in transparent mode and is measured in percent.
 	MinWindowTransparency     = 5
 	DefaultWindowTransparency = 8
@@ -175,6 +179,9 @@ func normalize(s Settings) Settings {
 	ap.Palette = strings.ToLower(strings.TrimSpace(ap.Palette))
 	if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Palette, "#"), 16, 24); err != nil || len(ap.Palette) != 7 || ap.Palette[0] != '#' {
 		ap.Palette = DefaultPalette
+	}
+	if !slices.Contains([]string{CardMaterialOpaque, CardMaterialFrosted}, ap.CardMaterial) {
+		ap.CardMaterial = DefaultCardMaterial
 	}
 	ap.WindowTransparency = min(max(ap.WindowTransparency, MinWindowTransparency), MaxWindowTransparency)
 	best := 1.0 // snap the scale to the nearest offered one
