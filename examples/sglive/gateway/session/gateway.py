@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 from fastapi import WebSocket
 from gateway import front_hooks, timing
-from gateway.bar.state import BarProcess, one_line
+from gateway.bar.state import BarProcess
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
 from gateway.executor.executor import Executor, ScreenPrefill
