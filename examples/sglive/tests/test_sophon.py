@@ -716,6 +716,39 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(played, ["new", "ok"])
 
+    async def test_stop_blocks_late_tool_calls_while_the_browser_stops(self) -> None:
+        """A voice reply could start a task after Stop while the page was still loading."""
+        stopping = asyncio.Event()
+        release = asyncio.Event()
+
+        async def stop_loading() -> None:
+            stopping.set()
+            await release.wait()
+
+        self.gateway.executor = FakeExecutor(None, None, None, None, None)
+        self.gateway.executor.stop_loading = stop_loading
+        self.gateway.front_response_id = "old"
+        await self.hooks.on_front_event(
+            {"type": "response.created", "response": {"id": "old"}}
+        )
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            tasks.create_task(self.gateway.stop("button"))
+            await stopping.wait()
+            try:
+                await self.hooks.on_call(
+                    {
+                        "type": "response.function_call_arguments.done",
+                        "response_id": "old",
+                        "call_id": "send",
+                        "name": "computer_task",
+                        "arguments": {"instruction": "send email"},
+                    }
+                )
+            finally:
+                release.set()
+        self.assertIsNone(self.gateway.task_text)
+        self.assertNotIn("send", self.results())
+
     async def test_a_typed_task_is_announced(self) -> None:
         # The gateway started this task itself (typed in the page): no run_task speaks for it.
         self.gateway.task = asyncio.create_task(asyncio.Event().wait())
