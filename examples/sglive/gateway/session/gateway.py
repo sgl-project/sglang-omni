@@ -826,16 +826,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None
         self.last_action_t = None
-        # Mute and cancel any active front response before the first await so the old reply stops immediately
-        # and cannot cancel text injected by a newer task that begins while stop_loading() waits for the page.
-        cancel_front = False
-        if front is not None and self.hooks.cancel_on_stop:
-            if self.front_response_id is None:
-                self.cancel_pending = reason != "superseded"
-            else:
-                self.remember_cancelled_response(self.front_response_id)
-                self.cancel_pending = False
-            cancel_front = True
+        # Note (shichangs): Sophon sends its own cancellation, but late tool calls must stop before browser cleanup.
+        cancel_front = front is not None and self.hooks.cancel_on_stop
+        if (
+            front is not None
+            and self.front_response_id is not None
+            and (cancel_front or reason != "superseded")
+        ):
+            self.remember_cancelled_response(self.front_response_id)
+            self.cancel_pending = False
+        elif cancel_front:
+            self.cancel_pending = reason != "superseded"
+        else:
+            pass
         # A spoken stop is itself the pending request.
         interrupted = [
             task
