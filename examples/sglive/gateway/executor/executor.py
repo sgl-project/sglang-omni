@@ -79,6 +79,7 @@ from gateway.executor.screen import (
     WAITED_NOTE,
     ScreenSample,
     VisualChange,
+    classify_wait_change,
     comparable_previous,
     history_parts,
     looks_same,
@@ -428,6 +429,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.retry_rows = ()
         history: list[str] = []
         screen_action_history_indices: list[int] = []
+        failures_since_change = 0
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
@@ -1054,8 +1056,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     and not change
                     else None
                 )
-                last_context = context
-                previous_shot = sample
                 # Note (Wilson Zheng): text that ticks out of view made every line differ, so a dead button was clicked ten times instead of three.
                 repeats = [
                     without_page_change(history[index])
@@ -1106,10 +1106,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     recent_screen_actions = [rounds[-2]]
                 else:
                     pass
+                if (
+                    last_note.startswith("FAILED:")
+                    and previous_shot is not None
+                    and context == last_context
+                    and not change
+                    and classify_wait_change(previous_shot, sample, strong_only=True)
+                    is VisualChange.UNCHANGED
+                ):
+                    failures_since_change += 1
+                else:
+                    failures_since_change = 0
+                last_context = context
+                previous_shot = sample
                 repeated_failure = (
-                    len(recent_screen_actions) == 3
+                    failures_since_change >= 3
+                    and len(recent_screen_actions) == 3
                     and len(set(recent_screen_actions)) == 1
-                    and last_note.startswith("FAILED:")
                 )
                 if (
                     idle_scrolls_since is not None
