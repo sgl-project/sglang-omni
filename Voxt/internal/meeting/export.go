@@ -58,9 +58,9 @@ func ExportMarkdown(title string, segs []ExportSegment, names map[string]string)
 }
 
 // SummaryMarkdown is a meeting's summary as Markdown: its title, its body,
-// and its to-dos as a checklist under the heading todos (in the app's
-// language).
-func SummaryMarkdown(s Summary, todos string) string {
+// its takeaways as a list and its to-dos as a checklist, under the headings
+// takeaways and todos (in the app's language).
+func SummaryMarkdown(s Summary, takeaways, todos string) string {
 	var b strings.Builder
 	if title := strings.TrimSpace(s.Title); title != "" {
 		fmt.Fprintf(&b, "# %s\n\n", title)
@@ -68,17 +68,19 @@ func SummaryMarkdown(s Summary, todos string) string {
 	if body := strings.TrimSpace(s.Body); body != "" {
 		fmt.Fprintf(&b, "%s\n\n", body)
 	}
-	heading := false
-	for _, todo := range s.Todos {
-		if todo = strings.TrimSpace(todo); todo == "" {
-			continue
+	list := func(heading, mark string, items []string) {
+		var lines []string
+		for _, item := range items {
+			if item = strings.TrimSpace(item); item != "" {
+				lines = append(lines, mark+item)
+			}
 		}
-		if !heading {
-			fmt.Fprintf(&b, "## %s\n\n", todos)
-			heading = true
+		if len(lines) > 0 {
+			fmt.Fprintf(&b, "## %s\n\n%s\n\n", heading, strings.Join(lines, "\n"))
 		}
-		fmt.Fprintf(&b, "- [ ] %s\n", todo)
 	}
+	list(takeaways, "- ", s.Takeaways)
+	list(todos, "- [ ] ", s.Todos)
 	return strings.TrimSpace(b.String())
 }
 

@@ -441,7 +441,7 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 				ui.Text(c.Key(key), text).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			}
 		}
-		if ask.MailLogin {
+		if ask.SignIn {
 			return
 		}
 		show := i18n.T("Show the command")

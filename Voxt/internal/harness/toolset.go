@@ -31,20 +31,19 @@ func taskToolset(words string, computer bool) string {
 type ResumeFrom string
 
 func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, error) {
-	suffix := "\n\n" + standing(cfg)
 	if _, desktop := desktopInvocation(cfg.Command); !desktop {
-		return text + suffix, nil
+		return text + "\n\n" + standing(cfg), nil
 	}
-	snap := s.Snapshot()
+	suffix := ""
 	switch mode {
 	case "safari", "firefox":
 		id := "com.apple.Safari"
 		if mode == "firefox" {
 			id = "org.mozilla.firefox"
 		}
-		suffix += " Use only voxt_computer with " + id + " for browsing. Read first. If the page is not visible, ask me to bring it forward."
+		suffix = "\n\nUse only voxt_computer with " + id + " for browsing. Read first. If the page is not visible, ask me to bring it forward."
 	case "browser":
-		suffix += " Use only voxt_browser for web access."
+		suffix = "\n\nUse only voxt_browser for web access."
 	}
 	text += suffix
 	// Bind the suffix to this exact prompt, including the browser choice.
@@ -52,11 +51,12 @@ func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, erro
 		Mode        string `json:"mode"`
 		Digest      string `json:"digest"`
 		SuffixBytes int    `json:"suffixBytes"`
-	}{mode, fmt.Sprintf("%x", sha256.Sum256([]byte(text))), len(suffix)})
+		Rules       string `json:"rules"`
+	}{mode, fmt.Sprintf("%x", sha256.Sum256([]byte(text))), len(suffix), standing(cfg)})
 	if err != nil {
 		return "", err
 	}
-	reply, err := s.p.plugin(2*time.Second, "toolset", snap.ID, string(payload))
+	reply, err := s.p.plugin(2*time.Second, "toolset", s.p.id, string(payload))
 	if err != nil || !reply.OK {
 		return "", errors.New("could not configure task tools")
 	}

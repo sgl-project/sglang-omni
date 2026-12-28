@@ -182,23 +182,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             playwright = await async_playwright().start()
             # The gateway's own Chromium: nothing of the user's own browser or desktop is reachable.
             # Note (Jiaxin Deng): --cdp-port lets a demo recorder attach to this same page to capture it; off by default.
-            debug = (
+            arguments = (
                 [f"--remote-debugging-port={settings.cdp_port}"]
                 if settings.cdp_port
                 else []
             )
+            if HEADED:
+                # Note (Jiaxin Deng): Playwright captures at scale 1. On a screen with another scale the visible page
+                # is redrawn at that size for each screenshot, which flashes several times a second.
+                arguments.append("--force-device-scale-factor=1")
+            else:
+                pass
             if BROWSER_PROFILE:
                 # Playwright's headless shell does not find the sign-ins that --headed saved on macOS, so both use the full browser.
                 context = await playwright.chromium.launch_persistent_context(
                     BROWSER_PROFILE,
                     channel="chromium",
                     headless=not HEADED,
-                    args=debug,
+                    args=arguments,
                     **CONTEXT,
                 )
             else:
                 browser = await playwright.chromium.launch(
-                    headless=not HEADED, args=debug
+                    headless=not HEADED, args=arguments
                 )
                 context = await browser.new_context(**CONTEXT)
             # A browser with a profile opens with a blank tab.

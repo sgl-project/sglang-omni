@@ -60,3 +60,16 @@ func TestPersonalBrowserPreflight(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserExtensionIsNotABrowserRequest(t *testing.T) {
+	for words, want := range map[string]string{
+		"在 Chrome 扩展里加一个“清空”按钮，然后运行测试":                                  "normal",
+		"In the Chrome extension, add a clear button and run the tests": "normal",
+		"在 Chrome 里打开 https://example.org":                              "browser",
+		"用 Chrome 打开 https://example.org":                               "browser",
+	} {
+		if got := taskToolset(words, true); got != want {
+			t.Errorf("%s: %s", words, got)
+		}
+	}
+}
