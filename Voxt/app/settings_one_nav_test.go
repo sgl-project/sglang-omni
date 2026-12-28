@@ -6,7 +6,33 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
+
+// TestNavIconSettingsRoot: /settings is a page, not an unknown settings
+// section; its sections and the other top-level pages keep their own icons.
+func TestNavIconSettingsRoot(t *testing.T) {
+	if got := navIcon(settingsPath); got != icons.Settings {
+		t.Errorf("navIcon(%q) = %v, want icons.Settings", settingsPath, got)
+	}
+	for _, section := range buildSettingsSections(i18n.NewTranslator("en")) {
+		path := settingsPath + "/" + section.id
+		if got, want := navIcon(path), settingsSectionIcon(section.id); got != want {
+			t.Errorf("navIcon(%q) changed its section icon", path)
+		}
+	}
+	for _, group := range navGroups {
+		for _, page := range group.pages {
+			if page.path == settingsPath {
+				continue
+			}
+			if got := navIcon(page.path); got != page.icon {
+				t.Errorf("navIcon(%q) no longer returns its page icon", page.path)
+			}
+		}
+	}
+}
 
 // TestSettingsSectionsShareTheMainSidebar: Settings replaces the main
 // sidebar's pages instead of adding a second navigation column.

@@ -35,6 +35,9 @@ type navLocalUI struct {
 
 // navIcon is a page's icon in the sidebar and the rail.
 func navIcon(path string) icons.Icon {
+	if path == settingsPath {
+		return icons.Settings
+	}
 	if section(path) == settingsPath {
 		id := strings.TrimPrefix(path, settingsPath+"/")
 		return settingsSectionIcon(id)
