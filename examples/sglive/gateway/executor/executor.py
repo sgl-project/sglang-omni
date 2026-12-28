@@ -84,7 +84,7 @@ from gateway.executor.screen import (
     screen_change,
 )
 from gateway.executor.tabs import Tabs
-from gateway.executor.targets import control_key
+from gateway.executor.targets import click_control_state, control_key, same_target
 from gateway.executor.wait import WaitPace
 from gateway.model_profiles import model_profile
 from gateway.remote import ClientLook, TakenOver, client_click_target, client_result
@@ -451,6 +451,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         held_for_note = None
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
+        pending_click_id = None
+        pending_click_context = None
+        pending_click_target = ""
+        pending_click_point = (0.0, 0.0)
+        pending_control = None
+        pending_click_uncertain = False
         last_fence = None
         action_id = 0
         last_screen_action_id = None
@@ -843,6 +849,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     review_enabled,
                 )
                 noted_result = None
+                click_result_changed = False
+                if MACOS and pending_click_id is not None:
+                    if pending_click_context == (self.page, fence):
+                        observed_control = click_control_state(
+                            controls, pending_click_target, pending_click_point
+                        )
+                        if pending_control is not None and observed_control is not None:
+                            original_key, original_state = pending_control
+                            observed_key, observed_state = observed_control
+                            if original_key == observed_key:
+                                click_result_changed = original_state != observed_state
+                            else:
+                                pending_click_id = None
+                        if click_result_changed:
+                            if pending_click_uncertain:
+                                await self.emit(
+                                    {
+                                        "type": "action_feedback",
+                                        "action_id": pending_click_id,
+                                        "status": "succeeded",
+                                        "message": "Click delivered; the related control value has now changed. Inspect the result for task completion.",
+                                    }
+                                )
+                            pending_click_id = None
+                    else:
+                        pending_click_id = None
                 if MACOS or CLIENT:
                     # A small change stays comparable: told nothing after a switch renamed itself, the model clicked it back.
                     previous_shot, was_relisted = comparable_previous(
@@ -990,6 +1022,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "message": "The screen did not visibly change.",
                             }
                         )
+                    elif (
+                        MACOS
+                        and last_screen_action_id is not None
+                        and self.metrics[-1].action["action"] == "click"
+                        and note.startswith("SMALL CHANGE:")
+                        and not click_result_changed
+                    ):
+                        await self.emit(
+                            {
+                                "type": "action_feedback",
+                                "action_id": last_screen_action_id,
+                                "status": "uncertain",
+                                "message": "Click delivered; the screen changed slightly, but the result is not confirmed.",
+                            }
+                        )
+                        if pending_click_id == last_screen_action_id:
+                            pending_click_uncertain = True
                     else:
                         pass
                 else:
@@ -2734,6 +2783,37 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                 else:
                     review = None
+                if MACOS and len(results) > communication_results:
+                    if (
+                        last_screen_action_id is not None
+                        and self.metrics[-1].action["action"] == "click"
+                    ):
+                        pending_click_id = last_screen_action_id
+                        pending_click_context = (self.page, fence)
+                        pending_click_target = self.metrics[-1].action.get(
+                            "element", ""
+                        )
+                        pending_click_point = (
+                            self.metrics[-1].action["x"] * fence.size[0] / 1000,
+                            self.metrics[-1].action["y"] * fence.size[1] / 1000,
+                        )
+                        pending_control = (
+                            click_control_state(
+                                self.table, pending_click_target, pending_click_point
+                            )
+                            if not any(
+                                metric.action["action"] == "click"
+                                and same_target(metric.action, self.metrics[-1].action)
+                                for metric in self.metrics[:-1]
+                            )
+                            else None
+                        )
+                        pending_click_uncertain = False
+                    elif not (
+                        last_screen_action_id is not None
+                        and self.metrics[-1].action["action"] == "wait"
+                    ):
+                        pending_click_id = None
                 dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
                 if not calls:
                     if self.stopped.is_set():

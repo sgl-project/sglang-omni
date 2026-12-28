@@ -40,6 +40,9 @@ HTML = """
 <output id="count">0</output>
 <textarea id="note" aria-label="Note"></textarea>
 <canvas id="canvas">Whiteboard content</canvas>
+<label><input id="alerts" type="checkbox">Alerts</label>
+<label><input id="daily" name="frequency" type="radio" checked>Daily</label>
+<label><input id="weekly" name="frequency" type="radio">Weekly</label>
 <script>
   window.clicks = [];
   document.addEventListener("click", event => {
@@ -116,9 +119,11 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
                 page.check(target)
                 if self.metrics:
                     yield "done inspected\n"
-                elif command == "click #Green":
+                elif command.startswith("click #"):
                     number = next(
-                        i for i, c in enumerate(self.table, 1) if c["name"] == "Green"
+                        i
+                        for i, c in enumerate(self.table, 1)
+                        if c["name"] == command.removeprefix("click #")
                     )
                     yield f"click #{number}\n"
                 else:
@@ -153,6 +158,29 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
     events = await perform(click("blank", ""), ["blank"])
     assert await tab.locator("#count").inner_text() == "1"
     print("A2: empty click, feedback", [event["status"] for event in events])
+
+    async def check_state(key: str, label: str, role: str, checked: bool) -> None:
+        assert await tab.locator(f"#{key}").is_checked() == checked
+        states = [
+            control["state"].strip()
+            for control in await page.elements(target)
+            if control["role"] == role and control["name"] == label
+        ]
+        assert states == ["[checked]" if checked else "[unchecked]"], (label, states)
+        print(label, role, states[0])
+
+    await check_state("daily", "Daily", "radio", True)
+    for key, label, role, checked in [
+        ("alerts", "Alerts", "checkbox", True),
+        ("alerts", "Alerts", "checkbox", False),
+        ("weekly", "Weekly", "radio", True),
+    ]:
+        await check_state(key, label, role, not checked)
+        command = f"click #{label}" if by_id else click(key, label)
+        events = await perform(command, [key])
+        await check_state(key, label, role, checked)
+        assert [event["status"] for event in events] == ["succeeded"], events
+    await check_state("daily", "Daily", "radio", False)
     await perform(click("canvas", "Whiteboard"), ["canvas"])
     await perform(click("note", "Note"), ["note"])
     assert await tab.evaluate("document.activeElement.id === 'note'")
@@ -248,7 +276,10 @@ async def run(executable: str | None, by_id: bool) -> None:
                     )
                 await tab.bring_to_front()
                 async with asyncio.timeout(8):
-                    while title not in await page.title():
+                    while (
+                        title not in await page.title()
+                        or not page.foreground().display_id
+                    ):
                         await asyncio.sleep(0.05)
                 target = page.foreground()
                 if not target.window or title not in await page.title():
@@ -270,7 +301,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--by-id",
         action="store_true",
-        help="Make the first click by control ID instead of coordinates",
+        help="Click Green, Alerts and Weekly by control ID",
     )
     args = parser.parse_args()
     asyncio.run(run(args.executable, args.by_id))

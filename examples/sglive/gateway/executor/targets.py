@@ -109,3 +109,43 @@ def control_key(entry: dict) -> tuple:
     """A table index or a live label can change after every press."""
     handle = entry.get("element")
     return entry["role"], handle, entry["rect"] if handle is None else None
+
+
+def click_control_state(
+    controls: list[dict[str, object]],
+    target: str,
+    point: tuple[float, float],
+) -> tuple[tuple, str] | None:
+    """Read only the state of a named checkbox or radio at the click position."""
+    match = None
+    if not target:
+        return None
+    for control in controls:
+        role, name, rectangle = (
+            control.get("role"),
+            control.get("name"),
+            control.get("rect"),
+        )
+        if not isinstance(role, str) or not isinstance(name, str):
+            continue
+        if not isinstance(rectangle, (list, tuple)) or len(rectangle) != 4:
+            continue
+        left, top, right, bottom = rectangle
+        if not all(isinstance(edge, (int, float)) for edge in rectangle):
+            continue
+        state = control.get("state", "")
+        if (
+            role in ("checkbox", "radio")
+            and name == target
+            and left <= point[0] <= right
+            and top <= point[1] <= bottom
+            and isinstance(state, str)
+        ):
+            state = state.strip()
+            if state in ("[checked]", "[unchecked]"):
+                state = state[1:-1]
+            if match is not None or state not in ("checked", "unchecked"):
+                return None
+            identity = (control_key(control), name, (left, top, right, bottom))
+            match = (identity, state)
+    return match

@@ -9403,6 +9403,373 @@ def test_review_after_checkbox_state_changes(
 
 
 @pytest.mark.parametrize(
+    "change_location,command,expected_status",
+    [
+        ("none", "click", "no_effect"),
+        ("target", "click", "uncertain"),
+        ("distant", "click", "uncertain"),
+        ("large", "click", None),
+        ("distant", "batch", None),
+        ("distant", "failed", None),
+        ("distant", "type", None),
+    ],
+)
+def test_desktop_click_feedback_separates_delivery_from_small_changes(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    change_location: Literal["none", "target", "distant", "large"],
+    command: Literal["click", "batch", "failed", "type"],
+    expected_status: Literal["no_effect", "uncertain"] | None,
+) -> None:
+    """An empty desktop click lost its result feedback when a distant patch changed."""
+
+    class EmptyClickDesktop(ButtonDesktop):
+        async def screenshot(self, *, target: LargeDisplay | None = None) -> bytes:
+            image = Image.new("RGB", (1280, 720), "white")
+            if self.actions and change_location == "large":
+                image.paste("black", (0, 0, 640, 360))
+            elif self.actions and change_location != "none":
+                left_pixels, top_pixels = (
+                    (320, 180) if change_location == "target" else (1100, 40)
+                )
+                image.paste(
+                    "black",
+                    (left_pixels, top_pixels, left_pixels + 8, top_pixels + 8),
+                )
+            else:
+                pass
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(
+            self,
+            target: LargeDisplay,
+            action: dict[str, object],
+            control: dict[str, object] | None = None,
+            **kwargs,
+        ) -> None:
+            self.actions.append(str(action["action"]))
+            if command == "failed":
+                raise PlaywrightError("Click was not dispatched")
+            else:
+                pass
+
+    page = EmptyClickDesktop()
+    prompts: list[str] = []
+    emit = AsyncMock()
+    commands = {
+        "click": "click 250 250\n",
+        "batch": "click 250 250\nclick 250 250\n",
+        "failed": "click 250 250\n",
+        "type": "type Hello\n",
+    }
+
+    async def deltas(
+        self: Executor, client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncIterator[str]:
+        prompts.append(text)
+        if len(prompts) == 1:
+            yield commands[command]
+        else:
+            yield "done inspected\n"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock(return_value=False))
+    runner.may_act.set()
+    asyncio.run(runner.run("Perform the requested action and inspect the result."))
+
+    assert page.actions == (
+        ["type"] if command == "type" else ["click"] * (2 if command == "batch" else 1)
+    )
+    assert len(prompts) == 2
+    events = [call.args[0] for call in emit.await_args_list]
+    actions = [event for event in events if event["type"] == "action"]
+    assert len(actions) == len(page.actions)
+    assert all(
+        event["status"] == ("failed" if command == "failed" else "succeeded")
+        for event in actions
+    )
+    feedback = [event for event in events if event["type"] == "action_feedback"]
+    if expected_status is not None:
+        assert [(event["action_id"], event["status"]) for event in feedback] == [
+            (actions[0]["action_id"], expected_status)
+        ]
+        assert events.index(feedback[0]) > events.index(actions[0])
+        if expected_status == "uncertain":
+            assert "Click delivered" in feedback[0]["message"]
+            assert "not confirmed" in feedback[0]["message"]
+            assert "SMALL CHANGE:" in prompts[1]
+            assert "NO EFFECT:" not in prompts[1]
+        else:
+            assert "NO EFFECT:" in prompts[1]
+    else:
+        assert not feedback
+
+
+@pytest.mark.parametrize(
+    "control_kind,observation,identity",
+    [
+        (kind, observation, "unavailable")
+        for kind in ("checkbox", "radio", "counter")
+        for observation in (
+            "immediate",
+            "later",
+            "unrelated",
+            "window",
+            "intervening",
+            "ambiguous",
+            "other_checkbox",
+            "repeat",
+        )
+    ]
+    + [
+        (kind, observation, identity)
+        for kind in ("checkbox", "radio")
+        for observation in ("immediate", "later")
+        for identity in ("stable", "replaced")
+    ],
+)
+def test_click_feedback_tracks_related_control_values(
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    control_kind: Literal["checkbox", "radio", "counter"],
+    observation: str,
+    identity: Literal["unavailable", "stable", "replaced"],
+) -> None:
+    class ResultDesktop(Desktop):
+        original = object()
+        replacement = object()
+        value = 0
+        background = 0
+        window = 1
+
+        def foreground(self):
+            return LargeDisplay(display_id=self.window)
+
+        async def elements(self, target):
+            controls = [
+                {
+                    "role": control_kind if control_kind != "counter" else "button",
+                    "name": "Alerts" if control_kind != "counter" else "+",
+                    "state": (
+                        (" [checked]" if self.value else " [unchecked]")
+                        if control_kind != "counter"
+                        else ""
+                    ),
+                    "rect": (1240, 708, 1320, 732),
+                },
+                {
+                    "role": "text",
+                    "name": f"Quantity {self.value}",
+                    "rect": (100, 100, 200, 130),
+                },
+                {
+                    "role": "text",
+                    "name": f"Clock {self.background}",
+                    "rect": (2100, 40, 2200, 70),
+                },
+            ]
+            if identity != "unavailable":
+                controls[0]["element"] = (
+                    self.replacement
+                    if identity == "replaced" and self.value
+                    else self.original
+                )
+            if observation == "ambiguous":
+                controls.append(
+                    {
+                        "role": "text",
+                        "name": f"Quantity {self.background}",
+                        "rect": (2200, 100, 2300, 130),
+                    }
+                )
+            if observation == "other_checkbox":
+                controls.append(
+                    {
+                        "role": "checkbox",
+                        "name": "Alerts",
+                        "state": " [checked]" if self.background else " [unchecked]",
+                        "rect": (2200, 200, 2300, 230),
+                    }
+                )
+            return controls
+
+        async def screenshot(self, *, target=None):
+            target = target or self.foreground()
+            image = Image.new("RGB", target.image_size, "white")
+            if self.actions:
+                image.paste("black", (1100, 40, 1108 + 8 * len(self.actions), 48))
+            if self.value:
+                image.paste("black", (634, 354, 646, 366))
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["action"])
+            self.background += 1
+            if observation == "immediate" or action["action"] == "type":
+                self.value = 1
+
+    page, prompts, emit = ResultDesktop(), [], AsyncMock()
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if len(prompts) == 1:
+            yield "click #1\n"
+        elif observation == "repeat" and len(prompts) == 2:
+            yield "click #1\n"
+        elif observation == "repeat" and len(prompts) == 3:
+            page.value = 1
+            yield "wait 0.01\n"
+        elif len(prompts) == 2 and observation in ("later", "window", "intervening"):
+            if observation == "intervening":
+                yield "type Hello\n"
+            else:
+                page.value = 1
+                if observation == "window":
+                    page.window = 2
+                yield "wait 0.01\n"
+        else:
+            yield "done Inspected the result.\n"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock(return_value=False))
+    runner.may_act.set()
+    asyncio.run(
+        runner.run(
+            "Enable Alerts" if control_kind != "counter" else "Set Quantity to 1"
+        )
+    )
+    events = [call.args[0] for call in emit.await_args_list]
+    click = next(event for event in events if event["type"] == "action")
+    assert click["status"] == "succeeded"
+    if control_kind != "counter":
+        assert "Alerts [unchecked]" in prompts[0]
+    feedback = [
+        event
+        for event in events
+        if event["type"] == "action_feedback"
+        and event["action_id"] == click["action_id"]
+    ]
+    can_confirm = control_kind != "counter" and identity != "replaced"
+    expected = ["uncertain"]
+    if can_confirm and observation == "immediate":
+        expected = []
+    elif can_confirm and observation == "later":
+        expected.append("succeeded")
+    assert [event["status"] for event in feedback] == expected
+    if observation == "repeat":
+        clicks = [
+            event["action_id"]
+            for event in events
+            if event["type"] == "action" and event["action"]["action"] == "click"
+        ]
+        assert len(clicks) == 2
+        assert [
+            (event["action_id"], event["status"])
+            for event in events
+            if event["type"] == "action_feedback" and event["action_id"] in clicks
+        ] == [(click_id, "uncertain") for click_id in clicks]
+    else:
+        assert page.actions.count("click") == 1
+    assert events[-1]["type"] == "done" and events[-1]["status"] == "completed"
+    if observation in ("immediate", "later"):
+        assert (
+            "Alerts [checked]" if control_kind != "counter" else "Quantity 1"
+        ) in prompts[-1]
+    if observation == "later" and can_confirm:
+        assert "related control value has now changed" in feedback[-1]["message"]
+        assert events.index(feedback[-1]) < events.index(events[-1])
+
+
+@pytest.mark.parametrize(
+    "scenario", ["ignored_immediate", "ignored_later", "earlier_click_result"]
+)
+def test_click_feedback_does_not_attribute_unrelated_counts(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, scenario: str
+) -> None:
+    class ReviewDesktop(Desktop):
+        value = 0
+
+        def foreground(self):
+            return LargeDisplay()
+
+        async def elements(self, target):
+            return [
+                {"role": "button", "name": "Add", "rect": (1240, 708, 1320, 732)},
+                {"role": "button", "name": "Other", "rect": (1400, 708, 1480, 732)},
+                {
+                    "role": "text",
+                    "name": f'{"Quantity" if scenario == "earlier_click_result" else "Clock"} {self.value}',
+                    "rect": (100, 100, 200, 130),
+                },
+            ]
+
+        async def screenshot(self, *, target=None):
+            target = target or self.foreground()
+            image = Image.new("RGB", target.image_size, "white")
+            for index in range(len(self.actions)):
+                image.paste("black", (1100 + index * 20, 40, 1108 + index * 20, 48))
+            if self.value:
+                image.paste("black", (50, 50, 62, 62))
+            buffer = io.BytesIO()
+            image.save(buffer, "PNG")
+            return buffer.getvalue()
+
+        async def act(self, target, action, control=None, **kwargs):
+            self.actions.append(action["action"])
+            if scenario == "ignored_immediate":
+                self.value = 1
+
+    page, prompts, emit = ReviewDesktop(), [], AsyncMock()
+
+    async def deltas(self, client, image, text):
+        prompts.append(text)
+        if len(prompts) == 1:
+            yield "click #1\n"
+        elif scenario == "earlier_click_result" and len(prompts) == 2:
+            yield "click #2\n"
+        elif (scenario == "ignored_later" and len(prompts) == 2) or (
+            scenario == "earlier_click_result" and len(prompts) == 3
+        ):
+            # A background tick, or the delayed completion of the FIRST click.
+            page.value = 1
+            yield "wait 0.01\n"
+        else:
+            yield "done Inspected.\n"
+
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock(return_value=False))
+    runner.may_act.set()
+    task = (
+        "Set Quantity to 1, then click Other."
+        if scenario == "earlier_click_result"
+        else "Click Add once; ignore the Clock counter."
+    )
+    asyncio.run(runner.run(task))
+    events = [call.args[0] for call in emit.await_args_list]
+    clicks = [
+        event
+        for event in events
+        if event["type"] == "action" and event["action"]["action"] == "click"
+    ]
+    assert len(clicks) == (2 if scenario == "earlier_click_result" else 1)
+    for click in clicks:
+        feedback = [
+            event
+            for event in events
+            if event["type"] == "action_feedback"
+            and event["action_id"] == click["action_id"]
+        ]
+        assert [event["status"] for event in feedback] == ["uncertain"], feedback
+
+
+@pytest.mark.parametrize(
     "drawn,moves,noted",
     [(True, False, True), (False, False, False), (True, True, False)],
 )

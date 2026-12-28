@@ -1618,6 +1618,59 @@ console.log(JSON.stringify({passed: true}));
             {"passed": True},
         )
 
+    def test_delivered_click_can_be_marked_uncertain_without_another_action(
+        self,
+    ) -> None:
+        result = self.run_client_harness(
+            r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const action = { action: "click", x: 250, y: 250 };
+emit({ type: "task", text: "Click once", route: "look" });
+emit({ type: "action_started", action_id: 1, action });
+emit({ type: "action", action_id: 1, action, status: "succeeded" });
+const row = getElement("activity").children[0];
+assert.equal(row.children[1].dataset.status, "succeeded");
+const sentBeforeFeedback = sent.length;
+emit({ type: "action_feedback", action_id: 1, status: "uncertain",
+  message: "Click delivered; the screen changed slightly, but the result is not confirmed." });
+assert.equal(getElement("activity").children.length, 1);
+assert.equal(row.children[1].dataset.status, "uncertain");
+assert.match(row.children[2].textContent, /Click delivered.*not confirmed/);
+assert.equal(getElement("taskState").dataset.state, "working");
+assert.equal(sent.length, sentBeforeFeedback);
+emit({ type: "done", status: "completed", answer: "Inspected" });
+assert.equal(row.children[1].dataset.status, "uncertain");
+console.log(JSON.stringify({ passed: true }));
+"""
+        )
+        self.assertEqual(result, {"passed": True})
+
+    def test_later_control_evidence_updates_only_the_original_click(self) -> None:
+        result = self.run_client_harness(
+            r"""
+const assert = require("assert").strict;
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+emit({ type: "task", text: "Enable Alerts", route: "look" });
+const action = { action: "click", x: 500, y: 500 };
+emit({ type: "action", action_id: 1, action, status: "succeeded" });
+emit({ type: "action_feedback", action_id: 1, status: "uncertain", message: "Result not confirmed." });
+const clickRow = getElement("activity").children[0];
+emit({ type: "action", action_id: 2, action: { action: "wait" }, status: "succeeded" });
+const sentBeforeFeedback = sent.length;
+emit({ type: "action_feedback", action_id: 1, status: "succeeded",
+  message: "Click delivered; the related control value has now changed. Inspect the result for task completion." });
+assert.equal(getElement("activity").children.length, 2);
+assert.equal(clickRow.children[1].dataset.status, "succeeded");
+assert.match(clickRow.children[2].textContent, /related control value has now changed/);
+assert.equal(sent.length, sentBeforeFeedback);
+emit({ type: "done", status: "completed", answer: "Alerts enabled" });
+assert.equal(clickRow.children[1].dataset.status, "succeeded");
+console.log(JSON.stringify({ passed: true }));
+"""
+        )
+        self.assertEqual(result, {"passed": True})
+
     def test_task_status_and_microphone_cleanup(self) -> None:
         self.assertEqual(self.run_client_harness(UX_SCENARIO_JS), {"passed": True})
 
