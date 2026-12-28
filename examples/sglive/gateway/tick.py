@@ -270,6 +270,7 @@ class Screencast:
 
     def __init__(self, page: Page, box: tuple[int, int]) -> None:
         self.page, self.box = page, box
+        self.cdp = None
         self.latest: str | None = None
         self.latest_wall: float | None = None
         self.count = 0
@@ -352,6 +353,8 @@ class Screencast:
             await asyncio.sleep(0.02)
 
     async def stop(self) -> None:
+        if self.cdp is None:
+            return
         self.page.remove_listener("framenavigated", self.navigated)
         await briefly(self.cdp.send("Page.stopScreencast"))
         await briefly(self.cdp.detach())
@@ -569,6 +572,8 @@ class TickEpisode:
     clock gives the task time (default: seconds since the start); gate, when given, is asked before each action, and
     False ends the episode without it; while may_act is cleared nothing is asked or done; on_action hears each action
     that ran, with its request's record. step_request lets the gateway name and time each streamed request.
+    Between requests, follow returns the tab to watch or None while a popup loads. After a switch, the next
+    decision and its inputs use only the new tab.
     """
 
     def __init__(
@@ -582,6 +587,7 @@ class TickEpisode:
         limit_s: float = math.inf,
         stopped: asyncio.Event | None = None,
         gate: Gate | None = None,
+        follow: Callable[[], Awaitable[Page | None]] | None = None,
         may_act: Permission | None = None,
         on_action: OnAction | None = None,
         step_request: Callable[[dict], AbstractAsyncContextManager[dict]] = nullcontext,
@@ -597,6 +603,7 @@ class TickEpisode:
             gate,
             on_action,
         )
+        self.follow = follow
         self.may_act = may_act
         self.permission = self.current_permission()
         self.step_request = step_request
@@ -684,6 +691,30 @@ class TickEpisode:
                 elif (permission := self.current_permission()) is None:
                     pass
                 else:
+                    # Change tabs only after both the response and the input have finished.
+                    page = await self.follow() if self.follow else self.page
+                    if page is None:
+                        self.skipped += 1
+                        continue
+                    if page is not self.page:
+                        previous = self.cast
+                        self.page = self.phone.page = page
+                        self.cast = Screencast(page, config.frame_box)
+                        self.cast.count = previous.count
+                        self.phone.pan = (0.0, 0.0)
+                        self.phone.last_tap_wall = None
+                        self.refresh_view = True
+                        await previous.stop()
+                        try:
+                            await self.cast.start()
+                        except PlaywrightError:
+                            if not page.is_closed():
+                                raise
+                        self.skipped += 1
+                        continue
+                    if self.cast.latest is None:
+                        self.skipped += 1
+                        continue
                     # A frame from before a tap on Send can make the policy tap its replacement.
                     # Give the page one tick to repaint. A static page may never send another frame.
                     tap = self.phone.last_tap_wall
@@ -809,6 +840,8 @@ class TickEpisode:
         rec["kind"] = "dropped"
         del rec["action"]
         self.refresh_view = True
+        if self.follow and self.page.is_closed():
+            return
         if (
             self.cast.frame_revision == self.revision
             or self.cast.frame_revision != self.cast.revision

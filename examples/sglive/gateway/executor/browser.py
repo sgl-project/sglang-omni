@@ -45,6 +45,7 @@ from gateway.executor.screen import (
     ordinary_settle_ready,
     sequence_feedback,
 )
+from gateway.executor.tabs import Tabs
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -393,12 +394,14 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
 
 
 @asynccontextmanager
-async def released_on_cancel(page: Page) -> AsyncIterator[None]:
+async def released_on_cancel(page: Page | Tabs) -> AsyncIterator[None]:
     """Playwright drops a cancelled press("Control+a") between its key events, so Control stays down for the next input."""
     try:
         yield
     except asyncio.CancelledError:
         if not DESKTOP:
+            if isinstance(page, Tabs):
+                page = page.page
             keys = ("Control", "Shift", "Alt", "Meta")
             releases = asyncio.gather(
                 *(page.keyboard.up(key) for key in keys), return_exceptions=True
