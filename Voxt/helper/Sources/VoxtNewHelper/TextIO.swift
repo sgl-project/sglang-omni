@@ -275,7 +275,7 @@ final class TextIO: @unchecked Sendable {
            let target = TerminalFocus(e, pid: pid, mode: mode, allowCopy: params.allowCopy == true, role: r.role) {
             r.terminalFocused = {
                 let front = await onMain { NSWorkspace.shared.frontmostApplication?.processIdentifier }
-                return self.secureInputOwner() == nil && target.matches(front: front, focused: self.focusedElement(pid: nil))
+                return self.secureInputOwner() == nil && target.matches(front: front) { self.focusedElement(pid: $0) }
             }
         }
         return r

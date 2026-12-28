@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 @testable import VoxtNewHelper
@@ -232,6 +233,19 @@ final class CaretSettleTests: XCTestCase {
             XCTAssertFalse(TerminalFocus.isTerminalInput(classes: [], label: label))
         }
         XCTAssertFalse(TerminalFocus.isTerminalInput(classes: ["inputarea"], label: "Terminal input"))
+    }
+
+    func testTerminalRechecksFocusInTheOriginalApp() throws {
+        let pid = getpid()
+        let element = AXUIElementCreateApplication(pid)
+        let target = try XCTUnwrap(TerminalFocus(element, pid: Int(pid), mode: "app", allowCopy: true, role: "AXTextArea"))
+        // Only an app-scoped query can find this element (Orca on macOS 27).
+        let focus: (pid_t?) -> AXUIElement? = { $0 == pid ? element : nil }
+        XCTAssertTrue(target.matches(front: pid, focused: focus))
+        XCTAssertFalse(target.matches(front: pid) { _ in nil })
+        XCTAssertFalse(target.matches(front: pid) { _ in AXUIElementCreateSystemWide() })
+        XCTAssertFalse(target.matches(front: nil, focused: focus))
+        XCTAssertFalse(target.matches(front: pid + 1, focused: focus))
     }
 
     func testTerminalCopyChecksFocusAndClipboard() async throws {

@@ -43,8 +43,10 @@ struct TerminalFocus: @unchecked Sendable {
         return false
     }
 
-    func matches(front: pid_t?, focused: AXUIElement?) -> Bool {
-        guard front == owner, let focused else { return false }
-        return CFEqual(element, focused)
+    func matches(front: pid_t?, focused: (pid_t) -> AXUIElement?) -> Bool {
+        // The system-wide AX focus can be unavailable even when the front
+        // app reports its focused element. Use the same fallback as the read.
+        guard front == owner, let current = focused(owner) else { return false }
+        return CFEqual(element, current)
     }
 }
