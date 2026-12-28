@@ -1052,8 +1052,11 @@ class Bar:
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
             self.tell_asked(label + ("：" if chinese else ": "))
+            # Note (Jiaxin Deng): the gateway writes these reasons in English only, most of them for the model.
             self.status = (
-                f"{label} · {event['message']}" if event.get("message") else label
+                f"{label} · {event['message']}"
+                if event.get("message") and not chinese
+                else label
             )
             if self.is_looking:
                 self.tell_step(self.finished_steps, self.status)
