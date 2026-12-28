@@ -165,7 +165,6 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 			}
 		})
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			settingsNav(c, state, actions)
 			// The section's name matching shows it whole; else its rows that match.
 			query := f.search
 			if settingsTextMatches(query, title, sectionEn) {
@@ -264,57 +263,36 @@ func settingsSectionNote(id string) string {
 	return ""
 }
 
-// settingsNav is the column of sections, narrower in a small window.
-func settingsNav(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions) {
-	t := c.Theme()
-	k := tok(t)
-	w, _ := c.Size()
-	cur := strings.TrimPrefix(state.Path, "/")
+// settingsSidebarGroups replaces the app's sidebar with the way back and
+// the settings sections, in the same groups and rows as the main sidebar.
+func settingsSidebarGroups(translator *i18n.Translator, sections []settingsSectionCatalogEntry, settingsPath, appPath string) []navGroupViewState {
+	titles := map[string]string{}
+	for _, section := range sections {
+		titles[section.id] = section.title
+	}
+	cur := strings.TrimPrefix(settingsPath, "/")
 	cur, _, _ = strings.Cut(cur, "/")
 	if cur == "language-models" {
 		cur = "models"
 	}
-	ui.Scroll(c.Key("settings-nav")).Width(min(px(t, settingsNavW), w*0.24)).Shrink(0).BorderWidth(0, hairline, 0, 0).BorderColor(k.Line).Children(func() {
-		ui.Column(c).Padding(px(t, 14), px(t, sp2)).Gap(px(t, 10)).Children(func() {
-			for i, group := range settingsGroups() {
-				ui.Column(c.Key(i)).Gap(1).Children(func() {
-					if group.title != "" {
-						ui.Text(c, group.title).FontSize(px(t, fsMicro)).FontWeight(600).TextColor(k.Text3).SingleLine().Padding(0, px(t, sp2), px(t, sp1))
-					}
-					for _, id := range group.ids {
-						name := ""
-						for _, s := range state.Sections {
-							if s.ID == id {
-								name = s.Title
-							}
-						}
-						if name == "" {
-							continue
-						}
-						b := ui.ButtonBase(c.Key("settings-"+id)).Height(px(t, 26)).Padding(0, px(t, sp2)).Gap(px(t, sp2)).Radius(px(t, radiusControl)).
-							Justify(ui.Start).Label(name).Checked(cur == id)
-						switch {
-						case cur == id:
-							b.Background(k.Pressed)
-						case b.Hovered():
-							b.Background(k.Hover)
-						}
-						b.Children(func() {
-							ui.Icon(c, settingsSectionIcon(id).Get(cur == id)).Size(px(t, 16), px(t, 16)).TextColor(k.Ink(.6)).Shrink(0)
-							ui.Text(c, name).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-						})
-						if b.Clicked() {
-							actions.navigate("/settings/" + id)
-						}
-					}
-				})
+	groups := []navGroupViewState{{Pages: []navPageViewState{{Path: appPath, Title: translator.T("Back")}}}}
+	for _, group := range settingsGroups() {
+		items := navGroupViewState{ID: "settings-" + group.ids[0], Title: group.title}
+		for _, id := range group.ids {
+			title := titles[id]
+			if title == "" {
+				continue
 			}
-		})
-	})
+			items.Pages = append(items.Pages, navPageViewState{
+				Path: "/settings/" + id, Title: title, Selected: cur == id,
+			})
+		}
+		if len(items.Pages) > 0 {
+			groups = append(groups, items)
+		}
+	}
+	return groups
 }
-
-// settingsNavW is the width of the column of sections.
-const settingsNavW = 214
 
 // settingsContentMaxW is the widest a section's settings read.
 const settingsContentMaxW = 640

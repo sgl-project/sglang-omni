@@ -145,7 +145,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Settings → Appearance → Features in the sidebar (`notes`, `transcribe`, `translate`, `rewrite`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Hiding a link preserves shortcuts and saved data. Use Enable or disable features in the picker to switch off a feature. Pending approvals and an open SGLive bar temporarily restore their links. |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |
-| `appearance.homeStatsRange` | string | absent (last 30 days) | Saved period from the previous calendar. The embedded share card uses its own totals. | No control on Home |
+| `appearance.homeStatsRange` | string | absent (last 30 days) | Period for the second usage total beside the activity calendar. | Home → Activity → period menu |
 | `appearance.homeHidden` | array of strings | absent | Suggestions closed on Home, for example `"meetings"` | Home: the × of a suggestion |
 
 ### Privacy (Settings → Privacy)
