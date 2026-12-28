@@ -924,6 +924,7 @@ def create_generation_scheduler(
     runtime_gpu_ids: list[int] | None = None,
     server_args_overrides: dict[str, object] | None = None,
     inline_media: bool = False,
+    worker_plugins: dict[str, str] | None = None,
 ) -> NativeGenerationScheduler:
     """Start native generation for this stage.
 
@@ -967,11 +968,11 @@ def create_generation_scheduler(
     server_args = ServerArgs.from_kwargs(**kwargs)
     handshake = (
         tempfile.mkdtemp(prefix="sglang-omni-native-")
-        if kwargs["num_gpus"] == 1
+        if kwargs["num_gpus"] == 1 or worker_plugins
         else None
     )
     try:
-        with cancellation.activation_environment(handshake):
+        with cancellation.activation_environment(handshake, worker_plugins or {}):
             generator = DiffGenerator.from_server_args(server_args)
         if handshake is not None and os.path.exists(
             cancellation.handshake_path(handshake, 0)

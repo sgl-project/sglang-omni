@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ from sglang_omni.models.cosmos3.config import (
     Variants,
 )
 from sglang_omni.models.cosmos3.umm_config import Cosmos3UMMPipelineConfig
+from sglang_omni.native_generation import cancellation
 from sglang_omni.native_generation.stage import native_server_kwargs
 from sglang_omni.pipeline import runtime_config
 from sglang_omni.pipeline.mp_runner import build_stage_groups
@@ -341,3 +343,26 @@ def test_reasoner_memory_fraction_is_the_stage_budget(
 def test_cpu_stage_starts_native_at_its_first_bind_group(monkeypatch):
     monkeypatch.setattr(current_platform, "device_type", "cpu")
     assert resolve_native_device_index("cpu", 1) == 0
+
+@pytest.mark.parametrize(
+    "allowed_plugins, is_refused",
+    [
+        ("omni_generation_cancellation", True),
+        ("omni_generation_cancellation, omni_model", False),
+        ("", False),
+    ],
+)
+def test_plugin_allowlist_must_admit_the_plugins_a_model_needs(
+    monkeypatch, tmp_path, allowed_plugins, is_refused
+):
+    monkeypatch.setenv("SGLANG_PLUGINS", allowed_plugins)
+    activation = cancellation.activation_environment(
+        str(tmp_path), {"omni_model": "package.module:register"}
+    )
+    with (
+        pytest.raises(ValueError, match="must list omni_model")
+        if is_refused
+        else nullcontext()
+    ):
+        with activation:
+            pass
