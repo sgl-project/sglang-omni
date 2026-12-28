@@ -276,8 +276,8 @@ func TestResolveASRPlanAll13PresetsUnder3KBAndSecretFree(t *testing.T) {
 		if plan.BatchCodec != "m4a" && plan.BatchCodec != "wav" {
 			t.Errorf("%s: unexpected BatchCodec %q", pr.ID, plan.BatchCodec)
 		}
-		if pr.ID == "openai" && plan.RealtimeURL == "" {
-			t.Errorf("openai default preset should include RealtimeURL")
+		if pr.ID == "openai" && (plan.Model != "gpt-transcribe" || plan.RealtimeURL != "") {
+			t.Errorf("expected OpenAI file transcription, got model %q and realtime URL %q", plan.Model, plan.RealtimeURL)
 		}
 		if pr.ID == "gemini" && plan.Headers["x-goog-api-key"] != "${API_KEY}" {
 			t.Errorf("gemini headers = %v", plan.Headers)
@@ -339,5 +339,12 @@ func TestTranscribeAcceptsM4AFileDirectly(t *testing.T) {
 	}
 	if gotContentType != "audio/mp4" && gotContentType != "application/octet-stream" {
 		t.Fatalf("uploaded content-type = %q", gotContentType)
+	}
+}
+
+func TestGPTTranscribeFilePlan(t *testing.T) {
+	plan, err := ResolveASRPlan(ASRPlanRequest{Preset: "openai", Model: "gpt-transcribe", Language: "zh-Hans"})
+	if err != nil || plan.FormFields["languages[]"] != "zh" || plan.FormFields["language"] != "" || plan.RealtimeURL != "" {
+		t.Fatalf("file plan %+v, %v", plan, err)
 	}
 }

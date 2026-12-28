@@ -81,7 +81,7 @@ func TestRemoteSpeechUpload(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(got) != 1 || !strings.HasPrefix(got[0], "/v1/audio/transcriptions Bearer sk-asr-123 file:wav16k model=gpt-4o-mini-transcribe response_format=json") {
+	if len(got) != 1 || !strings.HasPrefix(got[0], "/v1/audio/transcriptions Bearer sk-asr-123 file:wav16k model=gpt-transcribe response_format=json") {
 		t.Fatalf("requests %q", got)
 	}
 	if tr.calls != 0 {

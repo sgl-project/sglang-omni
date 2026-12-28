@@ -60,10 +60,11 @@ func parseWithMode(raw []byte, keepDiarize bool) (asr.Result, error) {
 		return res, nil
 	}
 	var v struct {
-		Text     *string `json:"text"`
-		Language string  `json:"language"`
-		Duration float64 `json:"duration"`
-		Segments []struct {
+		Text      *string         `json:"text"`
+		Language  string          `json:"language"`
+		Languages json.RawMessage `json:"languages"`
+		Duration  float64         `json:"duration"`
+		Segments  []struct {
 			Start   float64 `json:"start"`
 			End     float64 `json:"end"`
 			Speaker string  `json:"speaker"`
@@ -90,6 +91,13 @@ func parseWithMode(raw []byte, keepDiarize bool) (asr.Result, error) {
 		text = strings.Join(parts, " ")
 	default:
 		return asr.Result{}, &asr.Error{Kind: asr.KindProtocol, Provider: ID, Detail: "the answer has no text: " + asr.Clip(s, 200)}
+	}
+	// Compatible servers may use a different shape for this optional field.
+	if v.Language == "" && len(v.Languages) > 0 {
+		var detected []struct{ Code string }
+		if json.Unmarshal(v.Languages, &detected) == nil && len(detected) > 0 {
+			v.Language = detected[0].Code
+		}
 	}
 	var segs []asr.SpeakerSegment
 	if keepDiarize {

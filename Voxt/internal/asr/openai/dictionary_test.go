@@ -28,7 +28,7 @@ func dictionaryTerms() []store.Term {
 // sends them) after the request's prompt, in the "prompt" field.
 func TestGoldenDictionary(t *testing.T) {
 	r := &recorder{status: []int{200}, answers: []string{"response-json.json"}}
-	c := newClient(t, serve(t, r), asr.Config{})
+	c := newClient(t, serve(t, r), asr.Config{Model: "gpt-4o-mini-transcribe"})
 	if _, err := c.Transcribe(context.Background(), asr.FileRequest{
 		Audio: asr.Silence(time.Second), Format: "pcm", Hints: dict.Hints(dictionaryTerms()), Prompt: "Voxt, a voice input app.",
 	}); err != nil {
