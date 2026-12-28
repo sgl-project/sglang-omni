@@ -298,6 +298,35 @@ def test_non_oom_failure_logs_traceback_without_retaining_exception_state(
     )
 
 
+def test_batched_audio_embeddings_do_not_retain_other_recordings() -> None:
+    """A short recording kept the other recording's embeddings alive after encoding."""
+    encoded = torch.arange(12, dtype=torch.float32).reshape(4, 3)
+    service = object.__new__(BatchedAudioEncoderService)
+    service.device = torch.device("cpu")
+    service.device_module = torch.cpu
+    service.stream = None
+    service.model = SimpleNamespace(
+        get_audio_feature_uncached=lambda items, forward_batch: encoded
+    )
+    service.cache = StageOutputCache(max_size=4, max_bytes=1024, cache_device="cpu")
+    recordings = [
+        MultimodalDataItem(
+            modality=Modality.AUDIO,
+            feature=torch.ones(len(lengths), 3),
+            model_specific_data={"audio_feature_lengths": torch.tensor(lengths)},
+        )
+        for lengths in ([1], [2, 1])
+    ]
+
+    service.execute_batch(recordings)
+
+    for recording, expected in zip(recordings, (encoded[:1], encoded[1:]), strict=True):
+        embedding = recording.precomputed_embeddings
+        torch.testing.assert_close(embedding, expected)
+        assert embedding.is_contiguous()
+        assert embedding.untyped_storage().nbytes() == embedding.nbytes
+
+
 def test_encode_item_rechecks_cache_after_preprocessing() -> None:
     service = object.__new__(BatchedAudioEncoderService)
     service.device = torch.device("cpu")

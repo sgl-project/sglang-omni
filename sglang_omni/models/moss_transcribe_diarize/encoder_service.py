@@ -184,11 +184,11 @@ class BatchedAudioEncoderService(
                 f"encoder output rows {embedding.shape[0]} != expected "
                 f"{sum(token_counts)}"
             )
+        elif len(items) == 1:
+            return [embedding.contiguous()]
         else:
-            pass
-        return [
-            part.contiguous() for part in torch.split(embedding, token_counts, dim=0)
-        ]
+            # note (shichangs): A contiguous row slice still retains every recording in the batch.
+            return list(torch.split_with_sizes_copy(embedding, token_counts, dim=0))
 
     def attach_embedding(
         self, item: MultimodalDataItem, embedding: torch.Tensor
