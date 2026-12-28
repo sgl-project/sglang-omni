@@ -27,7 +27,7 @@
   "Without Accessibility access, results are copied for you to paste, and shortcuts such as %s do not work.": "没有辅助功能权限时，需要你手动粘贴结果，%s 这类快捷键也无法使用",
   "All history": "全部历史",
   "Manage": "管理",
-  "Recent": "最近使用",
+  "Recent transcripts": "最近的转录",
   "Add names you use": "添加你常用的名字",
   "Translate and Rewrite need one": "翻译和改写需要它",
   "Every feature needs one": "所有功能都需要它",
