@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 
 from sglang_omni.client.client import Client
@@ -42,6 +43,8 @@ from sglang_omni.serve.realtime.types import (
     Unit,
 )
 from sglang_omni.utils.cpu import shorten_scheduler_slice
+
+logger = logging.getLogger(__name__)
 
 
 def build_session_request(
@@ -290,6 +293,13 @@ def create_realtime_deployment(
 
     if current_platform.is_xpu():
         shorten_scheduler_slice()
+        if pipeline_config.max_sessions > 1:
+            logger.warning(
+                f"max_sessions={pipeline_config.max_sessions}: one Arc Pro B60 keeps up "
+                "with one conversation; more fall behind real time together"
+            )
+        else:
+            pass
     else:
         pass
     return RealtimeDeployment(

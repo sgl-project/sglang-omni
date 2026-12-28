@@ -506,6 +506,27 @@ def test_a_warmup_that_fails_closes_its_call_and_reports(
     assert pipeline.closed == 1
 
 
+@pytest.mark.parametrize("max_sessions", [1, 2])
+def test_an_xpu_deployment_warns_above_the_measured_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    model_dir: str,
+    max_sessions: int,
+) -> None:
+    monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: True)
+    monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
+
+    deployment = create_realtime_deployment(
+        Client(None),
+        PersonaPlexSessionPipelineConfig(
+            model_path=model_dir, max_sessions=max_sessions
+        ),
+    )
+
+    assert deployment.max_connections == max_sessions
+    assert ("fall behind real time" in caplog.text) is (max_sessions > 1)
+
+
 @pytest.mark.parametrize("is_cpu", [False, True])
 def test_a_call_over_the_websocket_streams_speech_and_its_transcript(
     model_dir, monkeypatch, is_cpu: bool
