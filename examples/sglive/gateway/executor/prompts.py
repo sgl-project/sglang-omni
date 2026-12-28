@@ -365,7 +365,8 @@ if DESKTOP:
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
+            if entry["function"]["name"]
+            in ("type", "key", "answer", "ignore", "cannot")
             or (not CLIENT and entry["function"]["name"] == "hold")
         ],
     ]
