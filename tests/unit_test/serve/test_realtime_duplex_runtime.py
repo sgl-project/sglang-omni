@@ -1185,6 +1185,47 @@ async def test_queued_outputs_release_input_media() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_sglive_slow_front_preserves_reply_audio_without_screen_input() -> None:
+    """A blocked SGLive front retained its screenshot and microphone input on the reply."""
+    reply = AudioDelta("response", "item", b"\1\2")
+    adapter = GatedAdapter([ResponseStarted("response"), reply])
+    capabilities = Capabilities(
+        input_modalities=("audio", "image"), output_modalities=("audio",)
+    )
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        async with sending_session(runtime, {"response.created"}) as (
+            transport,
+            sender,
+        ):
+            await transport.wait_for_event("session.updated")
+            await runtime.append_image(b"\xff\xd8screen", 0, "gw-1")
+            await runtime.append(bytes(UNIT_BYTES), 0, None, "gw-2")
+            await asyncio.wait_for(
+                transport.send_started.get(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            await asyncio.wait_for(
+                adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            queued = [
+                envelope.unit
+                for envelope, _ in runtime.output_buffer.queued_envelopes
+                if envelope.event == reply
+            ]
+            assert queued == [replace(adapter.units[0], pcm=b"", images=())]
+            adapter.release.set()
+            transport.send_releases.put_nowait(None)
+            audio = await transport.wait_for_event("response.output_audio.delta")
+            receipt = await transport.wait_for_event("sglang.unit.done")
+            assert base64.b64decode(audio["delta"]) == reply.pcm
+            assert audio["sglang"]["unit_id"] == receipt["unit_id"] == "unit_0"
+            assert audio["sglang"]["media_time"] == {
+                "t_start_ms": 0,
+                "duration_ms": NATIVE_UNIT_MS,
+            }
+            assert not sender.done()
+
+
 def test_output_budget_counts_outbound_events_only() -> None:
     buffer = OutputBuffer(RuntimeLimits(max_output_bytes=3 * ENVELOPE_BYTES))
     unit = Unit(0, 0, bytes(32000), 16000, images=(bytes(512 * 1024),) * 4)
