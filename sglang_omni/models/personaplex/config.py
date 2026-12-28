@@ -30,13 +30,14 @@ from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.session import GRAPH_INPUT
 from sglang_omni.proto.streams import PluginPort
-from sglang_omni.utils.cpu import effective_cpu_count
+from sglang_omni.utils.cpu import compute_thread_defaults
 
 MODEL_STAGES_PREFIX = "sglang_omni.models.personaplex.stages"
 PREPROCESSING_STAGE = "preprocessing"
 MIMI_ENCODE_STAGE = "mimi_encode"
 LM_STAGE = "lm"
 CODE2WAV_STAGE = "code2wav"
+MODEL_STAGES = (MIMI_ENCODE_STAGE, LM_STAGE, CODE2WAV_STAGE)
 # The LM's concurrency when lm.engine.max_running_requests is unset.
 DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
 # On CPU the engine's token cap sizes the KV pool; a share of host memory counts what other processes hold.
@@ -45,26 +46,6 @@ LM_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.3
 CODE2WAV_PROCESS = CODE2WAV_STAGE if current_platform.is_cpu() else LM_STAGE
 # A live unit leaves no time to read the bf16 weights from host memory.
 SESSION_LM_QUANTIZATION = "w8a8_int8" if current_platform.is_cpu() else None
-CPU_STAGE_MAX_THREADS = 32
-# The LM engine runs two OpenMP pools and each Mimi stage one. With more threads than cores, OpenMP threads sleep at every barrier.
-CPU_NODE_POOLS = 4
-
-
-def compute_thread_defaults(stage_name: str) -> dict[str, str]:
-    """OpenMP default for the model stages on CPU."""
-    if current_platform.is_cpu() and stage_name in (
-        MIMI_ENCODE_STAGE,
-        LM_STAGE,
-        CODE2WAV_STAGE,
-    ):
-        cores = min(
-            effective_cpu_count(),
-            current_platform.get_process_thread_budget() or effective_cpu_count(),
-        )
-        threads = min(max(cores // CPU_NODE_POOLS, 1), CPU_STAGE_MAX_THREADS)
-        return {"OMP_NUM_THREADS": str(threads)}
-    else:
-        return {}
 
 
 class PersonaPlexDepformerFactoryArgs(FactoryArgs):
@@ -250,7 +231,7 @@ class PersonaPlexPipelineConfig(PipelineConfig):
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         return {
-            **compute_thread_defaults(stage_name),
+            **compute_thread_defaults(stage_name, MODEL_STAGES, current_platform),
             **super().resolved_stage_env_defaults(stage_name),
         }
 

@@ -29,6 +29,7 @@ from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
 )
+from sglang_omni.utils import cpu as cpu_utils
 
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
@@ -128,7 +129,7 @@ def test_cpu_stage_threads_leave_room_for_every_openmp_pool(
     node_cores: int | None,
     threads: str,
 ) -> None:
-    monkeypatch.setattr(personaplex_config, "effective_cpu_count", lambda: usable_cpus)
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: usable_cpus)
     monkeypatch.setattr(
         personaplex_config.current_platform,
         "get_process_thread_budget",
