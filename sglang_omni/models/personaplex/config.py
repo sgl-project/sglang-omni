@@ -36,6 +36,8 @@ CODE2WAV_STAGE = "code2wav"
 DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
 # On CPU the engine's token cap sizes the KV pool; a share of host memory counts what other processes hold.
 LM_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.3
+# In the LM's process, Mimi's OpenMP threads would run on the cores of the LM's own.
+CODE2WAV_PROCESS = CODE2WAV_STAGE if current_platform.is_cpu() else LM_STAGE
 
 
 class PersonaPlexDepformerFactoryArgs(FactoryArgs):
@@ -113,7 +115,7 @@ def personaplex_stages_factory() -> list[StageConfig]:
         ),
         PersonaPlexCode2WavStageConfig(
             name=CODE2WAV_STAGE,
-            process="lm",
+            process=CODE2WAV_PROCESS,
             factory_path=f"{MODEL_STAGES_PREFIX}.create_code2wav_executor",
             factory=PersonaPlexCode2WavFactoryArgs(),
             gpu=0,
@@ -150,7 +152,7 @@ def personaplex_session_stages_factory() -> list[StageConfig]:
         ),
         StageConfig(
             name=CODE2WAV_STAGE,
-            process="lm",
+            process=CODE2WAV_PROCESS,
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_code2wav_executor",
             gpu=0,
             terminal=True,

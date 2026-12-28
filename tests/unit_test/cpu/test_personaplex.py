@@ -29,6 +29,7 @@ else:
     pass
 
 CONFIG_CLASSES = [PersonaPlexPipelineConfig, PersonaPlexSessionPipelineConfig]
+MODEL_STAGES = ("mimi_encode", "lm", "code2wav")
 
 
 def make_builder(*, context_length: int | None = None) -> PersonaPlexEngineBuilder:
@@ -86,9 +87,10 @@ def test_cpu_engine_refuses_what_its_kernels_cannot_run(
 
 
 @pytest.mark.parametrize("config_class", CONFIG_CLASSES)
-def test_cpu_lm_takes_no_host_memory_share(
+def test_cpu_lm_takes_no_host_memory_share_and_no_shared_process(
     config_class: type[PersonaPlexPipelineConfig],
 ) -> None:
     config = config_class(model_path="unused")
 
     assert config.stage_named("lm").engine.mem_fraction_static is None
+    assert len({config.stage_named(name).process for name in MODEL_STAGES}) == 3
