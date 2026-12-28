@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -291,10 +292,16 @@ def is_silencing(chunk: TimedChunk) -> bool:
 
 
 async def open_scripted_call(
-    model_dir: str, pipeline: ScriptedPipeline, *, silence_frames: int
+    model_dir: str,
+    pipeline: ScriptedPipeline,
+    *,
+    silence_frames: int = 1,
+    max_silence_frames: int = 125,
 ) -> tuple[PersonaPlexRealtimeAdapter, list[OutputEvent]]:
     config = PersonaPlexSessionPipelineConfig(
-        model_path=model_dir, cancel_silence_frames=silence_frames
+        model_path=model_dir,
+        cancel_silence_frames=silence_frames,
+        max_cancel_silence_frames=max_silence_frames,
     )
     adapter = create_realtime_deployment(Client(pipeline), config).adapter_factory()
     events: list[OutputEvent] = []
@@ -310,11 +317,12 @@ async def open_scripted_call(
     return adapter, events
 
 
-def caller_unit(index: int) -> Unit:
+def caller_unit(index: int, *, speaks: bool = True) -> Unit:
+    level = 1000 + index if speaks else index
     return Unit(
         index=index,
         start_sample=index * SAMPLES_PER_FRAME,
-        pcm=bytes([index]) * UNIT_BYTES,
+        pcm=np.full(SAMPLES_PER_FRAME, level, dtype="<i2").tobytes(),
         real_samples=SAMPLES_PER_FRAME,
     )
 
@@ -324,17 +332,15 @@ def test_cancelling_ends_the_response_and_the_model_still_hears_every_frame(
 ) -> None:
     async def run() -> tuple[list[TimedChunk], list[list[OutputEvent]]]:
         pipeline = ScriptedPipeline()
-        adapter, events = await open_scripted_call(
-            model_dir, pipeline, silence_frames=2
-        )
+        adapter, events = await open_scripted_call(model_dir, pipeline)
         per_step: list[list[OutputEvent]] = []
-        for index in range(8):
+        for index in range(10):
             await adapter.process(caller_unit(index))
-            if index in (1, 5):
+            if index in (1, 6):
                 per_step.append(events.copy())
                 events.clear()
-                await adapter.cancel()
-                await adapter.cancel()
+                for _ in range(2):
+                    await adapter.cancel_at_input((index + 1) * SAMPLES_PER_FRAME)
                 per_step.append(events.copy())
                 events.clear()
             else:
@@ -346,13 +352,13 @@ def test_cancelling_ends_the_response_and_the_model_still_hears_every_frame(
     appended, (first, cancelled, second, cancelled_again, last) = asyncio.run(run())
 
     assert [is_silencing(chunk) for chunk in appended] == [
-        index in (2, 3, 6, 7) for index in range(8)
+        index in (2, 3, 4, 7, 8, 9) for index in range(10)
     ]
     assert [
         chunk.payload["pcm"] if is_silencing(chunk) else chunk.payload
         for chunk in appended
-    ] == [caller_unit(index).pcm for index in range(8)]
-    for events, text in ((cancelled, "w0 w1 "), (cancelled_again, "w4 w5 ")):
+    ] == [caller_unit(index).pcm for index in range(10)]
+    for events, text in ((cancelled, "w0 w1 "), (cancelled_again, "w5 w6 ")):
         assert [type(event) for event in events] == [
             TextFinished,
             AudioFinished,
@@ -370,6 +376,45 @@ def test_cancelling_ends_the_response_and_the_model_still_hears_every_frame(
     assert first[0].response_id != second[0].response_id
     assert sum(isinstance(event, AudioDelta) for event in second) == 2
     assert last == []
+
+
+@pytest.mark.parametrize(
+    ("spoken_units", "silence_frames", "first_heard"),
+    [
+        ((4, 5, 6), 2, 7),
+        ((4, 5, 6), 5, 9),
+        ((6, 7, 8), 2, 9),
+        ((0, 1, 2, 3), 2, 10),
+        ((4, 5), 2, 10),
+        ((), 2, 10),
+    ],
+)
+def test_the_agent_stays_silent_until_the_caller_has_spoken_after_the_cancel(
+    model_dir: str,
+    spoken_units: tuple[int, ...],
+    silence_frames: int,
+    first_heard: int,
+) -> None:
+    """The cancel comes with units 1 to 3 accepted but still waiting: they are silent and count for nothing. Six silent units after them are the maximum."""
+
+    async def run() -> list[TimedChunk]:
+        pipeline = ScriptedPipeline()
+        adapter, _ = await open_scripted_call(
+            model_dir,
+            pipeline,
+            silence_frames=silence_frames,
+            max_silence_frames=6,
+        )
+        await adapter.process(caller_unit(0))
+        await adapter.cancel_at_input(4 * SAMPLES_PER_FRAME)
+        for index in range(1, 12):
+            await adapter.process(caller_unit(index, speaks=index in spoken_units))
+        await adapter.close()
+        return pipeline.appended
+
+    assert [is_silencing(chunk) for chunk in asyncio.run(run())] == [
+        1 <= index < first_heard for index in range(12)
+    ]
 
 
 def test_cancelling_during_a_unit_withholds_that_units_output(model_dir: str) -> None:
@@ -396,22 +441,21 @@ def test_cancelling_during_a_unit_withholds_that_units_output(model_dir: str) ->
 
     async def run() -> list[OutputEvent]:
         pipeline = HeldPipeline()
-        adapter, events = await open_scripted_call(
-            model_dir, pipeline, silence_frames=1
-        )
+        adapter, events = await open_scripted_call(model_dir, pipeline)
         await adapter.process(caller_unit(0))
         in_flight = asyncio.create_task(adapter.process(caller_unit(1)))
         await pipeline.reached.wait()
-        await adapter.cancel()
+        await adapter.cancel_at_input(2 * SAMPLES_PER_FRAME)
         assert isinstance(events[-1], ResponseFinished)
-        cancelled_at = len(events)
+        events.clear()
         pipeline.release.set()
         await in_flight
-        await adapter.process(caller_unit(2))
-        assert len(events) == cancelled_at
-        await adapter.process(caller_unit(3))
+        for index in range(2, 5):
+            await adapter.process(caller_unit(index))
+        assert events == []
+        await adapter.process(caller_unit(5))
         await adapter.close()
-        return events[cancelled_at:]
+        return events
 
     resumed = asyncio.run(run())
 
@@ -420,16 +464,14 @@ def test_cancelling_during_a_unit_withholds_that_units_output(model_dir: str) ->
         TextDelta,
         AudioDelta,
     ]
-    assert resumed[1].text == "w3 "
+    assert resumed[1].text == "w5 "
 
 
 def test_cancelling_before_any_reply_leaves_the_call_alone(model_dir: str) -> None:
     async def run() -> tuple[list[TimedChunk], list[OutputEvent]]:
         pipeline = ScriptedPipeline()
-        adapter, events = await open_scripted_call(
-            model_dir, pipeline, silence_frames=2
-        )
-        await adapter.cancel()
+        adapter, events = await open_scripted_call(model_dir, pipeline)
+        await adapter.cancel_at_input(0)
         assert events == []
         await adapter.process(caller_unit(0))
         await adapter.close()

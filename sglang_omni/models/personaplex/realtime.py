@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
+
+import numpy as np
 
 from sglang_omni.client.client import Client
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
@@ -45,6 +47,11 @@ from sglang_omni.serve.realtime.types import (
 from sglang_omni.utils.cpu import shorten_scheduler_slice
 
 logger = logging.getLogger(__name__)
+
+# RMS of a PCM16 frame that counts as the caller speaking, about -40 dBFS.
+CALLER_SPEECH_RMS = 330
+# Frames of speech that tell the caller from a click.
+MIN_CALLER_SPEECH_UNITS = 3
 
 
 def build_session_request(
@@ -146,6 +153,23 @@ class PersonaPlexOutputConverter:
         return events
 
 
+@dataclass(kw_only=True)
+class Interruption:
+    """What the caller did since a cancel that came after accepted_samples of input."""
+
+    accepted_samples: int
+    silent_units: int = 0
+    spoken_units: int = 0
+
+    def hear(self, pcm: bytes) -> None:
+        self.silent_units += 1
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        if samples.size and np.sqrt(np.mean(samples**2)) > CALLER_SPEECH_RMS:
+            self.spoken_units += 1
+        else:
+            pass
+
+
 class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
     """Cancels a reply without stopping the session: the model hears every caller frame, and its own next frames are silent."""
 
@@ -159,7 +183,8 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
     ) -> None:
         self.reply = PersonaPlexOutputConverter()
         self.cancel_silence_frames = pipeline_config.cancel_silence_frames
-        self.silent_units_left = 0
+        self.max_cancel_silence_frames = pipeline_config.max_cancel_silence_frames
+        self.interruption: Interruption | None = None
         super().__init__(
             client,
             request_builder=lambda session: build_session_request(
@@ -172,8 +197,8 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
             plugin_output_ports=pipeline_config.plugin_output_ports(),
         )
 
-    async def cancel(self) -> None:
-        """End the open response now; the unit in flight and the silent ones after it are not sent."""
+    async def cancel_at_input(self, accepted_samples: int) -> None:
+        """End the open response now; the units already accepted and the silent ones after them are not sent."""
         assert self.output_sink is not None
         if self.reply.is_muted:
             return
@@ -186,7 +211,7 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
         if cancelled:
             self.reply.cancelled_responses += 1
             self.reply.is_muted = True
-            self.silent_units_left = self.cancel_silence_frames
+            self.interruption = Interruption(accepted_samples=accepted_samples)
         else:
             pass
         for event in cancelled:
@@ -195,8 +220,7 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
     async def process_chunk(
         self, timed_chunk: TimedChunk, unit: Unit | None = None
     ) -> None:
-        if self.silent_units_left:
-            self.silent_units_left -= 1
+        if unit is not None and self.is_silenced(unit):
             timed_chunk = replace(
                 timed_chunk,
                 payload={"pcm": timed_chunk.payload, SILENCES_AGENT: True},
@@ -204,6 +228,23 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
         else:
             self.reply.is_muted = False
         await super().process_chunk(timed_chunk, unit)
+
+    def is_silenced(self, unit: Unit) -> bool:
+        """Whether the agent stays silent in this unit: until the caller has spoken after the interruption, so that the model answers that instead of ending its old sentence."""
+        interruption = self.interruption
+        if interruption is None:
+            return False
+        elif unit.start_sample < interruption.accepted_samples:
+            return True
+        elif interruption.silent_units >= self.max_cancel_silence_frames or (
+            interruption.silent_units >= self.cancel_silence_frames
+            and interruption.spoken_units >= MIN_CALLER_SPEECH_UNITS
+        ):
+            self.interruption = None
+            return False
+        else:
+            interruption.hear(unit.pcm)
+            return True
 
 
 async def warm_up_session(
