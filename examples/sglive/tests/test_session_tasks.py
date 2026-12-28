@@ -262,6 +262,8 @@ def test_double_click_on_review_does_not_pay(
     [
         ("row", "Documents", "Documents (selected)", [1, 2], 0),
         ("button", "Open", "Open", [1, 2], 0),
+        ("button", "Format painter", "Format painter", [1, 2], 0),
+        ("button", "Format disk", "Format disk", [1], 1),
         ("button", "Review", "Confirm", [1], 0),
         ("button", "Pay $20", "Pay $20", [1], 1),
     ],
