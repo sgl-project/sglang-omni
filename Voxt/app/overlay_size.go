@@ -223,11 +223,10 @@ type sessionOverlayLayoutInput struct {
 	StablePreview bool
 }
 
-// sessionCardPreviewWidth is the width a Translate or Rewrite preview owns
-// for the answer that follows it in the same session.
+// sessionCardPreviewWidth is the width the transcription preview owns for the
+// answer that follows it in the same session.
 func sessionCardPreviewWidth(sessionID string, card *sessionCardViewState, memory sessionOverlayLayoutMemory) (int, bool) {
-	if card == nil || memory.LiveID != sessionID || memory.LiveWidth <= 0 ||
-		(card.Kind != "translate" && card.Kind != "rewrite") {
+	if card == nil || memory.LiveID != sessionID || memory.LiveWidth <= 0 {
 		return 0, false
 	}
 	return memory.LiveWidth, true
@@ -377,6 +376,10 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		}
 	} else if model.LiveID != state.SessionID {
 		model.LiveID, model.LiveWidth = "", 0
+	}
+	if state.Mode == ovRecording && (model.LiveID != state.SessionID || model.LiveWidth == 0) {
+		// A preview with no live text yet owns its width too.
+		model.LiveID, model.LiveWidth = state.SessionID, model.Width
 	}
 	if input.StablePreview && state.Mode == ovRecording {
 		if input.Memory.LiveID == state.SessionID && input.Memory.LiveWidth > 0 {

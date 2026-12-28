@@ -278,7 +278,7 @@ func TestOverlayFlows(t *testing.T) {
 				switch s.mode {
 				case ovAnswer:
 					card = true
-					fromPreview := previewW > 0 && (strings.HasPrefix(fl.name, "translate") || strings.HasPrefix(fl.name, "rewrite"))
+					fromPreview := previewW > 0
 					if s.w != layout.AnswerW && s.w != layout.CardLongW && (!fromPreview || s.w != previewW) {
 						t.Errorf("step %v: the card is %d wide, not %d, %d, or its preview's width %d", s, s.w, layout.AnswerW, layout.CardLongW, previewW)
 					}
