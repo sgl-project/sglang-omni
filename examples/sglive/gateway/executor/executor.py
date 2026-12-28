@@ -2412,6 +2412,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             await frame_scope.aclose()
                                     else:
                                         self.page_step = None
+                                        # The screenshot before a send takes time, in which the user can begin to speak.
+                                        self.check_uninterrupted()
                                         try:
                                             observation = await self.execute(action)
                                             if isinstance(observation, dict):
