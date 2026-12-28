@@ -7,6 +7,7 @@ import asyncio
 import io
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -15,7 +16,7 @@ from gateway.executor import browser as executor_browser
 from gateway.executor import options
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
-from patching import patch_all
+from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import async_playwright
 
@@ -120,6 +121,18 @@ class ScriptedMac:
     focused: str = ""
     texts: dict[str, str] = field(default_factory=dict)
     log: list[str] = field(default_factory=list)
+    dispatch_timing: dict = field(default_factory=dict)
+    screen_stream: SimpleNamespace = field(
+        default_factory=lambda: SimpleNamespace(generation=0)
+    )
+
+    def observation(
+        self, target: Target, permission: int, is_current
+    ) -> FakeObservation:
+        return FakeObservation(self, target, permission)
+
+    async def stop_capture(self, generation=None) -> None:
+        pass
 
     CONTROLS = {
         "Calculator": {"17 + 25": (300, 300)},
@@ -177,6 +190,9 @@ class ScriptedMac:
 
     def apps_on_other_screens(self) -> list[str]:
         return []
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
 
     async def title(self) -> str:
         return self.application

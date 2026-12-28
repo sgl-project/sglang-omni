@@ -15,6 +15,7 @@ from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import (
+    MODEL_TIMING,
     executor_headers,
     model_call,
     with_call_id,
@@ -316,7 +317,14 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
-    if desktop and not macos and sys.platform == "win32":
+    if (
+        desktop
+        and not CLIENT
+        and (
+            (not macos and sys.platform == "win32")
+            or (macos and sys.platform == "darwin")
+        )
+    ):
         tools.append(SYSTEM_VOLUME_TOOL)
     else:
         pass
@@ -593,6 +601,9 @@ async def ask_router(
                 json=with_call_id(body, call_id, base_url),
                 headers=executor_headers(),
             )
+            timing = MODEL_TIMING.get()
+            if timing is not None:
+                timing.text_received()
     except TimeoutError as exc:
         raise httpx.ReadTimeout(
             f"The model did not finish its answer in {ROUTE_LIMIT_S} s"

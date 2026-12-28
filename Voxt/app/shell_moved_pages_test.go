@@ -65,7 +65,7 @@ func TestSettingsHoldLab(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 3000)
 	for section, names := range map[string][]string{
-		"transcribe":      {"AI polish", "When it polishes", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"transcribe":      {"LLM polish", "When it polishes", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"translate":       {"Translate into", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"rewrite":         {"Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"meetings":        {"Offer to record", "Let speech recognition use your dictionary terms", "Correction", "Summary", "Show the full text", "Test"},

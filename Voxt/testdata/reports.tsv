@@ -143,13 +143,23 @@ report	fix	symptom	level	check
 #5532	#5532	Show temporary results and failures with the task capsule off	L	TestTaskResultNotice
 #5532	#5532	Open the chosen result without losing other grouped replies	L	TestTaskResultOpen
 #5532	#5532	Move a task result without opening it or snapping back on a new reply	L	TestTaskResultDrag
+#6048	#6496	A named on-device speech model that is not installed is replaced by a ready remote speech service in dictation and meetings	L	TestServicesSpeech
+#6048	#6496	Voxt transcribe and Home take a remote speech service for a named on-device speech model that is not installed	L	TestUnavailableFeatureChoiceDoesNotFallBack
 #4695	#4696	A streaming recording without speech past the silence hold inserts the dictionary's speech context	L	TestNoSpeechNotSent
 #5474	#5476	Ending a meeting while its pause is still stopping the tracks fails with "meeting: not found" and leaves it paused	L	TestPauseAndFinishEndTheMergedStreamOnce
 #5473	#5478	Diff misses a link pointed at another target of the same length within one clock tick	L	TestDiff
 #5339	#5340	A meeting summary cut short at the model's output limit shows as raw JSON titled "Transcript Summary"	L	TestParseSummaryCutShort
 #5274	#5653	Adding Return when recording starts drops the held shortcut's release	M	testLongPressReleaseAfterBindingsChange
+#6048	#6497	Quit returns while a retired or idle-stopping speech server still runs	L	TestCloseStopsEveryServer
 #6015	#6016	Voxt presses the U.S. places of Command-V and Command-C, which are other shortcuts with a Dvorak or Turkish F keyboard layout	M	testShortcutsFollowTheKeyboardLayout
 #4893	#5979	The overlay shows the microphone as started while a Bluetooth headset delivers only digital silence at the start	L	TestWaitingThroughDigitalSilence
 #5562	#6262	Safari and Firefox requests need an explicit route when the Chrome bridge is unavailable	L	TestTaskBrowserPreflight
 #6168	#6229	Editing separate clauses around an English word suggests both clauses as one dictionary term	L	TestEditToSuggestion
 #5336	#5933	Meetings capture silence on the system track when the default output exposes input streams (such as BoomAudio)	M	testTapPCMBufferReadsTrailingTapBufferPastSilentSubdeviceInput
+#6605	#6606	Home insights card is narrower than the activity and models cards	L	TestHomeInsightsSharesActivityEdges
+#6605	#6606	Home insights card uses a blue-purple gradient and purple heatmap instead of the app palette	L	TestHomeInsightsUsesAppPalette
+#6605	#6606	Exported insights picture loses its gradient or changes size	L	TestInsightsExportMatchesGolden
+#6607	#6610	Voice Translate opens the recording preview without reserving its first line	L	TestRecordingPreviewGeometrySequence
+#6615	#6619	Rewrite attaches clipboard, selection, or window images automatically instead of only composer paste or drop	L	TestShortcutsDoNotAttachAutomaticImages
+#6640	#6641	The LLM settings list this Mac's servers before online services instead of the selected online-first order	L	TestLLMServicesOnlineBeforeThisMac
+#6685	#6685	Rewrite with live lines off and no saved recording width grows from 440 to 560 while a long answer arrives	L	TestRewriteBoxKeepsItsWidthWhileALongAnswerArrives

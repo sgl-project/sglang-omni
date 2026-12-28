@@ -64,7 +64,7 @@
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -173,8 +173,6 @@
         "mono"
       ],
       "reduce_motion": false,
-      "notes": true,
-      "meetings": true,
       "features": [
         {
           "id": "notes",
@@ -210,6 +208,53 @@
           "id": "sglive",
           "title": "SGLive",
           "on": false
+        }
+      ],
+      "sidebar": [
+        {
+          "path": "/notes",
+          "title": "笔记",
+          "visible": true
+        },
+        {
+          "path": "/transcribe",
+          "title": "转录",
+          "visible": true
+        },
+        {
+          "path": "/translate",
+          "title": "翻译",
+          "visible": true
+        },
+        {
+          "path": "/rewrite",
+          "title": "改写",
+          "visible": true
+        },
+        {
+          "path": "/meetings",
+          "title": "会议",
+          "visible": true
+        },
+        {
+          "path": "/tasks",
+          "title": "Vocode",
+          "visible": true
+        },
+        {
+          "path": "/sglive",
+          "title": "SGLive",
+          "visible": true
+        },
+        {
+          "path": "/dictionary",
+          "title": "词典",
+          "visible": true
+        },
+        {
+          "path": "/snippets",
+          "title": "片段",
+          "visible": true
         }
       ],
       "palette": "#b25280",

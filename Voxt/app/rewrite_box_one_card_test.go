@@ -56,6 +56,19 @@ func TestRewriteBoxIsTheOnlyCard(t *testing.T) {
 	}
 }
 
+// TestRewriteInputCardHasNoRecordingBar: the open input card is the only
+// overlay while its session reads, records, recognizes, and composes.
+func TestRewriteInputCardHasNoRecordingBar(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "r1"}
+	for _, state := range []session.State{session.Reading, session.Recording, session.Recognizing, session.Composing} {
+		snap(a, session.Snapshot{ID: "r1", Kind: store.KindRewrite, State: state, Card: true, Raw: "make it shorter"})
+		if mode := a.overlayModeNow(); mode != ovHidden && !a.boxHoldsCard(mode) {
+			t.Fatalf("%s: input card is open, overlay mode = %s", state, mode)
+		}
+	}
+}
+
 // TestRewriteBoxResendKeepsTheCard: sending again after a failure keeps
 // the input card on screen (the pill is hidden for its session, so
 // hiding the card left nothing).

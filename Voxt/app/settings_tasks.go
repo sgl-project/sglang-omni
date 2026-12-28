@@ -15,6 +15,7 @@ type settingsTasksLocalUI struct {
 }
 
 func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions, local *settingsTasksLocalUI) {
+	featureShortcutRows(c, state.Shortcuts, actions)
 	settingRowNoteTip(c, "tasks-folder-row", i18n.T("Task folder"), i18n.T("Where tasks work and put their files."), state.Folder, func() {
 		if ghostButton(c.Key("tasks-folder"), i18n.T("Choose…")).Clicked() {
 			actions.chooseTasksFolder()

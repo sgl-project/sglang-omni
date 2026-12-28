@@ -45,7 +45,13 @@ func (a *ASR) speechOnlyTimed(ctx context.Context, requestID uint64, pcm []byte)
 		return nil, false
 	}
 	started = time.Now()
-	compacted := vad.Compact(pcm, sampleRate, vad.Analysis{Segments: segs, Speech: true}, vad.Params{})
+	params := vad.Params{}
+	if a.spec.Kind == kindMoss && len(pcm) > mossWindowBytes {
+		// Whatever it saves: what is saved so far must not decide whether the
+		// first window is the one the Final sends (prefillWindow).
+		params.MinSavingMS = 1
+	}
+	compacted := vad.Compact(pcm, sampleRate, vad.Analysis{Segments: segs, Speech: true}, params)
 	logRequestStage(a.rt, requestID, "compact", "total", started, len(pcm), len(compacted.PCM))
 	return compacted.PCM, true
 }
@@ -107,6 +113,8 @@ type pauseCut struct {
 	keep          int  // bytes passed after the speech
 	preRoll       int  // bytes
 	after         int  // bytes passed since the speech
+	heard         bool // there was speech; writer goroutine only
+	silent        int  // bytes since the speech; writer goroutine only
 	held          []byte
 }
 
@@ -183,8 +191,10 @@ func (c *pauseCut) push(pcm []byte) (out []byte, dropped int) {
 			out = append(out, c.held...)
 			out = append(out, frame...)
 			c.held, c.after = nil, 0
+			c.heard, c.silent = true, 0
 			continue
 		}
+		c.silent += len(frame)
 		if c.after < c.keep {
 			c.after += len(frame)
 			out = append(out, frame...)

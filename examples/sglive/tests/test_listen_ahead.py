@@ -653,6 +653,26 @@ def test_draft_never_performs_a_risky_action(
     run(check, lambda text: state["line"])
 
 
+@pytest.mark.parametrize("line", ["click 156 375 July", "select 156 275 July"])
+def test_draft_cannot_act_through_an_open_dropdown(line: str) -> None:
+    """A drafted choice activated another control underneath the open month picker."""
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            "<style>select,button{position:absolute;left:100px;width:200px;height:40px}</style>"
+            '<select style="top:100px"><option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>'
+            '<select style="top:200px" onchange="document.title=value"><option>January<option>July</select>'
+            '<button style="top:280px" onclick="document.title=1">Archive</button>'
+        )
+        await session.page.locator("select").first.click()
+        await session.draft("choose July")
+        await session.say_final("choose July")
+        assert not any(event.get("from_draft") for event in session.of("action"))
+        assert await session.page.title() == ""
+
+    run(check, lambda text: line)
+
+
 def test_maxlength_only_enters_a_partial_code_once() -> None:
     """A failed draft is retried, so it must not fill a prefix before the real action."""
 
@@ -1085,7 +1105,8 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
         async def describe(self) -> str:
             return "1. Example"
 
-        describe_for_executor = describe
+        async def describe_for_executor(self, size: tuple[int, int]) -> str:
+            return "1. Example"
 
     async def noop(*args, **kwargs) -> None:
         return None

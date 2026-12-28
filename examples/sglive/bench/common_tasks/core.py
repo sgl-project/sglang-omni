@@ -385,7 +385,9 @@ def mentions(answer: str, *forms: str) -> bool:
 
     def plain(text: str) -> str:
         text = unicodedata.normalize("NFKC", text).casefold()
-        return " ".join(re.sub(r"(?<=\d),(?=\d{3})", "", text).split())
+        text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+        text = re.sub(r"(?<![\d.])(\d+\.\d*?[1-9])0+(?!\d|[.:]\d)", r"\1", text)
+        return " ".join(text.split())
 
     return any(
         re.search(

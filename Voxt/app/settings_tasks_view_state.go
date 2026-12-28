@@ -17,6 +17,7 @@ type taskComputerSetup struct {
 
 type settingsTasksViewState struct {
 	Setup          *taskComputerSetup          `json:"setup,omitempty"`
+	Shortcuts      featureShortcutsViewState   `json:"shortcuts"`
 	Extension      bool                        `json:"extension,omitempty"`
 	RememberMail   bool                        `json:"remember_mail,omitempty"`
 	Computer       bool                        `json:"computer,omitempty"`

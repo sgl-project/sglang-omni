@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,29 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
+
+type refusedAction struct {
+	tool, consent, origin, page, act, signIn string
+	mailRead, read, signedIn, again          bool
+	input                                    [sha256.Size]byte
+}
+
+// Send reviews include a live draft outside Step.Input. Keep those separate.
+// Match exact arguments without retaining another copy of typed text.
+func controlAction(ask harness.Ask) (refusedAction, bool) {
+	if ask.Mail != nil || ask.Step.Input == "" {
+		return refusedAction{}, false
+	}
+	switch ask.Step.Tool {
+	case "voxt_browser", "voxt_computer", "cua_run_code":
+		return refusedAction{
+			tool: ask.Step.Tool, consent: ask.ComputerConsent, origin: ask.BrowserOrigin, page: ask.BrowserPage,
+			act: ask.BrowserAct, signIn: ask.SignIn, mailRead: ask.MailRead, read: ask.BrowserRead, signedIn: ask.SignedIn, again: ask.SignInAgain,
+			input: sha256.Sum256([]byte(ask.Step.Input)),
+		}, true
+	}
+	return refusedAction{}, false
+}
 
 // One taskItem owns this state from the start of a turn until it rests.
 // Keep refusals even if the file check was still in flight.
@@ -18,6 +42,7 @@ type taskPermissions struct {
 	page         string
 	readAnswered string
 	grants       map[documentGrant]bool
+	refused      map[refusedAction]bool
 	denied       map[string]bool
 }
 
@@ -103,6 +128,14 @@ func (item *taskItem) reuseTaskRead() {
 	ask := s.Asks[0]
 	if p.readAnswered == ask.ID {
 		return
+	}
+	if len(p.refused) != 0 {
+		if key, ok := controlAction(ask); ok && p.refused[key] {
+			if item.run.Allow(ask.ID, false) == nil {
+				p.readAnswered = ask.ID
+			}
+			return
+		}
 	}
 	if p.mailCall != "" {
 		if ask.MailRead {
@@ -190,7 +223,20 @@ func (a *app) allowTaskPages(id, ask string, site bool) {
 func (a *app) replyTask(id, ask string, allow bool) {
 	if item := a.task(id); item != nil && item.run != nil && (!allow || item.needsTaskReply(ask)) && item.run.Allow(ask, allow) == nil {
 		if !allow {
-			item.permissions.browser, item.permissions.page, item.permissions.mailCall = "", "", ""
+			p := &item.permissions
+			for _, pending := range item.snap.Asks {
+				if pending.ID != ask {
+					continue
+				}
+				if key, ok := controlAction(pending); ok {
+					if p.refused == nil {
+						p.refused = make(map[refusedAction]bool)
+					}
+					p.refused[key] = true
+				}
+				break
+			}
+			p.browser, p.page, p.mailCall = "", "", ""
 		}
 		if check := item.pathChecks[ask]; check != nil {
 			check.answered = true

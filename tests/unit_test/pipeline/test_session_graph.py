@@ -9,8 +9,8 @@ import hashlib
 import random
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import replace
-from multiprocessing.queues import Queue
 from pathlib import Path
+from queue import Queue
 
 import pytest
 import yaml

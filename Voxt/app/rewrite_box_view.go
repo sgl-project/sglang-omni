@@ -111,9 +111,14 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 		}
 	}
 	local.fit.begin()
+	var moving bool
 	root.Children(func() {
-		face := voiceFace(context, ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) { local.fit.end(r.H, actions.fit) }).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), state.Radius, state.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetPlace))
-		paperFace(context, face, &local.face, "ask", state.FaceWidth, state.FaceHeight, false, local.resizing, state.Motion)
+		face := voiceFace(context, ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+			if !moving { // an animated intermediate height is not the content's height
+				local.fit.end(r, actions.fit)
+			}
+		}).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), state.Radius, state.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetPlace))
+		_, moving = paperFace(context, face, &local.face, "ask", state.FaceWidth, state.FaceHeight, false, local.resizing, state.Motion)
 		face.Children(func() {
 			// The header is the same in every turn: the mode
 			// chip and name, then the room, Try again after a failed send,

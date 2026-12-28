@@ -181,9 +181,6 @@ func (a *app) syncBoxMaterial() {
 
 // boxSync shows, hides or refreshes the box's window. Main thread.
 func (a *app) boxSync() {
-	if card := a.boxCardView(); card != nil && card.Long {
-		a.box.wide = true
-	}
 	a.boxShare.store(a.boxTextContent(), a.box.images)
 	a.boxShare.suppressAutomatic(a.box.selectionSuppressed, a.box.automaticImageSuppressed)
 	// Insert pastes the answer: the card is out of the way meanwhile.
@@ -387,13 +384,24 @@ func (a *app) boxFit(h float32) {
 	})
 }
 
-// boxSizeW is the width of Rewrite's card size.
+// boxSizeW is the width of Rewrite's card size. With no size of its own,
+// the recording bar owns the width, as it does for the other answer cards.
 func (a *app) boxSizeW() int {
-	w := layout.CardSizes[a.prefs.Features.CardSize(string(store.KindRewrite))].Width(a.box.area, a.prefs.Overlay.Margin)
-	if a.box.wide {
-		w = min(max(w, layout.CardLongW), layout.CardFillW(a.box.area, a.prefs.Overlay.Margin))
+	kind := string(store.KindRewrite)
+	_, picked := a.prefs.Features.CardSizes[kind]
+	var frame settings.CardFrame
+	if !picked {
+		frame = a.cardFrame(recordingSizeKey)
+		if frame.W == 0 {
+			// A never-dragged preview opens at LinesW with either live-text layout.
+			// Keep that default instead of growing to CardLongW later.
+			frame.W = layout.LinesW
+		}
 	}
-	return w
+	card := sessionCardViewState{
+		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame,
+	}
+	return sessionCardConfiguredWidth(&card, a.box.area, a.prefs.Overlay.Margin)
 }
 
 // closeBoxWindow destroys the window (quit).

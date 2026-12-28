@@ -18,6 +18,7 @@ type settingsAppearanceActions interface {
 	setInterfaceScale(scale float64)
 	setFont(font string)
 	setReduceMotion(on bool)
+	setSidebarVisible(path string, show bool)
 	setNotesOn(on bool)
 	setMeetingsOn(on bool)
 	setFeatureOn(id string, on bool)
@@ -36,6 +37,7 @@ type settingsPrivacyActions interface {
 }
 
 type settingsMeetingActions interface {
+	keyActions
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
@@ -84,6 +86,7 @@ type settingsShortcutsActions interface {
 }
 
 type settingsTasksActions interface {
+	keyActions
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskExtension(on bool)

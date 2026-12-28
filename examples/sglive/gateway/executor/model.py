@@ -6,8 +6,10 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
+from itertools import groupby
 
 import anthropic
 import httpx
@@ -18,6 +20,7 @@ from gateway.executor.actions import (
     TOOL_CALL,
     ActionText,
     after_thinking,
+    extract_kimi_tool_lines,
     first_tag,
     is_command,
     parse_action,
@@ -45,7 +48,9 @@ from gateway.executor.prompts import (
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
     LOG_PREFIX,
+    MODEL_TIMING,
     REASONING_TOKENS,
+    TURN,
     LineImages,
     data_url,
     executor_headers,
@@ -68,6 +73,11 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+CLICK_FORMAT = (
+    "a click needs coordinates: find the target on this screen and write click X Y NAME, "
+    "or scroll if it is out of view"
+)
+COMMAND_FORMAT = "not a valid command, write it exactly in one of the forms above"
 TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
@@ -167,6 +177,12 @@ def pixel_to_grid(value: int, span: int) -> int:
 
 
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
+
+
+class RejectedLine(str):
+    """A history entry for a command the parser rejected before dispatch."""
+
+    malformed_click: str = ""
 
 
 class BrokenReply(ValueError):
@@ -274,6 +290,7 @@ class ModelCalls:
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
+    first_prefill = None
 
     @asynccontextmanager
     async def visual_request(self):
@@ -301,6 +318,9 @@ class ModelCalls:
                 run.finish(usage, result)
 
     def observe_usage(self, data: dict) -> None:
+        timing = MODEL_TIMING.get()
+        if timing is not None and data.get("usage"):
+            timing.usage = data["usage"]
         self.usage = data.get("usage") or self.usage
         if self.speculative_usage is not None:
             self.speculative_usage.observe(data)
@@ -338,6 +358,10 @@ class ModelCalls:
     def pixel_coordinates(self) -> bool:
         return model_profile(self.model).pixel_coordinates
 
+    @property
+    def coordinate_range(self) -> tuple[int, int]:
+        return self.image_size if self.pixel_coordinates else (1000, 1000)
+
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
@@ -354,7 +378,9 @@ class ModelCalls:
 
     def tool_line(self, action: dict, call: dict | str) -> str:
         """Format a tool action for history in the same coordinate space the model emitted."""
-        if not self.pixel_coordinates:
+        if action["action"] == "unreadable":
+            return "unreadable"
+        elif not self.pixel_coordinates:
             return " ".join(str(value) for value in action.values())
         shown = action.copy()
         if isinstance(call, dict):
@@ -413,7 +439,7 @@ class ModelCalls:
                 "content": [
                     {
                         "type": "text",
-                        "text": f"<observation>\n{await self.tabs.describe_for_executor()}\n",
+                        "text": f"<observation>\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n",
                     },
                     {"type": "image_url", "image_url": {"url": image}},
                     {"type": "text", "text": "\n</observation>"},
@@ -451,6 +477,7 @@ class ModelCalls:
             "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
         content, yielded, self.thinking = "", 0, ""
+        self.has_refused = False
         action_text = ActionText()
         pending: dict[int, ToolCall] = {}
         calls_finished = False
@@ -483,19 +510,22 @@ class ModelCalls:
                 else:
                     choice = choices[0]
                     delta = choice.get("delta") or {}
+                    finish_reason = choice.get("finish_reason")
+                if delta.get("refusal") or finish_reason == "refusal":
+                    self.has_refused = True
+                    return
+                elif finish_reason == "content_filter":
+                    raise FilteredReply("Incomplete tool call stream")
+                elif finish_reason and finish_reason not in ("stop", "tool_calls"):
+                    raise BrokenReply("Incomplete tool call stream")
+                else:
                     self.thinking += delta.get("reasoning_content") or ""
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
                         part = ToolCallDelta.model_validate(fragment)
                         part.merge_into(pending)
-                    finish = choice.get("finish_reason")
-                    if finish and finish not in ("stop", "tool_calls"):
-                        raise (
-                            FilteredReply if finish == "content_filter" else BrokenReply
-                        )("Incomplete tool call stream")
-                    else:
-                        calls_finished = bool(finish)
-                        continue
+                    calls_finished = bool(finish_reason)
+                    continue
                 else:
                     content += action_text.feed(delta.get("content") or "")
                 calls = TOOL_CALL.findall(after_thinking(content, stop_at="<function="))
@@ -535,6 +565,40 @@ class ModelCalls:
             pass
 
     async def ask_model(
+        self,
+        client: httpx.AsyncClient,
+        task: str,
+        history: list[str],
+        outcome: str,
+        shot: bytes,
+        review: ClickReview | None = None,
+        note: str = "",
+        in_parts: bool = False,
+    ):
+        started = time.monotonic()
+        first_action = True
+        async with aclosing(
+            self.model_actions(
+                client, task, history, outcome, shot, review, note, in_parts
+            )
+        ) as actions:
+            async for action, call in actions:
+                if first_action and action["action"] != "unreadable":
+                    first_action = False
+                    turn = TURN.get()
+                    if turn is not None:
+                        await turn.emit(
+                            {
+                                "type": "decision_timing",
+                                "turn": turn.id,
+                                "source": ("draft" if self.used_draft else "request"),
+                                "first_action_ms": (time.monotonic() - started) * 1000,
+                                "actionable_ns": time.monotonic_ns(),
+                            }
+                        )
+                yield action, call
+
+    async def model_actions(
         self,
         client: httpx.AsyncClient,
         task: str,
@@ -600,7 +664,10 @@ class ModelCalls:
             may_switch = "<function=" not in task
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
-                    self.last_reply += delta
+                    if self.has_refused:
+                        break
+                    else:
+                        self.last_reply += delta
                     pending += action_text.feed(delta)
                     while self.reasoning in (None, "", "none"):
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
@@ -737,7 +804,9 @@ class ModelCalls:
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
-        if question:
+        if self.has_refused:
+            return
+        elif question:
             if not is_command(pending, in_text=True) and not pending.strip().startswith(
                 "```"
             ):
@@ -774,6 +843,15 @@ class ModelCalls:
             return
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
+        elif not yielded and not self.cut_off:
+            for kimi_line in extract_kimi_tool_lines(self.last_reply):
+                if yielded >= MAX_LINES:
+                    break
+                else:
+                    yielded += 1
+                    yield self.read_line(kimi_line)
+        else:
+            pass
 
     def log_no_command(self, attempt: str) -> None:
         """Record what the model wrote instead of a command."""
@@ -866,7 +944,7 @@ class ModelCalls:
         """The kind of a reply without a command, in words that hold nothing of the reply."""
         words = ActionText().feed(self.last_reply).strip()
         is_thinking = not words and bool(self.last_reasoning or self.last_reply.strip())
-        if self.has_refused or self.stop_reason == "refusal":
+        if self.has_refused:
             return "refused"
         elif self.cut_off:
             return "cut off while thinking" if is_thinking else "cut off"
@@ -893,33 +971,36 @@ class ModelCalls:
                 "wrong format": "was a function call, which does not work here",
             }.get(fault, "was empty")
 
-    async def offers(self, task: str) -> tuple[str, str]:
-        """The help on draw and on holding the mouse button, each only where the page or the request calls for it; on the desktop, the notes on the application in front."""
+    async def offers(self, task: str, last: str = "") -> tuple[str, str, str]:
+        """Help with drawing, holding and choosing from a dropdown, or the front application on the desktop."""
         if CLIENT:
-            return "", ""
+            return "", "", ""
         elif DESKTOP:
-            return "", app_note(await self.tabs.describe())
+            return "", app_note(await self.tabs.describe()), ""
         else:
             pass
+        flags = [HOLD_WORDS, last.startswith("click "), last.startswith("select ")]
         try:
             offered = str(
                 await asyncio.wait_for(
-                    self.page.evaluate(OFFERS_JS, HOLD_WORDS), timeout=0.5
+                    self.page.evaluate(OFFERS_JS, flags), timeout=0.5
                 )
             )
         except (PlaywrightError, asyncio.TimeoutError, IndexError):
             # An IndexError is the warm-up, which has no page yet.
-            return "", ""
+            return "", "", ""
         holds = "hold" in offered or re.search(HOLD_WORDS, task, re.IGNORECASE)
         return (
             DRAW_LINE_HELP if "draw" in offered else "",
             MOUSE_HOLD_HELP if holds else "",
+            offered,
         )
 
-    async def step_text(self, task: str, history: list[str]) -> str:
+    async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
+        table = self.table if controls is None else controls
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-            for number, entry in enumerate(self.table, 1)
+            for number, entry in enumerate(table, 1)
         )
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
@@ -936,19 +1017,63 @@ class ModelCalls:
                 "This is your last look at the current screen. Write a note with what you see here "
                 "that the next step needs, before leaving. Skip the note if the user already gave you the answer.\n"
             )
-        self.draw_help, self.hold_help = await self.offers(task)
+        self.draw_help, self.hold_help, offered = await self.offers(
+            task, history[-1] if history else ""
+        )
+        if "picker" in offered:
+            with suppress(PlaywrightError, IndexError):
+                if position := await self.open_dropdown_position():
+                    controls += (
+                        f"A dropdown is open. Use select {position} OPTION with the exact option label, "
+                        "or key Escape to close it.\n"
+                    )
+                else:
+                    pass
+        elif "menu" in offered:
+            controls += (
+                "For a dropdown use select X Y OPTION directly without clicking it.\n"
+            )
+        else:
+            pass
+        # Group before hiding SKIPPED. A skipped action also breaks a run of format errors.
+        if not DESKTOP and STYLE == "line":
+            compact = []
+            # The same text can be a rejected command with feedback or a valid option or progress message.
+            for (kind, line), group in groupby(
+                history, key=lambda item: (type(item), item)
+            ):
+                if kind is not RejectedLine:
+                    compact.extend(group)
+                    continue
+                count = len(list(group))
+                if count == 1:
+                    compact.append(line)
+                elif line.malformed_click:
+                    compact.append(
+                        f"{line.malformed_click}   FAILED: rejected {count} times without clicking. "
+                        "Write click X Y NAME with spaces, without brackets or commas."
+                    )
+                else:
+                    compact.append(f"{line} (rejected {count} times)")
+            history = compact
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
         return (
-            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor()}\n{controls and 'Controls:' + chr(10) + controls}"
+            f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
         )
 
-    async def step_request(self, task: str, history: list[str], shot: bytes) -> dict:
+    async def step_request(
+        self, task: str, history: list[str], shot: bytes, *, controls=None
+    ) -> dict:
         """The body a line-style step sends; prefill and claim use it, so they follow any change of layout."""
-        text = await self.step_text(task, history)
+        text = (
+            await self.step_text(task, history)
+            if controls is None
+            else await self.step_text(task, history, controls=controls)
+        )
         return self.request(
             line_body(self.model, data_url(shot), text, self.line_system_prompt())
         )
@@ -1001,6 +1126,9 @@ class ModelCalls:
                         self.claude.messages.stream(**params) as stream,
                     ):
                         async for delta in stream.text_stream:
+                            timing = MODEL_TIMING.get()
+                            if delta and timing is not None:
+                                timing.text_received()
                             started = True
                             yield delta
                         final = await stream.get_final_message()
@@ -1021,6 +1149,7 @@ class ModelCalls:
                             )
                         self.stop_reason = final.stop_reason or ""
                         self.cut_off = self.stop_reason == "max_tokens"
+                        self.has_refused = self.stop_reason == "refusal"
                     return
                 except (anthropic.APIConnectionError, anthropic.InternalServerError):
                     # A dropped connection mid-reply cannot be resumed; one that dropped before any text is retried.
@@ -1028,14 +1157,22 @@ class ModelCalls:
                         raise
                     await asyncio.sleep(0.5)
         body = self.request(line_body(self.model, image, text, system, max_tokens))
-        if self.prefill:
-            draft = self.prefill.take(body)
+        owner = self.first_prefill or self.prefill
+        if owner:
+            first = self.first_prefill is owner
+            draft = owner.take(body)
+            if first:
+                self.first_prefill = None
             self.used_draft = draft is not None
             if draft is not None:
-                async with aclosing(draft.read()) as lines:
-                    async for raw in lines:
-                        for content in self.read_chunk(raw):
-                            yield content
+                try:
+                    async with aclosing(draft.read()) as lines:
+                        async for raw in lines:
+                            for content in self.read_chunk(raw):
+                                yield content
+                finally:
+                    if first:
+                        owner.close()
                 return
             else:
                 pass
@@ -1052,6 +1189,9 @@ class ModelCalls:
             reply.raise_for_status()
             async for raw in sse_lines(reply):
                 for content in self.read_chunk(raw):
+                    timing = MODEL_TIMING.get()
+                    if content and timing is not None:
+                        timing.text_received()
                     yield content
 
     async def drawing_path(
@@ -1066,7 +1206,7 @@ class ModelCalls:
         ) as deltas:
             async for delta in deltas:
                 reply += delta
-        if self.cut_off:
+        if self.cut_off or self.has_refused:
             return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
         reply = ActionText().feed(reply)
@@ -1103,8 +1243,10 @@ class ModelCalls:
             else:
                 pass
             delta = choice.get("delta") or {}
-            if delta.get("refusal"):
+            if delta.get("refusal") or finish_reason == "refusal":
                 self.has_refused = True
+            else:
+                pass
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning
@@ -1211,6 +1353,16 @@ class ModelCalls:
                 )
             else:
                 pass
+        elif not DESKTOP and any(
+            not 0 <= action[axis] <= 1000
+            for axis in ("x", "y", "to_x", "to_y")
+            if axis in action
+        ):
+            return {
+                "action": "unreadable",
+                **({"off_grid": True} if STYLE == "line" else {}),
+                "message": "Outside the 0-1000 grid. This action did not run. Use coordinates relative to the screenshot.",
+            }
         else:
             pass
         return action
