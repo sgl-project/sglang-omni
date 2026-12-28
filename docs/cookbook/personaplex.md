@@ -120,7 +120,7 @@ On one L40S, FP8 lowered the peak GPU memory of realtime sessions by 5–11 GiB 
 
 *After warm-up, with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4 --lm.engine.max_total_tokens 20480 --lm.engine.mem_fraction_static 0.7` and the LM thread held on one CPU core. Mean of two runs with 20 Full-Duplex-Bench v1.5 pairs. Lag and first audio are for one conversation, the peak covers both loads.*
 
-FP8 KV alone had the fewest late units of the FP8 options with one conversation. FP8 weights depend more on the host CPU: when the LM thread was free to move between cores, one conversation had 16% late units with FP8 weights and 4% with BF16. No reply was empty, and the WER of the transcripts against the generated text did not differ measurably from BF16. Whether the answers are equally good was not judged. The scales of FP8 KV are fixed at 1.0.
+FP8 KV alone had the fewest late units of the FP8 options with one conversation. In separate runs on another L40S of this host, with the LM thread free to move between CPU cores, one conversation had 16% late units with FP8 weights and 4% with BF16. In the runs of the table with one conversation, no reply was empty, and the WER of the transcripts against the generated text did not differ measurably from BF16. Whether the answers are equally good was not judged. The scales of FP8 KV are fixed at 1.0.
 
 ## Known limitations
 
