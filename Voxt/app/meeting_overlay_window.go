@@ -36,7 +36,7 @@ type meetingOverlayState struct {
 	// meetOvThrough: clicks go through it; meetOvFollows: the pointer is looked for.
 	meetOvStrip, meetOvThrough, meetOvFollows bool
 	// meetTranslated is whether Meeting's lines were translated when the
-	// card last left that mode; nil: not known.
+	// card last left that mode, or as chosen since; nil: not known.
 	meetTranslated *bool
 }
 
@@ -73,6 +73,7 @@ func (a *app) rebuildMeetingOverlay() {
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
 		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto, Size: a.meetingCardSize(area),
+		ActionError: a.meetAction,
 	})
 	if ended && after.closed {
 		a.meetOvView.Visible = false

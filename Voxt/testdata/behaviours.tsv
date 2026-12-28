@@ -363,5 +363,8 @@ Meeting card	L	TestMeetingCardAfterTheEnd	none
 Meeting card	L	TestMeetingCardFrame	Dragging the real window is checked by hand only
 Meeting card	L	TestPresentationStartsWithCaptions	none
 Meeting card	L	TestMeetingIsNoVoiceMemoUnasked	none
+Meeting card	L	TestMeetingModeFailureIsOnTheCard	Real BlackHole mode switching is requested in need-claude.md
+Meeting card	L	TestMeetingResumeFailureIsOnTheCard	Real BlackHole pause and resume is requested in need-claude.md
+Meeting pause and resume	L	TestResumeRestartsEveryTrackTranscription	Real BlackHole live transcription is requested in need-claude.md
 Meeting card	L	TestMeetingOverlayCommittedSentenceReplacesPreview	A real call's 50 ms replacement timing is checked by hand only
 Meeting card	L	TestLiveCorrectionReplacesTheCommittedSentence	none
