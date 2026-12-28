@@ -62,21 +62,46 @@ func TestHomeActivityStatsSingleRow(t *testing.T) {
 		homeActivityNumbers(c, stats, nil)
 	}, 600, 240)
 	frames(tt)
-	var first ui.Rect
+	var firstValue, firstLabel, firstCard ui.Rect
 	for index, stat := range stats {
-		rect, ok := tt.Find(stat.Value)
+		value, ok := tt.Find(stat.Value)
 		if !ok {
 			t.Fatalf("no stat %q in %q", stat.Value, tt.Texts())
 		}
+		label, ok := tt.Find(stat.Label)
+		if !ok {
+			t.Fatalf("no stat label %q in %q", stat.Label, tt.Texts())
+		}
+		card, ok := tt.Find(stat.Value + " " + stat.Label)
+		if !ok {
+			t.Fatalf("no card %q in %q", stat.Value+" "+stat.Label, tt.Texts())
+		}
 		if index == 0 {
-			first = rect
+			firstValue, firstLabel, firstCard = value, label, card
 			continue
 		}
-		if absFloat(rect.Y-first.Y) > 1 {
-			t.Errorf("%q starts at y=%.2f (%+v), first stat at y=%.2f (%+v): stats are not one row", stat.Value, rect.Y, rect, first.Y, first)
+		if absFloat(value.Y-firstValue.Y) > 1 {
+			t.Errorf("%q starts at y=%.2f (%+v), first stat at y=%.2f (%+v): stats are not one row", stat.Value, value.Y, value, firstValue.Y, firstValue)
 		}
-		if rect.X <= first.X {
+		if value.X <= firstValue.X {
 			t.Errorf("%q is not to the right of the previous stat", stat.Value)
+		}
+		if absFloat(card.H-firstCard.H) > 0.01 {
+			t.Errorf("%q card height %.2f, first card height %.2f: small cards are not equal height", stat.Label, card.H, firstCard.H)
+		}
+		if absFloat((value.X-card.X)-(firstValue.X-firstCard.X)) > 0.01 {
+			t.Errorf("%q value starts %.2f into its card, first value %.2f into its card: values are not left aligned", stat.Label, value.X-card.X, firstValue.X-firstCard.X)
+		}
+		if absFloat((label.X-card.X)-(firstLabel.X-firstCard.X)) > 0.01 {
+			t.Errorf("%q label starts %.2f into its card, first label %.2f into its card: labels are not left aligned", stat.Label, label.X-card.X, firstLabel.X-firstCard.X)
+		}
+		if index == 1 {
+			// The range menu must size to its label rather than stretch across
+			// the card and centre its text like the plain stat labels.
+			inset := label.X - card.X
+			if available := card.W - 2*inset; label.W > available-1 {
+				t.Errorf("range control width %.2f fills the %.2f card content width", label.W, available)
+			}
 		}
 	}
 }

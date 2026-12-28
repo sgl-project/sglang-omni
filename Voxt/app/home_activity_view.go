@@ -85,7 +85,7 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 				// Keep the same line height when CJK glyphs use a fallback font.
 				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4).MinWidth(0).Ellipsis("…")
 				if index == 1 {
-					ghostBase(c.Key("stats-range")).Label(stat.Label).Gap(px(t, 3)).Children(func() {
+					ghostBase(c.Key("stats-range")).Label(stat.Label).Gap(px(t, 3)).AlignSelf(ui.Start).Margin(-1, 0).Children(func() {
 						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().MinWidth(0).Ellipsis("…")
 						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3).Shrink(0)
 					}).Menu(func(menu *ui.Menu) {
