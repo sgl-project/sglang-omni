@@ -300,6 +300,18 @@ def test_only_the_first_unit_sends_ids():
     assert later.req.sampling_params.max_new_tokens == 2
 
 
+def test_a_silencing_flag_holds_for_its_unit_only() -> None:
+    adapter = open_adapter()
+    flags = []
+    for index, is_silenced in enumerate((False, True, False)):
+        unit = unit_payload(index, caller_codes(1), moshi=False)
+        unit.data = {**unit.data, "silences_agent": is_silenced}
+        data = adapter.build(CALL, unit_chunk(index), unit)
+        flags.append(data.talker_model_inputs["silences_agent"])
+
+    assert flags == [False, True, False]
+
+
 def test_a_unit_past_the_context_fails_as_context_exhausted():
     with pytest.raises(ContextExhaustedError) as error:
         CallDriver(open_adapter(context_length=0)).build(caller_codes(1))

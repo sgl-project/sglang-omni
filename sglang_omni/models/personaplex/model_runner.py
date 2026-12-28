@@ -29,6 +29,8 @@ from sglang_omni.model_runner.prefill_inputs import (
 from sglang_omni.models.personaplex.architecture import (
     AGENT_STREAM_OFFSET,
     NUM_STREAMS,
+    SILENCE_CODES,
+    TEXT_PAD_ID,
     USER_STREAM_OFFSET,
 )
 from sglang_omni.models.personaplex.components.depformer_cuda_graph import (
@@ -412,6 +414,10 @@ class PersonaPlexModelRunner(ModelRunner):
                 inputs["prefill_forced"] = timeline.forced_agent_at_start.to(
                     self.model_device
                 )
+            elif inputs.get("silences_agent", False):
+                inputs["prefill_forced"] = torch.tensor(
+                    SILENCE_CODES, device=self.model_device
+                )
             else:
                 inputs["prefill_forced"] = self.free_codes()
         input_embeds = torch.cat(rows, dim=0)
@@ -432,6 +438,11 @@ class PersonaPlexModelRunner(ModelRunner):
         schedule_batch: ScheduleBatch,
         requests: list[SchedulerRequest],
     ) -> None:
+        for index, request in enumerate(requests):
+            if request.data.talker_model_inputs.get("silences_agent", False):
+                result.next_token_ids[index] = TEXT_PAD_ID
+            else:
+                pass
         forced_BK = torch.stack(
             [
                 request.data.talker_model_inputs.pop("prefill_forced")

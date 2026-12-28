@@ -12,6 +12,8 @@ from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.personaplex.architecture import (
     AGENT_STREAM_OFFSET,
     NUM_STREAMS,
+    SILENCE_CODES,
+    TEXT_PAD_ID,
     USER_STREAM_OFFSET,
 )
 from sglang_omni.models.personaplex.model_runner import (
@@ -590,6 +592,42 @@ def test_only_one_position_session_extends_are_built_as_decode_steps(
     assert forward_batch.forward_mode == forward_mode
     assert schedule_batch.forward_mode == mode
     assert is_prefill is mode.is_extend()
+
+
+def test_a_silenced_unit_pads_the_text_and_forces_silent_codes_for_its_row_only() -> (
+    None
+):
+    model = FakeModel()
+    runner = make_runner(model)
+    silenced, free = make_request(5, request_id="a"), make_request(5, request_id="b")
+    for request in (silenced, free):
+        generate(runner, request, [77, 78])
+        request.data.talker_model_inputs["silences_agent"] = request is silenced
+    requests = [silenced, free]
+    batch = SimpleNamespace(
+        reqs=[
+            scheduled(request, [77, 78], len(request.data.req.origin_input_ids) + 1)
+            for request in requests
+        ]
+    )
+    runner.before_prefill(
+        SimpleNamespace(
+            forward_mode=ForwardMode.EXTEND,
+            replace_embeds=None,
+            input_ids=torch.zeros(2),
+        ),
+        batch,
+        requests,
+    )
+    forced = [
+        request.data.talker_model_inputs["prefill_forced"].tolist()
+        for request in requests
+    ]
+    result = SimpleNamespace(next_token_ids=torch.tensor([90, 91]))
+    runner.post_prefill(result, None, batch, requests)
+
+    assert forced == [list(SILENCE_CODES), runner.free_codes().tolist()]
+    assert result.next_token_ids.tolist() == [TEXT_PAD_ID, 91]
 
 
 def test_a_session_extend_run_as_a_decode_reads_the_row_an_extend_would() -> None:

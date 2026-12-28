@@ -22,6 +22,7 @@ from sglang_omni.models.personaplex.payload_types import (
 from sglang_omni.models.personaplex.session_hooks import (
     AGENT_FRAMES,
     PERSONAPLEX_REPLY,
+    SILENCES_AGENT,
     Code2WavHooks,
     MimiEncodeHooks,
     PreprocessingHooks,
@@ -43,7 +44,9 @@ def context(emitted: list[TimedChunk]) -> SessionContext:
     )
 
 
-def unit(index: int, pcm: bytes = b"", *, eos: bool = False) -> TimedChunk:
+def unit(
+    index: int, pcm: bytes | dict[str, bytes | bool] = b"", *, eos: bool = False
+) -> TimedChunk:
     return TimedChunk("audio", 80.0 * index, 80.0, index, pcm, "pcm16", eos)
 
 
@@ -58,6 +61,19 @@ def payload(state: PersonaPlexState | None = None) -> StagePayload:
 def open_hooks(hooks):
     hooks.open(CALL, OmniRequest(inputs=None))
     return hooks
+
+
+def test_a_silencing_unit_keeps_the_callers_audio_and_flags_that_unit_only() -> None:
+    hooks = open_hooks(PreprocessingHooks(lambda request: PersonaPlexState()))
+    pcm = waveform_to_pcm16(torch.linspace(-0.5, 0.5, SAMPLES_PER_FRAME))
+    states = []
+    for index, unit_audio in enumerate((pcm, {"pcm": pcm, SILENCES_AGENT: True}, pcm)):
+        unit_payload = payload()
+        hooks.append(unit(index, unit_audio), unit_payload, context([]))
+        states.append(PersonaPlexState.from_dict(unit_payload.data))
+
+    assert [state.silences_agent for state in states] == [False, True, False]
+    assert torch.equal(states[1].waveform, states[0].waveform)
 
 
 def test_only_the_first_unit_carries_the_prompt():

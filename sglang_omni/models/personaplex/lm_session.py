@@ -191,6 +191,7 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
             max_new_tokens=max_new_tokens,
             temperature=session.sampling.text_temperature,
         )
+        history.model_inputs["silences_agent"] = state.silences_agent
         data.talker_model_inputs = history.model_inputs
         return data
 

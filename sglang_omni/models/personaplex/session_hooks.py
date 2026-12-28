@@ -42,6 +42,8 @@ PCM16_BYTES_PER_FRAME = SAMPLES_PER_FRAME * PCM16_BYTES_PER_SAMPLE
 # prompt's last among them, and every later unit one.
 FRAMES_PER_UNIT = (2, 1)
 PERSONAPLEX_REPLY = "personaplex_reply"
+# A unit whose payload is a dict holds its PCM16 under pcm; with silences_agent set the agent's frame is silent.
+SILENCES_AGENT = "silences_agent"
 SPEECH_TOKENS = "speech_tokens"
 # Note (Junnan Li): Per agent frame of a unit, its text token, its Mimi codes and the sum of squares of its decoded samples.
 AGENT_FRAMES = "personaplex_agent_frames"
@@ -51,10 +53,14 @@ def is_empty_end_of_input(chunk: TimedChunk) -> bool:
     return chunk.eos and chunk.duration_ms == 0
 
 
+def silences_agent(chunk: TimedChunk) -> bool:
+    return isinstance(chunk.payload, dict) and chunk.payload.get(SILENCES_AGENT) is True
+
+
 def pcm16_to_waveform(chunk: TimedChunk) -> torch.Tensor:
     """A unit's PCM16 payload as float32 samples: whole 80 ms frames, at least
     one unless the unit is an empty end of input."""
-    payload = chunk.payload
+    payload = chunk.payload.get("pcm") if silences_agent(chunk) else chunk.payload
     if chunk.format != PCM16 or not isinstance(payload, bytes):
         raise ValueError(f"PersonaPlex sessions take {PCM16} audio units")
     elif len(payload) % PCM16_BYTES_PER_FRAME or (
@@ -101,6 +107,7 @@ class PreprocessingHooks(SessionHooks):
     ) -> StagePayload:
         state = self.states.pop(context.session_identity, None) or PersonaPlexState()
         state.waveform = pcm16_to_waveform(chunk)
+        state.silences_agent = silences_agent(chunk)
         payload.data = state.to_dict()
         return payload
 
@@ -358,6 +365,7 @@ class Code2WavHooks(BatchedSessionHooks):
 __all__ = [
     "AGENT_FRAMES",
     "PERSONAPLEX_REPLY",
+    "SILENCES_AGENT",
     "SPEECH_TOKENS",
     "Code2WavHooks",
     "MimiEncodeHooks",
@@ -365,5 +373,6 @@ __all__ = [
     "PreprocessingHooks",
     "encode_waveform",
     "pcm16_to_waveform",
+    "silences_agent",
     "waveform_to_pcm16",
 ]
