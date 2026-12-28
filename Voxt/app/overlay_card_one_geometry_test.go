@@ -31,77 +31,128 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 		for _, kind := range store.Kinds {
 			for textName, text := range texts {
 				for _, dragged := range []bool{false, true} {
-					t.Run(fmt.Sprintf("size-%d/%s/%s/dragged-%t", step, kind, textName, dragged), func(t *testing.T) {
-						a, _, _ := newTestApp(t)
-						a.updateSettings(func(s *settings.Settings) {
-							if step > 0 {
-								s.Features.CardSizes = map[string]int{string(kind): step}
+					for _, liveLines := range []bool{false, true} {
+						t.Run(fmt.Sprintf("size-%d/%s/%s/dragged-%t/live-lines-%t", step, kind, textName, dragged, liveLines), func(t *testing.T) {
+							a, _, _ := newTestApp(t)
+							a.updateSettings(func(s *settings.Settings) {
+								s.Overlay.LiveLines = liveLines
+								if step > 0 {
+									s.Features.CardSizes = map[string]int{string(kind): step}
+								}
+								// The real-device profile had dragged the recording preview.
+								s.Features.CardFrames = map[string]settings.CardFrame{
+									recordingSizeKey: {W: 605},
+								}
+								if dragged {
+									s.Features.CardFrames[string(kind)] = settings.CardFrame{W: 700}
+								}
+							})
+
+							snapshot := session.Snapshot{ID: "geometry", Kind: kind, State: session.Reading, Selection: "A goroutine is a lightweight thread."}
+							if kind == store.KindTranscribe {
+								snapshot.State = session.Recording
 							}
-							// The real-device profile had dragged the recording preview.
-							s.Features.CardFrames = map[string]settings.CardFrame{
-								recordingSizeKey: {W: 605},
+							if kind == store.KindRewrite {
+								snapshot.Raw = "make it shorter"
+							}
+							var frames []oneGeometryFrame
+							record := func(step string) {
+								t.Helper()
+								snap(a, snapshot)
+								frames = append(frames, oneGeometryFrame{step: step, x: a.ov.frame.X, width: a.ov.frame.Width, contentWidth: a.ov.w})
+							}
+
+							if kind == store.KindTranscribe {
+								snapshot.Partial = text
+								record("preview")
+							} else {
+								record("waiting")
+								snapshot.State = session.Recording
+								snapshot.Partial = text
+								record("preview")
+							}
+							snapshot.State = session.Composing
+							snapshot.Card = true
+							snapshot.Draft = text
+							record("composing")
+							snapshot.State = session.Done
+							snapshot.Result = snapshot.Draft
+							snapshot.Delivery = deliver.ReasonCard
+							record("result")
+
+							if len(frames) == 0 {
+								t.Fatal("no frames")
+							}
+							wantContentWidth := 605
+							if step > 0 {
+								wantContentWidth = layout.CardSizes[step].Width(ovTestArea, a.prefs.Overlay.Margin)
 							}
 							if dragged {
-								s.Features.CardFrames[string(kind)] = settings.CardFrame{W: 700}
+								wantContentWidth = 700
+							}
+							wantWidth := wantContentWidth + 2*layout.Pad
+							first := frames[0]
+							// A one-line preview without a saved recording frame has its
+							// own content-driven width; it still has to keep that width
+							// through the answer instead of resizing to the card default.
+							checkConfiguredWidth := liveLines || step > 0 || dragged
+							for _, frame := range frames {
+								if checkConfiguredWidth && frame.width != wantWidth {
+									t.Errorf("%s used window width %d, want %d from the card's size setting; all frames: %+v", frame.step, frame.width, wantWidth, frames)
+								}
+								if frame.x != first.x || frame.width != first.width {
+									t.Errorf("%s moved the window from x=%d width=%d to x=%d width=%d (content %d → %d); all frames: %+v",
+										frame.step, first.x, first.width, frame.x, frame.width, first.contentWidth, frame.contentWidth, frames)
+								}
 							}
 						})
-
-						snapshot := session.Snapshot{ID: "geometry", Kind: kind, State: session.Reading, Selection: "A goroutine is a lightweight thread."}
-						if kind == store.KindTranscribe {
-							snapshot.State = session.Recording
-						}
-						if kind == store.KindRewrite {
-							snapshot.Raw = "make it shorter"
-						}
-						var frames []oneGeometryFrame
-						record := func(step string) {
-							t.Helper()
-							snap(a, snapshot)
-							frames = append(frames, oneGeometryFrame{step: step, x: a.ov.frame.X, width: a.ov.frame.Width, contentWidth: a.ov.w})
-						}
-
-						if kind == store.KindTranscribe {
-							snapshot.Partial = text
-							record("preview")
-						} else {
-							record("waiting")
-							snapshot.State = session.Recording
-							snapshot.Partial = text
-							record("preview")
-						}
-						snapshot.State = session.Composing
-						snapshot.Card = true
-						snapshot.Draft = "A finished answer."
-						record("composing")
-						snapshot.State = session.Done
-						snapshot.Result = snapshot.Draft
-						snapshot.Delivery = deliver.ReasonCard
-						record("result")
-
-						if len(frames) == 0 {
-							t.Fatal("no frames")
-						}
-						wantContentWidth := 605
-						if step > 0 {
-							wantContentWidth = layout.CardSizes[step].Width(ovTestArea, a.prefs.Overlay.Margin)
-						}
-						if dragged {
-							wantContentWidth = 700
-						}
-						wantWidth := wantContentWidth + 2*layout.Pad
-						first := frames[0]
-						for _, frame := range frames {
-							if frame.width != wantWidth {
-								t.Errorf("%s used window width %d, want %d from the card's size setting; all frames: %+v", frame.step, frame.width, wantWidth, frames)
-							}
-							if frame.x != first.x || frame.width != first.width {
-								t.Errorf("%s moved the window from x=%d width=%d to x=%d width=%d (content %d → %d); all frames: %+v",
-									frame.step, first.x, first.width, frame.x, frame.width, first.contentWidth, frame.contentWidth, frames)
-							}
-						}
-					})
+					}
 				}
 			}
 		}
+	}
+}
+
+// TestRewriteBoxUsesOneWidthSource covers the real Rewrite window, which is
+// not the session overlay used by the matrix above. With no Rewrite size or
+// drag of its own, it must use the recording bar's width (605) just like the
+// Transcribe and Translate answers instead of falling back to the default 440.
+func TestRewriteBoxUsesOneWidthSource(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		step      int
+		recording int
+		dragged   int
+		wide      bool
+		want      int
+	}{
+		{name: "default-uses-recording-width", recording: 605, want: 605},
+		{name: "default-long-result-keeps-recording-width", recording: 605, wide: true, want: 605},
+		{name: "large-uses-card-size", step: 2, recording: 605, want: 760},
+		{name: "never-dragged-uses-card-default", want: layout.AnswerW},
+		{name: "explicit-drag-still-wins", recording: 605, dragged: 440, want: 440},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) {
+				if test.step > 0 {
+					s.Features.CardSizes = map[string]int{string(store.KindRewrite): test.step}
+				}
+				if test.recording > 0 {
+					s.Features.CardFrames = map[string]settings.CardFrame{recordingSizeKey: {W: test.recording}}
+				}
+				if test.dragged > 0 {
+					s.Features.CardFrames[string(store.KindRewrite)] = settings.CardFrame{W: test.dragged}
+				}
+			})
+			a.box = rewriteBox{open: true, shown: true, area: ovTestArea, wide: test.wide}
+			w, _ := a.boxFace()
+			if w != test.want {
+				t.Errorf("Rewrite box content width = %d, want %d; window = %+v", w, test.want, a.boxFrame())
+			}
+			if got := a.boxFrame().Width; got != test.want+2*layout.Pad {
+				t.Errorf("Rewrite box window width = %d, want %d", got, test.want+2*layout.Pad)
+			}
+		})
 	}
 }

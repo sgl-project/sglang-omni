@@ -387,13 +387,19 @@ func (a *app) boxFit(h float32) {
 	})
 }
 
-// boxSizeW is the width of Rewrite's card size.
+// boxSizeW is the width of Rewrite's card size. With no size of its own,
+// the recording bar owns the width, as it does for the other answer cards.
 func (a *app) boxSizeW() int {
-	w := layout.CardSizes[a.prefs.Features.CardSize(string(store.KindRewrite))].Width(a.box.area, a.prefs.Overlay.Margin)
-	if a.box.wide {
-		w = min(max(w, layout.CardLongW), layout.CardFillW(a.box.area, a.prefs.Overlay.Margin))
+	kind := string(store.KindRewrite)
+	_, picked := a.prefs.Features.CardSizes[kind]
+	var frame settings.CardFrame
+	if !picked {
+		frame = a.cardFrame(recordingSizeKey)
 	}
-	return w
+	card := sessionCardViewState{
+		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame, Long: a.box.wide,
+	}
+	return sessionCardConfiguredWidth(&card, a.box.area, a.prefs.Overlay.Margin)
 }
 
 // closeBoxWindow destroys the window (quit).
