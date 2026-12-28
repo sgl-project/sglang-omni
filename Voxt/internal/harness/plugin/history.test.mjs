@@ -91,18 +91,22 @@ test('remove only attested host suffixes, including superseded instructions, fro
   };
   const first = user('one', '我引用了这段文字' + suffix + suffix);
   assert.equal(submit([first], suffix).messages[0], first);
+  // Unchanged instructions stay, so that the provider's cache still matches.
+  const again = [first, user('again', '继续' + suffix)];
+  assert.deepEqual(submit(again, suffix).messages, again);
   const other = user('two', '换个设置\n\n备份关闭。');
   submit([first, other], '\n\n备份关闭。');
   const quoted = user('three', 'quote' + suffix);
-  const last = user('four', 'continue' + suffix);
+  const next = '\n\n新的说明。';
+  const last = user('four', 'continue' + next);
   const messages = [first, other, quoted, last];
-  const result = submit(messages, suffix);
+  const result = submit(messages, next);
   assert.equal(result.messages[0].content[0].text, '我引用了这段文字' + suffix);
   assert.equal(first.content[0].text, '我引用了这段文字' + suffix + suffix);
   assert.equal(result.messages[1].content[0].text, '换个设置');
   assert.deepEqual(result.messages.slice(2), messages.slice(2));
   const changed = user('one', 'changed' + suffix);
-  assert.equal(submit([changed, last], suffix).messages[0], changed);
+  assert.equal(submit([changed, last], next).messages[0], changed);
   assert.equal(history.project({ sessionId: 'child', messages }).messages, messages);
   history.begin('main', null);
   assert.equal(history.project({ sessionId: 'main', messages }).messages, messages);
@@ -190,8 +194,16 @@ test('within a turn, shorten older reads only in large steps', () => {
   assert.ok(sent.join('').length < messages.map(m => JSON.stringify(m)).join('').length);
 });
 
+test('a follow-up leaves completed turns alone until they hold a large step', () => {
+  const user = { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'go on' }] };
+  const messages = [user, ...page('a', 'one'), ...page('b', 'two'), ...page('c', 'three'), user];
+  const request = { sessionId: 'root', messages };
+  assert.equal(promptHistory().project(request), request);
+  assert.notEqual(promptHistory(1).project(request), request);
+});
+
 test('steering keeps active reads and does not restore old browser instructions', () => {
-  const history = promptHistory();
+  const history = promptHistory(1);
   const user = (id, text) => ({ role: 'user', source: { kind: 'user' }, id, content: [{ type: 'text', text }] });
   const request = messages => history.project({ sessionId: 'main', messages });
   function begin(id, words, suffix) {
@@ -218,7 +230,7 @@ test('steering keeps active reads and does not restore old browser instructions'
   const done = request([...messages, steer, next]).messages;
   assert.match(done[3].content[0].text.slice(0, 64), /Earlier read omitted/);
   assert.equal(done[4], steer);
-  assert.equal(done[1].content[0].text, 'Read report');
+  assert.equal(done[1], second, 'the same instructions stay');
   assert.equal(done[5], next);
 });
 

@@ -272,7 +272,7 @@ export function promptHistory(step = 256 * 1024) {
     if (!current?.digest || sessionId !== current.sessionId) return;
     // Steering adds user messages within a running turn. Only the attested
     // host prompt starts a new turn and ages out previous tool results.
-    let start;
+    let start, suffix;
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role !== 'user' || m.source?.kind !== 'user' || !m.id || m.content?.length !== 1 ||
@@ -288,12 +288,15 @@ export function promptHistory(step = 256 * 1024) {
       if (end <= 0 || bytes[end] !== 10 || bytes[end + 1] !== 10) return;
       if (start === undefined) {
         start = i;
+        suffix = bytes.toString('utf8', end);
         current.id = m.id;
         known.set(m.id, current);
         if (known.size > 64) known.delete(known.keys().next().value);
         continue;
       }
-      replace(i, bytes.toString('utf8', 0, end));
+      // The same instructions do not compete, and removing them would make the
+      // provider charge for the whole last turn again.
+      if (bytes.toString('utf8', end) !== suffix) replace(i, bytes.toString('utf8', 0, end));
     }
     return start;
   }
@@ -335,10 +338,15 @@ function compactReads(messages, current, replace, step) {
     reads.push({ index, app, browser, target, text, laterPart });
   }
   // The provider charges far less for input it has seen before, and one changed
-  // block makes it charge for everything after it again. Within the running
-  // turn, shorten older reads only in large steps.
-  let total = 0, settled = current;
-  for (const { index, text } of reads) if (index >= current) total += text.length;
+  // block makes it charge for everything after it again. Shorten older reads
+  // only in large steps.
+  let total = 0, before = 0;
+  for (const { index, text } of reads) {
+    if (index >= current) total += text.length;
+    else before += Buffer.byteLength(text);
+  }
+  // Completed turns stay as they are too, until they hold more than a step.
+  let settled = before > step ? current : 0;
   const enough = Math.floor(total / step) * step - step / 2;
   let passed = 0;
   for (const { index, text } of reads) {
@@ -383,7 +391,7 @@ function compactReads(messages, current, replace, step) {
     const later = seen.get(key);
     const shorter = key ? compact(read, later) : undefined;
     const output = index < settled && shorter || text;
-    if (index < current) {
+    if (index < current && before > step) {
       // Charge what the model sees. A short string may still be large in UTF-8.
       const extra = Math.max(0, Buffer.byteLength(output) - notice(kind).length);
       if (extra > 0 && extra > remaining) {
