@@ -1718,6 +1718,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             previous_shot = None
                             needs_settle = False
                             pending_frame = None
+                            last_note = ""
+                            last_screen_result = ""
                             chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
                             retry_note = (
                                 f"progress 正在重试 {give_up_retries}/2"
