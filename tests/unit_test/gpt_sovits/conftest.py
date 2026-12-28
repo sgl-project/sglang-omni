@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 import sys
 from collections.abc import Iterator
 from dataclasses import replace
@@ -61,3 +62,5 @@ def each_kernel_target(
         forget_kernels()
         yield
         forget_kernels()
+        # note (XXXXRT666): a graph of this test that the garbage collector destroys during a later capture would invalidate that capture.
+        gc.collect()
