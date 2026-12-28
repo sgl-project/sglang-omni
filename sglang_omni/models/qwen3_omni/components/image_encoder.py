@@ -134,6 +134,7 @@ def build_visual(
     # note (yzxiao): Stage imports must not initialize the platform layer.
     from sglang_omni.models.qwen3_omni.components.vision_encoder import (
         instantiate_visual,
+        keep_residual_stream_in_fp32,
     )
 
     visual = instantiate_visual(
@@ -151,6 +152,7 @@ def build_visual(
         strict=True,
     )
     optimize_patch_embed(visual)
+    keep_residual_stream_in_fp32(visual)
     return visual
 
 
@@ -178,9 +180,8 @@ class Qwen3OmniImageEncoder(nn.Module):
         self.spatial_merge_size = int(vision_cfg.spatial_merge_size)
         self.out_hidden_size = int(vision_cfg.out_hidden_size)
         self.deepstack_layers = len(vision_cfg.deepstack_visual_indexes)
-        self.visual_dtype_bytes = torch.empty(
-            (), dtype=self.visual.dtype
-        ).element_size()
+        self.visual_dtype_bytes = torch_dtype.itemsize
+        self.pixel_dtype: torch.dtype = self.visual.pos_embed.weight.dtype
 
     def forward(
         self,
@@ -198,7 +199,7 @@ class Qwen3OmniImageEncoder(nn.Module):
             image_grid_thw, torch.Tensor
         ):
             image_grid_thw = image_grid_thw.to(dtype=torch.long)
-            pixel_values = pixel_values.to(device=self.device, dtype=self.visual.dtype)
+            pixel_values = pixel_values.to(device=self.device, dtype=self.pixel_dtype)
             image_embeds, image_embeds_multiscale = unpack_visual_output(
                 self.visual(pixel_values, grid_thw=image_grid_thw)
             )
@@ -219,7 +220,7 @@ class Qwen3OmniImageEncoder(nn.Module):
         ):
             video_grid_thw = video_grid_thw.to(dtype=torch.long)
             pixel_values_videos = pixel_values_videos.to(
-                device=self.device, dtype=self.visual.dtype
+                device=self.device, dtype=self.pixel_dtype
             )
             video_embeds, video_embeds_multiscale = unpack_visual_output(
                 self.visual(pixel_values_videos, grid_thw=video_grid_thw)
