@@ -21,6 +21,7 @@ from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 
 if sys.platform == "darwin":
+    from gateway.bar import fonts
     from gateway.bar import macos as bar_macos
     from gateway.desktop import macos, macos_input
 
@@ -97,6 +98,27 @@ def test_status_click_opens_input_but_drag_only_moves_window(
     assert window.performWindowDragWithEvent_.call_count == expected_drags
     if expected_drags:
         window.performWindowDragWithEvent_.assert_called_once_with(down)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS controls")
+@pytest.mark.parametrize("scale", [1, 1.25])
+def test_flow_bar_text_follows_the_reading_font_setting(
+    monkeypatch: pytest.MonkeyPatch, scale: float
+) -> None:
+    """The flow bar and the captions resolve one font, including after a switch."""
+    monkeypatch.setattr(fonts, "BAR_SCALE", scale)
+    monkeypatch.setattr(bar_macos, "BAR_SCALE", scale)
+    control = bar_macos.ControlButton.alloc().initWithFrame_(((0, 0), (200, 28)))
+    control.setWantsLayer_(True)
+    for name in ("system", "serif", "mono"):
+        monkeypatch.setattr(fonts, "FONT_NAME", name)
+        bar_macos.style_button(control, "Thinking", None, 12 * scale)
+        shown, _ = control.attributedTitle().attribute_atIndex_effectiveRange_(
+            bar_macos.AppKit.NSFontAttributeName, 0, None
+        )
+        expected = fonts.bar_font(12, True)
+        assert shown.fontName() == expected.fontName(), name
+        assert shown.pointSize() == expected.pointSize(), name
 
 
 def controller(command: Mock) -> BarProcess:

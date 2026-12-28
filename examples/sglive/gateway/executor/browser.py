@@ -19,6 +19,7 @@ from gateway.executor.page_scripts import (
     INNERMOST_JS,
     MARK_JS,
     ON_AREA_JS,
+    OPEN_SELECT_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
     SAME_ICON_JS,
@@ -35,6 +36,8 @@ from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server, request_key
 from gateway.executor.screen import (
     CONTROL_NOTES,
+    EDITOR_NOTE,
+    NO_EFFECT_NOTE,
     OPEN_NOTE,
     OPENING_NOTE,
     REPEATED_BATCHES,
@@ -43,6 +46,7 @@ from gateway.executor.screen import (
     NormalizedRegion,
     ScreenSample,
     comparable_previous,
+    history_parts,
     looks_same,
     no_effect,
     ordinary_settle_ready,
@@ -189,9 +193,14 @@ def page_change(before: list[str] | None, now: list[str] | None) -> str:
 PAGE_CHANGE_CHARS = 300
 
 
-def without_page_change(line: str) -> str:
-    """A line of the history without the note of page_change."""
-    return re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
+def repeat_key(line: str) -> str:
+    """Ignore page updates and intermittent caret loss when counting identical clicks."""
+    line = re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
+    if EDITOR_NOTE in line:
+        action, feedback = history_parts(line)
+        if feedback.startswith(EDITOR_NOTE):
+            return f"{action}   {NO_EFFECT_NOTE}{feedback[len(EDITOR_NOTE):]}"
+    return line
 
 
 def changed_line(history: list[str]) -> int:
@@ -332,25 +341,22 @@ async def fill_time_field(
     """Sets a focused date or time field to text and reports whether the focus is in one. Typed keys go to its parts in the order the browser shows them, so 2026-03-05 became the year 60305 and 2:30 PM became 23:00."""
     if DESKTOP:
         return False
-    elif focused is None:
-        active_handle = await page.evaluate_handle("document.activeElement")
-        focused = active_handle.as_element()
-    else:
-        pass
+    owned_handle = None
     if focused is None:
-        return False
-    else:
-        kind = await focused.evaluate("e=>e.matches('input')?e.type:''")
-    if kind not in tuple(TIME_FIELD_FORMS):
-        return False
-    else:
+        owned_handle = await page.evaluate_handle("document.activeElement")
+        focused = owned_handle.as_element()
+    try:
+        if focused is None:
+            return False
+        kind = await focused.evaluate("e=>e.matches('input:read-write')?e.type:''")
+        if kind not in tuple(TIME_FIELD_FORMS):
+            return False
         value = time_field_value(kind, text, await page.evaluate(DATE_ORDER))
-    if value is None:
-        # As a failed step the model sees it and rewrites the line.
-        raise PlaywrightError(
-            f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
-        )
-    else:
+        if value is None:
+            # As a failed step the model sees it and rewrites the line.
+            raise PlaywrightError(
+                f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
+            )
         await focused.fill(value, timeout=5000)
         # The picker would stay over the controls below it.
         if await focused.evaluate(
@@ -360,6 +366,10 @@ async def fill_time_field(
         else:
             pass
         return True
+    finally:
+        if owned_handle is not None:
+            with suppress(PlaywrightError):
+                await owned_handle.dispose()
 
 
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
@@ -384,7 +394,20 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
     else:
         pass
     try:
-        await page.keyboard.press(shortcut)
+        if not DESKTOP and key == "Escape":
+            field = await page.evaluate_handle(f"()=>({OPEN_SELECT_JS})(document)")
+            field = field.as_element()
+            if field is not None:
+                # On macOS Escape leaves a native picker open; Tab dismisses it without
+                # firing the editor's Escape keyup handler. Focus the select again so
+                # Enter cannot activate the control after it.
+                await page.keyboard.press("Tab")
+                await field.evaluate("e=>e.focus()")
+                await field.dispose()
+            else:
+                await page.keyboard.press(shortcut)
+        else:
+            await page.keyboard.press(shortcut)
     except PlaywrightError:
         # Note (BreezyB1n): a leading + is a literal key. Key-up rejects the same unknown name, so stop there.
         while not DESKTOP and (separator_index := shortcut.find("+", 1)) != -1:
@@ -869,13 +892,18 @@ class BrowserActions:
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         # note (Songyi Li): Chromium drops U+2212 in number fields, turning negative numbers positive.
-        if not DESKTOP and "−" in text:
+        if not DESKTOP and ("−" in text or "," in text):
             page, generation = self.page, self.may_act.generation
             number = await self.answered(
                 self.read_pressed("e=>[!!e?.matches('input[type=number]:read-write')]")
             )
             self.check_typing(page, generation)
-            if number == [True]:
+            if number == [True] and "," in text:
+                raise PlaywrightError(
+                    f"{NOT_TYPED}, a comma in a number field could change the amount. "
+                    "Use a decimal point and no thousands separators."
+                )
+            elif number == [True]:
                 text = text.replace("−", "-")
             else:
                 pass
@@ -1107,14 +1135,6 @@ class BrowserActions:
             else:
                 page = self.page
                 generation = self.may_act.generation
-                focused = await self.answered(self.innermost())
-                self.check_typing(page, generation)
-            if not DESKTOP and await fill_time_field(
-                self.page, action["text"], focused
-            ):
-                return
-            else:
-                pass
             focus = "text" if DESKTOP else await self.focused_kind()
             if focus != "text":
                 while (
@@ -1140,12 +1160,17 @@ class BrowserActions:
                 # Note (shichangs): a dialog may have moved focus from its opener to the editor during the wait.
                 focused = await self.answered(self.innermost())
                 self.check_typing(page, generation)
+                if await fill_time_field(page, action["text"], focused):
+                    return
                 await self.check_text_length(action["text"], append=kind == "append")
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")
                 if focused is not None and not await self.answered(
                     focused.evaluate(
-                        "e=>e.isConnected&&e.ownerDocument.hasFocus()&&e.getRootNode().activeElement===e"
+                        "(e,replace)=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
+                        "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
+                        kind == "type",
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")
@@ -1214,8 +1239,13 @@ class BrowserActions:
                 "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
                 "e.matches(':is(:open)'),!!e.querySelector('option:focus')]"
             )
-            # On macOS a picker may stay open until blur, which can also close the editor.
-            close_picker = "e=>{if(e.matches(':focus:open')){e.blur();e.focus()}}"
+
+            async def dismiss_picker():
+                # Tab closes a native picker on macOS; focusing the select again
+                # keeps Enter from activating the control that follows it.
+                await select.press("Tab")
+                await select.focus()
+
             if picker_open:
                 # Escape on keyup can cancel the editor. Close first so a highlighted option cannot override the choice.
                 await self.page.keyboard.press(
@@ -1225,7 +1255,7 @@ class BrowserActions:
                 pass
             if greyed[0]:
                 if picker_open:
-                    await select.evaluate(close_picker)
+                    await dismiss_picker()
                 else:
                     pass
                 raise PlaywrightError(
@@ -1279,7 +1309,7 @@ class BrowserActions:
                 )
             if match is None:
                 if picker_open:
-                    await select.evaluate(close_picker)
+                    await dismiss_picker()
                 else:
                     pass
                 raise PlaywrightError(
@@ -1287,7 +1317,7 @@ class BrowserActions:
                 )
             if greyed[1 + labels.index(match)]:
                 if picker_open:
-                    await select.evaluate(close_picker)
+                    await dismiss_picker()
                 else:
                     pass
                 raise PlaywrightError(
@@ -1299,7 +1329,7 @@ class BrowserActions:
             if picker_open:
                 # The option can open another page, and then there is no picker left to close.
                 with suppress(PlaywrightError):
-                    await select.evaluate(close_picker)
+                    await dismiss_picker()
             else:
                 pass
         elif kind == "scroll":
@@ -1509,7 +1539,10 @@ class BrowserActions:
         )
         if clicked_control:
             control, position = clicked_control
-            note += CONTROL_NOTES[control].format(position)
+            if control == "editor":
+                note = EDITOR_NOTE if note == NO_EFFECT_NOTE else note
+            else:
+                note += CONTROL_NOTES[control].format(position)
         elif (
             note
             and DESKTOP

@@ -42,6 +42,7 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
+from gateway.desktop.macos_volume import set_muted, set_volume
 from gateway.desktop.observation import NativeCapture
 from gateway.desktop.page_answer import (
     PAGE_HANG_S,
@@ -305,9 +306,11 @@ def front_window(
         if item["kCGWindowOwnerPID"] == pid:
             rect = item["kCGWindowBounds"]
             x, y = rect["X"], rect["Y"]
-            (candidates if item["kCGWindowLayer"] == 0 else raised).append(
-                (item["kCGWindowNumber"], (x, y, x + rect["Width"], y + rect["Height"]))
-            )
+            bounds = (x, y, x + rect["Width"], y + rect["Height"])
+            if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                (candidates if item["kCGWindowLayer"] == 0 else raised).append(
+                    (item["kCGWindowNumber"], bounds)
+                )
     if not candidates:
         # Note (Jiaxin Deng): an alert is above the normal windows, and an app can show nothing else. Steam keeps a
         # focused 1x1 window far off every display, which is not one to follow.
@@ -879,6 +882,25 @@ class DesktopPage:
         pid = front.processIdentifier() if front else 0
         if system_asks(pid, on_screen_windows(), bundle_id):
             raise PlaywrightError(SYSTEM_PROMPT_MESSAGE)
+
+    def set_system_volume(self, percent: int, *, relative: bool = False) -> int:
+        self.leave_system_prompts()
+        try:
+            return set_volume(percent, relative=relative)
+        except RuntimeError as error:
+            raise PlaywrightError(
+                "Could not set the default macOS output volume"
+            ) from error
+
+    def set_system_mute(self, muted: bool) -> bool:
+        self.leave_system_prompts()
+        try:
+            actual = set_muted(muted)
+        except RuntimeError as error:
+            raise PlaywrightError("Could not set macOS system mute") from error
+        if actual != muted:
+            raise PlaywrightError("macOS system mute did not reach the requested state")
+        return actual
 
     async def screenshot(
         self,

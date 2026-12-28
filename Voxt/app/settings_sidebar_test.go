@@ -21,6 +21,13 @@ func TestSidebarSwitchesCoverEveryFeature(t *testing.T) {
 	})
 	a.navigate("/settings/appearance")
 	scrollSettingsToText(tt, "Features in the sidebar")
+	clickControl(t, tt, "Show all features")
+	clickControl(t, tt, "Enable or disable features")
+	for _, title := range []string{"Transcribe", "Translate", "Rewrite"} {
+		if slices.Contains(tt.AccessLabels(), "Features in the sidebar: "+title) {
+			t.Fatalf("unexpected power switch for %s", title)
+		}
+	}
 	for _, description := range []string{
 		"Off turns the feature off: its page and its shortcut. Your notes are kept.",
 		"Off turns the feature off: its page, its shortcut and the offer to record a call. Your meetings are kept.",
