@@ -1480,11 +1480,14 @@ class BrowserActions:
         repetitions: int,
         *,
         observed_wait: bool = False,
+        regions: list[NormalizedRegion] | None = None,
     ) -> str:
         """no_effect's note, with what the click landed on where the screenshot does not tell."""
         if self.load_stopped and history:
             return STOPPED_NOTE
-        note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
+        note = no_effect(
+            sample, previous, history, pixels=self.pixel_coordinates, regions=regions
+        )
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if observed_wait and note == WAITED_NOTE:

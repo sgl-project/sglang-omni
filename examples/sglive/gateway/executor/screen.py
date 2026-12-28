@@ -165,6 +165,7 @@ def small_change(
     *,
     pixels: bool = False,
     grayscale_only: bool = False,
+    regions: list[NormalizedRegion] | None = None,
 ) -> str:
     """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
     first, second = a.gray_image, b.gray_image
@@ -181,6 +182,9 @@ def small_change(
     if bounds is None:
         return ""
     left, top, right, bottom = bounds
+    if regions is not None:
+        width, height = first.size
+        regions.append((left / width, top / height, right / width, bottom / height))
     if pixels:
         return f"{left} {top} to {right} {bottom}"
     width, height = first.size
@@ -393,6 +397,7 @@ def no_effect(
     history: list[str],
     *,
     pixels: bool = False,
+    regions: list[NormalizedRegion] | None = None,
 ) -> str:
     """The note the last action gets when the screen did not change after it, or an empty string."""
     if not (
@@ -409,7 +414,7 @@ def no_effect(
         moved = sample is not previous and small_change(sample, previous)
         return "" if moved else WAITED_NOTE
     elif sample is not previous and (
-        area := small_change(sample, previous, pixels=pixels)
+        area := small_change(sample, previous, pixels=pixels, regions=regions)
     ):
         if strong_rgb_change(previous, sample):
             return ""

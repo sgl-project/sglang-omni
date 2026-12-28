@@ -730,6 +730,13 @@ def test_gateway_progress_keeps_settled_updates_across_later_actions(
                     "text": "Model A: 30h ANC battery.",
                 }
             )
+            for status in ("uncertain", "succeeded"):
+                await gateway.on_executor_event(
+                    {"type": "action_feedback", "action_id": 1, "status": status}
+                )
+                assert (
+                    gateway.task_progress.answer(False) == "Model A: 30h ANC battery."
+                )
             await gateway.on_executor_event(
                 {
                     "type": "action",

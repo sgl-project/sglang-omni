@@ -111,6 +111,31 @@ def control_key(entry: dict) -> tuple:
     return entry["role"], handle, entry["rect"] if handle is None else None
 
 
+def changed_elsewhere(
+    region: tuple[float, float, float, float],
+    point: tuple[float, float],
+    margin: tuple[float, float],
+    controls: list[dict],
+    target: str,
+) -> bool:
+    """Compare in display points. A caret can appear far from the click in a wide field."""
+    left, top, right, bottom = region
+    x, y = point
+    dx, dy = margin
+    if left - dx <= x <= right + dx and top - dy <= y <= bottom + dy:
+        return False
+    for control in controls:
+        rect = control.get("rect")
+        if not rect:
+            continue
+        x1, y1, x2, y2 = rect
+        if control.get("name") != target and not (x1 <= x <= x2 and y1 <= y <= y2):
+            continue
+        if left <= x2 and right >= x1 and top <= y2 and bottom >= y1:
+            return False
+    return True
+
+
 def click_control_state(
     controls: list[dict[str, object]],
     target: str,

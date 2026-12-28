@@ -9406,8 +9406,17 @@ def test_review_after_checkbox_state_changes(
     "change_location,command,expected_status",
     [
         ("none", "click", "no_effect"),
-        ("target", "click", "uncertain"),
-        ("distant", "click", "uncertain"),
+        ("target", "click", None),
+        ("distant", "click", None),
+        ("distant", "named", "uncertain"),
+        ("target", "named", None),
+        ("near", "named", None),
+        ("button", "named", None),
+        ("mixed", "named", None),
+        ("field", "focus", None),
+        ("distant", "failed_named", None),
+        ("large", "named", None),
+        ("none", "named", "no_effect"),
         ("large", "click", None),
         ("distant", "batch", None),
         ("distant", "failed", None),
@@ -9417,25 +9426,46 @@ def test_review_after_checkbox_state_changes(
 def test_desktop_click_feedback_separates_delivery_from_small_changes(
     monkeypatch: pytest.MonkeyPatch,
     desktop: Desktop,
-    change_location: Literal["none", "target", "distant", "large"],
-    command: Literal["click", "batch", "failed", "type"],
+    change_location: Literal[
+        "none", "target", "near", "mixed", "button", "field", "distant", "large"
+    ],
+    command: Literal[
+        "click", "named", "focus", "batch", "failed", "failed_named", "type"
+    ],
     expected_status: Literal["no_effect", "uncertain"] | None,
 ) -> None:
-    """An empty desktop click lost its result feedback when a distant patch changed."""
+    """B2 after dispatch: a distant clock tick cannot confirm a click beside Green."""
 
     class EmptyClickDesktop(ButtonDesktop):
+        green_clicks = 0
+
+        def in_place(self, target, control, action):
+            return True
+
+        async def elements(self, target):
+            if command == "focus":
+                return [
+                    {"role": "textbox", "name": "Search", "rect": (240, 320, 1040, 400)}
+                ]
+            return [{"role": "button", "name": "Green", "rect": (740, 320, 900, 400)}]
+
         async def screenshot(self, *, target: LargeDisplay | None = None) -> bytes:
             image = Image.new("RGB", (1280, 720), "white")
             if self.actions and change_location == "large":
                 image.paste("black", (0, 0, 640, 360))
             elif self.actions and change_location != "none":
-                left_pixels, top_pixels = (
-                    (320, 180) if change_location == "target" else (1100, 40)
-                )
+                left_pixels, top_pixels = {
+                    "target": (320, 180),
+                    "near": (352, 180),
+                    "button": (419, 180),
+                    "field": (126, 180),
+                }.get(change_location, (1100, 40))
                 image.paste(
                     "black",
                     (left_pixels, top_pixels, left_pixels + 8, top_pixels + 8),
                 )
+                if change_location == "mixed":
+                    image.paste("black", (320, 180, 328, 188))
             else:
                 pass
             buffer = io.BytesIO()
@@ -9450,16 +9480,24 @@ def test_desktop_click_feedback_separates_delivery_from_small_changes(
             **kwargs,
         ) -> None:
             self.actions.append(str(action["action"]))
-            if command == "failed":
+            if command in ("failed", "failed_named"):
                 raise PlaywrightError("Click was not dispatched")
-            else:
-                pass
+            x, y = (
+                target.point(action["x"], action["y"])
+                if action["action"] == "click"
+                else (0, 0)
+            )
+            if 740 <= x < 900 and 320 <= y < 400:
+                self.green_clicks += 1
 
     page = EmptyClickDesktop()
     prompts: list[str] = []
     emit = AsyncMock()
     commands = {
         "click": "click 250 250\n",
+        "named": "click 250 250 Green\n",
+        "failed_named": "click 250 250 Green\n",
+        "focus": "click 250 250 Search\n",
         "batch": "click 250 250\nclick 250 250\n",
         "failed": "click 250 250\n",
         "type": "type Hello\n",
@@ -9478,7 +9516,12 @@ def test_desktop_click_feedback_separates_delivery_from_small_changes(
     monkeypatch.setattr(Executor, "deltas", deltas)
     runner = Executor("", "local", Tabs([page]), emit, AsyncMock(return_value=False))
     runner.may_act.set()
-    asyncio.run(runner.run("Perform the requested action and inspect the result."))
+    task = {"named": "Click Green once", "focus": "Focus Search"}.get(
+        command, "Inspect the result"
+    )
+    asyncio.run(runner.run(task))
+    if command == "named" and change_location == "distant":
+        assert page.green_clicks == 0
 
     assert page.actions == (
         ["type"] if command == "type" else ["click"] * (2 if command == "batch" else 1)
@@ -9488,10 +9531,13 @@ def test_desktop_click_feedback_separates_delivery_from_small_changes(
     actions = [event for event in events if event["type"] == "action"]
     assert len(actions) == len(page.actions)
     assert all(
-        event["status"] == ("failed" if command == "failed" else "succeeded")
+        event["status"]
+        == ("failed" if command in ("failed", "failed_named") else "succeeded")
         for event in actions
     )
     feedback = [event for event in events if event["type"] == "action_feedback"]
+    if command in ("focus", "named") and change_location not in ("none", "large"):
+        assert "SMALL CHANGE:" in prompts[1]
     if expected_status is not None:
         assert [(event["action_id"], event["status"]) for event in feedback] == [
             (actions[0]["action_id"], expected_status)
@@ -9601,7 +9647,8 @@ def test_click_feedback_tracks_related_control_values(
             image = Image.new("RGB", target.image_size, "white")
             if self.actions:
                 image.paste("black", (1100, 40, 1108 + 8 * len(self.actions), 48))
-            if self.value:
+            # Keep the immediate change remote so that only the control state can confirm it.
+            if self.value and observation != "immediate":
                 image.paste("black", (634, 354, 646, 366))
             buffer = io.BytesIO()
             image.save(buffer, "PNG")

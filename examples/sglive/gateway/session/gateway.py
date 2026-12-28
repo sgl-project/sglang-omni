@@ -629,9 +629,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
     async def on_executor_event(self, event: dict) -> None:
         if event["type"] in ("done", "declined"):
             self.task_progress = None
-        elif self.task_progress is not None and event["type"] in (
-            "action",
-            "action_feedback",
+        elif self.task_progress is not None and (
+            event["type"] == "action"
+            or (
+                event["type"] == "action_feedback"
+                and event["status"] not in ("uncertain", "succeeded")
+            )
         ):
             self.task_progress.record_action(
                 event.get("action"),

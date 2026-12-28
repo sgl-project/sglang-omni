@@ -742,6 +742,11 @@ class Bar:
 
     def apply(self, event: dict[str, object]) -> BarView:
         kind = event["type"]
+        if kind == "action_feedback" and event.get("status") in (
+            "uncertain",
+            "succeeded",
+        ):
+            return self.view()
         chinese = self.chinese
         unclear = "结果待确认：" if chinese else "Result unclear: "
         press_count = 0

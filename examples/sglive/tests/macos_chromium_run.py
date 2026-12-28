@@ -143,7 +143,13 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
             ), result
         else:
             assert result["status"] == "succeeded", result
-        print(command, result["status"], result.get("execution_method"), actual)
+        print(
+            command,
+            result["status"],
+            result.get("execution_method"),
+            actual,
+            [event["status"] for event in events],
+        )
         return events
 
     # The first click must run before anything else activates the web content.
@@ -152,11 +158,13 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
     assert await tab.locator("#count").inner_text() == "1"
     assert not any(e["status"] == "no_effect" for e in events)
     await perform(click("blank", "Green"), [], miss=True)
+    assert await tab.locator("#count").inner_text() == "1"
     await perform(click("blue", "the Green button"), [], miss=True)
     await perform(click("note", "Green按钮"), [], miss=True)
     assert not await tab.evaluate("document.activeElement.id === 'note'")
     events = await perform(click("blank", ""), ["blank"])
     assert await tab.locator("#count").inner_text() == "1"
+    assert not any(event["status"] == "uncertain" for event in events), events
     print("A2: empty click, feedback", [event["status"] for event in events])
 
     async def check_state(key: str, label: str, role: str, checked: bool) -> None:
@@ -182,7 +190,8 @@ async def exercise(tab: Page, page: DesktopPage, target: Target, by_id: bool) ->
         assert [event["status"] for event in events] == ["succeeded"], events
     await check_state("daily", "Daily", "radio", False)
     await perform(click("canvas", "Whiteboard"), ["canvas"])
-    await perform(click("note", "Note"), ["note"])
+    events = await perform(click("note", "Note"), ["note"])
+    assert not any(event["status"] == "uncertain" for event in events), events
     assert await tab.evaluate("document.activeElement.id === 'note'")
     await perform("type Hello Mac", [])
     note = tab.locator("#note")

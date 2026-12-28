@@ -236,6 +236,33 @@ def test_the_status_line_follows_the_agent(
     assert (view.phase, view.status) == (phase, status)
 
 
+def test_click_row_feedback_leaves_the_floating_bar_unchanged() -> None:
+    bar = Bar()
+    bar.apply({**LOOK, "text": "点击搜索"})
+    before = bar.apply(
+        {
+            **CLICK,
+            "step": 0,
+            "action_id": 1,
+            "status": "succeeded",
+            "action": {"action": "click", "element": "搜索"},
+        }
+    )
+    assert "搜索" in before.status
+    for status in ("uncertain", "succeeded"):
+        assert (
+            bar.apply(
+                {
+                    "type": "action_feedback",
+                    "action_id": 1,
+                    "status": status,
+                    "message": "Click delivered",
+                }
+            )
+            == before
+        )
+
+
 def test_current_action_starts_then_reports_an_actual_outcome() -> None:
     bar = Bar()
     bar.apply({"type": "session_state", "connected": True})

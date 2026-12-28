@@ -982,7 +982,10 @@ ws.onmessage = (message) => {
     else if (taskActive && taskRoute === "look") setTaskState("working", () => status === "failed" ? texts.reassessing : texts.phases.verifying);
   }
   if (e.type === "action_text" && actionRows.has(e.action_id)) showText(actionRows.get(e.action_id).description, () => describe(e.action));
-  if (e.type === "action_feedback") {
+  if (e.type === "action_feedback" && (e.status === "uncertain" || e.status === "succeeded")) {
+    const row = actionRows.get(e.action_id);
+    if (row) setActionStatus(row, e.status, () => friendlyMessage(e.message));
+  } else if (e.type === "action_feedback") {
     if (e.status === "skipped") $("confirm").style.display = "none";
     const row = actionRows.get(e.action_id) || pendingAction || addAction(e.action, e.action_id);
     setActionStatus(row, e.status || "skipped", () => friendlyMessage(e.message));
