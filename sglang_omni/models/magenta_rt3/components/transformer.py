@@ -171,12 +171,14 @@ class TransformerLayer(nn.Module):
         self.ffn_output_weight = weight(model_dimension, ffn_dimension)
         self.ffn_output_bias = weight(model_dimension)
         self.ffn_post_norm = weight(model_dimension)
-        self.register_buffer(
-            "query_scale",
-            torch.tensor(head_dimension**-0.5, dtype=dtype, device=device),
-            persistent=False,
-        )
-        if device.type == "cuda":
+        query_scale = torch.tensor(head_dimension**-0.5, dtype=dtype, device=device)
+        if device.type == "npu":
+            # Ascend Inductor cannot broadcast a rank-zero buffer in the fused rotary projection.
+            query_scale = query_scale.repeat(head_dimension)
+        else:
+            pass
+        self.register_buffer("query_scale", query_scale, persistent=False)
+        if device.type in ("cuda", "npu"):
             # Note (Junnan Li): a one-row layer is dozens of tiny kernels; fused, it costs a third as much inside the frame graph.
             self.compile()
         else:

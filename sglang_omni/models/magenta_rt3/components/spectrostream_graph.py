@@ -66,7 +66,8 @@ class SpectroStreamSlots:
         self.decode_codebook_count = decode_codebook_count
         graph_backend = (
             current_platform.get_device_graph_backend(codec.device)
-            if current_platform.enable_codec_decode_graph()
+            if codec.device.type == "npu"
+            or current_platform.enable_codec_decode_graph()
             else None
         )
         self.encode_state = codec.init_encode_state(num_slots)

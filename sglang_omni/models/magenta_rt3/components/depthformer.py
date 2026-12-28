@@ -103,22 +103,30 @@ def multiply_low_32(values: torch.Tensor, constant: int) -> torch.Tensor:
     return (values * low_half + (((values * high_half) & 0xFFFF) << 16)) & HASH_MASK
 
 
+def shift_right(values: torch.Tensor, bits: int) -> torch.Tensor:
+    if values.device.type == "npu":
+        # Scalar shifts with different counts can share the last count during NPU graph replay.
+        return values // (1 << bits)
+    else:
+        return values >> bits
+
+
 def mix_32(values: torch.Tensor) -> torch.Tensor:
     """The lowbias32 integer finalizer on int64 values below 2**32."""
-    values = values ^ (values >> 16)
+    values = values ^ shift_right(values, 16)
     values = multiply_low_32(values, 0x7FEB352D)
-    values = values ^ (values >> 15)
+    values = values ^ shift_right(values, 15)
     values = multiply_low_32(values, 0x846CA68B)
-    return values ^ (values >> 16)
+    return values ^ shift_right(values, 16)
 
 
 def frame_noise_keys(
     sampling_seed: torch.Tensor, frame_index: torch.Tensor
 ) -> torch.Tensor:
     """One 32-bit key per stream for this frame's draws, from its seed and frame index alone."""
-    keys = mix_32((sampling_seed >> 32) & HASH_MASK)
+    keys = mix_32(shift_right(sampling_seed, 32) & HASH_MASK)
     keys = mix_32(keys ^ (sampling_seed & HASH_MASK))
-    keys = mix_32(keys ^ ((frame_index >> 32) & HASH_MASK))
+    keys = mix_32(keys ^ (shift_right(frame_index, 32) & HASH_MASK))
     return mix_32(keys ^ (frame_index & HASH_MASK))
 
 
@@ -140,7 +148,7 @@ def sample_codes(
     filtered = logits.masked_fill(logits < kth_logits, float("-inf"))
     hashes = mix_32(noise_keys[:, None] ^ vocabulary_hashes)
     # Note (Junnan Li): The top 24 bits fill a float32 mantissa exactly; the half step keeps the uniform off 0 and 1.
-    uniform = ((hashes >> 8).float() + 0.5) * UNIFORM_STEP
+    uniform = (shift_right(hashes, 8).float() + 0.5) * UNIFORM_STEP
     gumbel_noise = -torch.log(-torch.log(uniform))
     return (filtered + gumbel_noise * temperature[:, None]).argmax(dim=-1)
 
@@ -266,7 +274,9 @@ class MagentaRT3LanguageModel(nn.Module):
         )
         # Note (Junnan Li): A draw is about forty tiny integer and float kernels per codebook; fused it is a handful.
         self.sample_codes = (
-            torch.compile(sample_codes) if device.type == "cuda" else sample_codes
+            torch.compile(sample_codes)
+            if device.type in ("cuda", "npu")
+            else sample_codes
         )
 
     @torch.no_grad()

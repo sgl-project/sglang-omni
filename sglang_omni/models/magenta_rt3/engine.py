@@ -35,6 +35,7 @@ from sglang_omni.models.magenta_rt3.components.spectrostream_graph import (
 )
 from sglang_omni.models.magenta_rt3.config import MAX_STREAMS
 from sglang_omni.models.magenta_rt3.controls import MagentaRT3Controls
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 
 # Note (Junnan Li): One fixed row count for every step of every deployment: bfloat16 kernels pick their reduction by row count, so a stream reproduces only at a fixed count, and a step costs nearly the same at one row as at this many.
 STEP_ROWS = MAX_STREAMS
@@ -256,6 +257,10 @@ def resolve_model_directory(model_path: str) -> Path:
 def load_engine(
     model_path: str, *, max_rows: int, device: torch.device
 ) -> MagentaRT3StreamEngine:
+    if device.type == "npu":
+        validate_npu_graph_environment("Magenta RT3")
+    else:
+        pass
     model_directory = resolve_model_directory(model_path)
     model = MagentaRT3LanguageModel(
         MRT3_BASE, dtype=LANGUAGE_MODEL_DTYPE, device=device
