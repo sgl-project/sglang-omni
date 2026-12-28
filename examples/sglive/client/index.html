@@ -383,11 +383,12 @@ const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${l
 ws.binaryType = "arraybuffer";
 const overlay = $("overlay").getContext("2d");
 let agentPoint = null, pointerMotion = null, clickFeedback = null, screenSize = null;
-let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "", confirmationId;
+let playCtx = null, playAt = 0, playSampleRate = 24000, playKind = "";
 let frontAudioEndSeconds = 0;
 const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
+let hasSpeechText = false;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
 let draftQuestionId = null, draftBound = false;
@@ -472,8 +473,13 @@ function log(text, cls) {
   $("log").prepend(line);
   while ($("log").children.length > 150) $("log").lastChild.remove();
 }
-function caption(text, cls) {
+function caption(text, cls, id) {
+  if (id != null) {
+    const previous = [...$("captions").children].find(line => line.captionId === id);
+    if (previous) return showText(previous, text);
+  }
   const line = document.createElement("div");
+  line.captionId = id;
   line.className = cls;
   showText(line, text);
   $("captions").appendChild(line);
@@ -600,16 +606,20 @@ function startTask(e) {
   pendingAction = null;
 }
 function completedLabel() {
-  const steps = actionRows.size;
+  const steps = $("activity").children.length;
   // A page that connected in the middle of a task does not know when it was asked.
   const seconds = taskFrom && ((performance.now() - taskFrom) / 1000).toFixed(1);
   return () => [texts.taskDone, steps && texts.steps(steps), seconds && texts.seconds(seconds)].filter(Boolean).join(" · ");
 }
-function finishTask(state, label, result = () => "") {
+function listeningLabel() {
+  return taskActive ? texts.listeningActionsOnHold : texts.listening;
+}
+function finishTask(state, label, result = () => "", keepSpeech = false) {
   clearSubtitle();
   subtitlesBlocked = true;
   taskActive = false;
-  pendingSpeech = false;
+  if (!keepSpeech) pendingSpeech = false;
+  else if ($("voiceState").shownText === listeningLabel) showText($("voiceState"), listeningLabel);
   finishPending("cancelled");
   setTaskState(state, label);
   setResult(result);
@@ -925,12 +935,13 @@ ws.onmessage = (message) => {
   }
   if (e.type === "speech_started") {
     pendingSpeech = true;
+    hasSpeechText = false;
     showText($("heard"), () => "…");
-    const isActing = taskActive;
-    showText($("voiceState"), () => isActing ? texts.listeningActionsOnHold : texts.listening);
+    showText($("voiceState"), listeningLabel);
   }
-  if (e.type === "speech_stopped" && pendingSpeech) showText($("voiceState"), () => texts.phases.recognizing);
+  if (e.type === "speech_stopped" && pendingSpeech && !hasSpeechText) showText($("voiceState"), () => texts.phases.recognizing);
   if (e.type === "user_text") {
+    if (pendingSpeech) hasSpeechText = Boolean(e.text);
     showText($("heard"), () => e.text || "—");
     // A dictation action can finish after the next sentence starts. End recognition on the final transcript.
     if (!e.partial && taskActive && taskRoute === "dictation" && pendingQuestionId === null) {
@@ -939,7 +950,7 @@ ws.onmessage = (message) => {
     } else showText($("voiceState"), () => e.partial ? texts.phases.recognizing : texts.phases.routing);
     if (!e.partial) {
       requestedAt = performance.now();
-      caption(() => texts.youSaid(e.text), "you");
+      caption(() => texts.youSaid(e.text), "you", e.caption_id);
     }
   }
   if (e.type === "phase" && texts.phases[e.phase]) {
@@ -949,13 +960,13 @@ ws.onmessage = (message) => {
   if (e.type === "task") startTask(e);
   if (e.type === "dictation") {
     dictating = Boolean(e.on);
-    pendingSpeech = false;
+    if (!e.new_speech) pendingSpeech = false;
     if (e.on) {
       if (!taskActive) startTask({ route: "dictation" });
       taskRoute = "dictation";
       setTaskState("working", () => texts.dictatingTask);
-    } else if (taskRoute === "dictation" && taskActive) finishTask("completed", () => texts.dictationEnded);
-    showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
+    } else if (taskRoute === "dictation" && taskActive) finishTask("completed", () => texts.dictationEnded, undefined, e.new_speech);
+    if (!e.new_speech) showText($("voiceState"), () => e.on ? texts.dictating : texts.dictationEnded);
   }
   if (e.type === "action_started") {
     updateAgentPoint(e.px, true);
@@ -994,7 +1005,17 @@ ws.onmessage = (message) => {
   }
   if (e.type === "confirm_request") {
     clearSubtitle();
-    confirmationId = e.id;
+    // note (shichangs): A mouse or Space press on the previous question must not finish on the next one.
+    for (const id of ["yes", "no"]) {
+      const previous = $(id);
+      const button = previous.cloneNode(true);
+      button.onclick = () => {
+        if ($(id) !== button) return;
+        send({ type: "confirm", id: e.id, ok: id === "yes" });
+        $("confirm").style.display = "none";
+      };
+      previous.replaceWith(button);
+    }
     $("confirm").style.display = "block";
     $("yes").hidden = e.desktop;
     showText($("confirmText"), () => texts.confirmAction(describe(e.action), e));
@@ -1030,14 +1051,15 @@ ws.onmessage = (message) => {
     stoppedSpeechId = Math.max(stoppedSpeechId, activeSpeechId);
     stopPlayback();
     showMetrics(e.summary);
+    if (e.new_speech && !taskActive) return;
     // The next phrase takes over unsent words without ending dictation.
     if (e.reason === "superseded" && dictating && taskActive && taskRoute === "dictation") {
       finishPending("cancelled");
       return;
     }
     subtitlesBlocked = true;
-    if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped);
-    showText($("voiceState"), () => texts.waitingForCommand);
+    if (taskActive || pendingSpeech) finishTask("stopped", () => texts.taskStopped, () => texts.stopReasons[e.reason] || texts.currentActionStopped, e.new_speech);
+    if (!e.new_speech) showText($("voiceState"), () => texts.waitingForCommand);
   }
   if (e.type === "done") {
     const answer = friendlyMessage(e.answer);
@@ -1071,8 +1093,6 @@ ws.onmessage = (message) => {
 
 $("stop").onclick = stopAll;
 addEventListener("keydown", (e) => { if (e.key === "Escape") stopAll(); });
-$("yes").onclick = () => { send({ type: "confirm", id: confirmationId, ok: true }); $("confirm").style.display = "none"; };
-$("no").onclick = () => { send({ type: "confirm", id: confirmationId, ok: false }); $("confirm").style.display = "none"; };
 $("text").oninput = () => {
   if (!$("text").value.trim()) { draftBound = false; draftQuestionId = null; }
   else if (!draftBound || draftQuestionId !== pendingQuestionId) { draftBound = true; draftQuestionId = pendingQuestionId; }

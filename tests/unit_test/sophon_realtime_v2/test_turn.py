@@ -202,3 +202,94 @@ def test_without_side_idle_nothing_is_dropped_when_no_reply_plays() -> None:
     )
     actions = policy.answer(0.02, 0.0, ask[1], ask[2], ps=0.99, answered_before=True)
     assert "drop_short" not in kinds(actions) and not policy.side_utt
+
+
+@pytest.mark.parametrize("finished", [0.1, None])
+def test_pauses_do_not_block_barge_in(finished: float | None) -> None:
+    """A pause used to block interruption even when the check allowed it or failed."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True))
+    check = first(run(policy, clock, voice(0.6)), "ask_side")
+    resumed = run(
+        policy,
+        clock,
+        np.concatenate([quiet(0.06), voice(0.1), quiet(0.04), voice(0.2)]),
+    )
+    assert not {"ask_side", "speech_started", "stop"} & set(kinds(resumed))
+    actions = policy.answer_side(finished, 0.0, check[1])
+    assert actions == [("speech_started",), ("stop", record, "barge_in")]
+
+
+def test_side_talk_after_a_pause_keeps_the_reply_playing() -> None:
+    """A pause used to discard a side-talk verdict and leave the user turn pending."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True))
+    check = first(run(policy, clock, voice(0.6)), "ask_side")
+    run(policy, clock, np.concatenate([quiet(0.06), voice(0.2)]))
+    assert policy.answer_side(0.05, 0.9, check[1]) == []
+    actions = policy.release_now("commit")
+    assert first(actions, "drop_short")[1] == "side_gate"
+    assert policy.reply is record
+
+
+def test_clear_prevents_old_check_from_stopping_a_later_turn() -> None:
+    """An answer from cleared audio must not consume the next interruption check."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True))
+    old = first(run(policy, clock, voice(0.6)), "ask_side")
+    policy.clear()
+    current = first(run(policy, clock, voice(0.6)), "ask_side")
+    assert policy.answer_side(0.1, 0.05, old[1]) == []
+    assert ("stop", record, "barge_in") in policy.answer_side(0.1, 0.05, current[1])
+
+
+def test_committed_turn_ignores_late_side_check() -> None:
+    """Late side talk must not reclassify a turn that the client already committed."""
+    policy, clock, _ = playing_reply(TurnConfig(side_gate=True))
+    check = first(run(policy, clock, voice(0.6)), "ask_side")
+    released = first(policy.release_now("commit"), "release")[1]
+    assert policy.answer_side(0.05, 0.9, check[1]) == []
+    assert policy.reply is released and not policy.side_utt
+
+
+def test_abandoned_short_speech_ignores_late_side_check() -> None:
+    """A low barge-in threshold can start a check before short speech is discarded."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True, barge_ms=80.0))
+    check = first(run(policy, clock, voice(0.12)), "ask_side")
+    run(policy, clock, quiet(0.7))
+    assert not policy.in_utt
+    assert policy.answer_side(0.05, 0.9, check[1]) == []
+    assert policy.reply is record and not policy.side_utt
+
+
+def test_resuming_speech_invalidates_only_the_turn_check() -> None:
+    """A longer pause can leave both a side check and an end-of-turn check pending."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True))
+    side = first(run(policy, clock, voice(0.6)), "ask_side")
+    turn = first(run(policy, clock, quiet(0.24)), "ask")
+    assert "ask_side" not in kinds(run(policy, clock, voice(0.1)))
+    assert policy.answer(0.95, 0.0, turn[1], turn[2]) == []
+    assert ("stop", record, "barge_in") in policy.answer_side(0.1, 0.05, side[1])
+
+
+def test_late_side_check_respects_a_newer_side_talk_verdict() -> None:
+    """When automatic resume is off, an older result must not interrupt after a side-talk decision."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True, side_resume=False))
+    side = first(run(policy, clock, voice(0.6)), "ask_side")
+    run(policy, clock, np.concatenate([quiet(0.06), voice(0.1)]))
+    turn = first(run(policy, clock, quiet(0.24)), "ask")
+    assert policy.answer(0.05, 0.0, turn[1], turn[2], ps=0.9) == []
+    assert policy.answer_side(0.1, 0.0, side[1]) == []
+    actions = run(policy, clock, np.concatenate([voice(0.1), quiet(1.5)]))
+    assert not {"ask_side", "stop", "release", "speech_started"} & set(kinds(actions))
+    assert first(actions, "drop_short")[1] == "side_gate"
+    assert policy.reply is record
+
+
+def test_late_side_check_does_not_stop_the_next_reply() -> None:
+    """A reply can finish and a new one start while the side check is pending."""
+    policy, clock, record = playing_reply(TurnConfig(side_gate=True))
+    side = first(run(policy, clock, voice(0.6)), "ask_side")
+    policy.reply_done(record)
+    resumed = run(policy, clock, np.concatenate([quiet(0.04), voice(0.1), quiet(0.1)]))
+    assert "ask_side" not in kinds(resumed)
+    next_reply = first(resumed, "start")[1]
+    assert policy.answer_side(0.1, 0.0, side[1]) == [("speech_started",)]
+    assert policy.release_now("commit") == [("release", next_reply, "commit")]

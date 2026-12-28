@@ -121,6 +121,9 @@ def replace_the_mac() -> None:
         def apps_on_other_screens(self) -> list[str]:
             return []
 
+        def windows_on_screen(self, size: tuple[int, int]) -> str:
+            return ""
+
     async def microphone_executable(client: native_client.NativeDesktopClient) -> str:
         return str(FOLDER / "microphone")
 
