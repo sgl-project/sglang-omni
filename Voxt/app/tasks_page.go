@@ -119,7 +119,7 @@ func (l *tasksLocalUI) typedFor(key string) *string {
 
 func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local *tasksLocalUI) {
 	t := c.Theme()
-	topBar(c, i18n.T("Tasks"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), func() {
+	topBar(c, i18n.T("Vocode"), i18n.T("Speak a task, and Voxt works on it in a folder on this Mac"), func() {
 		if state.Total > 0 || local.query != "" {
 			if searchField(c, "tasks-search", &local.query, i18n.T("Search"), px(t, 240)).Label(i18n.T("Search tasks")).Changed() {
 				local.sent = nil
@@ -127,7 +127,7 @@ func tasksPage(c *ui.Context, state *tasksViewState, actions tasksActions, local
 			}
 		}
 		ui.Box(c.Key("task-settings-wrap")).Shrink(0).Children(func() {
-			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Task settings")).Shrink(0)
+			button := iconButton(c.Key("tasks-settings-open"), icons.Tuning2, i18n.T("Vocode settings")).Shrink(0)
 			if state.PermissionHint {
 				button.Tooltip(i18n.T("Set up Mac app control"))
 				size := px(t, 7)
