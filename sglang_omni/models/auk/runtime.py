@@ -166,18 +166,23 @@ def warmup_flow(
     # dynamo compiles once.
     with torch.inference_mode(), autocast(device, dtype):
         # note(Dayuxiaoshui): the eager path a request takes when no declared
-        # graph covers it, over the three combinations dynamo guards on: a lone
+        # graph covers it, over the combinations dynamo guards on: a lone
         # item carries no rope positions, and without a reference it carries no
         # attention bias either. The frame count shares no model axis, so
         # dynamo cannot duck-size it to one and guard the audio length on it.
         shapes = [(1, 0), (1, 32), (2, 32)]
-        if device.type == "cpu":
-            # An unguided batch without references compiles once more, which holds up its requests for over 10 s on CPU.
+        frames = 72
+        if step_graph is None:
+            # An unguided batch without references compiles once more, and no declared graph covers it here.
             shapes.append((2, 0))
+            # XPU also guards on whether lengths divide by 8; most requests do not.
+            frames = 75
         else:
             pass
         for batch, ref in shapes:
-            items = warmup_items(flow, device, batch=batch, frames=72, ref=ref, text=16)
+            items = warmup_items(
+                flow, device, batch=batch, frames=frames, ref=ref, text=16
+            )
             flow.sample_batch(items, **one_step)
         if step_graph is not None:
             step_graph.capture_declared(

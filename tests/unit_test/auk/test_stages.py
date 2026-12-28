@@ -20,6 +20,7 @@ from sglang_omni.models.auk.batch_compute import (
 )
 from sglang_omni.models.auk.hf_config import AuKRuntimeConfig
 from sglang_omni.models.auk.payload_types import AuKState
+from sglang_omni.models.auk.runtime import warmup_flow
 from sglang_omni.models.auk.stages import create_auk_engine_executor
 from sglang_omni.models.auk.vae import BigVGANFlowVAE
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
@@ -342,10 +343,26 @@ def test_the_warmup_covers_a_request_that_carries_no_reference(
         items[0] for items in batches if len(items) == 1 and not items[0].ref_length
     ]
     assert lone and lone[0].ref_latent is None
-    # The other guards dynamo separates: a reference, and a padded batch, which on CPU is warmed without references too.
+    # The other guards dynamo separates: a reference, and a padded batch with and without one.
     assert {(len(items), bool(items[0].ref_length)) for items in batches} == {
         (1, False),
         (1, True),
         (2, True),
         (2, False),
     }
+    assert all(items[0].target_frames % 8 for items in batches)
+
+
+def test_a_step_graph_leaves_the_text_only_batch_to_its_captures() -> None:
+    flow = stub_flow()
+    flow.transformer.txt_proj.in_features = 16
+    flow.transformer.latent_dim = 64
+
+    warmup_flow(flow, torch.device("cpu"), torch.float32, {}, step_graph=Mock())
+
+    batches = [items for (items,), _ in flow.sample_batch.call_args_list]
+    assert [(len(items), bool(items[0].ref_length)) for items in batches] == [
+        (1, False),
+        (1, True),
+        (2, True),
+    ]
