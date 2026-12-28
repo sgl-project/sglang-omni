@@ -109,18 +109,18 @@ FP8 weights are the speed option: they halve the weight memory and raise through
 
 ### Full-duplex sessions
 
-In realtime sessions FP8 saves memory but does not add a session. On one L40S, each precision served one conversation with 1.6–3.7% of its units later than 80 ms, and with two conversations 41–52% were late:
+On one L40S, FP8 lowered the peak GPU memory of realtime sessions by 5–11 GiB at the same KV capacity. No precision met the target of at most 1% of units later than 80 ms, even with one conversation:
 
-| Flags | Peak GPU memory | Late units | Unit lag, p50 / p90 / p99 | First audio, p50 |
+| Flags | Peak GPU memory | Late units, 1 / 2 conversations | Unit lag, p50 / p90 / p99 | First audio, p50 |
 |---|---:|---:|---:|---:|
-| None (BF16) | 26.9 GiB | 1.6% | 68 / 72 / 86 ms | 101 ms |
-| `--lm.engine.quantization fp8` | 20.9 GiB | 3.0% | 66 / 74 / 99 ms | 108 ms |
-| `--lm.engine.kv_cache_dtype fp8_e4m3` | 21.9 GiB | 1.9% | 67 / 72 / 90 ms | 103 ms |
-| Both | 15.9 GiB | 3.7% | 68 / 74 / 109 ms | 113 ms |
+| None (BF16) | 26.9 GiB | 1.6 / 47% | 68 / 72 / 86 ms | 101 ms |
+| `--lm.engine.quantization fp8` | 20.9 GiB | 3.0 / 43% | 66 / 74 / 99 ms | 108 ms |
+| `--lm.engine.kv_cache_dtype fp8_e4m3` | 21.9 GiB | 1.9 / 48% | 67 / 72 / 90 ms | 103 ms |
+| Both | 15.9 GiB | 3.7 / 49% | 68 / 74 / 109 ms | 113 ms |
 
-*One conversation at a time with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4`, 20,480 KV positions and the LM thread held on one CPU core. Mean of two runs on fresh servers with 20 Full-Duplex-Bench v1.5 pairs.*
+*After warm-up, with FlashInfer attention, SGLang 1.0.0, `--max_sessions 4 --lm.engine.max_total_tokens 20480 --lm.engine.mem_fraction_static 0.7` and the LM thread held on one CPU core. Mean of two runs with 20 Full-Duplex-Bench v1.5 pairs. Lag and first audio are for one conversation, the peak covers both loads.*
 
-FP8 weights take less GPU time but about a third more CPU cycles to launch a step, so they depend more on the host. When the system was free to move the LM thread between CPU cores, 16% of the units were late with FP8 weights and 4% with BF16. In transcripts of the 40 calls per precision, no reply was empty or broken, and omissions and WER did not differ measurably from BF16. That sample is too small to show small losses. The scales of FP8 KV are fixed at 1.0.
+FP8 KV alone had the fewest late units of the FP8 options with one conversation. FP8 weights depend more on the host CPU: when the LM thread was free to move between cores, one conversation had 16% late units with FP8 weights and 4% with BF16. No reply was empty, and the WER of the transcripts against the generated text did not differ measurably from BF16. Whether the answers are equally good was not judged. The scales of FP8 KV are fixed at 1.0.
 
 ## Known limitations
 
