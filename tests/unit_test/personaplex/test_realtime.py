@@ -4,6 +4,7 @@
 import asyncio
 import base64
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 from unittest.mock import Mock
@@ -588,6 +589,24 @@ def test_a_unit_waiting_for_a_reply_fails_with_the_output_stream(
                 await asyncio.wait_for(adapter.process(caller_unit(1)), 5)
         finally:
             await adapter.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_split", [True], indirect=True)
+def test_the_last_unit_waits_for_its_own_reply(model_dir: str, is_split: bool) -> None:
+    async def run() -> None:
+        pipeline = HeldReplies()
+        adapter, events = await open_scripted_call(model_dir, pipeline)
+        last = asyncio.create_task(adapter.process(replace(caller_unit(0), eos=True)))
+        await settle()
+        assert len(pipeline.held) == 1
+        assert not last.done()
+        pipeline.release()
+        await asyncio.wait_for(last, 5)
+        assert isinstance(events[-1], ResponseFinished)
+        assert events[-1].status == "completed"
+        await adapter.close()
 
     asyncio.run(run())
 

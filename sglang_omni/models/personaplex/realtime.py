@@ -283,7 +283,9 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
             pass
         self.unanswered.append(UnansweredUnit(unit=unit, is_withheld=is_silenced))
         await super().process_chunk(timed_chunk, unit)
-        await self.wait_for_answers(max_unanswered=self.max_unanswered_units - 1)
+        await self.wait_for_answers(
+            max_unanswered=0 if timed_chunk.eos else self.max_unanswered_units - 1
+        )
 
     def is_silenced(self, unit: Unit) -> bool:
         """Whether the agent stays silent in this unit: until the caller has spoken after the interruption, so that the model answers that instead of ending its old sentence."""
