@@ -159,7 +159,7 @@ test(
             turn,
         );
         t.after(f.close);
-        const read = async () => JSON.parse(await f.run({ action: 'read', url })).controls;
+        const read = async () => JSON.parse(await f.run({ action: 'read', url })).controls.map(([id, type, label]) => ({ id, type, label }));
         await f.run({ action: 'open', url });
         let fields;
         for (let i = 0; i < 25; i++) {
@@ -287,7 +287,7 @@ test('visible task tab pauses on takeover and never moves to a different site', 
     assert.equal(await browser.resume(origin), url);
     await assert.rejects(run('read', url.replace('127.0.0.1', 'localhost')), /approved mailbox/);
     const snapshot = JSON.parse(await run('read'));
-    assert.equal(snapshot.controls[0].label, 'Subject');
+    assert.equal(snapshot.controls[0][2], 'Subject');
     assert.doesNotMatch(snapshot.text, /Voxt/);
     assert.match(await run('fill'), /Filled/);
     assert.equal(await paused.promise, '[Voxt AI · Active] Inbox (2)|[Voxt AI · Paused] Inbox (2)');
@@ -397,7 +397,7 @@ test('an approved task reads and changes only the signed-in loopback account', {
     await waitFor(url, '1 unread');
     const page = JSON.parse(await task.run({ action: 'read', url }));
     assert.match(page.text, /Fixture account: 1 unread/);
-    const [{ id, label }] = page.controls;
+    const [[id, , label]] = page.controls;
     assert.equal(label, 'Archive');
     await task.run({ action: 'click', url, element: id, label });
     await waitFor(url, 'Inbox empty');

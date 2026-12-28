@@ -243,7 +243,7 @@ export function guard(ctx, backup, enabled) {
 
 // Strip only previously attested host instructions. A browser choice or
 // backup policy from a prior turn must not compete with the current one.
-export function promptHistory() {
+export function promptHistory(step = 256 * 1024) {
   let current;
   const known = new Map();
   function begin(sessionId, description) {
@@ -263,7 +263,7 @@ export function promptHistory() {
     }
     const start = stripInstructions(request, replace) ??
       messages.findLastIndex(m => m?.role === 'user' && m.source?.kind === 'user');
-    compactReads(messages, start, replace);
+    compactReads(messages, start, replace, step);
     return projected ? Object.freeze({ ...request, messages: Object.freeze(projected) }) : request;
   }
   function stripInstructions({ sessionId, messages }, replace) {
@@ -298,7 +298,7 @@ export function promptHistory() {
   return { begin, project };
 }
 
-function compactReads(messages, current, replace) {
+function compactReads(messages, current, replace, step) {
   const calls = new Map(), reads = [];
   for (const [index, message] of messages.entries()) {
     if (!Array.isArray(message?.content)) continue;
@@ -332,6 +332,19 @@ function compactReads(messages, current, replace) {
     const laterPart = browser && args.part && args.part !== '1';
     reads.push({ index, app, browser, target, text, laterPart });
   }
+  // The provider charges far less for input it has seen before, and one changed
+  // block makes it charge for everything after it again. Within the running
+  // turn, shorten older reads only in large steps.
+  let total = 0, settled = current;
+  for (const { index, text } of reads) if (index >= current) total += text.length;
+  const enough = Math.floor(total / step) * step - step / 2;
+  let passed = 0;
+  for (const { index, text } of reads) {
+    if (index < current) continue;
+    passed += text.length;
+    if (passed > enough) break;
+    settled = index + 1;
+  }
   let apps = 0, pages = 0, files = 0;
   // Keep recent text blocks from completed turns within a shared UTF-8 budget.
   // The current task can still use its full results during this turn.
@@ -352,13 +365,12 @@ function compactReads(messages, current, replace) {
     } else if (browser) {
       // Stale element identifiers cannot be used to click. Retain the page
       // text, media state and labels, including labels absent from body text.
-      // A link address still opens.
       let page;
       try { page = JSON.parse(text); } catch { return; }
       if (typeof page?.text !== 'string' || !Array.isArray(page.controls) ||
-          !page.controls.every(c => typeof c?.label === 'string')) return;
-      const { controls, ...rest } = page;
-      replacement = JSON.stringify({ ...rest, oldControlsByTypeAndLabel: controls.map(c => c.href ? [c.type, c.label, c.href] : [c.type, c.label]) });
+          !page.controls.every(c => Array.isArray(c) && typeof c[2] === 'string')) return;
+      const { controls, links, ...rest } = page;
+      replacement = JSON.stringify({ ...rest, oldLabels: [...controls.map(c => c[2]), ...(links ?? []).map(l => l[0])] });
     }
     if (replacement && replacement.length < text.length) return replacement;
   }
@@ -367,7 +379,8 @@ function compactReads(messages, current, replace) {
     const { index, app, browser, target, text, kind } = read;
     const key = !kind && text.length >= 512 ? JSON.stringify([app, browser, target, text]) : null;
     const later = seen.get(key);
-    const output = key ? compact(read, later) ?? text : text;
+    const shorter = key ? compact(read, later) : undefined;
+    const output = index < settled && shorter || text;
     if (index < current) {
       // Charge what the model sees. A short string may still be large in UTF-8.
       const extra = Math.max(0, Buffer.byteLength(output) - notice(kind).length);

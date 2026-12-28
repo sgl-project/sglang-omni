@@ -355,7 +355,7 @@ test('a long page is read in parts from the one approved snapshot', async () => 
     s.document.body.innerText = 'x'.repeat(6000) + 'new';
     const calls = s.calls.length, second = JSON.parse(await read('2'));
     assert.equal(first.text + second.text, 'x'.repeat(6000) + 'end');
-    assert.deepEqual([second.controls.length, second.controls[0].id], [40, '61']);
+    assert.deepEqual([second.controls.length, second.controls[0][0]], [40, '61']);
     assert.equal(s.calls.length, calls);
     assert.equal(tool.reasons.length, 2, 'the open and one read');
     for (const part of ['0', '3', '1.5', 'all']) await assert.rejects(read(part), /parts 1 to 2/);
@@ -409,8 +409,8 @@ test('long addresses spread controls over more parts', async () => {
     await s.run({ action: 'open', url });
     const pages = [JSON.parse(await s.run({ action: 'read', url }))];
     for (let n = 2; n <= pages[0].parts; n++) pages.push(JSON.parse(s.browser.part(new URL(url), n)));
-    assert.ok(pages.length > 1 && pages.every(page => JSON.stringify(page.controls).length < 8400));
-    assert.deepEqual(pages.flatMap(page => page.controls.map(c => c.label)), links.map(link => link.innerText));
+    assert.ok(pages.length > 1 && pages.every(page => JSON.stringify(page.links).length < 8400));
+    assert.deepEqual(pages.flatMap(page => page.links), links.map((link, i) => [link.innerText, '/' + i + 'x'.repeat(250)]));
 });
 
 test('a button is named by what it shows, so a send button is still checked', async () => {
@@ -420,7 +420,7 @@ test('a button is named by what it shows, so a send button is still checked', as
     s.document.querySelectorAll = selector => selector === 'video' ? [] : all;
     await tool.run({ action: 'open', url });
     const { controls } = JSON.parse(await tool.run({ action: 'read', url }));
-    assert.deepEqual(controls.map(c => c.label), ['Send', 'city']);
+    assert.deepEqual(controls.map(c => c[2]), ['Send', 'city']);
     await assert.rejects(tool.run({ action: 'click', url, element: '1', label: 'Send' }), /Could not verify the sender, recipients/);
     assert.equal(send.clicks, 0);
     assert.equal(tool.reasons.length, 2);
@@ -456,16 +456,17 @@ function varied(s) {
 test('rows, roles, links and selects are listed with what is needed to use them', async () => {
     const s = fixture(), rows = varied(s), tool = toolFor(s);
     await tool.run({ action: 'open', url });
-    const { controls } = JSON.parse(await tool.run({ action: 'read', url }));
-    assert.deepEqual(controls.map(({ id, ...rest }) => rest), [
-        { label: 'Ana Plan', type: 'TR' }, { label: 'Ben Notes', type: 'row' }, { label: 'Details', type: 'link' },
-        { label: 'Updates', type: 'tab' }, { label: 'Mark as read', type: 'menuitem' }, { label: 'Message one', type: 'option' },
-        { label: 'Next', type: 'A', href: origin + '/mail/next' }, { label: 'Sent', type: 'A' },
-        { label: 'Order', type: 'select-one', value: 'Newest first', options: ['Newest first', 'Oldest first', 'Same', 'Same'] },
+    const { controls, links } = JSON.parse(await tool.run({ action: 'read', url }));
+    assert.deepEqual(links, [['Next', '/mail/next']]);
+    assert.deepEqual(controls.map(([, ...rest]) => rest), [
+        ['TR', 'Ana Plan'], ['row', 'Ben Notes'], ['link', 'Details'], ['tab', 'Updates'], ['menuitem', 'Mark as read'],
+        ['option', 'Message one'], ['A', 'Sent'],
+        ['select-one', 'Order', { value: 'Newest first', options: ['Newest first', 'Oldest first', 'Same', 'Same'] }],
     ]);
-    const use = (label, args = { action: 'click' }) => tool.run({ url, label, element: controls.find(c => c.label === label).id, ...args });
+    const id = label => controls.find(c => c[2] === label)?.[0] ?? '7';
+    const use = (label, args = { action: 'click' }) => tool.run({ url, label, element: id(label), ...args });
     // What cannot work is refused before the user is asked.
-    await assert.rejects(use('Next'), /Open its href/);
+    await assert.rejects(use('Next'), /Open its address/);
     await assert.rejects(use('Order', { action: 'fill', value: 'By size' }), /one of its options/);
     await assert.rejects(use('Order', { action: 'fill', value: 'Same' }), /Two of its options/);
     await assert.rejects(tool.run({ ...click, element: '99' }), /latest read/);
