@@ -1252,7 +1252,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if self.first_prefill or self.used_draft is not None:
                     self.used_draft = False
                 calls, results = [], []
-                typed_text, unfinished = "", False
+                typed_text, unfinished, last_typed = "", False, False
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
                 last_screen_result = ""
@@ -1397,10 +1397,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 continue
                         elif (
                             action["action"] == "type"
-                            and calls
-                            and calls[-1].startswith(
-                                ("type ", "type_json ", "append ", "append_json ")
-                            )
+                            and last_typed
                             and STYLE == "line"
                             and not DESKTOP
                         ):
@@ -1433,6 +1430,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     results.append(f"{line}   ok")
                                     if done["action"] not in ("wait", "note"):
                                         terminal_result_count = len(results)
+                                    last_typed = done["action"] in ("type", "append")
                                     last_screen_result = results[-1]
                                     last_screen_history_index = len(history) - 1
                                     screen_action_history_indices.append(
@@ -2621,10 +2619,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         started = time.perf_counter()
-                        if (
+                        last_typed = (
                             action["action"] in ("type", "append")
                             and status == "succeeded"
-                        ):
+                        )
+                        if last_typed:
                             typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
                         # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
