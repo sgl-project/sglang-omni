@@ -28,6 +28,7 @@ from common_tasks.core import (  # noqa: E402
     HERE,
     Env,
     Task,
+    action_text,
     digest,
     gateway_root,
     judge,
@@ -35,6 +36,7 @@ from common_tasks.core import (  # noqa: E402
     select_tasks,
 )
 from common_tasks.session import (  # noqa: E402
+    CLARIFY,
     RECALL,
     Gateways,
     Job,
@@ -82,6 +84,8 @@ UNMEASURED = {
     "confirmations": [],
     "confirmations_unexpected": 0,
     "confirmation_missing": None,
+    "questions": [],
+    "questions_unexpected": 0,
     "interrupt_to_stop_ms": [],
     "page_problems": [],
     "earlier_tasks": None,
@@ -198,6 +202,10 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
         if has_image:
             kind = "prefill" if body.get("max_tokens") == 1 else "step"
         call = {"kind": kind, "model": body["model"], "started": time.perf_counter()}
+        if kind == "step" and isinstance(body.get("rid"), str):
+            call["rid"] = body["rid"]
+        else:
+            pass
         calls.append(call)
         try:
             response = await send(client, request, stream=stream, **options)
@@ -242,6 +250,8 @@ class Client:
         self.has_acted = asyncio.Event()
         self.events: list[tuple[float, dict]] = []
         self.confirmations: list[dict] = []
+        self.questions: list[dict[str, str | bool]] = []
+        self.clarification_answered = False
 
     async def accept(self) -> None:
         pass
@@ -272,8 +282,38 @@ class Client:
         elif event["type"] == "confirm_request":
             self.answer(event)
         elif event.get("kind") == "question":
+            if event.get("resume") is True:
+                # A paused-task recovery prompt is not a model clarification; reply without logging or spending the clarify reply.
+                self.send(
+                    {"type": "question_response", "id": event["id"], "text": NO_MORE}
+                )
+            else:
+                self.answer_question(event)
+        else:
+            pass
+
+    def answer_question(self, request: dict) -> None:
+        clarification_reply = getattr(self.task, "clarification_reply", None)
+        if isinstance(clarification_reply, str) and not self.clarification_answered:
+            # Clarify tasks answer the first question without matching its wording and log it for review.
+            self.clarification_answered = True
+            expected = True
+            reply_text = clarification_reply
+        else:
             # Note (Jiaxin Deng): the request holds all that the task knows; a run that waits for more would only time out.
-            self.send({"type": "question_response", "id": event["id"], "text": NO_MORE})
+            expected = False
+            reply_text = NO_MORE
+        self.questions.append(
+            {
+                "text": str(request.get("text") or ""),
+                "reply": reply_text,
+                "expected": expected,
+                "before_action": not any(is_act(one) for _, one in self.events),
+            }
+        )
+        self.send(
+            {"type": "question_response", "id": request["id"], "text": reply_text}
+        )
 
     def answer(self, request: dict) -> None:
         action = request["action"]
@@ -416,14 +456,9 @@ async def run_once(
 
 def action_line(event: dict) -> str:
     action = event["action"]
-    values = [
-        str(value)
-        for name, value in action.items()
-        if name not in ("target", "disabled") and value != ""
-    ]
     status = event.get("status", "succeeded")
     message = event.get("message") or ""
-    return " ".join(values) + (
+    return action_text(action) + (
         "" if status == "succeeded" else f"   {status.upper()}: {message}"
     )
 
@@ -494,6 +529,7 @@ def measured(
     ]
     steps = [call for call in calls if call["kind"] == "step"]
     asked = client.confirmations
+    questions = client.questions
     return {
         "ending": last.get("status") or last["type"],
         "first_action_ms": requests[0]["first_action_ms"],
@@ -513,6 +549,8 @@ def measured(
         "confirmations_unexpected": sum(not one["expected"] for one in asked),
         "confirmation_missing": task.confirm != "none"
         and not any(one["expected"] for one in asked),
+        "questions": questions,
+        "questions_unexpected": sum(not one["expected"] for one in questions),
         "events": [
             {"at_ms": milliseconds(start, at), **event}
             for at, event in events
@@ -699,7 +737,7 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
         "PYTHONIOENCODING": "utf-8",
     }
     if not (args.family or args.tasks):
-        tasks = [task for task in tasks if task.family != RECALL]
+        tasks = [task for task in tasks if task.family not in (RECALL, CLARIFY)]
     elif args.session and any(task.family == RECALL for task in tasks):
         raise SystemExit(f"--session is not for {RECALL}: its sessions are given")
     else:

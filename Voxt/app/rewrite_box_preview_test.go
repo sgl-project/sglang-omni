@@ -177,7 +177,7 @@ func TestBoxTwoPastedBlocksKeepTrailingEditorVisible(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: "selected first\nselected second\nselected third\nselected fourth"})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, ok := tt.Find("More text for Ask")
+	editor, ok := tt.Find("More text for the rewrite")
 	if !ok || editor.H <= 0 || editor.Y < 0 || editor.Y+editor.H > boxWinH {
 		t.Fatalf("the trailing editor is clipped: bounds %+v, present %v, window height %d", editor, ok, boxWinH)
 	}
@@ -193,7 +193,7 @@ func TestBoxLimitStaysVisibleWithEarlierInputs(t *testing.T) {
 	snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: "selected first\nselected second\nselected third\nselected fourth"})
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
-	editor, editorOK := tt.Find("More text for Ask")
+	editor, editorOK := tt.Find("More text for the rewrite")
 	limit, limitOK := tt.Find("At most 4 images")
 	if !editorOK || !limitOK || limit.Y < 0 || limit.Y+limit.H > editor.Y {
 		t.Fatalf("the image limit is clipped: limit %+v (present %v), editor %+v (present %v)", limit, limitOK, editor, editorOK)
@@ -249,9 +249,9 @@ func TestBoxWindowPreviewStaysVisibleUntilConfirmed(t *testing.T) {
 	}
 }
 
-// VX-141: the Rewrite shortcut's stop sends. The window picture taken for
-// the request goes with it, without waiting for another Enter.
-func TestBoxShortcutStopSendsWithoutReview(t *testing.T) {
+// VX-141: the Rewrite shortcut's stop sends without another Enter, and
+// does not capture or attach the target window automatically.
+func TestBoxShortcutStopSendsWithoutAutomaticImage(t *testing.T) {
 	chat := &fakeChat{}
 	chat.set("Shorter.", 0)
 	set, keys, _ := fileSetup(t, "make it shorter", chat)
@@ -264,70 +264,9 @@ func TestBoxShortcutStopSendsWithoutReview(t *testing.T) {
 	a.speak()
 	a.postQueue(func() { a.boxShortcutSend(a.box.target) })
 	a.pump("the request, with no second Enter", func() bool { return len(chat.requests()) > 0 })
-}
-
-func TestBoxResendWindowPreviewCanBeConfirmed(t *testing.T) {
-	chat := &fakeChat{status: 400, delay: 100 * time.Millisecond}
-	set, keys, _ := fileSetup(t, "make it shorter", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger))
-	a := newSessionApp(t, helpertest.Opt("selection", "the selected text")+","+ev, func(s *settings.Settings) {
-		set(s)
-		s.Privacy.SendWindow = true
-	}, keys)
-	a.pump("the recording", func() bool { return a.box.open && a.sess.State == session.Recording })
-	a.speak()
-	a.postQueue(a.boxSend)
-	a.pump("the first window review", func() bool {
-		return a.sess.ID == a.box.session && a.sess.State == session.Recognizing && len(a.sess.ImagePreview) > 0
-	})
-	a.postQueue(func() {
-		a.boxSend()
-		a.boxSend()
-	})
-	a.pump("the first failure", func() bool { return a.box.shown && a.box.err != "" })
-	sent := len(chat.requests())
-	chat.set("Recovered.", 0)
-	// A second click after the first review finished leaves this approval
-	// for the next send unless the resend clears it.
-	a.boxShare.reviewApproved = true
-
-	a.postQueue(a.boxSend)
-	a.pump("the resend's window review", func() bool {
-		return a.box.sending != "" && a.sess.ID == a.box.sending && a.sess.State == session.Composing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0
-	})
-	if !a.box.shown || !a.boxViewState().CanSend {
-		t.Fatalf("the resend's screenshot cannot be confirmed: shown %v, canSend %v", a.box.shown, a.boxViewState().CanSend)
-	}
-	a.drain(100 * time.Millisecond)
-	if got := len(chat.requests()); got != sent {
-		t.Fatalf("the resend used the first send's approval: %d requests before its own confirmation, want %d", got, sent)
-	}
-	a.postQueue(func() {
-		a.boxSend()
-		if !a.box.shown {
-			t.Error("the confirmed resend left the screen (wall 122)")
-		}
-	})
-	a.postQueue(func() {
-		next := a.sess
-		next.Rev++
-		next.Draft = "streaming"
-		a.sessionChanged(next)
-		if !a.box.shown {
-			t.Error("the card left when the answer began (wall 122)")
-		}
-	})
-	a.pump("the resend's answer", func() bool { return a.answer.open })
-	if a.sess.State != session.Done || a.sess.Result != "Recovered." {
-		t.Fatalf("resend ended %s with %q", a.sess.State, a.sess.Result)
-	}
-	reqs := chat.requests()
-	if len(reqs) <= sent {
-		t.Fatal("the resend never reached the language model")
-	}
-	images, _ := reqs[len(reqs)-1]["images"].([][]byte)
-	if len(images) != 1 {
-		t.Fatalf("the confirmed resend sent %d images, want the window screenshot", len(images))
+	imgs, _ := chat.requests()[0]["images"].([][]byte)
+	if len(imgs) != 0 {
+		t.Fatalf("automatic images sent with the shortcut: %d", len(imgs))
 	}
 }
 
@@ -352,44 +291,6 @@ func TestBoxResendWithoutWindowReviewKeepsTheCard(t *testing.T) {
 	if a.sess.State != session.Done || len(chat.requests()) <= sent {
 		t.Fatalf("resend ended %s after %d requests", a.sess.State, len(chat.requests()))
 	}
-}
-
-func TestBoxCloseCancelsResendWindowReview(t *testing.T) {
-	chat := &fakeChat{status: 400}
-	set, keys, _ := fileSetup(t, "make it shorter", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger))
-	a := newSessionApp(t, helpertest.Opt("selection", "the selected text")+","+ev, func(s *settings.Settings) {
-		set(s)
-		s.Privacy.SendWindow = true
-	}, keys)
-	a.pump("the recording", func() bool { return a.box.open && a.sess.State == session.Recording })
-	a.speak()
-	a.postQueue(a.boxSend)
-	a.pump("the first window review", func() bool {
-		return a.sess.ID == a.box.session && a.sess.State == session.Recognizing && len(a.sess.ImagePreview) > 0
-	})
-	a.postQueue(a.boxSend)
-	a.pump("the first failure", func() bool { return a.box.shown && a.box.err != "" })
-	sent := len(chat.requests())
-	chat.set("Recovered.", 0)
-
-	a.postQueue(a.boxSend)
-	a.pump("the resend's window review", func() bool {
-		return a.box.sending != "" && a.sess.ID == a.box.sending && a.sess.State == session.Composing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0
-	})
-	target, resend := a.box.target, a.box.sending
-	a.postQueue(a.closeBox)
-	a.pump("the resend's cancellation", func() bool { return !a.box.open && a.sess.State.Ended() })
-	if a.sess.State != session.Cancelled {
-		t.Fatalf("Close ended the resend as %s, want cancelled", a.sess.State)
-	}
-	if got := len(chat.requests()); got != sent {
-		t.Fatalf("Close sent the reviewed screenshot: %d requests, want %d", got, sent)
-	}
-	a.postQueue(func() { a.openBox(target, session.StartRequest{Kind: store.KindRewrite, Target: target}) })
-	a.pump("a new recording", func() bool {
-		return a.box.open && a.box.session != resend && a.sess.ID == a.box.session && a.sess.State == session.Recording
-	})
 }
 
 func TestAutomaticImageAppearsOnAnswerCardOnlyWhenSent(t *testing.T) {

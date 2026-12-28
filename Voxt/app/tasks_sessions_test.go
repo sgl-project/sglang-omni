@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -102,8 +103,13 @@ func TestTaskSessionsIsolateEditors(t *testing.T) {
 	if a.taskListening() != "" {
 		t.Fatal("a new task followed the newest busy one")
 	}
+	draft := a.currentTaskDraft()
 	a.switchTaskSession(second.id)
-	if a.tasksUI.draft != "one line" || a.tasks.to != "" {
+	if a.panel.current != second.id || a.currentTaskDraft() != (waitingTaskDraft{}) || a.tasks.newDraft == nil {
+		t.Fatal("new draft blocked or followed the switch")
+	}
+	a.switchTaskSession("")
+	if a.currentTaskDraft() != draft || a.tasks.newDraft != nil || a.tasksUI.draft != "one line" || a.tasks.to != "" {
 		t.Fatal("moved an unsent new task to another conversation")
 	}
 	a.setSessionsOn(false)
@@ -179,5 +185,74 @@ func TestTaskTabNumbers(t *testing.T) {
 	a.sessionShortcut(1, false)
 	if a.panel.current != first.id {
 		t.Fatal("shortcut 2 missed the second visible tab")
+	}
+}
+
+// Folding drops the horizontal scroller. The same task must be visible when it comes back.
+func TestTaskPanelReopensOnCurrentTab(t *testing.T) {
+	for _, sessions := range []bool{false, true} {
+		t.Run("sessions="+strconv.FormatBool(sessions), func(t *testing.T) {
+			r := newPanelRig(t)
+			r.a.setSessionsOn(sessions)
+			for _, word := range []string{"First", "Second", "Third", "Fourth"} {
+				item := r.begin(word + " long task for the meeting")
+				r.a.panelShowTask(item.id)
+				frames(r.tt)
+			}
+			state := r.view()
+			label := state.Tabs[len(state.Tabs)-1].Text
+			if sessions {
+				label = "Session " + strconv.Itoa(len(state.Sessions))
+			}
+			check := func(when string) {
+				t.Helper()
+				row, ok := r.tt.Find("Sessions")
+				tab, found := r.tt.Find(label)
+				if !ok || !found || tab.W <= 0 || tab.X < row.X-1 || tab.X+tab.W > row.X+row.W+1 {
+					t.Fatalf("%s: %q at %+v outside the tab strip %+v", when, label, tab, row)
+				}
+			}
+			check("before folding")
+			r.a.panelFold()
+			frames(r.tt)
+			r.a.reopenTaskPanel()
+			frames(r.tt)
+			if r.view().Card.ID != state.Card.ID {
+				t.Fatal("reopened a different task")
+			}
+			check("after reopening")
+		})
+	}
+}
+
+func TestTaskNewDraftTabRoundTrip(t *testing.T) {
+	for _, sessions := range []bool{true, false} {
+		r := newPanelRig(t)
+		a := r.a
+		a.setSessionsOn(sessions)
+		first := r.begin("old task")
+		a.newPanelTask()
+		a.tasksUI.draft = "private new draft"
+		a.tasks.selection.Text = "selected text"
+		draft := a.currentTaskDraft()
+		a.panelShowTask(first.id)
+		if a.panel.current != first.id || a.currentTaskDraft() != (waitingTaskDraft{}) {
+			t.Fatal("new draft crossed into history")
+		}
+		a.talkToTask(first.id)
+		a.tasksUI.draft = "only for old task"
+		frames(r.tt)
+		label := "2 New task"
+		if sessions {
+			label = "3 New task"
+		}
+		click(t, r.tt, label)
+		if a.panel.current != "" || a.tasks.to != "" || a.currentTaskDraft() != draft {
+			t.Fatal("missing new draft")
+		}
+		a.panelShowTask(first.id)
+		if a.tasks.to != first.id || a.tasksUI.draft != "only for old task" || a.tasks.selection.Text != "" {
+			t.Fatal("follow-up lost or mixed with new draft")
+		}
 	}
 }

@@ -65,6 +65,8 @@ def builtin_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     executable = tmp_path / "sglive-native-mic" / "sglive-native-mic"
     executable.parent.mkdir()
     executable.write_bytes(b"unused fake microphone executable")
+    # Only macOS compiles its helper.
+    monkeypatch.setattr(native_client.sys, "platform", "darwin")
     monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", None)
     monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
     return str(executable)
@@ -352,6 +354,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
     async def run() -> None:
         cache_dir = tmp_path / "sglive-native-mic"
         executable = cache_dir / "sglive-native-mic"
+        monkeypatch.setattr(native_client.sys, "platform", "darwin")
         monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", "")
         monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
         monkeypatch.setattr(native_client.shutil, "which", lambda _: "/usr/bin/swiftc")

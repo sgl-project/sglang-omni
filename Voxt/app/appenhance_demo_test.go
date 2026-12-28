@@ -34,7 +34,7 @@ func TestAppEnhancementDemoActionControls(t *testing.T) {
 		{name: "rule done", fixture: "en/appenhance-normal", steps: appEnhancementSteps("Edit…", "Done"), want: []string{"saveAppEnhancementGroup"}},
 		{name: "transcribe feature", fixture: "en/appenhance-normal", steps: []appEnhancementDemoStep{{label: "Edit…"}, {label: "Use for"}, {label: "Transcribe", menu: true}}, want: []string{"setAppEnhancementGroupFeature g-chat transcribe false"}},
 		{name: "translate feature", fixture: "en/appenhance-normal", steps: []appEnhancementDemoStep{{label: "Edit…"}, {label: "Use for"}, {label: "Translate", menu: true}}, want: []string{"setAppEnhancementGroupFeature g-chat translate true"}},
-		{name: "rewrite feature", fixture: "en/appenhance-normal", steps: []appEnhancementDemoStep{{label: "Edit…"}, {label: "Use for"}, {label: "Ask", menu: true}}, want: []string{"setAppEnhancementGroupFeature g-chat rewrite false"}},
+		{name: "rewrite feature", fixture: "en/appenhance-normal", steps: []appEnhancementDemoStep{{label: "Edit…"}, {label: "Use for"}, {label: "Rewrite", menu: true}}, want: []string{"setAppEnhancementGroupFeature g-chat rewrite false"}},
 		{name: "group name", fixture: "en/appenhance-normal", steps: []appEnhancementDemoStep{{label: "Edit…"}, {label: "Rule name", text: " 2"}}, want: []string{`setAppEnhancementGroupName g-chat "Team chat 2"`}},
 		{name: "group prompt", fixture: "en/appenhance-normal", steps: []appEnhancementDemoStep{{label: "Edit…"}, {label: "Instruction"}, {label: "Save"}},
 			want: []string{`setAppEnhancementGroupPrompt g-chat "This is a team chat: short and casual, no greetings or sign-offs."`}},

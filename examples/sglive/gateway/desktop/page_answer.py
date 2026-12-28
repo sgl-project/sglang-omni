@@ -192,6 +192,7 @@ async def page_answers(
     clicked: ClickedPage,
     check_input: Callable[[], None],
     *,
+    fallback_point: Point | None = None,
     focus: AX.AXUIElementRef | None = None,
     focus_pages: Sequence[AX.AXUIElementRef] | None = None,
     window_bounds: ax.Rectangle | None = None,
@@ -210,6 +211,24 @@ async def page_answers(
             return None
         answered = answered or first.setdefault(place, element) != element
         return element
+
+    def web_area_at(place: Point) -> AX.AXUIElementRef | None:
+        candidate = find(place)
+        if candidate is None:
+            return None
+        else:
+            pages = list(ax.web_pages(candidate))
+            if not pages:
+                return None
+            else:
+                return next(
+                    (
+                        area
+                        for area in pages
+                        if known is not None and ax.contains(area, known)
+                    ),
+                    pages[0],
+                )
 
     async def pause(seconds: float) -> None:
         await asyncio.sleep(seconds)
@@ -280,13 +299,7 @@ async def page_answers(
                     or point_in_rectangle(clicked.last_point, window_bounds)
                 )
             ):
-                candidate = find(clicked.last_point)
-                while (
-                    candidate is not None
-                    and ax.attribute(candidate, "AXRole") != "AXWebArea"
-                ):
-                    candidate = ax.attribute(candidate, "AXParent")
-                page = candidate
+                page = web_area_at(clicked.last_point)
             else:
                 pass
         if page is None:
@@ -307,9 +320,12 @@ async def page_answers(
             else:
                 pass
     elif point is not None:
-        page = find(point)
-        while page is not None and ax.attribute(page, "AXRole") != "AXWebArea":
-            page = ax.attribute(page, "AXParent")
+        page = web_area_at(point)
+        if page is None and fallback_point is not None:
+            point = fallback_point
+            page = web_area_at(point)
+        else:
+            pass
         if page is None:
             return True
         else:
@@ -318,7 +334,7 @@ async def page_answers(
     else:
         return True
     if known is not None and not ax.contains(page, known):
-        known = None
+        known = clicked.telling = None
     else:
         pass
     started = time.monotonic()
@@ -362,7 +378,13 @@ async def page_answers(
         if is_done:
             break
     if not answered:
-        return False if any(thing == known for thing, _ in things) else None
+        if any(thing == known for thing, _ in things):
+            return False
+        else:
+            clicked.telling = None
+            return None
+    else:
+        pass
     # Note (Jiaxin Deng): late answers can still name a thing around another place that also covers the point, and the check
     # before the press would see a change that is none. They arrive within the time that the first one took.
     if for_keyboard or point is None or point not in first:

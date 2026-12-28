@@ -138,7 +138,7 @@ func TestTaskPanelDraft(t *testing.T) {
 		t.Errorf("the draft: %+v, %q", view.Draft, r.tt.Texts())
 	}
 	r.key(0, ui.KeyEscape)
-	if a.panelVisible() || a.panel.keyed || a.tasksUI.draft == "" || a.tasks.selection.Text == "" || a.notice == nil || a.notice.text != "Draft kept in Tasks" {
+	if a.panelVisible() || a.panel.keyed || a.tasksUI.draft == "" || a.tasks.selection.Text == "" || a.notice == nil || a.notice.text != "Draft kept in Vocode" {
 		t.Errorf("after Esc: panel %+v, draft %q, notice %+v", a.panel, a.tasksUI.draft, a.notice)
 	}
 	a.prefs.Features.TaskTold = false
@@ -701,13 +701,15 @@ func TestTaskPanelCompactDraft(t *testing.T) {
 	if v.Height > 210 || !v.Ticking || r.has("Send") || a.tasksUI.draft != "" {
 		t.Fatalf("recording: %dx%d, %q", v.Width, v.Height, r.tt.Texts())
 	}
-	for _, width := range []int{panelCardW, 360} {
+	for _, width := range []int{layout.AnswerW, panelCardW, 360} {
+		// Check the shared minimum, then both standalone task widths.
+		a.setSessionsOn(width == layout.AnswerW)
 		a.prefs.Features.CardFrames = map[string]settings.CardFrame{"task": {W: width, H: v.Height}}
 		r.tt.SetSize(width+2*layout.Pad, v.Height+2*layout.Pad)
 		frames(r.tt)
 		end, ok := r.tt.Find("Stop recording")
 		cancel, found := r.tt.Find("Cancel")
-		if !ok || !found || end.X+end.W > cancel.X || cancel.X+cancel.W > float32(width+layout.Pad) || end.Y+end.H > float32(v.Height+layout.Pad) {
+		if r.view().Width != width || !ok || !found || end.X+end.W > cancel.X || cancel.X+cancel.W > float32(width+layout.Pad) || end.Y+end.H > float32(v.Height+layout.Pad) {
 			t.Fatalf("recording controls at %d: cancel=%+v stop=%+v", width, cancel, end)
 		}
 	}

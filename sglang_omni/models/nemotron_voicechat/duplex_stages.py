@@ -71,13 +71,16 @@ class DuplexSessionBuilderMixin:
     disable_cuda_graph = False
 
     def generation_defaults(self, *, dtype: str) -> dict[str, str | int | bool]:
+        # Triton supports the single-token KV pages used by streaming sessions, as do the engines' own CPU backends.
+        attention_defaults = (
+            {} if current_platform.is_cpu() else {"attention_backend": "triton"}
+        )
         return {
             **super().generation_defaults(dtype=dtype),
+            **attention_defaults,
             "enable_streaming_session": True,
             "max_running_requests": MAX_RUNNING_REQUESTS,
             "max_total_tokens": SESSION_KV_TOKEN_BUDGET,
-            # Triton supports the single-token KV pages used by streaming sessions.
-            "attention_backend": "triton",
             "page_size": 1,
             "cuda_graph_backend_prefill": CudaGraphBackend.DISABLED,
         }

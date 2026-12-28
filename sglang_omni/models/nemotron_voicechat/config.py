@@ -13,12 +13,17 @@ from sglang_omni.config import (
 from sglang_omni.models.nemotron_voicechat.duplex_config import (
     NemotronVoiceChatDuplexPipelineConfig,
     NemotronVoiceChatToolPipelineConfig,
+    compute_thread_defaults,
+    require_single_rank,
 )
+from sglang_omni.platforms import current_platform
 
 # The ckpt is all saved in float32.
 MODEL_DTYPE = "float32"
 PREPROCESSING_MAX_CONCURRENCY = 4
 CODE2WAV_MAX_BATCH_SIZE = 16
+# On CPU the engine's token cap sizes the KV pool; a GPU share of host memory leaves the NUMA budget no headroom.
+TALKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.35
 
 MODEL_STAGES_PREFIX = "sglang_omni.models.nemotron_voicechat.stages"
 
@@ -44,7 +49,7 @@ def nemotron_voicechat_stages_factory() -> list[StageConfig]:
         ),
         StageConfig(
             name="perception",
-            process="pipeline",
+            process="perception" if current_platform.is_cpu() else "pipeline",
             factory_path=f"{MODEL_STAGES_PREFIX}.create_perception_executor",
             factory=FactoryArgs(dtype=MODEL_DTYPE),
             gpu=0,
@@ -78,7 +83,7 @@ def nemotron_voicechat_stages_factory() -> list[StageConfig]:
             # talker's own layers cast themselves back to float32.
             factory=FactoryArgs(dtype="bfloat16"),
             gpu=0,
-            engine=EngineArgs(mem_fraction_static=0.35),
+            engine=EngineArgs(mem_fraction_static=TALKER_MEMORY_FRACTION),
             wait_for=["perception"],
             merge_fn="sglang_omni.models.nemotron_voicechat.request_builders.merge_for_talker",
             can_accept_stream_before_payload=True,
@@ -87,7 +92,7 @@ def nemotron_voicechat_stages_factory() -> list[StageConfig]:
         ),
         Code2WavStageConfig(
             name="code2wav",
-            process="talker",
+            process="codec" if current_platform.is_cpu() else "talker",
             factory_path=f"{MODEL_STAGES_PREFIX}.create_code2wav_executor",
             factory=Code2WavFactoryArgs(
                 dtype=MODEL_DTYPE, max_batch_size=CODE2WAV_MAX_BATCH_SIZE
@@ -114,6 +119,16 @@ class NemotronVoiceChatPipelineConfig(PipelineConfig):
         )
     )
     stages: list[StageConfig] = Field(default_factory=nemotron_voicechat_stages_factory)
+
+    def model_post_init(self, __context: object = None) -> None:
+        super().model_post_init(__context)
+        require_single_rank(self.stages)
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **compute_thread_defaults(stage_name),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
 
 EntryClass = NemotronVoiceChatPipelineConfig

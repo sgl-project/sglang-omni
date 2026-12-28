@@ -25,12 +25,21 @@ const (
 	// https://dev.meta.ai/docs/speech-to-text
 	maxRecording = 10 * time.Minute
 	maxBodyBytes = 32_000_000
+
+	// The documentation gives no limit for keywords (read 2026-12-25), so
+	// this is what Doubao's live endpoint takes. Raise it when Meta
+	// publishes one, or when a longer list is measured to help.
+	maxKeywordTokens = 100
 )
 
 // Client uses one Model API key for both endpoints.
 type Client struct {
 	realtime, upload, model, key string
+	stream                       *bool
 	http, ws                     *http.Client
+	// finalTimeout bounds the wait for a normal close after Finish
+	// (asr.FinalTimeout); tests shorten it.
+	finalTimeout time.Duration
 }
 
 // New accepts the realtime URL. Both routes must use the configured host,
@@ -55,11 +64,11 @@ func New(cfg asr.Config) (*Client, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ws.CheckRedirect = client.CheckRedirect
 	return &Client{realtime: realtime, upload: u.String(), model: cmp.Or(strings.TrimSpace(cfg.Model), DefaultModel),
-		key: key, http: &client, ws: ws}, nil
+		key: key, stream: cfg.Stream, http: &client, ws: ws, finalTimeout: asr.FinalTimeout}, nil
 }
 
 func (c *Client) Caps() asr.Caps {
-	return asr.Caps{Stream: true, File: true, Hints: true, MaxDuration: maxRecording}
+	return asr.Caps{Stream: c.stream == nil || *c.stream, File: true, Hints: true, MaxDuration: maxRecording}
 }
 
 type request struct {
@@ -71,7 +80,7 @@ type request struct {
 }
 
 func (c *Client) settings(encoding, language string, hints []string) request {
-	r := request{Model: c.model, Mode: "PUSH_TO_TALK", AudioEncoding: encoding, Keywords: hints}
+	r := request{Model: c.model, Mode: "PUSH_TO_TALK", AudioEncoding: encoding, Keywords: asr.FitHints(hints, 0, maxKeywordTokens)}
 	// Muse accepts names from its language list. Omit unsupported hints for auto-detection.
 	l, _ := lang.Lookup(language)
 	switch l.Code {

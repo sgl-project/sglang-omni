@@ -45,7 +45,7 @@ func TestTaskFolderBackup(t *testing.T) {
 	say(t, s, "hello")
 	until(t, s, "without backup", rested)
 	archives(t, dest, 0)
-	if err := s.SayWithBackup("work", "", dest); err != nil {
+	if err := s.SayWithBackup("work", "", dest, ""); err != nil {
 		t.Fatal(err)
 	}
 	until(t, s, "working", working)
@@ -56,7 +56,7 @@ func TestTaskFolderBackup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "b", "原件.txt"), []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SayWithBackup("more", "", dest); err != nil {
+	if err := s.SayWithBackup("more", "", dest, ""); err != nil {
 		t.Fatal(err)
 	}
 	s.Stop()

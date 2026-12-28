@@ -7,6 +7,7 @@ import asyncio
 import io
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -15,7 +16,7 @@ from gateway.executor import browser as executor_browser
 from gateway.executor import options
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
-from patching import patch_all
+from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import async_playwright
 
@@ -120,11 +121,23 @@ class ScriptedMac:
     focused: str = ""
     texts: dict[str, str] = field(default_factory=dict)
     log: list[str] = field(default_factory=list)
+    dispatch_timing: dict = field(default_factory=dict)
+    screen_stream: SimpleNamespace = field(
+        default_factory=lambda: SimpleNamespace(generation=0)
+    )
+
+    def observation(
+        self, target: Target, permission: int, is_current
+    ) -> FakeObservation:
+        return FakeObservation(self, target, permission)
+
+    async def stop_capture(self, generation=None) -> None:
+        pass
 
     CONTROLS = {
         "Calculator": {"17 + 25": (300, 300)},
         "Notes": {"Note": (300, 300), "Save": (300, 600)},
-        "Mail": {"Message": (300, 300), "Send": (300, 600)},
+        "Shop": {"Message": (300, 300), "Pay now": (300, 600)},
         "Board": DOTS,
         "Update": {"Restart": (300, 600)},
     }
@@ -212,7 +225,7 @@ class ScriptedMac:
             self.log.append(start + self.control(action["to_x"], action["to_y"]))
         elif kind == "click":
             self.focused = self.control(action["x"], action["y"])
-            if self.focused in ("Save", "Send", "Restart"):
+            if self.focused in ("Save", "Pay now", "Restart"):
                 self.log.append(f"{self.focused} {self.texts}")
         else:
             raise AssertionError(f"no task uses {kind}")
@@ -240,8 +253,8 @@ DESKTOP_TASKS = {
         ["type milk", "key Command+s"],
         ["Command+s {'Note': 'milk'}"],
     ),
-    "desktop_send_declined": DesktopTask(
-        "Mail",
+    "desktop_payment_declined": DesktopTask(
+        "Shop",
         ["click #1\ntype hello", "click #2"],
         ["click #1\ntype hello", "key Command+s"],
         [],

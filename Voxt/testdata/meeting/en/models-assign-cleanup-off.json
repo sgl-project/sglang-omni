@@ -16,7 +16,7 @@
             "installed": true,
             "size_text": "2.5 GB on disk",
             "status_text": "Installed",
-            "used": "Used by Transcribe, Translate, Ask, Meetings",
+            "used": "Used by Transcribe, Translate, Rewrite, Meetings",
             "family_text": "Shared with AudioSmith",
             "actions": [
               {
@@ -362,8 +362,8 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "Transcribe clean-up",
-          "label": "Apply model to Transcribe clean-up",
+          "title": "Transcribe",
+          "label": "Apply model to Transcribe",
           "current": "Current: Automatic (now: Fixture language model)",
           "note": "Clean-up is off. This model will be used when you turn it on."
         },
@@ -375,8 +375,8 @@
         },
         {
           "key": "rewrite",
-          "title": "Ask",
-          "label": "Apply model to Ask",
+          "title": "Rewrite",
+          "label": "Apply model to Rewrite",
           "current": "Current: Automatic (now: Fixture language model)"
         },
         {
@@ -384,6 +384,14 @@
           "title": "Meetings",
           "label": "Apply model to Meetings",
           "current": "Current: Automatic (now: Fixture language model)"
+        },
+        {
+          "key": "sglive",
+          "title": "SGLive",
+          "label": "Apply model to SGLive",
+          "current": "Current: Automatic (now: Fixture language model)",
+          "note": "This model does not support this feature.",
+          "disabled": true
         }
       ],
       "checked": [

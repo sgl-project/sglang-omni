@@ -16,8 +16,6 @@ type settingsAppearanceLocalUI struct {
 	scale        int
 	font         int
 	reduceMotion bool
-	notes        bool
-	meetings     bool
 
 	colorPalette    ui.Color // the picker's colour
 	colorPaletteOf  string   // the saved palette colorPalette was last set from
@@ -58,26 +56,36 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 }
 
 // sidebarSettings turns off the features that are pages of the sidebar.
-// Tasks and SGLive have switches of their own.
-func sidebarSettings(c *ui.Context, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
+// One data-driven list covers every feature, without a second explanation row.
+func sidebarSettings(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
 	settingGroup(c, i18n.T("Features in the sidebar"), func() {
-		settingRow(c, "feature-notes", i18n.T("Notes"), i18n.T("Off turns the feature off: its page and its shortcut. Your notes are kept."), func() {
-			if toggle(c.Key("feature-notes-switch"), &local.notes).Label(i18n.T("Notes")).Changed() {
-				actions.setNotesOn(local.notes)
-			}
-		})
-		settingRow(c, "feature-meetings", i18n.T("Meetings"), i18n.T("Off turns the feature off: its page, its shortcut and the offer to record a call. Your meetings are kept."), func() {
-			if toggle(c.Key("feature-meetings-switch"), &local.meetings).Label(i18n.T("Meetings")).Changed() {
-				actions.setMeetingsOn(local.meetings)
-			}
-		})
+		for _, feature := range state.Features {
+			on := feature.On
+			key := "feature-" + feature.ID
+			settingRow(c, key, feature.Title, "", func() {
+				if toggle(c.Key(key+"-switch"), &on).Label(i18n.T("Features in the sidebar") + ": " + feature.Title).Changed() {
+					switch feature.ID {
+					case "notes":
+						actions.setNotesOn(on)
+					case "meetings":
+						actions.setMeetingsOn(on)
+					case "tasks":
+						actions.setTasksFeatureOn(on)
+					case "sglive":
+						actions.setSGLiveOn(on)
+					default:
+						actions.setFeatureOn(feature.ID, on)
+					}
+				}
+			})
+		}
 	})
 }
 
 // fontRow chooses the reading font preset for content surfaces.
 func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
 	title := i18n.T("Reading font")
-	settingRow(c, "font", title, i18n.T("Live text, cards, History, Notes and captions"), func() {
+	settingRow(c, "font", title, i18n.T("Main window, live text, cards, History, Notes and captions"), func() {
 		if segmented(c.Key("font-seg"), &local.font, state.FontOptions...).Label(title).Changed() {
 			if local.font >= 0 && local.font < len(state.FontValues) {
 				actions.setFont(state.FontValues[local.font])
