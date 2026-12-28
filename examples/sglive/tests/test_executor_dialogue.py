@@ -1476,7 +1476,7 @@ def test_a_give_up_is_retried_with_a_new_screenshot_then_succeeds(
     )
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == "Finished."
-    assert any("Retrying 1/2" in prompt for prompt in prompts)
+    assert any("previous attempt failed" in prompt for prompt in prompts)
     assert len(agent.metrics) == 0
 
 
@@ -1491,7 +1491,7 @@ def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> N
     )
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == "I cannot finish this task."
-    assert sum("Retrying" in prompt for prompt in prompts) >= 1
+    assert sum("previous attempt failed" in prompt for prompt in prompts) >= 1
     assert len(agent.metrics) == 0
 
 
@@ -1499,9 +1499,7 @@ def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> N
 def test_a_give_up_is_not_retried_when_it_must_not_be(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    agent, prompts, closed = line_executor(
-        monkeypatch, ["ignore"]
-    )
+    agent, prompts, closed = line_executor(monkeypatch, ["ignore"])
     if case == "stopped":
         agent.stopped.set()
     elif case == "refused":
@@ -1526,11 +1524,8 @@ def test_a_model_question_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> Non
     assert not any("Retrying" in prompt for prompt in prompts)
 
 
-
 def test_a_plain_cannot_answer_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
-    agent, prompts, closed = line_executor(
-        monkeypatch, ["done 页面写着不能退货"]
-    )
+    agent, prompts, closed = line_executor(monkeypatch, ["done 页面写着不能退货"])
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == "页面写着不能退货"
     assert not any("Retrying" in prompt for prompt in prompts)
@@ -1549,7 +1544,9 @@ def test_a_user_decline_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("answer", ["Bob 周五来不了", "小明没有完成作业", "下雪停运"])
-def test_a_normal_answer_is_not_retried(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+def test_a_normal_answer_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
     agent, prompts, closed = line_executor(monkeypatch, [f"done {answer}"])
     agent.may_act.set()
     assert asyncio.run(agent.run("Do it")) == answer

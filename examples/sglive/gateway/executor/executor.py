@@ -1697,6 +1697,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                             results.append(history[-1])
                             break
+                        give_up_answer = action.get("answer") or guessed
                         give_up = action["action"] == "ignore" or (
                             action["action"] == "done"
                             and action.get("reason") == "gave_up"
@@ -1723,7 +1724,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 if chinese
                                 else f"progress Retrying {give_up_retries}/2"
                             )
-                            history.append(retry_note)
+                            failure_note = give_up_answer or last_note
+                            history_note = (
+                                f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。"
+                                if chinese
+                                else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2)."
+                            )
+                            history.append(history_note)
                             await self.emit(
                                 {
                                     "type": "assistant_message",
