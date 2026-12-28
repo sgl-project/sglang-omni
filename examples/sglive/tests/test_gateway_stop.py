@@ -1061,6 +1061,39 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             if call.args[0]["type"] == "error"
         ]
 
+    async def test_carried_caption_keeps_the_id_of_the_interrupted_route(self) -> None:
+        gateway = self.gateway
+        routing_started = asyncio.Event()
+
+        async def route(*args, **kwargs):
+            if not routing_started.is_set():
+                routing_started.set()
+                await asyncio.Future()
+            return {"action": "ignore"}
+
+        loud = array("h", [2000] * 2048).tobytes()
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(gateway, "transcribe", AsyncMock(return_value="Scroll down.")),
+            patch.object(routing, "route_request", route),
+        ):
+            # A finishes ASR after the endpoint. B carries A. C repeats the same request independently.
+            for i in range(3):
+                for chunk in [loud] + [bytes(4096)] * 5:
+                    await gateway.on_mic(chunk)
+                if i == 0:
+                    await asyncio.wait_for(routing_started.wait(), 2)
+                else:
+                    await asyncio.wait_for(gateway.pending, 2)
+        ids = [
+            event["caption_id"]
+            for call in gateway.broadcast.await_args_list
+            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+        ]
+        self.assertEqual(len(ids), 3)
+        self.assertEqual(ids[0], ids[1])
+        self.assertNotEqual(ids[1], ids[2])
+
     async def test_resuming_speech_discards_a_partial_transcription_error(self) -> None:
         transcribe = AsyncMock(side_effect=[httpx.ReadTimeout("early ASR"), "换行"])
         with patch.object(self.gateway, "transcribe", transcribe):

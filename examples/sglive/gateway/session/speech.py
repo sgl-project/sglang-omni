@@ -554,6 +554,9 @@ class Speech:
                 if self.carried and self.speech_question_id != question_id:
                     self.carried = b""
                 self.speech_question_id = question_id
+                # Only a transcript of the full previous audio can revise its conversation row.
+                if not self.carried or len(self.carried) != len(self.pending_audio):
+                    self.speech_caption = self.input_generation
                 if not self.carried:
                     self.speech_offer = self.offer
                 else:

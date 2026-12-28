@@ -473,8 +473,13 @@ function log(text, cls) {
   $("log").prepend(line);
   while ($("log").children.length > 150) $("log").lastChild.remove();
 }
-function caption(text, cls) {
+function caption(text, cls, id) {
+  if (id != null) {
+    const previous = [...$("captions").children].find(line => line.captionId === id);
+    if (previous) return showText(previous, text);
+  }
   const line = document.createElement("div");
+  line.captionId = id;
   line.className = cls;
   showText(line, text);
   $("captions").appendChild(line);
@@ -942,7 +947,7 @@ ws.onmessage = (message) => {
     } else showText($("voiceState"), () => e.partial ? texts.phases.recognizing : texts.phases.routing);
     if (!e.partial) {
       requestedAt = performance.now();
-      caption(() => texts.youSaid(e.text), "you");
+      caption(() => texts.youSaid(e.text), "you", e.caption_id);
     }
   }
   if (e.type === "phase" && texts.phases[e.phase]) {
