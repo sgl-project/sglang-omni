@@ -1291,7 +1291,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(max(sizes), 2 * speech.MAX_CARRIED_BYTES)
 
     async def test_a_long_sentence_survives_the_sounds_right_after_it(self) -> None:
-        """14 s of speech were dropped without a message when one cough, or two, came before the transcript."""
+        """64 s of speech were dropped without a message when one cough, or two, came before the transcript."""
         gateway, sizes = self.gateway, []
         loud, silent = array("h", [2000] * 2048).tobytes(), bytes(4096)
         gateway.broadcast = AsyncMock()
@@ -1301,7 +1301,7 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(10)
             return ""
 
-        said = ([loud] * 9 + [silent]) * 11
+        said = ([loud] * 9 + [silent]) * 50
         with patch.object(gateway, "transcribe", transcribe):
             for chunk in said + [silent] * 5:
                 await gateway.on_mic(chunk)
@@ -1314,6 +1314,28 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertGreater(max(sizes), len(b"".join(said)) + len(loud))
         gateway.pending.cancel()
         self.assertGreater(len(b"".join(said)), speech.MAX_CARRIED_BYTES)
+
+    async def test_a_long_request_with_pauses_is_heard_whole(self) -> None:
+        """ "Find the Thai place ... , book it for four", then a breath: the booking was dropped after 13 s of speech."""
+        gateway, sizes = self.gateway, []
+        loud, silent = array("h", [2000] * 2048).tobytes(), bytes(4096)
+        gateway.broadcast = AsyncMock()
+
+        async def transcribe(pcm: bytes) -> str:
+            sizes.append(len(pcm))
+            await asyncio.sleep(10)
+            return ""
+
+        pause = [silent] * 5
+        place, booking = ([loud] * 9 + [silent]) * 10, [loud] * 30
+        with patch.object(gateway, "transcribe", transcribe):
+            for part in (place, booking, [loud]):
+                sizes.clear()
+                for chunk in part + pause:
+                    await gateway.on_mic(chunk)
+                    await asyncio.sleep(0)
+        gateway.pending.cancel()
+        self.assertGreater(max(sizes), len(b"".join(place + booking)))
 
     async def test_the_last_client_leaving_drops_its_audio(self) -> None:
         self.gateway.carried = self.gateway.pending_audio = b"old"

@@ -110,7 +110,7 @@
       {
         "id": "go/language-models",
         "group": "设置",
-        "title": "AI 服务"
+        "title": "LLM"
       },
       {
         "id": "go/settings/transcribe",

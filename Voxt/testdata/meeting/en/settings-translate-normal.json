@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,8 +58,8 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
@@ -126,7 +126,7 @@
           },
           {
             "key": "tl-no-llm",
-            "text": "Translate needs an AI service",
+            "text": "Translate needs an LLM service",
             "note": "Connect one, and it works here and for your dictation",
             "warning": true,
             "action": "language",
@@ -135,7 +135,7 @@
         ],
         "after": null,
         "asr_label": "Speech model for Translate",
-        "llm_label": "AI service for Translate",
+        "llm_label": "LLM service for Translate",
         "asr": {
           "value": "Automatic",
           "options": [
@@ -361,7 +361,7 @@
         "disabled": true
       },
       "asr_label": "Speech model for Translate",
-      "llm_label": "AI service for Translate",
+      "llm_label": "LLM service for Translate",
       "problems": [
         {
           "key": "tl-asr-model",
@@ -388,17 +388,17 @@
         {
           "feature": "translate",
           "title": "Translate",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "rewrite",
           "title": "Rewrite",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "meetings",
           "title": "Meetings",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "tasks",

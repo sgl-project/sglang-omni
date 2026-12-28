@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "模型",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,8 +58,8 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
@@ -128,7 +128,7 @@
         "note": "修正每一句、写总结、回答问题"
       },
       "asr_label": "会议的语音识别模型",
-      "llm_label": "会议用的 AI 服务"
+      "llm_label": "会议用的 LLM 服务"
     },
     "meeting": {
       "shortcut": "未设置",
@@ -273,17 +273,17 @@
         {
           "feature": "translate",
           "title": "翻译",
-          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+          "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "rewrite",
           "title": "改写",
-          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+          "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "meetings",
           "title": "会议",
-          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+          "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "tasks",

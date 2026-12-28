@@ -1,6 +1,6 @@
 package main
 
-// The instructions a feature's section shows as layers: what the AI service
+// The instructions a feature's section shows as layers: what the LLM service
 // is sent, in the order compose and meeting build it.
 
 import (
