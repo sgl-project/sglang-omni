@@ -16,7 +16,7 @@ from sglang_omni.models.personaplex.session_hooks import SILENCES_AGENT
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest
-from sglang_omni.proto.session import OutputChunk, TimedChunk
+from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.serve.realtime.adapters import CoordinatorAdapter
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
@@ -31,11 +31,13 @@ from sglang_omni.serve.realtime.output import (
     ResponseStatus,
     TextDelta,
     TextFinished,
+    TurnFailure,
 )
 from sglang_omni.serve.realtime.overlapped import OverlappedFramesAdapter
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     MS_PER_SECOND,
+    PCM16_BYTES_PER_SAMPLE,
     Capabilities,
     Unit,
 )
@@ -150,6 +152,7 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
         pipeline_config: PersonaPlexSessionPipelineConfig,
         *,
         moshi: bool,
+        limits: SessionLimits | None = None,
     ) -> None:
         self.reply = PersonaPlexOutputConverter()
         self.cancel_silence_frames = pipeline_config.cancel_silence_frames
@@ -162,6 +165,7 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
             output_converter=self.reply,
             input_sample_rate_hz=SAMPLE_RATE,
             atomic_consumption=True,
+            limits=limits,
             plugin_output_ports=pipeline_config.plugin_output_ports(),
         )
 
@@ -197,6 +201,40 @@ class PersonaPlexRealtimeAdapter(CoordinatorAdapter):
         else:
             self.reply.is_muted = False
         await super().process_chunk(timed_chunk, unit)
+
+
+async def warm_up_session(
+    adapter: PersonaPlexRealtimeAdapter, *, num_units: int
+) -> None:
+    """Run a throwaway silent conversation, so that the first caller does not wait for the stages' first use."""
+
+    async def discard_output(event: OutputEvent, unit: Unit | None = None) -> None:
+        if isinstance(event, TurnFailure):
+            raise RuntimeError(event.message)
+        else:
+            pass
+
+    try:
+        await adapter.open(
+            "personaplex-warmup",
+            {
+                "audio": {
+                    "input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE}}
+                }
+            },
+            discard_output,
+        )
+        for index in range(num_units):
+            await adapter.process(
+                Unit(
+                    index=index,
+                    start_sample=index * SAMPLES_PER_FRAME,
+                    pcm=bytes(SAMPLES_PER_FRAME * PCM16_BYTES_PER_SAMPLE),
+                    real_samples=SAMPLES_PER_FRAME,
+                )
+            )
+    finally:
+        await adapter.close()
 
 
 def create_realtime_deployment(
@@ -239,6 +277,17 @@ def create_realtime_deployment(
         else:
             return PersonaPlexRealtimeAdapter(client, pipeline_config, moshi=moshi)
 
+    async def warm_up(timeout_seconds: float) -> None:
+        await warm_up_session(
+            PersonaPlexRealtimeAdapter(
+                client,
+                pipeline_config,
+                moshi=moshi,
+                limits=SessionLimits(operation_timeout_s=timeout_seconds),
+            ),
+            num_units=pipeline_config.warmup_units,
+        )
+
     if current_platform.is_xpu():
         shorten_scheduler_slice()
     else:
@@ -248,6 +297,11 @@ def create_realtime_deployment(
         adapter_factory=create_adapter,
         limits=runtime_limits_for_pipeline(pipeline_config),
         max_connections=pipeline_config.max_sessions,
+        warmup=(
+            warm_up
+            if current_platform.is_xpu() and pipeline_config.warmup_units
+            else None
+        ),
     )
 
 
@@ -256,4 +310,5 @@ __all__ = [
     "PersonaPlexRealtimeAdapter",
     "build_session_request",
     "create_realtime_deployment",
+    "warm_up_session",
 ]

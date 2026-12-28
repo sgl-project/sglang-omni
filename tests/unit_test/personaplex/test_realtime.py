@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from sglang_omni.client.client import Client
 from sglang_omni.models.personaplex import config as personaplex_config
+from sglang_omni.models.personaplex import realtime
 from sglang_omni.models.personaplex.architecture import SAMPLE_RATE, SAMPLES_PER_FRAME
 from sglang_omni.models.personaplex.config import (
     PersonaPlexPipelineConfig,
@@ -438,6 +439,71 @@ def test_cancelling_before_any_reply_leaves_the_call_alone(model_dir: str) -> No
 
     assert not is_silencing(appended[0])
     assert isinstance(events[0], ResponseStarted)
+
+
+@pytest.mark.parametrize(("is_xpu", "warmup_units"), [(True, 3), (True, 0), (False, 3)])
+def test_only_an_xpu_deployment_warms_up_and_with_a_closed_silent_call(
+    monkeypatch: pytest.MonkeyPatch, model_dir: str, is_xpu: bool, warmup_units: int
+) -> None:
+    class ClosingPipeline(ScriptedPipeline):
+        closed = 0
+
+        async def close_session(self, session_identity: SessionIdentity) -> None:
+            self.closed += 1
+            await super().close_session(session_identity)
+
+    shorten = Mock()
+    monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(realtime, "shorten_scheduler_slice", shorten)
+    pipeline = ClosingPipeline()
+    deployment = create_realtime_deployment(
+        Client(pipeline),
+        PersonaPlexSessionPipelineConfig(
+            model_path=model_dir, warmup_units=warmup_units
+        ),
+    )
+
+    assert shorten.called is is_xpu
+    if is_xpu and warmup_units:
+        asyncio.run(deployment.warmup(30.0))
+        assert [chunk.payload for chunk in pipeline.appended] == [
+            bytes(UNIT_BYTES)
+        ] * warmup_units
+        assert (len(pipeline.opened), pipeline.closed) == (1, 1)
+    else:
+        assert deployment.warmup is None
+
+
+def test_a_warmup_that_fails_closes_its_call_and_reports(
+    monkeypatch: pytest.MonkeyPatch, model_dir: str
+) -> None:
+    class BrokenPipeline(ScriptedPipeline):
+        closed = 0
+
+        async def append_session(
+            self,
+            session_identity: SessionIdentity,
+            chunk: TimedChunk,
+            *,
+            ready_timestamp_ns: int | None = None,
+            ready_run_id: str | None = None,
+        ) -> int:
+            raise RuntimeError("the card is gone")
+
+        async def close_session(self, session_identity: SessionIdentity) -> None:
+            self.closed += 1
+            await super().close_session(session_identity)
+
+    monkeypatch.setattr(realtime.current_platform, "is_xpu", lambda: True)
+    monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
+    pipeline = BrokenPipeline()
+    deployment = create_realtime_deployment(
+        Client(pipeline), PersonaPlexSessionPipelineConfig(model_path=model_dir)
+    )
+
+    with pytest.raises(RuntimeError, match="the card is gone"):
+        asyncio.run(deployment.warmup(30.0))
+    assert pipeline.closed == 1
 
 
 @pytest.mark.parametrize("is_cpu", [False, True])

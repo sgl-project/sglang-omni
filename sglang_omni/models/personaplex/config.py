@@ -296,6 +296,8 @@ class PersonaPlexSessionPipelineConfig(PersonaPlexPipelineConfig):
     }
 
     max_sessions: int = Field(default=1, ge=1)
+    # Silent units run through every stage before the server reports ready, on Intel XPU; 0 skips them.
+    warmup_units: int = Field(default=4, ge=0)
     # Frames the agent stays silent for after response.cancel.
     cancel_silence_frames: int = Field(default=12, ge=1)
     # Note (Junnan Li): None keeps the offline default voice and role prompt.
