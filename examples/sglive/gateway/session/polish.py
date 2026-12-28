@@ -21,7 +21,7 @@ WORD = re.compile(
 CAN_GO = re.compile(rf"[{HAN}]|[^\W\d_]+(?:'[^\W\d_]+)*")
 # Without one of these a request can mean the opposite, so it goes only as a correction, such as "no wait" or "不对".
 NEGATION = re.compile(
-    r"[不别没勿未无负]|\b(?:no|not|never|without|cannot|minus|negative|\w+n['\u2019]t)\b",
+    r"[不别別没沒勿未无無负負]|\b(?:no|not|never|without|cannot|minus|negative|\w+n['\u2019]t)\b",
     re.IGNORECASE,
 )
 CORRECTION = re.compile(

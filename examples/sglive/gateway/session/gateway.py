@@ -36,6 +36,7 @@ from gateway.session.options import (
     VISION_MODEL,
     VISION_URL,
 )
+from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing
@@ -518,6 +519,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.clients.discard(client)
                 self.without_frames.discard(client)
         # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
+        # Note (guoeho): The stop after this transcript can free the very queue that is blocking it.
+        if (
+            blocked
+            and event["type"] == "user_text"
+            and isinstance(words := event.get("text"), str)
+            and (
+                is_stop(words)
+                or (self.pending_caption and self.pending_caption[1] is event)
+            )
+        ):
+            return
+        else:
+            pass
         for writable in blocked:
             await writable.wait()
         if (
@@ -714,7 +728,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if event["type"] != "frame":
             await self.broadcast(event)
 
-    async def stop(self, reason: str, since: float | None = None) -> None:
+    async def stop(
+        self,
+        reason: str,
+        since: float | None = None,
+        *,
+        typed_stop: str | None = None,
+    ) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
         first = self.running_stop
         if reason == "superseded":
@@ -736,7 +756,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 reason=reason, executor=self.executor
             )
             try:
-                await self.stop_now(reason, since, running=running)
+                await self.stop_now(
+                    reason, since, running=running, typed_stop=typed_stop
+                )
             finally:
                 running.finished.set()
                 if self.running_stop is running:
@@ -751,11 +773,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         *,
         running: RunningStop | None = None,
         first: RunningStop | None = None,
+        typed_stop: str | None = None,
     ) -> None:
         started = time.perf_counter()
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
+        final = self.utterance_final
         if reason == "superseded":
             pending = None
         else:
@@ -825,6 +849,22 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if active in interrupted and reason != "disconnect":
             # note (XinhhD): A new request can start during cleanup and would inherit the old task's interruption.
             self.memory.record(EventKind.INTERRUPTION, reason)
+        else:
+            pass
+        # The button cancels routing but keeps a finished sentence, even if ASR beat the endpoint.
+        if (
+            reason == "button"
+            and final is not None
+            and final.is_set()
+            and self.pending_caption
+            and self.pending_caption[0] is pending
+        ):
+            await self.broadcast(self.pending_caption[1])
+        elif typed_stop is not None:
+            # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
+            await self.broadcast(
+                {"type": "user_text", "text": typed_stop, "partial": False}
+            )
         else:
             pass
         if cancel_front and self.front is front:

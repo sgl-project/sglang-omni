@@ -524,6 +524,13 @@ def opens_only(name: str, shown: str) -> bool:
     )
 
 
+# In an editor the same verb only changes how text or cells look ("Format cells", "Reformat code").
+FORMATS_STORAGE = re.compile(
+    r"(?:re)?format(?:\W*$|\b.*\b(?:(?:disk|drive|volume|partition|card|device)s?|usb|storage|[a-z]:(?!\w)))",
+    re.I,
+)
+
+
 def risky_control(name: str, *, content: bool = False) -> bool:
     """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
     name = one_word(" ".join(name.split()).strip(" .!。！"))
@@ -554,8 +561,9 @@ def risky_control(name: str, *, content: bool = False) -> bool:
         return True
     return bool(
         TRANSACTION.search(name)
+        or FORMATS_STORAGE.match(name)
         or re.match(
-            r"^(?:uninstall|format|reformat|shut ?down|卸载|关机|解除安裝|關機)",
+            r"^(?:uninstall|shut ?down|卸载|关机|解除安裝|關機)",
             name,
             re.I,
         )

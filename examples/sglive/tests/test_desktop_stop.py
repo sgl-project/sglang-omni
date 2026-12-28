@@ -541,3 +541,40 @@ def test_an_old_release_does_not_end_a_newer_hold() -> None:
         await g.http.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_buffered_microphone_packet_cannot_replace_a_typed_desktop_stop(
+    blocked: bool,
+) -> None:
+    """The desktop kept working when a sound followed a typed stop in the same turn."""
+
+    async def scenario() -> None:
+        g = gateway(Desktop(), AsyncMock(return_value=""))
+        release = asyncio.Event()
+        events = []
+
+        async def deliver(event: dict) -> None:
+            events.append(event["type"])
+            if blocked and event["type"] == "user_text":
+                await release.wait()
+
+        g.broadcast = deliver
+        async with g.http:
+            active = g.task = asyncio.create_task(asyncio.Event().wait())
+            g.start_text("Stop now!", 0)
+            command = g.pending
+            assert command is not None
+            try:
+                with patch.object(g, "start_connecting"):
+                    await g.on_mic(LOUD)
+                await asyncio.wait([active], timeout=1)
+                assert active.cancelled()
+                assert g.speech == [LOUD]
+            finally:
+                release.set()
+                active.cancel()
+                await asyncio.gather(active, command, return_exceptions=True)
+            assert events == ["user_text", "speech_started", "stopped"]
+
+    asyncio.run(scenario())

@@ -298,6 +298,16 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
+# The button a press would hit and its icon. The icon is null if the content does not show it (drawn by the button's own
+# class, a slot or a shadow root), or if a second press could submit a form twice.
+READ_ICON_JS = (
+    f"e=>{{{PRESSED_JS}const button=up(e,'{BUTTONS}');"
+    "if(!button||button.matches('a:not([role=button],[onclick])'))return {};"
+    "const hidden=[button,...button.querySelectorAll('*')].some(n=>n.localName==='slot'||n.shadowRoot);"
+    "const submits=button.form&&button.type==='submit';"
+    "return {button,icon:button.firstElementChild&&!hidden&&!submits?button.innerHTML:null}}"
+)
+SAME_ICON_JS = "(now,first)=>!now.button||now.icon!==null&&now.button===first?.button&&now.icon===first.icon"
 # A label around its dropdown contains the text of every option too. Many pages have only plain text before the dropdown.
 OWN_NAMES_JS = (
     "e=>[(()=>{let n=e;while(n&&n!==document.body){if(!n.previousSibling)n=n.parentNode;"

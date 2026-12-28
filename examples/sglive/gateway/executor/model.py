@@ -9,6 +9,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
+from itertools import groupby
 
 import anthropic
 import httpx
@@ -72,6 +73,11 @@ from playwright.async_api import Error as PlaywrightError
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
 REQUEST = "Request: "
+CLICK_FORMAT = (
+    "a click needs coordinates: find the target on this screen and write click X Y NAME, "
+    "or scroll if it is out of view"
+)
+COMMAND_FORMAT = "not a valid command, write it exactly in one of the forms above"
 TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
@@ -171,6 +177,12 @@ def pixel_to_grid(value: int, span: int) -> int:
 
 
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
+
+
+class RejectedLine(str):
+    """A history entry for a command the parser rejected before dispatch."""
+
+    malformed_click: str = ""
 
 
 class BrokenReply(ValueError):
@@ -366,7 +378,9 @@ class ModelCalls:
 
     def tool_line(self, action: dict, call: dict | str) -> str:
         """Format a tool action for history in the same coordinate space the model emitted."""
-        if not self.pixel_coordinates:
+        if action["action"] == "unreadable":
+            return "unreadable"
+        elif not self.pixel_coordinates:
             return " ".join(str(value) for value in action.values())
         shown = action.copy()
         if isinstance(call, dict):
@@ -1012,6 +1026,27 @@ class ModelCalls:
             )
         else:
             pass
+        # Group before hiding SKIPPED. A skipped action also breaks a run of format errors.
+        if not DESKTOP and STYLE == "line":
+            compact = []
+            # The same text can be a rejected command with feedback or a valid option or progress message.
+            for (kind, line), group in groupby(
+                history, key=lambda item: (type(item), item)
+            ):
+                if kind is not RejectedLine:
+                    compact.extend(group)
+                    continue
+                count = len(list(group))
+                if count == 1:
+                    compact.append(line)
+                elif line.malformed_click:
+                    compact.append(
+                        f"{line.malformed_click}   FAILED: rejected {count} times without clicking. "
+                        "Write click X Y NAME with spaces, without brackets or commas."
+                    )
+                else:
+                    compact.append(f"{line} (rejected {count} times)")
+            history = compact
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
@@ -1306,6 +1341,16 @@ class ModelCalls:
                 )
             else:
                 pass
+        elif not DESKTOP and any(
+            not 0 <= action[axis] <= 1000
+            for axis in ("x", "y", "to_x", "to_y")
+            if axis in action
+        ):
+            return {
+                "action": "unreadable",
+                **({"off_grid": True} if STYLE == "line" else {}),
+                "message": "Outside the 0-1000 grid. This action did not run. Use coordinates relative to the screenshot.",
+            }
         else:
             pass
         return action

@@ -43,7 +43,12 @@ from gateway.desktop.macos_input import (
     window_frames,
 )
 from gateway.desktop.observation import NativeCapture
-from gateway.desktop.page_answer import PAGE_HANG_S, ClickedPage, page_answers
+from gateway.desktop.page_answer import (
+    PAGE_HANG_S,
+    ClickedPage,
+    focus_web_pages,
+    page_answers,
+)
 from gateway.desktop.screen_stream import STREAM_FPS, ScreenStream
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
 from gateway.desktop.window_list import describe_windows
@@ -57,6 +62,7 @@ from gateway.executor.actions import (
     presses_enter,
     presses_focused,
     risky_control,
+    shortcut_tokens,
 )
 from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
 from gateway.executor.checks import Unanswered
@@ -86,6 +92,21 @@ SETTLE_S = 0.4
 KEY_SETTLE_S = 0.12
 # Keys that can open or close something; any other single key (a game's number or arrow) settles fast.
 SLOW_KEYS = ("enter", "return", "numpadenter", "tab", "escape", "esc")
+# Keyboard keys that activate a control or delete content on a hanging Chromium page; arrows, Escape and Command shortcuts pass through.
+WAIT_KEYS = frozenset(
+    (
+        "enter",
+        "return",
+        "numpadenter",
+        "space",
+        " ",
+        "tab",
+        "backspace",
+        "delete",
+        "forwarddelete",
+    )
+)
+COMMAND_MODIFIERS = frozenset(("cmd", "command", "meta"))
 # Note (Jiaxin Deng): Chromium shows text set through accessibility in its address bar but does not take it as
 # input, so Return opens nothing; a paste goes through its own editing path.
 # How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
@@ -665,6 +686,23 @@ class CheckInput(Protocol):
     def __call__(self) -> None: ...
 
 
+def waits_for_page_answer(action: dict[str, object]) -> bool:
+    """Whether a keyboard action should wait for a recently clicked Chromium page to answer."""
+    kind = action["action"]
+    if kind == "enter":
+        return True
+    elif kind in ("key", "press_key", "hold"):
+        tokens = shortcut_tokens(str(action.get("key", "")))
+        if not tokens:
+            return False
+        elif any(token in COMMAND_MODIFIERS for token in tokens[:-1]):
+            return False
+        else:
+            return bool(set(tokens) & WAIT_KEYS)
+    else:
+        return False
+
+
 class DesktopPage:
     url = "desktop://macos"
     permissions_valid = True
@@ -672,6 +710,9 @@ class DesktopPage:
     last_display_id: int | None = None
     # What the last foreground() read, so that the list of windows needs no read of its own.
     last_look: tuple[Target, list[dict]] | None = None
+    last_dispatch: float = 0.0
+    action_generation: int = 0
+    dispatching: bool = False
     # The target of the last click, while nothing but typing has followed it.
     typing_target: Target | None = None
     typing_deadline: float = 0
@@ -688,7 +729,7 @@ class DesktopPage:
         self.asked: set[int] = set()
         self.building: set[int] = set()
         self.focused_fields: deque[ax.TextFieldPlace] = deque(maxlen=FOCUSED_FIELDS)
-        self.clicked: dict[int, ClickedPage] = {}
+        self.clicked: dict[tuple[int, int], ClickedPage] = {}
         if not AX.AXIsProcessTrusted():
             raise RuntimeError("Allow Accessibility for the launching app and restart")
         if not Q.CGPreflightScreenCaptureAccess():
@@ -958,8 +999,11 @@ class DesktopPage:
     async def elements(
         self, target: Target, *, deadline: float | None = None
     ) -> list[ax.Control]:
-        if target.pid in self.clicked:
-            self.clicked[target.pid].seen = True
+        window_key = (target.pid, target.window)
+        if window_key in self.clicked:
+            self.clicked[window_key].seen = True
+        else:
+            pass
         started = time.monotonic()
         calls = [0]
         token = ax.AX_CALLS.set(calls)
@@ -1750,10 +1794,14 @@ class DesktopPage:
                 raise PlaywrightError(
                     f"Safari did not answer, so nothing was {verb}. Wait, then look again."
                 )
+            else:
+                pass
 
         def safari_answers_keyboard(verb: str) -> None:
             if bundle_id(target.pid) != APP_IDS["safari"]:
                 return
+            else:
+                pass
             error, _ = AX.AXUIElementCopyAttributeValue(
                 AX.AXUIElementCreateApplication(target.pid), "AXFocusedUIElement", None
             )
@@ -1761,37 +1809,142 @@ class DesktopPage:
                 raise PlaywrightError(
                     f"Safari did not answer, so nothing was {verb}. Wait, then look again."
                 )
+            else:
+                pass
             check_input()
 
         async def page_is_ours() -> None:
             """Check the browser after the hover, before dispatching the press."""
+            page = None
             if is_chromium(target.pid):
-                page = self.clicked.setdefault(target.pid, ClickedPage())
+                page = self.clicked.setdefault(
+                    (target.pid, target.window), ClickedPage()
+                )
                 point = target.point(action["x"], action["y"])
                 answers = await page_answers(target.pid, point, page, check_input)
+                expired = page.pressed_at < time.monotonic() - PAGE_HANG_S
+                if answers is False and expired:
+                    answers = page.telling = None
+                else:
+                    pass
+                if not (answers or (answers is None and (seen or expired))):
+                    raise PlaywrightError(
+                        "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
+                    )
+                else:
+                    pass
+            elif bundle_id(target.pid) == APP_IDS["safari"]:
+                safari_answers_point(target.point(action["x"], action["y"]), "pressed")
+            else:
+                pass
+            await still_ours()
+            if page is not None:
+                # Before the press, as the app may not confirm one that it did.
+                page.pressed_at, page.seen = time.monotonic(), False
+            else:
+                pass
+
+        async def drag_is_ours() -> None:
+            page = None
+            if is_chromium(target.pid):
+                page = self.clicked.setdefault(
+                    (target.pid, target.window), ClickedPage()
+                )
+                start = target.point(action["x"], action["y"])
+                end = target.point(action["to_x"], action["to_y"])
+                answers = await page_answers(
+                    target.pid,
+                    start,
+                    page,
+                    check_input,
+                    fallback_point=end,
+                )
                 if (
                     answers is False
                     and page.pressed_at < time.monotonic() - PAGE_HANG_S
                 ):
                     answers = page.telling = None
-                if not (answers or (answers is None and seen)):
+                else:
+                    pass
+                if answers is False:
                     raise PlaywrightError(
                         "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
                     )
-                # Before the press, as the app may not confirm one that it did.
-                page.pressed_at, page.seen = time.monotonic(), False
+                else:
+                    pass
             elif bundle_id(target.pid) == APP_IDS["safari"]:
-                safari_answers_point(target.point(action["x"], action["y"]), "pressed")
-            await still_ours()
-
-        async def drag_is_ours() -> None:
-            if bundle_id(target.pid) == APP_IDS["safari"]:
                 for point in (
                     target.point(action["x"], action["y"]),
                     target.point(action["to_x"], action["to_y"]),
                 ):
                     safari_answers_point(point, "dragged")
+            else:
+                pass
             await still_ours()
+            if page is not None:
+                page.pressed_at, page.seen = time.monotonic(), False
+            else:
+                pass
+
+        async def key_page_is_ours(record_press: bool, verb: str) -> ClickedPage | None:
+            """Wait until a recently clicked Chromium web page with a known control has reacted."""
+            if not is_chromium(target.pid):
+                return None
+            else:
+                pass
+            page = self.clicked.get((target.pid, target.window))
+            if (
+                page is None
+                or page.telling is None
+                or page.pressed_at < time.monotonic() - PAGE_HANG_S
+            ):
+                return None
+            else:
+                pass
+            focus_before = ax.focus(target.pid)
+            focus_pages: list[AX.AXUIElementRef] = []
+            if focus_before is not None:
+                focus_pages, is_chrome = focus_web_pages(focus_before)
+                if not focus_pages and is_chrome:
+                    return None
+                else:
+                    pass
+            else:
+                pass
+            answers = await page_answers(
+                target.pid,
+                None,
+                page,
+                check_input,
+                focus=focus_before,
+                focus_pages=focus_pages,
+                window_bounds=target.bounds,
+                for_keyboard=True,
+            )
+            if answers is False and page.pressed_at < time.monotonic() - PAGE_HANG_S:
+                answers = page.telling = None
+            else:
+                pass
+            if answers is False:
+                raise PlaywrightError(
+                    f"The page has not reacted since the last click, so nothing was {verb}; wait, then look again"
+                )
+            else:
+                pass
+            await still_ours()
+            current_focus = ax.focus(target.pid)
+            approved_focus = (
+                expected_text_focus if expected_text_focus is not None else focus_before
+            )
+            if current_focus != approved_focus and not (
+                accept_rebuilt_field
+                and approved_focus is not None
+                and self.is_rebuilt_focus(approved_focus, current_focus)
+            ):
+                raise PlaywrightError("Keyboard focus changed; action cancelled")
+            else:
+                pass
+            return page if record_press else None
 
         async with self.pointer_guard(target, action):
             await still_ours()
@@ -1801,6 +1954,7 @@ class DesktopPage:
                 await self.paste_unseen(target, action["text"], check_input)
             elif is_typing:
                 safari_answers_keyboard("typed")
+                await key_page_is_ours(record_press=False, verb="typed")
                 was_rebuilt = await self.type_text(
                     target,
                     action["text"],
@@ -1811,6 +1965,13 @@ class DesktopPage:
                 return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
                 safari_answers_keyboard("pressed")
+                pressed_page = (
+                    await key_page_is_ours(
+                        record_press=presses_focused(action), verb="pressed"
+                    )
+                    if waits_for_page_answer(action)
+                    else None
+                )
                 current_focus = ax.focus(target.pid)
                 ax.check_input(current_focus)
                 if (
@@ -1818,16 +1979,49 @@ class DesktopPage:
                     and current_focus != expected_text_focus
                 ):
                     raise PlaywrightError("Keyboard focus changed; action cancelled")
+                else:
+                    pass
                 key = "Enter" if kind == "enter" else action["key"]
                 keypress(key)
+                if pressed_page is not None:
+                    pressed_page.pressed_at = time.monotonic()
+                    pressed_page.seen = kind == "press_key"
+                else:
+                    pass
             elif kind == "hold":
                 check_hold_time(action["ms"])
                 safari_answers_keyboard("pressed")
+                pressed_page = (
+                    await key_page_is_ours(
+                        record_press=presses_focused(action), verb="pressed"
+                    )
+                    if waits_for_page_answer(action)
+                    else None
+                )
                 ax.check_input(ax.focus(target.pid))
-                await hold(action["key"], action["ms"], check_target)
+                recorded_hold = False
+
+                def record_hold_press() -> None:
+                    nonlocal recorded_hold
+                    if pressed_page is not None and not recorded_hold:
+                        recorded_hold = True
+                        pressed_page.pressed_at, pressed_page.seen = (
+                            time.monotonic(),
+                            False,
+                        )
+                    else:
+                        pass
+
+                def check_hold_target() -> None:
+                    record_hold_press()
+                    check_target()
+
+                await hold(action["key"], action["ms"], check_hold_target)
+                record_hold_press()
             elif kind in ("click", "double_click"):
                 # From before this click, which can check twice.
-                seen = target.pid not in self.clicked or self.clicked[target.pid].seen
+                window_key = (target.pid, target.window)
+                seen = window_key not in self.clicked or self.clicked[window_key].seen
                 double = kind == "double_click"
                 # Control means "add this one" as in the browser: a real Control-click is a right click on a Mac.
                 held = [

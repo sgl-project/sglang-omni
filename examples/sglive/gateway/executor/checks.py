@@ -43,6 +43,7 @@ from gateway.executor.page_scripts import (
     PRESS_TARGET_JS,
     PRESSED_JS,
     PRESSES_BUTTON_JS,
+    READ_ICON_JS,
     SNAP_JS,
     TEXT_INPUTS,
 )
@@ -410,12 +411,20 @@ class PageChecks:
             return (
                 risky
                 or checkout
-                or not first_click.get("target")
-                or not action.get("target")
+                or bool(first_click.get("target")) != bool(action.get("target"))
                 or not same_target(first_click, action)
             )
         else:
             return risky or checkout
+
+    async def read_icon(self, action: dict) -> JSHandle | None:
+        """The button at a click and its icon, to tell whether a button without a name is still the same one."""
+        element = await self.innermost(*self.pixel(action))
+        if element is None:
+            return None
+        icon = await element.evaluate_handle(READ_ICON_JS)
+        self.handles.append(icon)
+        return icon
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
         """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
@@ -1144,7 +1153,16 @@ class PageChecks:
             await self.may_act.wait()
 
     def pixel(self, action: dict) -> tuple[float, float]:
+        width, height = self.image_size
+        x, y = action["x"], action["y"]
+        # The grid includes its bottom-right corner. DOM coordinates stop before width and height.
+        edge = (
+            1000 in (x, y)
+            and not DESKTOP
+            and STYLE != "tick"
+            and not self.pixel_coordinates
+        )
         return (
-            action["x"] / 1000 * self.image_size[0],
-            action["y"] / 1000 * self.image_size[1],
+            width - 1 if edge and x == 1000 else x / 1000 * width,
+            height - 1 if edge and y == 1000 else y / 1000 * height,
         )

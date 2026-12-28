@@ -476,6 +476,9 @@ async function run() {
   emit({ type: "user_text", text: "打开文档", partial: true });
   assert.equal(getElement("heard").textContent, "打开文档");
   assert.equal(getElement("captions").children.length, 0);
+  emit({ type: "phase", phase: "routing" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在理解指令…");
   emit({ type: "user_text", text: "打开文档", partial: false });
   assert.equal(getElement("captions").children.length, 1);
   emit({ type: "task", text: "打开文档", route: "look" });
@@ -497,6 +500,8 @@ async function run() {
   assert.equal(taskState(), "working");
   emit({ type: "ignored", text: "打开日历", reason: "interrupted_by_speech" });
   emit({ type: "speech_started" });
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在识别语音…");
   emit({ type: "ignored", text: "", reason: "no_speech" });
   assert.match(getElement("captions").children.at(-1).textContent, /麦克风.*打开日历/);
   assert.equal(taskState(), "working");
@@ -731,6 +736,17 @@ emitAt(9, { type: "user_text", text: "嗯", partial: false });
 emitAt(9.1, { type: "ignored", text: "嗯" });
 emitAt(10.64, { type: "done", status: "completed", answer: "" });
 assert.equal(shown(), "任务完成 · 2 步 · 8.6 秒");
+
+// Listen-ahead performs the first action without an id. Feedback updates the second row in place.
+emitAt(20, { type: "user_text", text: "点击两盏灯" });
+emitAt(21, { type: "task", text: "点击两盏灯", route: "look" });
+emitAt(22, { type: "action", from_draft: true, step: -1, action: click, status: "succeeded" });
+emitAt(23, { type: "action_started", action_id: 1, action: click });
+emitAt(24, { type: "action", action_id: 1, action: click, status: "succeeded" });
+emitAt(25, { type: "action_feedback", action_id: 1, status: "no_effect" });
+emitAt(26, { type: "done", status: "completed", answer: "" });
+assert.equal(getElement("activity").children.length, 2);
+assert.equal(shown(), "任务完成 · 2 步 · 6.0 秒");
 
 // The next task counts from its own words, and an answer without an action has no steps to show.
 emitAt(60, { type: "user_text", text: "几点了", partial: false });
@@ -1428,6 +1444,29 @@ class ClientPlaybackClockTest(unittest.TestCase):
     def test_model_subtitles_and_question_bound_replies(self) -> None:
         self.assertEqual(
             self.run_client_harness(DIALOGUE_SCENARIO_JS), {"passed": True}
+        )
+
+    def test_carried_caption_replaces_only_its_own_final_text(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+const say = (text, caption_id, partial = false) => emit({type: "user_text", text, caption_id, partial});
+const rows = () => getElement("captions").children.map(line => line.textContent);
+say("往上。", 1);
+emit({type: "front_text", text: "…"});
+say("往上，改成往下。", 1, true);
+const first = rows();
+say("往上，改成往下。", 1);
+say("往上，改成往下。", 2);
+say("往上。");
+console.log(JSON.stringify([first, rows()]));
+"""
+            ),
+            [
+                ["你：往上。", "…"],
+                ["你：往上，改成往下。", "…", "你：往上，改成往下。", "你：往上。"],
+            ],
         )
 
     def test_dictation_returns_to_listening_without_losing_new_speech(self) -> None:
