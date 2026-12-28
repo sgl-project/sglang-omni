@@ -278,7 +278,7 @@ jobs:
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o-4_5
           fi
           if [[ "${OMNI_CI_MODEL}" == "minicpmo5" ]]; then
-            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o_5_5
+            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o-5_5
           fi
           # The DSpark draft serves MiniCPM-o 4.5 only; 5.5's hybrid backbone does not support it.
           if [[ "${RUN_OMNI}" == "true" && "${OMNI_CI_MODEL}" == "minicpmo" ]]; then

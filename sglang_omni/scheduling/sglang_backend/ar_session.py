@@ -149,10 +149,7 @@ def additional_kv_slots(
 class SessionPrefillAdder(PrefillAdder):
     """Mark the session unit that SGLang's prefill KV budget refuses while nothing is running."""
 
-    def add_one_req(
-        self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
-    ) -> AddReqResult:
-        result = super().add_one_req(req, has_chunked_req, truncation_align_size)
+    def mark_kv_admission_refused(self, req: Req, result: AddReqResult) -> None:
         if req.session is not None and req.session.streaming:
             # Note (Junnan Li): Sessions keep their KV until they close, so waiting frees nothing for a unit refused with no request running or admitted.
             req.omni_data.kv_admission_refused = (
@@ -162,6 +159,12 @@ class SessionPrefillAdder(PrefillAdder):
             )
         else:
             pass
+
+    def add_one_req(
+        self, req: Req, has_chunked_req: bool, truncation_align_size: int | None
+    ) -> AddReqResult:
+        result = super().add_one_req(req, has_chunked_req, truncation_align_size)
+        self.mark_kv_admission_refused(req, result)
         return result
 
 

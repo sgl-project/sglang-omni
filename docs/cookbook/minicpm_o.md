@@ -150,7 +150,7 @@ A client may declare the function in `session.tools` along with its other settin
 
 ## Full-duplex Agent (FC)
 
-The full-duplex protocol above is the continuous-stream protocol: the model listens and speaks in one-second units, and on Realtime-Venus checkpoints it can hand a task to the client with the built-in `delegate` call. [MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5.5) Omni Agent checkpoints add a tool-calling loop to the same endpoint with the FC slot protocol. In each one-second unit the thinker writes a spoken slot and a non-spoken slot; a tool call written in the non-spoken slot is executed by the client, and its output is fed into a later unit.
+The full-duplex protocol above is the continuous-stream protocol: the model listens and speaks in one-second units, and on Realtime-Venus checkpoints it can hand a task to the client with the built-in `delegate` call. [MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) Omni Agent checkpoints add a tool-calling loop to the same endpoint with the FC slot protocol. In each one-second unit the thinker writes a spoken slot and a non-spoken slot; a tool call written in the non-spoken slot is executed by the client, and its output is fed into a later unit.
 
 Use the ordinary full-duplex protocol for conversation, narration and Realtime-Venus delegated tasks. Use the FC agent protocol when the model must choose and call client tools, read their outputs, and keep speaking in the same stream. The two protocols are not interchangeable. FC needs a checkpoint whose tokenizer carries the FC slot tokens (`<ai_non_spoken_slot>`, `<input_event_slot>`, `<tool_call>` and the related tokens) and a deployment whose sampling sets `duplex_protocol: fc`. The deployment setting decides whether the server accepts client tool schemas in `session.tools`; a deployment without it refuses tools other than `delegate` and serves the chat protocol unless a session overrides its sampling.
 
@@ -167,9 +167,9 @@ The configuration uses `MiniCPMODuplexPipelineConfig`:
 
 ```yaml
 config_cls: MiniCPMODuplexPipelineConfig
-model_path: /path/to/MiniCPM-o-5.5
+model_path: /path/to/MiniCPM-o-5_5
 max_sessions: 2
-reference_audio: /path/to/MiniCPM-o-5.5/assets/HT_ref_audio.wav
+reference_audio: /path/to/MiniCPM-o-5_5/assets/HT_ref_audio.wav
 window:
   sliding_window_mode: basic
   basic_window_high_tokens: 8000

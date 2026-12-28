@@ -119,6 +119,9 @@ class StateSlotAdmissionMixin:
     def add_one_req(self, req, has_chunked_req, truncation_align_size):
         verdict = self.omni_state_slot_admission(req)
         if verdict is not AddReqResult.CONTINUE:
+            mark_refused = getattr(self, "mark_kv_admission_refused", None)
+            if mark_refused is not None:
+                mark_refused(req, verdict)
             return verdict
         else:
             pass

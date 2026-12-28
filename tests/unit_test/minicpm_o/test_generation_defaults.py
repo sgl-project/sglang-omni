@@ -55,10 +55,10 @@ def test_read_generation_config_resolves_a_hub_repo_id(
 
     monkeypatch.setattr(generation_defaults, "hf_hub_download", fake_download)
 
-    assert generation_defaults.read_generation_config("openbmb/MiniCPM-o_5_5") == (
+    assert generation_defaults.read_generation_config("openbmb/MiniCPM-o-5_5") == (
         CHECKPOINT_GENERATION_CONFIG
     )
-    assert calls == [("openbmb/MiniCPM-o_5_5", "generation_config.json")]
+    assert calls == [("openbmb/MiniCPM-o-5_5", "generation_config.json")]
 
 
 def test_read_generation_config_ignores_a_missing_hub_file(monkeypatch) -> None:

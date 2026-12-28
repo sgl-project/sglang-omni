@@ -187,7 +187,7 @@ Every job runs the selected model unless noted otherwise. A job named "Talker" a
 | --- | --- | --- |
 | `run-qwen3-omni-30b-a3b-instruct` | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | Yes |
 | `run-minicpm-o-4.5` | `openbmb/MiniCPM-o-4_5` | Yes |
-| `run-minicpm-o-5.5` | `openbmb/MiniCPM-o_5_5` | No |
+| `run-minicpm-o-5.5` | `openbmb/MiniCPM-o-5_5` | No |
 
 MiniCPM-o 4.5 runs as two one-GPU data-parallel workers behind the router. MiniCPM-o 5.5 is a 35B-A3B hybrid model that needs both H100s: one worker runs the thinker at tensor parallel size 2 with `downsample_mode` set to `4x`. MiniCPM-o 5.5 has no H100 calibration baseline yet. Its thresholds reuse the MiniCPM-o 4.5 reference numbers as uncalibrated placeholders: the stages collect metrics and reach an explicit calibration gate instead of gating on the placeholder thresholds, and only its model label selects it.
 

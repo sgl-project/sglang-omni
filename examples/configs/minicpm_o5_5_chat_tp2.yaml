@@ -2,7 +2,7 @@
 # MiniCPM-o 5.5 simplex multimodal chat (text output) with a TP=2 thinker.
 # The thinker shards across two GPUs; preprocessing and the encoders share GPU 0.
 config_cls: MiniCPMOPipelineConfig
-model_path: /path/to/MiniCPM-o-5.5
+model_path: /path/to/MiniCPM-o-5_5
 # 4x matches the Vision evaluation setup; remove this line for the default 16x.
 downsample_mode: "4x"
 stages:

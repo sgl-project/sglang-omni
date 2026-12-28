@@ -159,8 +159,8 @@ def test_checkpoint_uses_hybrid_backbone_resolves_a_hub_repo_id(
 
     monkeypatch.setattr(hf_config, "AutoConfig", FakeAutoConfig)
 
-    assert checkpoint_uses_hybrid_backbone("openbmb/MiniCPM-o_5_5") is True
-    assert calls == [("openbmb/MiniCPM-o_5_5", {})]
+    assert checkpoint_uses_hybrid_backbone("openbmb/MiniCPM-o-5_5") is True
+    assert calls == [("openbmb/MiniCPM-o-5_5", {})]
 
 
 def test_checkpoint_uses_hybrid_backbone_handles_an_unresolvable_local_path(

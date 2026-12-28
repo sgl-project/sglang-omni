@@ -5,7 +5,7 @@ import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
 import { SMPLX_MOTION, SkeletonView } from "./smplx_motion.js";
 
-const JITTER_MS = 900;
+const JITTER_MS = 300;
 const STATUS_POLL_MS = 5000;
 const SESSION_CAP_S = window.DEMO_SESSION_CAP_S || null;
 // RMS below the floor reads as silence; above it the level rises to 1 at about -14 dBFS.
@@ -332,23 +332,28 @@ async function ensurePlayback(rate) {
 }
 
 // Sub-second streaming units stall on every network hiccup, so they get a deeper adaptive jitter buffer.
-// Native 1 s units start with about one unit of buffer; a stall raises it further. Neither profile
-// drops queued reply audio unless a low-latency skip policy is explicitly configured.
 const STREAMING_UNIT_MS = 500;
-const NATIVE_MAX_JITTER_MS = 3000;
-const REPLY_MAX_MS = 60000;
-const REPLY_KEEP_MS = 45000;
-const NATIVE_PLAYBACK = { jitterMs: JITTER_MS, maxJitterMs: NATIVE_MAX_JITTER_MS, maxMs: REPLY_MAX_MS, keepMs: REPLY_KEEP_MS, catchUp: { slow: 0.2, fast: 0.7, skip: null, slowRate: 1.12, fastRate: 1.25 } };
-const STREAMING_PLAYBACK = { jitterMs: 400, maxJitterMs: 900, maxMs: REPLY_MAX_MS, keepMs: REPLY_KEEP_MS, catchUp: { slow: 0.5, fast: 1.0, skip: null, slowRate: 1.06, fastRate: 1.12 } };
-const TURN_BASED_PLAYBACK = { jitterMs: 300, maxJitterMs: 900, maxMs: REPLY_MAX_MS, keepMs: REPLY_KEEP_MS, catchUp: { slow: 0.2, fast: 0.7, skip: null, slowRate: 1.12, fastRate: 1.25 } };
+const NATIVE_PLAYBACK = { jitterMs: JITTER_MS, maxJitterMs: JITTER_MS, maxMs: 2500, keepMs: 1500, catchUp: { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 } };
+const STREAMING_PLAYBACK = { jitterMs: 400, maxJitterMs: 900, maxMs: 3500, keepMs: 2200, catchUp: { slow: 0.5, fast: 1.0, skip: 2.0, slowRate: 1.06, fastRate: 1.12 } };
+// MiniCPM-o 5.5 starts with most of one 1 s unit buffered, adapts upward on underruns,
+// and keeps long replies intact unless a low-latency skip policy is explicitly configured.
+const MINICPMO55_NATIVE_PLAYBACK = { jitterMs: 900, maxJitterMs: 3000, maxMs: 60000, keepMs: 45000, catchUp: { slow: 0.2, fast: 0.7, skip: null, slowRate: 1.12, fastRate: 1.25 } };
+const MINICPMO55_STREAMING_PLAYBACK = { jitterMs: 400, maxJitterMs: 900, maxMs: 60000, keepMs: 45000, catchUp: { slow: 0.5, fast: 1.0, skip: null, slowRate: 1.06, fastRate: 1.12 } };
+
+function usesMiniCPMO55Playback() {
+  const model = String((settings.capabilities && settings.capabilities.model) || "").toLowerCase();
+  return model.includes("minicpm-o-5_5") || model.includes("minicpm-o-5.5");
+}
 
 function configurePlayback(unitMs, turnBased, controlPlayback) {
   if (!playbackNode) return;
   const samples = (ms) => Math.round((playbackContext.sampleRate * ms) / 1000);
   const nativeUnitSamples = Number.isFinite(unitMs) && unitMs > 0 ? samples(unitMs) : 0;
-  const { jitterMs, maxJitterMs, maxMs, keepMs, catchUp } = nativeUnitSamples > 0 && unitMs < STREAMING_UNIT_MS
-    ? STREAMING_PLAYBACK
-    : turnBased ? TURN_BASED_PLAYBACK : NATIVE_PLAYBACK;
+  const miniCPMO55 = !turnBased && usesMiniCPMO55Playback();
+  const profile = nativeUnitSamples > 0 && unitMs < STREAMING_UNIT_MS
+    ? miniCPMO55 ? MINICPMO55_STREAMING_PLAYBACK : STREAMING_PLAYBACK
+    : miniCPMO55 ? MINICPMO55_NATIVE_PLAYBACK : NATIVE_PLAYBACK;
+  const { jitterMs, maxJitterMs, maxMs, keepMs, catchUp } = profile;
   playbackNode.port.postMessage({ type: "config", initialSamples: samples(jitterMs), maxJitterSamples: samples(maxJitterMs), maxSamples: samples(maxMs), keepSamples: samples(keepMs), catchUp, nativeUnitSamples, turnBased, controlPlayback });
 }
 
@@ -390,6 +395,7 @@ function pcm16ToFloat(bytes, sourceRate, targetRate) {
 
 function sessionListeners(activeSession) {
   let boundPlaybackNode = null;
+  let afterPause = false;
   let skippedMs = 0;
   const canPresent = () =>
     session === activeSession &&
@@ -484,12 +490,24 @@ function sessionListeners(activeSession) {
         else playbackNode.port.postMessage({ type: "flush", responseId: id });
         if (open) lastResponseId = id;
       }
-      // A native reply keeps its queued audio across a new response: only an explicit stop or cancel clears it.
+      if (!usesMiniCPMO55Playback()) {
+        // A new answer means whatever is still queued belongs to the previous one.
+        // note (Haoling Pu): After a response that ended on a pause the model's audio goes on in the next one, so what is queued still plays.
+        if (open && playbackNode && !activeSession.turnBased && !afterPause) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 0.5) });
+        afterPause = !open && status === "completed" && reason === "pause";
+      } else {
+        // A native MiniCPM-o 5.5 reply keeps its queued audio across a new response: only an explicit stop or cancel clears it.
+      }
       renderTranscript();
     },
     text: () => {
       awaitingText = false;
       renderTranscript();
+    },
+    unit: (unit) => {
+      // The model stopped talking (a unit without audio): what is still queued was
+      // generated before that decision, keep at most one unit of it.
+      if (!usesMiniCPMO55Playback() && canPresent() && unit && unit.decision === "listen" && playbackNode) playbackNode.port.postMessage({ type: "trim", keepSamples: Math.round(playbackContext.sampleRate * 1.0) });
     },
     drained: () => {},
     image: () => setButtons(),

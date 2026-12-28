@@ -1914,6 +1914,26 @@ class RealtimeAdapter(CoordinatorAdapter):
             raise
 
 
+FC_DEFAULT_INSTRUCTIONS = (
+    "You are operating in duplex Agent mode. The timeline is organized into units of "
+    "approximately one second. In the user_audio_slot, you receive the user's speech "
+    "for the current unit. When you need to speak, make a speak decision in the "
+    "ai_spoken_slot and generate the text to be spoken during the current unit; "
+    "otherwise, make a listen decision. In the ai_non_spoken_slot, you may generate "
+    "tool_call content, but you must not generate think content; if no additional "
+    "action is needed, generate no_action. In the input_event_slot, you receive tool "
+    "results or other independent event information. Unless there are other special "
+    "requirements, you must follow these interaction principles: you should not speak "
+    "while the user is speaking. You should begin replying to the user in the unit "
+    "where the user finishes expressing their intent. If the user's intent can be "
+    "answered without any tool call, you should only generate the text to be spoken "
+    "in the ai_spoken_slot. If the user's request requires a tool call to fulfill, "
+    "then in that same unit you should begin generating a short filler sentence in "
+    "the ai_spoken_slot to acknowledge the task, and at the same time begin "
+    "generating the tool call content in the ai_non_spoken_slot of that unit. "
+    "Speak using the voice in the following audio."
+)
+
 FC_SAMPLING_FIELDS = frozenset(
     {
         "duplex_protocol",
@@ -1950,39 +1970,44 @@ def build_realtime_deployment(
         if supports_fc or name not in FC_SAMPLING_FIELDS
     )
 
+    def request_for_session(session: dict[str, object]) -> OmniRequest:
+        sglang = session.get("sglang") or {}
+        if not isinstance(sglang, dict):
+            sglang = {}
+        sampling = {
+            **duplex_sampling_defaults(config),
+            **(sglang.get("sampling") or {}),
+        }
+        default_instructions = (
+            FC_DEFAULT_INSTRUCTIONS
+            if sampling.get("duplex_protocol") == "fc"
+            else "Streaming Omni Conversation."
+        )
+        params: dict[str, object] = {
+            "instructions": session.get("instructions") or default_instructions,
+            **sampling,
+            **{
+                field: reference.data
+                for field in ("reference_audio", "tts_reference_audio")
+                if (reference := sglang.get(field)) is not None
+            },
+            "max_slice_nums": sglang.get(
+                "max_slice_nums", config.vision.max_slice_nums
+            ),
+            **(
+                {"post_audio_instructions": sglang["post_audio_instructions"]}
+                if sglang.get("post_audio_instructions") is not None
+                else {}
+            ),
+            **({"tools": session["tools"]} if session.get("tools") else {}),
+            "stack_frames": sglang.get("stack_frames", 1),
+        }
+        return OmniRequest(None, params=params)
+
     def factory(session_limits: SessionLimits | None = None) -> RealtimeAdapter:
         adapter = RealtimeAdapter(
             client,
-            request_builder=lambda session: OmniRequest(
-                None,
-                params={
-                    "instructions": session.get("instructions")
-                    or "Streaming Omni Conversation.",
-                    **duplex_sampling_defaults(config),
-                    **session.get("sglang", {}).get("sampling", {}),
-                    **{
-                        field: reference.data
-                        for field in ("reference_audio", "tts_reference_audio")
-                        if (reference := session.get("sglang", {}).get(field))
-                        is not None
-                    },
-                    "max_slice_nums": session.get("sglang", {}).get(
-                        "max_slice_nums", config.vision.max_slice_nums
-                    ),
-                    **(
-                        {
-                            "post_audio_instructions": session["sglang"][
-                                "post_audio_instructions"
-                            ]
-                        }
-                        if session.get("sglang", {}).get("post_audio_instructions")
-                        is not None
-                        else {}
-                    ),
-                    **({"tools": session["tools"]} if session.get("tools") else {}),
-                    "stack_frames": session.get("sglang", {}).get("stack_frames", 1),
-                },
-            ),
+            request_builder=request_for_session,
             output_converter=OutputConverter(),
             deliver_partial_audio=config.speech.deliver_partial_audio,
             defer_output_conversion=(
@@ -1995,8 +2020,6 @@ def build_realtime_deployment(
         )
         if config.sampling.duplex_protocol == "fc":
             adapter.barge_in_detector = BargeInDetector()
-        else:
-            pass
         return adapter
 
     image_frames_per_unit = tuple(

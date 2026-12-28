@@ -570,6 +570,17 @@ class OmniBeamCoordinator(BeamCoordinator):
                 continue
             else:
                 pass
+            # A leader still in the waiting queue has not been admitted, so its
+            # group must not reserve slots against other waiting candidates.
+            kv = getattr(leader, "kv", None) if leader is not None else None
+            if (
+                kv is not None
+                and not getattr(kv, "holds_kv", True)
+                and getattr(kv, "req_pool_idx", None) is None
+            ):
+                continue
+            else:
+                pass
             leader_slots = (
                 request_state_slots_needed(self.req_to_token_pool, leader)
                 if leader is not None

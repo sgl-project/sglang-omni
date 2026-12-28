@@ -360,7 +360,7 @@ OMNI_CI_PRESETS: dict[str, OmniCiModelPreset] = {
     # Omni CI stages collect and report metrics without gating on them.
     "minicpmo5": OmniCiModelPreset(
         name="minicpmo5",
-        model_path="openbmb/MiniCPM-o_5_5",
+        model_path="openbmb/MiniCPM-o-5_5",
         reference_audio_field="audio.ref_audio",
         thresholds={
             "tts": OmniCiThresholdPreset(

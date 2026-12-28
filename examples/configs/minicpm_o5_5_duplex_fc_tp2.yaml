@@ -3,9 +3,9 @@
 # The thinker runs as one TP=2, EP=2 engine with one rank per GPU. GPU 0 also
 # hosts perception and speech beside thinker rank 0; GPU 1 hosts the talker alone.
 config_cls: MiniCPMODuplexPipelineConfig
-model_path: /path/to/MiniCPM-o-5.5
+model_path: /path/to/MiniCPM-o-5_5
 max_sessions: 2
-reference_audio: /path/to/MiniCPM-o-5.5/assets/ref_audio_en.wav
+reference_audio: /path/to/MiniCPM-o-5_5/assets/ref_audio_en.wav
 window:
   sliding_window_mode: basic
   basic_window_high_tokens: 8000

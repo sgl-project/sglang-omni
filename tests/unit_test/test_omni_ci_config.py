@@ -41,7 +41,7 @@ def test_minicpmo5_selects_the_5_5_checkpoint() -> None:
 
     assert name == "minicpmo5"
     assert preset.name == "minicpmo5"
-    assert preset.model_path == "openbmb/MiniCPM-o_5_5"
+    assert preset.model_path == "openbmb/MiniCPM-o-5_5"
     assert preset.reference_audio_field == "audio.ref_audio"
     assert preset.is_minicpmo
     assert OMNI_CI_PRESETS["minicpmo"].is_minicpmo
@@ -163,7 +163,7 @@ def test_minicpmo5_fixture_launches_one_tp2_worker_for_text(
     assert launch["num_workers"] == 1
     assert launch["num_gpus_per_worker"] == 2
     assert launch["model_name"] == "minicpmo5"
-    assert launch["model_path"] == "openbmb/MiniCPM-o_5_5"
+    assert launch["model_path"] == "openbmb/MiniCPM-o-5_5"
     assert launch["router_topology"] is CiRouterTopology.OMNI_TEXT
     args = shlex.split(str(launch["worker_extra_args"]))
     assert "--text-only" in args
@@ -229,7 +229,7 @@ def test_omni_ci_prefetches_minicpmo5_without_the_4_5_dspark_draft() -> None:
     lines = (REPO_ROOT / ".github/workflows/omni-ci.yaml").read_text().splitlines()
 
     minicpmo5_index = next(
-        index for index, line in enumerate(lines) if "openbmb/MiniCPM-o_5_5" in line
+        index for index, line in enumerate(lines) if "openbmb/MiniCPM-o-5_5" in line
     )
     assert '"minicpmo5"' in preceding_condition(lines, minicpmo5_index)
 

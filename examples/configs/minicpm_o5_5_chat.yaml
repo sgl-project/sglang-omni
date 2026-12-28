@@ -3,7 +3,7 @@
 # The 35B-A3B hybrid backbone needs about 72 GB for BF16 weights; for 80 GB cards
 # use minicpm_o5_5_chat_tp2.yaml instead.
 config_cls: MiniCPMOPipelineConfig
-model_path: /path/to/MiniCPM-o-5.5
+model_path: /path/to/MiniCPM-o-5_5
 # 4x matches the Vision evaluation setup; remove this line for the default 16x.
 downsample_mode: "4x"
 stages:

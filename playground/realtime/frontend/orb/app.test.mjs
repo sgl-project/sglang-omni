@@ -255,13 +255,13 @@ test("reused nodes restore each granted profile and attribute status only to its
     const node = app.nodes[0];
     const configuration = node.messages.findLast((message) => message.type === "config");
     const streaming = unitMilliseconds === 200;
-    assert.equal(configuration.initialSamples, streaming ? 19200 : 43200);
-    assert.equal(configuration.maxJitterSamples, streaming ? 43200 : 144000);
-    assert.equal(configuration.maxSamples, 2880000);
-    assert.equal(configuration.keepSamples, 2160000);
+    assert.equal(configuration.initialSamples, streaming ? 19200 : 14400);
+    assert.equal(configuration.maxJitterSamples, streaming ? 43200 : 14400);
+    assert.equal(configuration.maxSamples, streaming ? 168000 : 120000);
+    assert.equal(configuration.keepSamples, streaming ? 105600 : 72000);
     assert.deepEqual({ ...configuration.catchUp }, streaming
-      ? { slow: 0.5, fast: 1.0, skip: null, slowRate: 1.06, fastRate: 1.12 }
-      : { slow: 0.2, fast: 0.7, skip: null, slowRate: 1.12, fastRate: 1.25 });
+      ? { slow: 0.5, fast: 1.0, skip: 2.0, slowRate: 1.06, fastRate: 1.12 }
+      : { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 });
     assert.equal(configuration.nativeUnitSamples, streaming ? 9600 : 48000);
     const generation = node.messages.findLast((message) => message.type === "reset").generation;
     if (previousSession) {
@@ -296,6 +296,7 @@ test("reused nodes restore each granted profile and attribute status only to its
 
 test("backend switches preserve turn-based buffered replies and restore native catch-up", async () => {
   const app = createApp();
+  app.run("settings.capabilities = { model: 'openbmb/MiniCPM-o-5_5' }");
   for (const [interaction, unitMilliseconds] of [["turn_based", 200], ["native", 1000], ["turn_based", 1000], ["native", 200], ["turn_based", 200]]) {
     await app.connect();
     const socket = app.sockets.at(-1);
@@ -391,6 +392,7 @@ test("speech still queued when a native reply ends on a pause plays on in the ne
   const speechSample = 0x2020 / 32768;
   for (const reason of ["pause", "stop"]) {
     const app = createApp();
+    app.run("settings.capabilities = { model: 'openbmb/MiniCPM-o-5_5' }");
     await app.connect();
     const socket = app.sockets[0];
     socket.open();

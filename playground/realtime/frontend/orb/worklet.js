@@ -47,18 +47,18 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     super();
     const config = options.processorOptions || {};
     this.initialSamples = config.initialSamples || Math.round(sampleRate * 0.3);
-    this.maxSamples = config.maxSamples || Math.round(sampleRate * 60);
-    this.keepSamples = config.keepSamples || Math.round(sampleRate * 45);
+    this.maxSamples = config.maxSamples || Math.round(sampleRate * 2.5);
+    this.keepSamples = config.keepSamples || Math.round(sampleRate * 1.5);
     // Adaptive jitter target: each underrun raises it (up to maxJitterSamples),
     // a quiet stretch lowers it back. The default cap leaves headroom so a stall
     // does not leave playback stuck on the initial buffer.
     this.target = this.initialSamples;
-    this.maxJitterSamples = Math.round(sampleRate * 3);
+    this.maxJitterSamples = this.initialSamples;
     this.nativeUnitSamples = 0;
     this.turnBased = false;
     this.generation = null;
     this.sinceUnderrun = 0;
-    this.catchUp = { slow: 0.2, fast: 0.7, skip: null, slowRate: 1.12, fastRate: 1.25 };
+    this.catchUp = { slow: 0.2, fast: 0.7, skip: 1.5, slowRate: 1.12, fastRate: 1.25 };
     this.dropped = 0;
     this.rate = 1;
     this.frameLen = Math.round(sampleRate * 0.02);

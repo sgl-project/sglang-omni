@@ -3,7 +3,7 @@
 # The thinker shards across two GPUs; preprocessing, the encoders, the talker
 # and Code2Wav share GPU 0 and GPU 1 alongside the thinker ranks.
 config_cls: MiniCPMOSpeechPipelineConfig
-model_path: /path/to/MiniCPM-o-5.5
+model_path: /path/to/MiniCPM-o-5_5
 # 4x matches the Vision evaluation setup; remove this line for the default 16x.
 downsample_mode: "4x"
 stages:
