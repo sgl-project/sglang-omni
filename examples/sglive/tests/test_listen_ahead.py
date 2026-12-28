@@ -26,6 +26,7 @@ PAGE = """<input id=name placeholder=Name style="position:absolute;left:100px;to
 <button id=send style="position:absolute;left:100px;top:300px" onclick="document.title='sent'">Send</button>
 <form method=post onsubmit="event.preventDefault();document.title='submitted'">
 <input type=submit id=submit value=Submit style="position:absolute;left:100px;top:500px"></form>
+<button id=spaced style="position:absolute;left:100px;top:600px">发 送</button>
 <script>window.clicks=[];document.addEventListener('click',e=>window.clicks.push(e.target.id),true)</script>"""
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
@@ -622,6 +623,7 @@ def test_refused_draft_leaves_the_speculative_step_in_place(
         ("#submit", "click {x} {y} Submit", False),
         ("#send", "click {x} {y} Pay now", True),
         ("#send", "key Enter", True),
+        ("#spaced", "click {x} {y} 发送", False),
     ],
 )
 def test_draft_never_performs_a_risky_action(
@@ -1072,6 +1074,7 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
     class StubTabs:
         page = StubPage()
         index = 0
+        dialogs = ()
 
         def follow(self) -> None:
             return None

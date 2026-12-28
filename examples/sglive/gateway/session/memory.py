@@ -1,4 +1,4 @@
-"""Bounded session memory: what the executor is told about the session so far, and the newest of it for the router."""
+"""Bounded session memory with recent events and folded requests."""
 
 from __future__ import annotations
 
@@ -258,9 +258,40 @@ class SessionMemory:
                 lines.append(event.kind.value.format(event.text))
         return lines
 
+    @property
+    def is_settled(self) -> bool:
+        """Whether the newest request ran its course; after a stop or a question, the next words are likely about it."""
+        return bool(self.events) and self.events[-1].kind not in (
+            EventKind.INTERRUPTION,
+            EventKind.QUESTION,
+            EventKind.REPLY,
+        )
+
     def recent_lines(self) -> list[str]:
-        """The newest events alone, for the routing call: every request waits for it, and its time follows the prompt size."""
+        """The newest events plus earlier user instructions, for the routing call."""
+        recent = self.events[-self.recent_events :]
+        earlier_instructions = [
+            *[
+                request
+                for request in self.folded
+                if request.kind in (EventKind.INSTRUCTION, EventKind.DICTATION)
+            ],
+            *[
+                event
+                for event in self.events[: -self.recent_events]
+                if event.kind in (EventKind.INSTRUCTION, EventKind.DICTATION)
+            ],
+        ]
+        earlier_instructions.sort(key=lambda request: request.request_number)
+        instructions = [
+            (
+                request.kind.value.format(request.text)
+                if isinstance(request, Event)
+                else request.lines()[0]
+            )
+            for request in earlier_instructions[-3:]
+        ]
         return [
-            event.kind.value.format(event.text)
-            for event in self.events[-self.recent_events :]
+            *instructions,
+            *(event.kind.value.format(event.text) for event in recent),
         ]

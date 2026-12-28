@@ -4,9 +4,11 @@ import math
 import sys
 
 import AppKit
+from gateway.bar.fonts import bar_font, bar_points
 from gateway.bar.state import HINT_GAP, LINE_HEIGHT, PADDING, TITLE_GAP, TITLE_SIZE
 
-GUIDANCE_HEIGHT_POINTS = 17
+CAPTION_LINE_HEIGHT = bar_points(LINE_HEIGHT)
+GUIDANCE_HEIGHT_POINTS = bar_points(17)
 # The scroller is in the padding beside the text.
 SCROLLER_ROOM_POINTS = 12
 BASELINE_OFFSET_POINTS = 2
@@ -21,12 +23,13 @@ class ConfirmationContent:
         secondary: AppKit.NSColor,
     ) -> None:
         self.view = view
+        self.font = font
         self.guidance = AppKit.NSTextField.labelWithString_("")
-        self.guidance.setFont_(AppKit.NSFont.systemFontOfSize_(TITLE_SIZE))
+        self.guidance.setFont_(bar_font(TITLE_SIZE))
         self.guidance.setTextColor_(secondary)
         self.guidance.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         self.footer = AppKit.NSTextField.labelWithString_("")
-        self.footer.setFont_(AppKit.NSFont.systemFontOfSize_(TITLE_SIZE))
+        self.footer.setFont_(bar_font(TITLE_SIZE))
         self.footer.setTextColor_(foreground)
         self.scroll_view = AppKit.NSScrollView.alloc().initWithFrame_(((0, 0), (1, 1)))
         self.scroll_view.setBorderType_(AppKit.NSNoBorder)
@@ -46,8 +49,8 @@ class ConfirmationContent:
         self.action_view.setMaxSize_((sys.float_info.max, sys.float_info.max))
         paragraph = AppKit.NSMutableParagraphStyle.alloc().init()
         paragraph.setLineBreakMode_(AppKit.NSLineBreakByWordWrapping)
-        paragraph.setMinimumLineHeight_(LINE_HEIGHT)
-        paragraph.setMaximumLineHeight_(LINE_HEIGHT)
+        paragraph.setMinimumLineHeight_(CAPTION_LINE_HEIGHT)
+        paragraph.setMaximumLineHeight_(CAPTION_LINE_HEIGHT)
         self.paragraph = paragraph
         self.action_view.textContainer().setLineFragmentPadding_(0)
         self.action_view.textContainer().setWidthTracksTextView_(False)
@@ -130,8 +133,10 @@ class ConfirmationContent:
         self.action_view.setString_(action)
         text = self.action_view.textStorage()
         # Note (Jiaxin Deng): AppKit puts the letters at the lower end of a high line.
+        # It also gives a new text the font of the first letter before, which for Chinese is a substitute.
         text.addAttributes_range_(
             {
+                AppKit.NSFontAttributeName: self.font,
                 AppKit.NSParagraphStyleAttributeName: self.paragraph,
                 AppKit.NSBaselineOffsetAttributeName: BASELINE_OFFSET_POINTS,
             },
@@ -139,14 +144,16 @@ class ConfirmationContent:
         )
         self.action_view.setAccessibilityLabel_(action)
         text_height_points = self.wrap(text_width_points)
-        footer_height_points = LINE_HEIGHT + HINT_GAP if footer else 0
+        footer_height_points = CAPTION_LINE_HEIGHT + HINT_GAP if footer else 0
         inset_height_points = (
             2 * PADDING
-            + (LINE_HEIGHT + TITLE_GAP if guidance else 0)
+            + (CAPTION_LINE_HEIGHT + TITLE_GAP if guidance else 0)
             + footer_height_points
         )
         # In the middle of its line.
-        label_inset_points = PADDING + (LINE_HEIGHT - GUIDANCE_HEIGHT_POINTS) / 2
+        label_inset_points = (
+            PADDING + (CAPTION_LINE_HEIGHT - GUIDANCE_HEIGHT_POINTS) / 2
+        )
         container = self.action_view.textContainer()
         manager = self.action_view.layoutManager()
         self.height_points = min(

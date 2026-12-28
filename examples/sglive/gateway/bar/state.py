@@ -16,7 +16,11 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import BinaryIO, Literal, Protocol
 
+from gateway.bar.colors import COLORS
+
 LINE_CHARACTERS = 120
+# Why a task ended: the box shows it on several lines, and what to do comes last.
+NOTICE_CHARACTERS = 300
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
 MAX_TEXT_CHARACTERS = 10_000
@@ -34,6 +38,8 @@ BOX_MIN_HEIGHT = 120
 # As wide and with the letters of the live text of Voxt, and the lines as far apart as in its long answers (Voxt/internal/overlay/layout).
 BOX_WIDTH, BOX_MIN_WIDTH = 508, 330
 PADDING, TEXT_SIZE, TITLE_SIZE, LINE_HEIGHT = 16, 14, 12, 24
+# The text the user types gets this much room, first in width and then in lines, and then it scrolls.
+INPUT_WIDTH, INPUT_LINES = 540, 8
 # Under the title, over the hint at the lower end, and at the right of the text for the cross.
 TITLE_GAP, HINT_GAP, CROSS_ROOM = 8, 4, 48
 # The line beside the pointer is at most this wide.
@@ -47,7 +53,6 @@ BOX_EDGE, BOX_CORNER = 6, 12
 PILL_WIDTH, PILL_HEIGHT, CIRCLE = 112, 34, 28
 WAVE_BAR_WIDTH, WAVE_BAR_GAP = 2.4, 2.2
 WAVE_WEIGHTS = (0.55, 1.0, 0.82, 0.5)
-GLASS, TEXT, MUTED, VOICE_COLOR = "#1c1c1e", "#f5f5f7", "#a1a1aa", "#22d3ee"
 
 
 Rectangle = tuple[float, float, float, float]
@@ -56,7 +61,7 @@ ROW_NAME = re.compile(r"(.{1,40}?)(?:：|: )")
 # The two parts of an answer about the progress, in Chinese and in English.
 PROGRESS_PARTS = (("已汇报：", "当前尝试："), ("Reported: ", "Current attempt: "))
 FAILURE_ANSWERS = (
-    "The model wrote no command for this request.",
+    "The model gave no usable step. Say it again, or choose another model.",
     "The model stopped without completing the task.",
     "The action limit was reached before the task was completed.",
 )
@@ -75,13 +80,13 @@ class Phase(Enum):
 
 
 PHASE_COLORS = {
-    Phase.IDLE: "#10b981",
-    Phase.HEARING: VOICE_COLOR,
-    Phase.WORKING: "#818cf8",
-    Phase.CONFIRMING: "#f59e0b",
-    Phase.FAILED: "#fb7185",
-    Phase.DICTATING: "#c084fc",
-    Phase.STOPPED: MUTED,
+    Phase.IDLE: COLORS.accent,
+    Phase.HEARING: COLORS.accent,
+    Phase.WORKING: COLORS.accent,
+    Phase.CONFIRMING: COLORS.warning,
+    Phase.FAILED: COLORS.danger,
+    Phase.DICTATING: COLORS.dictation,
+    Phase.STOPPED: COLORS.secondary,
 }
 
 
@@ -95,7 +100,7 @@ class BarView:
     confirming: bool = False
     confirmation_action: str = ""
     assistant_text: str = ""
-    assistant_kind: Literal["progress", "question"] | None = None
+    assistant_kind: Literal["progress", "question", "mic_check"] | None = None
     question_id: int | None = None
     assistant_revision: int = 0
     # What went wrong. It is no reply of the assistant.
@@ -117,6 +122,8 @@ class BarView:
     cursor_point: tuple[float, float] | None = None
     pointer_press_count: int = 0
     chinese: bool = False
+    # The shortcut that stops a task, if it is not Esc.
+    stop_keys: str = ""
     # What the line beside the pointer says, and whether that is the pointer of the agent and not yet the one of the user.
     step: str = ""
     has_acted: bool = False
@@ -468,11 +475,11 @@ def cut_short(text: str, limit: int) -> str:
     return start.rstrip(" ，、；：,;:·") + "…"
 
 
-def one_line(text: str) -> str:
+def one_line(text: str, limit: int = LINE_CHARACTERS) -> str:
     # Half of a character pair, which a recognizer can return, is nothing a window can draw.
     drawable = text.encode("utf-8", "ignore").decode()
     line = " ".join(drawable.split())
-    return line if len(line) <= LINE_CHARACTERS else cut_short(line, LINE_CHARACTERS)
+    return line if len(line) <= limit else cut_short(line, limit)
 
 
 def describe(action: dict[str, object], chinese: bool = False) -> str:
@@ -651,7 +658,7 @@ class Bar:
         self.is_task_notice = False
         # An answer about the progress is out of date with the next action.
         self.is_snapshot = False
-        self.assistant_kind: Literal["progress", "question"] | None = None
+        self.assistant_kind: Literal["progress", "question", "mic_check"] | None = None
         self.question_id: int | None = None
         self.assistant_revision = 0
         self.task = self.command = self.pending_command = ""
@@ -682,6 +689,7 @@ class Bar:
         # How the last request ended, in a few words.
         self.outcome = ""
         self.reply_point: tuple[float, float] | None = None
+        self.stop_keys = ""
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
@@ -704,7 +712,7 @@ class Bar:
 
     def report(self, was_running: bool) -> None:
         """Puts the status into the box, which has the room to say what went wrong."""
-        text, before = one_line(self.status), self.notice
+        text, before = one_line(self.status, NOTICE_CHARACTERS), self.notice
         if was_running or not self.is_box_over:
             self.open_box()
         else:
@@ -738,6 +746,8 @@ class Bar:
         unclear = "结果待确认：" if chinese else "Result unclear: "
         press_count = 0
         was_running = self.is_running()
+        # A key action waiting for permission also has a task and a Stop button.
+        working = self.is_looking or was_running
         if kind in (
             "task",
             "done",
@@ -761,7 +771,10 @@ class Bar:
                 and isinstance(text, str)
                 and text.strip()
                 and (
-                    (message_kind == "progress" and self.question_id is None)
+                    (
+                        message_kind in ("progress", "mic_check")
+                        and self.question_id is None
+                    )
                     or (
                         message_kind == "question"
                         and type(question_id) is int
@@ -769,6 +782,11 @@ class Bar:
                     )
                 )
             ):
+                if message_kind == "mic_check" and not working:
+                    self.is_hearing = False
+                    self.phase, self.status = Phase.IDLE, text
+                    self.outcome = text
+                    return self.view()
                 # A side answer and the task result may arrive in either order.
                 if side and self.is_task_over():
                     self.box_task = self.task
@@ -908,6 +926,8 @@ class Bar:
                 else ("正在准备任务…" if chinese else "Preparing your request…")
             )
             self.tell_step(1, self.status)
+        elif kind == "stop_keys":
+            self.stop_keys = event["keys"]
         elif kind == "phase":
             phase = event.get("phase")
             label = {
@@ -922,7 +942,7 @@ class Bar:
                 label
                 and self.phase is not Phase.CONFIRMING
                 and self.question_id is None
-                and (not self.is_looking or phase in ("observing", "verifying"))
+                and (not working or phase in ("observing", "verifying"))
             ):
                 # An unfinished utterance can be discarded without starting a request.
                 if (
@@ -1119,6 +1139,10 @@ class Bar:
             )
             self.status = event["message"]
             self.report(was_running)
+        if self.assistant_kind == "mic_check" and self.is_task_over():
+            self.assistant_text, self.assistant_kind = "", None
+        else:
+            pass
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
         if self.phase is not Phase.CONFIRMING:
             self.confirmation_action = ""
@@ -1263,6 +1287,7 @@ class Bar:
             cursor_point=self.cursor_point,
             pointer_press_count=pointer_press_count,
             chinese=self.chinese,
+            stop_keys=self.stop_keys,
             step=(
                 one_line(self.step)
                 if running and phase is Phase.WORKING and self.question_id is None

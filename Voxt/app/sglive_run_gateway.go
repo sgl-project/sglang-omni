@@ -4,6 +4,7 @@ package main
 // that it holds, and the pauses while Voxt records for itself (docs/sglive.md).
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,10 +51,28 @@ var sgliveShipped = func() bool {
 	return ok && os.Getenv(sgliveEnv) == ""
 }
 
+// sgliveStyle reads the bar size and appearance when SGLive opens.
+func (a *app) sgliveStyle() sglive.BarStyle {
+	style := sglive.BarStyle{Theme: settings.ThemeLight, Font: cmp.Or(settings.NormalizeFont(a.prefs.Appearance.Font), "system")}
+	style.Large = a.prefs.Features.SGLive.LargeBar
+	switch {
+	case a.prefs.Appearance.Theme == settings.ThemeBlack:
+		style.Theme = settings.ThemeBlack
+	case settings.OverlayDark(a.prefs, a.systemDark):
+		style.Theme = settings.ThemeDark
+	}
+	if a.prefs.Appearance.Palette != settings.DefaultPalette {
+		ink := paletteTokensMode(a.prefs.Appearance.Palette, style.Theme != settings.ThemeLight, style.Theme == settings.ThemeBlack).AccentInk
+		style.Accent = fmt.Sprintf("#%02x%02x%02x", ink.R, ink.G, ink.B)
+	}
+	return style
+}
+
 // runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
-func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup) error {
+func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup, style sglive.BarStyle) error {
 	gateway, _ := gatewayInApp()
-	gateway.MaxSteps = setup.steps
+	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = setup.steps, setup.approveAll, setup.polish
+	gateway.Style = style
 	gateway.Log = a.logSGLive
 	if a.logDir != "" {
 		gateway.LogDir = filepath.Join(a.logDir, "sglive")
@@ -80,7 +99,7 @@ func (a *app) runGateway(ctx context.Context, start int, gateway sglive.Gateway,
 	if err != nil {
 		return err
 	}
-	ears, err := sglive.Listen(a.hearOrTell(ctx), a.logSGLive)
+	ears, err := sglive.Listen(a.hearOrTell(ctx), a.polishForSGLive, a.logSGLive)
 	if err != nil {
 		return err
 	}
@@ -181,7 +200,7 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 		if err := a.waitForPermission(ctx, gateway, name); err != nil {
 			return err
 		}
-		show(sgliveView{Phase: sgliveStarting}, func() {})
+		show(sgliveView{Phase: sgliveStarting}, a.showSGLiveStarting)
 	}
 	return nil
 }

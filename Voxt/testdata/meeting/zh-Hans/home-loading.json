@@ -2,6 +2,7 @@
   "name": "home-loading",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": true,
     "slogan": {
       "before": "按 ",

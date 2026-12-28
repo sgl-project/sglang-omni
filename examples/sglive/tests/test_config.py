@@ -49,6 +49,12 @@ def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) ->
     assert "--client-screen requires --executor-style line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("screen", ["--desktop", "--client-screen"])
+def test_the_tick_style_needs_the_browser(screen: str) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line([screen, "--executor-style", "tick"])
+
+
 @pytest.mark.parametrize(
     ("file_value", "argument", "enabled"),
     [
@@ -310,6 +316,13 @@ def test_reply_seconds_is_unset_or_a_positive_number(
         with pytest.raises(SystemExit):
             config.from_command_line([f"--reply-seconds={value}"])
         assert "reply_seconds" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("color", ["pink", "#e0559", "#e0559aff", "e0559a", "#e0559g"])
+def test_bar_color_is_six_hex_digits(color: str) -> None:
+    assert config.from_command_line(["--bar-color", "#E0559a"]).bar_color == "#E0559a"
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--bar-color", color])
 
 
 def test_front_ws_url_is_preserved() -> None:
