@@ -87,8 +87,11 @@ func Capabilities(id, model string) GenCaps {
 			c.Efforts = []string{"low", "high"}
 		}
 		return c
-	case "openrouter", "xai", "moonshot":
+	case "openrouter", "moonshot":
 		effort, budget, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true, true
+		c.Efforts = effortsOpenAI
+	case "xai":
+		effort, c.Penalties, c.Logprobs, c.ResponseFormat = true, true, true, true
 		c.Efforts = effortsOpenAI
 	case "minimax":
 		c.Penalties, c.ResponseFormat = true, true
