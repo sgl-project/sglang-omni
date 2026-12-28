@@ -46,6 +46,7 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,18 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             # Note (wilsonzheng0327): Seeded top-k sampling needs the torch sampler.
             "sampling_backend": "pytorch",
         }
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         config = resolved_view(server_args)

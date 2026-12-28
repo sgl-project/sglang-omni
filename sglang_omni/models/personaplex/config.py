@@ -24,6 +24,7 @@ from sglang_omni.models.personaplex.architecture import (
     DEFAULT_AUDIO_TOP_K,
 )
 from sglang_omni.models.personaplex.hf_config import PERSONAPLEX_ARCH
+from sglang_omni.platforms import current_platform
 from sglang_omni.proto.streams import PluginPort
 
 MODEL_STAGES_PREFIX = "sglang_omni.models.personaplex.stages"
@@ -33,6 +34,8 @@ LM_STAGE = "lm"
 CODE2WAV_STAGE = "code2wav"
 # The LM's concurrency when lm.engine.max_running_requests is unset.
 DEFAULT_LM_MAX_RUNNING_REQUESTS = 1
+# On CPU the engine's token cap sizes the KV pool; a share of host memory counts what other processes hold.
+LM_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.3
 
 
 class PersonaPlexDepformerFactoryArgs(FactoryArgs):
@@ -98,7 +101,7 @@ def personaplex_stages_factory() -> list[StageConfig]:
             factory_path=f"{MODEL_STAGES_PREFIX}.create_lm_executor",
             factory=PersonaPlexLMFactoryArgs(dtype="bfloat16"),
             gpu=0,
-            engine=EngineArgs(mem_fraction_static=0.3),
+            engine=EngineArgs(mem_fraction_static=LM_MEMORY_FRACTION),
             next=["decode", CODE2WAV_STAGE],
             stream_to=[CODE2WAV_STAGE],
         ),
@@ -142,7 +145,7 @@ def personaplex_session_stages_factory() -> list[StageConfig]:
             factory_path=f"{MODEL_STAGES_PREFIX}.create_session_lm_executor",
             factory=PersonaPlexDepformerFactoryArgs(dtype="bfloat16"),
             gpu=0,
-            engine=EngineArgs(mem_fraction_static=0.3),
+            engine=EngineArgs(mem_fraction_static=LM_MEMORY_FRACTION),
             next=CODE2WAV_STAGE,
         ),
         StageConfig(
