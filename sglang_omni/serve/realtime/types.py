@@ -340,6 +340,10 @@ class OutputSink(Protocol):
 PlaybackControlSink = Callable[[PlaybackControl], None]
 
 
+class AnswerListener(Protocol):
+    def __call__(self) -> None: ...
+
+
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
 
@@ -347,7 +351,7 @@ class InteractionAdapter:
     # Units the adapter keeps in the pipeline at once; above 1, process returns before the unit is answered.
     max_unanswered_units: int = 1
     # Set when max_unanswered_units is above 1 and the runtime times the units; the adapter calls it for each answer.
-    unit_answered: Callable[[], None] | None = None
+    unit_answered: AnswerListener | None = None
 
     def set_limits(self, limits: RuntimeLimits) -> None:
         pass

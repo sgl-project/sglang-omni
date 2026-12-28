@@ -6,9 +6,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,10 @@ class ThreadUse:
     ran_ns: int
     waited_ns: int
     last_cpu: int
+
+
+class BehindCheck(Protocol):
+    def __call__(self) -> bool: ...
 
 
 def stage_processes(root_pid: int) -> list[int]:
@@ -91,7 +95,7 @@ def describe_host_load(
     )
 
 
-async def report_host_load(session_id: str, is_behind: Callable[[], bool]) -> None:
+async def report_host_load(session_id: str, is_behind: BehindCheck) -> None:
     """Log the host's part in the delay every REPORT_INTERVAL_S while the session is behind."""
     loop = asyncio.get_running_loop()
     while is_behind():

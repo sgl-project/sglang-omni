@@ -6,8 +6,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
+from typing import Protocol
 
 import numpy as np
 
@@ -187,12 +188,14 @@ class Interruption:
             pass
 
 
+class ReplyTaker(Protocol):
+    async def __call__(self, output: OutputChunk) -> None: ...
+
+
 class ReplyRelay:
     """The client of one adapter, which takes the replies itself: a reply can follow the confirmation of its input, where the shared adapter no longer takes it."""
 
-    def __init__(
-        self, client: Client, take_reply: Callable[[OutputChunk], Awaitable[None]]
-    ) -> None:
+    def __init__(self, client: Client, take_reply: ReplyTaker) -> None:
         self.client = client
         self.take_reply = take_reply
         self.open_session = client.open_session
