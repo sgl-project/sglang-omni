@@ -1307,6 +1307,21 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actions, [{"action": "enter"}])
         self.assertFalse(reading_tail.is_set())
 
+    async def test_refusal_discards_pending_tools(self) -> None:
+        """A refusal could still submit a form through a buffered native call or an XML call."""
+        call = {
+            "index": 0,
+            "id": "a",
+            "function": {"name": "key", "arguments": '{"key":"Enter"}'},
+        }
+        xml = "<function=key><parameter=key>Enter</parameter></function>"
+        for stream in (
+            event({"tool_calls": [call]}) + event({"refusal": "No"}, "stop"),
+            event({"content": xml}, "refusal"),
+        ):
+            with self.subTest(stream=stream):
+                self.assertEqual(await self.stream_actions(stream), [])
+
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""
         complete = {

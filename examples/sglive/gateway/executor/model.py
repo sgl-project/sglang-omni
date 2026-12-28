@@ -473,6 +473,7 @@ class ModelCalls:
             "stream_options": {"include_usage": True, "continuous_usage_stats": True},
         }
         content, yielded, self.thinking = "", 0, ""
+        self.has_refused = False
         action_text = ActionText()
         pending: dict[int, ToolCall] = {}
         calls_finished = False
@@ -505,6 +506,10 @@ class ModelCalls:
                 else:
                     choice = choices[0]
                     delta = choice.get("delta") or {}
+                if delta.get("refusal") or choice.get("finish_reason") == "refusal":
+                    self.has_refused = True
+                    return
+                else:
                     self.thinking += delta.get("reasoning_content") or ""
                 if not yielded and (pending or delta.get("tool_calls")):
                     for fragment in delta.get("tool_calls") or []:
@@ -656,7 +661,10 @@ class ModelCalls:
             may_switch = "<function=" not in task
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
-                    self.last_reply += delta
+                    if self.has_refused:
+                        break
+                    else:
+                        self.last_reply += delta
                     pending += action_text.feed(delta)
                     while self.reasoning in (None, "", "none"):
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
@@ -793,7 +801,9 @@ class ModelCalls:
             # A reply cut off after its done line still has that answer.
             if done is None:
                 raise
-        if question:
+        if self.has_refused:
+            return
+        elif question:
             if not is_command(pending, in_text=True) and not pending.strip().startswith(
                 "```"
             ):
@@ -931,7 +941,7 @@ class ModelCalls:
         """The kind of a reply without a command, in words that hold nothing of the reply."""
         words = ActionText().feed(self.last_reply).strip()
         is_thinking = not words and bool(self.last_reasoning or self.last_reply.strip())
-        if self.has_refused or self.stop_reason == "refusal":
+        if self.has_refused:
             return "refused"
         elif self.cut_off:
             return "cut off while thinking" if is_thinking else "cut off"
@@ -1136,6 +1146,7 @@ class ModelCalls:
                             )
                         self.stop_reason = final.stop_reason or ""
                         self.cut_off = self.stop_reason == "max_tokens"
+                        self.has_refused = self.stop_reason == "refusal"
                     return
                 except (anthropic.APIConnectionError, anthropic.InternalServerError):
                     # A dropped connection mid-reply cannot be resumed; one that dropped before any text is retried.
@@ -1192,7 +1203,7 @@ class ModelCalls:
         ) as deltas:
             async for delta in deltas:
                 reply += delta
-        if self.cut_off:
+        if self.cut_off or self.has_refused:
             return ""
         # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
         reply = ActionText().feed(reply)
@@ -1229,8 +1240,10 @@ class ModelCalls:
             else:
                 pass
             delta = choice.get("delta") or {}
-            if delta.get("refusal"):
+            if delta.get("refusal") or finish_reason == "refusal":
                 self.has_refused = True
+            else:
+                pass
             reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
             if reasoning:
                 self.last_reasoning += reasoning
