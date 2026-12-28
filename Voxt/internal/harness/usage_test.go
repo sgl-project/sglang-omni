@@ -26,8 +26,28 @@ func TestReportedUsage(t *testing.T) {
 		s.handle(nil, incoming{Method: "session.event", Params: json.RawMessage(`{"sessionId":"child","event":{"type":"assistant/message","data":{"message":{"id":"1","content":""},"usage":{"totalTokens":4}}}}`)})
 	}
 	now := s.Snapshot()
+	if len(now.Agents) != 1 || now.Agents[0] != "child" {
+		t.Fatalf("unexpected subagents: %v", now.Agents)
+	}
 	if now.Tokens != 149 || now.TurnTokens != 49 || now.TurnAgentTokens != 14 || len(now.Said) != 4 {
 		t.Fatalf("%+v", now)
+	}
+}
+
+func TestRetryEventKeepsHistoryInPlace(t *testing.T) {
+	s := New(Config{ID: "main"})
+	s.snap.State = Working
+	s.snap.Steps = make([]Step, 100)
+	s.snap.Said = make([]Said, 100)
+	e := event{SessionID: "child"}
+	e.Event.Type = "llm/retry"
+	s.take(e) // Register the child before measuring subsequent events.
+	if allocs := testing.AllocsPerRun(100, func() { s.take(e) }); allocs != 0 {
+		t.Fatalf("retry allocated %v times per event", allocs)
+	}
+	now := s.Snapshot()
+	if !now.Retrying || len(now.Agents) != 1 || len(now.Steps) != 100 || len(now.Said) != 100 {
+		t.Fatal("retry changed the session history or lost the retry flag")
 	}
 }
 
@@ -107,55 +127,33 @@ func TestReadInteractionLoop(t *testing.T) {
 	}
 }
 
-func TestTurnBudget(t *testing.T) {
-	for _, mode := range []string{"reported", "reserve", "unmetered"} {
-		t.Run(mode, func(t *testing.T) {
-			s := fake(t, func(c *Config) { c.PriorTokens = 1_300_000 })
-			say(t, s, "work")
-			start := until(t, s, "working", working)
-			if start.TurnTokens != 10 || start.Tokens != 1_300_010 || start.State != Working {
-				t.Fatalf("prior usage affected this request: %+v", start)
-			}
-			charge := 0
-			s.wait(func() {
-				var e event
-				e.SessionID = "child"
-				e.Event.Type = "assistant/message"
-				switch mode {
-				case "reported":
-					charge = turnTokenBudget - start.TurnTokens
-					e.Event.Data.Usage.TotalTokens = charge
-					s.take(e)
-				case "reserve":
-					charge = turnTokenBudget / 2
-					e.Event.Data.Usage.TotalTokens = charge
-					s.take(e)
-					if s.Snapshot().State != Working {
-						t.Error("stopped before a tool was requested")
-					}
-					e.Event.Type = "tool/call"
-					e.Event.Data.Name = "voxt_browser"
-					s.take(e)
-				case "unmetered":
-					for range maxUnmeteredResponses - 1 {
-						s.take(e)
-					}
-					if s.Snapshot().State != Working {
-						t.Error("stopped early on unmetered responses")
-					}
-					s.take(e)
-				}
-			})
-			end := until(t, s, "stopped for budget", rested)
-			if end.State != Stopped || end.Reason != ReasonBudget || end.TurnAgentTokens != charge || end.TurnTokens != charge+10 || end.Tokens != start.Tokens+charge || len(end.Steps) != len(start.Steps) {
-				t.Fatalf("budget: %+v", end)
-			}
-			say(t, s, "hello")
-			next := until(t, s, "continued", rested)
-			if next.State != Waiting || next.Reason != "" || next.TurnTokens != 10 || next.TurnAgentTokens != 0 || next.Tokens != end.Tokens+10 {
-				t.Fatalf("resume: %+v", next)
-			}
-		})
+func TestTurnUsage(t *testing.T) {
+	s := fake(t, func(c *Config) { c.PriorTokens = 1_300_000 })
+	say(t, s, "work")
+	start := until(t, s, "working", working)
+	s.wait(func() {
+		var e event
+		e.SessionID = "child"
+		e.Event.Type = "assistant/message"
+		e.Event.Data.Usage.TotalTokens = 120_000
+		s.take(e)
+		e.Event.Data.Usage.TotalTokens = 0
+		for range maxUnmeteredResponses - 1 {
+			s.take(e)
+		}
+		if now := s.Snapshot(); now.State != Working || now.TurnAgentTokens != 120_000 || now.TurnTokens != 120_010 || now.Tokens != 1_420_010 {
+			t.Errorf("reported usage: %+v", now)
+		}
+		s.take(e)
+	})
+	end := until(t, s, "unmetered response limit", rested)
+	if end.State != Stopped || end.Reason != ReasonBudget || len(end.Steps) != len(start.Steps) {
+		t.Fatalf("missing usage: %+v", end)
+	}
+	say(t, s, "hello")
+	next := until(t, s, "continued", rested)
+	if next.State != Waiting || next.Reason != "" || next.TurnTokens != 10 || next.TurnAgentTokens != 0 || next.Tokens != end.Tokens+10 {
+		t.Fatalf("resume: %+v", next)
 	}
 }
 
@@ -164,6 +162,19 @@ func TestUnchangedBrowserSnapshot(t *testing.T) {
 	read := Step{sessionID: "main", Tool: "voxt_browser", Input: `{"action":"read","url":"https://example.invalid"}`}
 	for i, result := range []string{"first", "Page unchanged. Use the previous snapshot or stop.", "Page unchanged. Use the previous snapshot or stop."} {
 		if s.repeatedRead(read, result) != (i == 2) {
+			t.Fatal(i)
+		}
+	}
+}
+
+func TestRefusedBrowserRetries(t *testing.T) {
+	s := New(Config{})
+	for i, step := range []Step{
+		{Tool: "voxt_browser", Denied: true, Failed: true, Input: `{"action":"open","url":"https://example.invalid/1"}`},
+		{Tool: "voxt_computer", Failed: true, Input: `{"action":"read","app":"org.example.MockNotes"}`},
+		{Tool: "voxt_browser", Failed: true, Input: `{"action":"open","url":"https://example.invalid/2"}`},
+	} {
+		if s.repeatedRead(step, "not available") != (i == 2) {
 			t.Fatal(i)
 		}
 	}
@@ -188,16 +199,40 @@ func TestInspectRetries(t *testing.T) {
 }
 
 func TestBrowserReadVariants(t *testing.T) {
-	for _, period := range []int{1, 2, 3} {
+	for _, period := range []int{1, 2, 3, 4, 8} {
 		s := New(Config{})
 		for i := range 3 * period {
-			step := Step{sessionID: "main", Tool: "voxt_browser", Input: fmt.Sprintf(`{"action":"read","url":"https://example.org/%d#item-%d","value":%d}`, i%period, i, i)}
+			step := Step{sessionID: "main", Tool: "voxt_browser", Input: fmt.Sprintf(`{"action":"read","url":"https://example.org/%d?x=%d#item-%d","value":%d}`, i%period, i, i, i)}
 			if s.repeatedRead(step, fmt.Sprint(i%period)) != (i == 3*period-1) {
 				t.Fatalf("period %d, read %d", period, i)
 			}
 			if s.repeatedRead(Step{sessionID: "main", Tool: "read"}, "another tool") {
 				t.Fatal("stopped on other tool")
 			}
+		}
+	}
+	s := New(Config{})
+	for i := range 12 {
+		step := Step{Tool: "voxt_browser", Input: fmt.Sprintf(`{"action":"read","url":"https://example.org/?page=%d"}`, i)}
+		if s.repeatedRead(step, fmt.Sprintf("page %d", i)) {
+			t.Fatal("stopped on new page content")
+		}
+	}
+}
+
+func TestTaskProgressIsNotFinal(t *testing.T) {
+	for _, next := range []string{"tool/call", "turn/start", "user/message"} {
+		s := New(Config{ID: "main"})
+		s.snap.State = Working
+		s.heard("I will check", "main", 10)
+		var e event
+		e.SessionID = "main"
+		e.Event.Type = next
+		e.Event.Data.Name = "read"
+		s.take(e)
+		s.rest(Waiting, "", nil)
+		if got := s.Snapshot(); got.Result != "" || len(got.Said) != 1 {
+			t.Errorf("progress became final after %s: %+v", next, got)
 		}
 	}
 }

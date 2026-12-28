@@ -103,8 +103,13 @@ func TestTaskSessionsIsolateEditors(t *testing.T) {
 	if a.taskListening() != "" {
 		t.Fatal("a new task followed the newest busy one")
 	}
+	draft := a.currentTaskDraft()
 	a.switchTaskSession(second.id)
-	if a.tasksUI.draft != "one line" || a.tasks.to != "" {
+	if a.panel.current != second.id || a.currentTaskDraft() != (waitingTaskDraft{}) || a.tasks.newDraft == nil {
+		t.Fatal("new draft blocked or followed the switch")
+	}
+	a.switchTaskSession("")
+	if a.currentTaskDraft() != draft || a.tasks.newDraft != nil || a.tasksUI.draft != "one line" || a.tasks.to != "" {
 		t.Fatal("moved an unsent new task to another conversation")
 	}
 	a.setSessionsOn(false)
@@ -217,5 +222,37 @@ func TestTaskPanelReopensOnCurrentTab(t *testing.T) {
 			}
 			check("after reopening")
 		})
+	}
+}
+
+func TestTaskNewDraftTabRoundTrip(t *testing.T) {
+	for _, sessions := range []bool{true, false} {
+		r := newPanelRig(t)
+		a := r.a
+		a.setSessionsOn(sessions)
+		first := r.begin("old task")
+		a.newPanelTask()
+		a.tasksUI.draft = "private new draft"
+		a.tasks.selection.Text = "selected text"
+		draft := a.currentTaskDraft()
+		a.panelShowTask(first.id)
+		if a.panel.current != first.id || a.currentTaskDraft() != (waitingTaskDraft{}) {
+			t.Fatal("new draft crossed into history")
+		}
+		a.talkToTask(first.id)
+		a.tasksUI.draft = "only for old task"
+		frames(r.tt)
+		label := "2 New task"
+		if sessions {
+			label = "3 New task"
+		}
+		click(t, r.tt, label)
+		if a.panel.current != "" || a.tasks.to != "" || a.currentTaskDraft() != draft {
+			t.Fatal("missing new draft")
+		}
+		a.panelShowTask(first.id)
+		if a.tasks.to != first.id || a.tasksUI.draft != "only for old task" || a.tasks.selection.Text != "" {
+			t.Fatal("follow-up lost or mixed with new draft")
+		}
 	}
 }

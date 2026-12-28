@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -96,8 +97,10 @@ type run struct {
 	// historyRetry owns a private snapshot instead of a Manager session.
 	// onDraft optionally receives its streaming answer.
 	historyRetry bool
-	onDraft      func(string)
-	own          Snapshot
+	// hideErrors keeps what a model said of its failure out of the log: it can quote the text.
+	hideErrors bool
+	onDraft    func(string)
+	own        Snapshot
 
 	svc         Services
 	usedLLM     atomic.Bool // a language model was asked (set by the chat paths)
@@ -205,6 +208,14 @@ func (r *run) logText(s string) string {
 		return fmt.Sprintf("%q", s)
 	}
 	return fmt.Sprintf("%d chars", len([]rune(s)))
+}
+
+// logError is a model's failure for the log, or with hideErrors only its code.
+func (r *run) logError(err error) string {
+	if r.hideErrors {
+		return cmp.Or(llm.Code(err), "failed")
+	}
+	return err.Error()
 }
 
 func (r *run) now() time.Time { return r.m.cfg.Now() }

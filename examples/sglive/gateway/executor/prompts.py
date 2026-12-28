@@ -127,11 +127,19 @@ NO_ACTION_EXAMPLE = (
     )
 )
 NO_ACTION_NOTE = (
-    "\nYour last reply had no valid command line, so nothing was done. "
-    "Do not write prose, explanations, or tool calls. "
+    "\nIt did nothing. The actions listed above were done, do not repeat them. "
+    "Write command lines only, no prose, Markdown or tool calls. "
+    "What the user should read goes after done, what you must ask them after question. "
     "Start directly with a command line, for example:\n"
     f"{NO_ACTION_EXAMPLE}"
 )
+
+
+def no_action_note(problem: str) -> str:
+    """What a retry adds to the request: what was wrong with the last reply, and the form of a right one."""
+    return f"\nYour last reply {problem}.{NO_ACTION_NOTE}"
+
+
 NOTE_PLACE, NOTE_LEAVING = (
     ("window", "an open, or a click or key")
     if DESKTOP
@@ -150,6 +158,15 @@ NOTE_RULE = (
     if DESKTOP and NOTES
     else ""
 )
+# Told only to check again, the model repeats its done, right or wrong; writing down what the screen shows makes it look.
+CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
+- WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER
+ANSWER is yes or no. Similar is no. Not visible is no, unless it was sent or submitted and the screenshot confirms that; never send or create anything twice. Only for a question of the user it can also be not given: the page that should have the fact does not say it, and telling the user so is the answer. If no line says no, end with the line done ANSWER. After a no, end with the action lines that put it right, or if you cannot, with done and what is missing"""
+NO_LIST_NOTE = "\nYour last reply had no such lines, so nothing in it was done. Write the lines first"
+UNFINISHED_LIST = """
+Your last reply ended after this list, so nothing was done:
+{rows}
+Go on from there: the action lines that put it right, or done and what the user should know"""
 # Note (Jiaxin Deng): after Freefall's planner. One screenshot step costs about 0.5 s before its first token, so a form
 # of six fields filled one call per step spends 3 s only on looking.
 CALLS_PER_STEP = 4
@@ -161,6 +178,9 @@ DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only 
 MOUSE_HOLD_HELP = (
     " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "
     f"button down on that control (milliseconds, at most {MAX_MOUSE_HOLD_MS}): hold X Y 1000 Record."
+    " To hold keys during a click, write one line with the keys before the coordinates: "
+    "click Control X Y NAME, click Shift X Y NAME or click Control+Shift X Y NAME. "
+    "A modifier click needs no separate hold or key command."
 )
 HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
@@ -174,7 +194,7 @@ SYSTEM_PROMPT = (
     (
         CLIENT_LINES
         if CLIENT
-        else DESKTOP_LINES + (HOLD_RULE if MACOS else "") if DESKTOP else BROWSER_LINES
+        else DESKTOP_LINES + HOLD_RULE if DESKTOP else BROWSER_LINES
     )
     .format(
         rules=(DESKTOP_RULES if DESKTOP else LINE_RULES).replace(
@@ -198,7 +218,7 @@ DRAW_PROMPT = (
     "A full circle is M left y A r r 0 1 0 right y A r r 0 1 0 left y; other lines are C curves. "
     "A new wave has one C curve for each half period, from the middle line back to the middle line."
 )
-if MACOS or not DESKTOP:
+if not CLIENT:
     SYSTEM_PROMPT += HELD_CLICK_RULE.format(key="Command" if MACOS else "Control")
 if not CLIENT:
     # With a client screen the client asks the user, and it does not get the mark.
@@ -334,7 +354,7 @@ if DESKTOP:
             entry
             for entry in TOOLS
             if entry["function"]["name"] in ("type", "key", "answer", "ignore")
-            or (MACOS and entry["function"]["name"] == "hold")
+            or (not CLIENT and entry["function"]["name"] == "hold")
         ],
     ]
     if MACOS or CLIENT:

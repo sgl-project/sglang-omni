@@ -172,7 +172,7 @@ func TestDictionaryScanUnavailable(t *testing.T) {
 		clickControl(t, tester, "Done")
 	}
 	clickControl(t, tester, "More actions")
-	if err := tester.ChooseMenuItem("Find words in your history (needs an AI service)…"); err != nil {
+	if err := tester.ChooseMenuItem("Find words in your history (needs an LLM service)…"); err != nil {
 		t.Fatal(err)
 	}
 	frames(tester)

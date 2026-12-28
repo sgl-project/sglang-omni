@@ -24,6 +24,7 @@ type providerDialogLocalUI struct {
 	key, endpoint      string
 	model, customModel string // model: the select's label
 	recognitionPrompt  string
+	stream             *bool  // the speech card's route choice
 	err, errMore       string // a save or check error
 	removeKey          bool
 	showKey            bool // the typed key in clear
@@ -60,7 +61,7 @@ func (a *app) openProviderDialog(kind local.Kind, id string) {
 	sv := lookupService(kind, id)
 	p, exists := a.setupOf(kind, id)
 	d := providerDialog{kind: kind, id: id, exists: exists, was: settings.Provider{}}
-	d.providerDialogLocalUI = providerDialogLocalUI{open: true, endpoint: p.Endpoint, appID: p.AppID, recognitionPrompt: p.RecognitionPrompt, gen: genFormOf(p.Generation)}
+	d.providerDialogLocalUI = providerDialogLocalUI{open: true, endpoint: p.Endpoint, appID: p.AppID, recognitionPrompt: p.RecognitionPrompt, stream: p.Stream, gen: genFormOf(p.Generation)}
 	d.gen.api = apiFormatTitle(p.APIFormat)
 	d.model = setupModel(kind, p)
 	if d.model == "" || !slices.Contains(sv.models, d.model) {
@@ -167,6 +168,7 @@ func (d *providerDialog) setup() settings.Provider {
 		p.APIFormat = valueOf(d.gen.api, apiFormats, apiFormatTitle)
 	case local.ASR:
 		p.RecognitionPrompt = strings.TrimSpace(d.recognitionPrompt)
+		p.Stream = d.stream
 	}
 	return p
 }

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import torch
@@ -12,6 +12,7 @@ import torch
 from sglang_omni.models.nemotron_voicechat.code2wav_stream import (
     DECODE_WINDOW_FRAMES,
     TAIL_HOLDBACK_SAMPLES,
+    decode_window_frames,
 )
 from sglang_omni.models.nemotron_voicechat.codec import RVQVAEDecoder
 from sglang_omni.models.nemotron_voicechat.conformer import (
@@ -25,21 +26,25 @@ from sglang_omni.models.nemotron_voicechat.cuda_graph import (
     capture_cuda_graph,
 )
 from sglang_omni.models.nemotron_voicechat.payload_types import (
+    FRAME_FORMAT,
+    INPUT_END_FORMAT,
     OUTPUT_SAMPLE_RATE,
     TOOL_CALLS,
     VOICECHAT_FORMAT,
 )
+from sglang_omni.models.nemotron_voicechat.tools import (
+    merge_tool_responses,
+    tool_call_chunk,
+)
 from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import ResourceUsage, SessionIdentity, TimedChunk
-from sglang_omni.proto.streams import (
-    INTERRUPT,
-    TOOL,
-    TOOL_CALL,
-    TOOL_RESPONSE,
-    control_type,
+from sglang_omni.proto.streams import INTERRUPT, TOOL_RESPONSE, control_type
+from sglang_omni.scheduling.session import (
+    SessionContext,
+    SessionHooks,
+    find_session_operation,
 )
-from sglang_omni.scheduling.session import SessionContext, SessionHooks
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,7 @@ PCM16_OUTPUT_SCALE = 32767
 @dataclass(kw_only=True)
 class PerceptionState:
     stream: StreamingPerception
+    frame_count: int = 0
     is_ended: bool = False
     # note (Junnan Li): Tool responses taken as controls, handed to the thinker with the next frame.
     tool_responses: list[TimedChunk] = field(default_factory=list)
@@ -113,17 +119,42 @@ class PerceptionHooks(SessionHooks):
         # The encoder's flush row is not a model frame; EOS must not add one.
         payload.data = {"acoustic": acoustic_features, "eos": chunk.eos}
         if state.tool_responses:
-            payload.data[TOOL_RESPONSE] = {
-                "responses": [
-                    response
-                    for tool_response in state.tool_responses
-                    for response in tool_response.payload["responses"]
-                ]
-            }
+            payload.data[TOOL_RESPONSE] = merge_tool_responses(state.tool_responses)
             state.tool_responses = []
         else:
             pass
+        operation = find_session_operation(payload.request.metadata)
+        if operation is not None and len(operation.stages) == 1:
+            self.emit_frame(chunk, payload.data, state, context)
+            payload.data = {}
+        else:
+            pass
         return payload
+
+    def emit_frame(
+        self,
+        chunk: TimedChunk,
+        data: dict[str, object],
+        state: PerceptionState,
+        context: SessionContext,
+    ) -> None:
+        """Send the frame to the thinker's node, and the final frame count straight to the codec's."""
+        acoustic = data["acoustic"]
+        if acoustic is not None:
+            state.frame_count += 1
+            frame = {name: value for name, value in data.items() if name != "eos"} | {
+                "acoustic": acoustic.float().numpy().tobytes()
+            }
+            context.emit(replace(chunk, payload=frame, format=FRAME_FORMAT, eos=False))
+        else:
+            pass
+        if chunk.eos:
+            input_end = {"frame_count": state.frame_count}
+            context.emit(
+                replace(chunk, payload=input_end, format=INPUT_END_FORMAT, eos=False)
+            )
+        else:
+            pass
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         """Hold a tool response for the next frame; one that arrives after the input ended is never consumed."""
@@ -171,6 +202,7 @@ class CodecState:
     code_frames: list[torch.Tensor] = field(default_factory=list)
     frame_count: int = 0
     emitted_samples: int = 0
+    final_frame_count: int | None = None
     is_ended: bool = False
     tool_call_count: int = 0
 
@@ -185,6 +217,7 @@ class CodecHooks(SessionHooks):
     ) -> None:
         self.decoder, self.device = decoder, device
         self.capture_graph = capture_graph
+        self.window_frames = decode_window_frames(decoder, device, new_frames=1)
         self.states: dict[SessionIdentity, CodecState] = {}
         self.decode_graph: ReplayableGraph | None = None
         self.decode_input: torch.Tensor | None = None
@@ -227,19 +260,31 @@ class CodecHooks(SessionHooks):
         self, chunk: TimedChunk, payload: StagePayload, context: SessionContext
     ) -> StagePayload:
         state = self.states[context.session_identity]
-        model_output = payload.data
         if state.is_ended:
             raise ValueError("VoiceChat codec already ended")
         else:
             pass
+        if chunk.format == INPUT_END_FORMAT:
+            state.final_frame_count = chunk.payload["frame_count"]
+            if state.frame_count < state.final_frame_count:
+                return payload
+            else:
+                model_output = {}
+        elif chunk.format == FRAME_FORMAT:
+            model_output = chunk.payload
+        else:
+            model_output = payload.data
         codes = model_output.get("codes")
         if codes is not None:
-            state.code_frames.append(codes.reshape(-1).to(self.device))
+            state.code_frames.append(torch.as_tensor(codes).reshape(-1).to(self.device))
             state.frame_count += 1
-            state.code_frames = state.code_frames[-DECODE_WINDOW_FRAMES:]
+            state.code_frames = state.code_frames[-self.window_frames :]
         else:
             pass
-        eos = bool(model_output.get("eos"))
+        eos = (
+            bool(model_output.get("eos"))
+            or state.frame_count == state.final_frame_count
+        )
         new_audio = torch.zeros(0)
         if state.code_frames:
             first_frame_index = state.frame_count - len(state.code_frames)
@@ -283,22 +328,7 @@ class CodecHooks(SessionHooks):
         tool_calls = model_output.get(TOOL_CALLS)
         if tool_calls:
             state.tool_call_count += 1
-            context.emit(
-                TimedChunk(
-                    TOOL,
-                    chunk.t_start_ms,
-                    0,
-                    chunk.seq,
-                    {
-                        "calls": [
-                            {"id": f"call_{state.tool_call_count}_{index}", **call}
-                            for index, call in enumerate(tool_calls)
-                        ]
-                    },
-                    format=TOOL_CALL,
-                    turn=chunk.turn,
-                )
-            )
+            context.emit(tool_call_chunk(chunk, tool_calls, state.tool_call_count))
         else:
             pass
         return payload

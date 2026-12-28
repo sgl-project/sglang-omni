@@ -19,7 +19,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -118,7 +117,7 @@ func (b *barApp) phase(want sglivePhase) {
 }
 
 func (b *barApp) press() {
-	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLive, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: b.openID(), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 }
 
 // said waits until the last run got line, a number of times in all.
@@ -405,13 +404,46 @@ func TestSGLiveAsksForOnePermission(t *testing.T) {
 	b.gateway.Allow(t, allowed(true, false, true))
 	waits(proto.PermissionScreenRecording, "Screen Recording")
 	b.gateway.Allow(t, allowed(true, true, true))
+	b.pump("permission granted", func() bool { return b.sgliveNow().Missing == "" })
+	if b.sgliveNow().Phase != sgliveStarting || b.notice == nil || b.notice.text != "SGLive is starting…" {
+		t.Errorf("after granting permission: %+v, notice %+v", b.sgliveNow(), b.notice)
+	}
 	b.phase(sgliveOpen)
+	if b.notice != nil {
+		t.Errorf("ready: notice %+v", b.notice)
+	}
 	b.said(`{"mic":true}`, 1)
 	if got := b.helper.requested(); !slices.Equal(got, []string{proto.PermissionAccessibility, proto.PermissionScreenRecording}) {
 		t.Errorf("asked for %q", got)
 	}
 	if b.sgliveNow().Missing != "" || b.sgliveNow().Problem != "" {
 		t.Errorf("%+v", b.sgliveNow())
+	}
+}
+
+func TestSGLivePermissionNotice(t *testing.T) {
+	for _, end := range []string{"close", "another notice"} {
+		t.Run(end, func(t *testing.T) {
+			b := newBarApp(t, "")
+			waitForPermissions(t, time.Minute)
+			b.gateway.Allow(t, allowed(true, true, false))
+			b.press()
+			b.pump("Input Monitoring", func() bool { return b.sgliveNow().Missing == proto.PermissionInputMonitoring })
+			b.press()
+			if end == "close" {
+				b.closeSGLive()
+				if b.notice != nil {
+					t.Errorf("closed: notice %+v", b.notice)
+				}
+				return
+			}
+			b.showNotice(sessionNotice{text: "another notice"})
+			b.gateway.Allow(t, allowed(true, true, true))
+			b.phase(sgliveOpen)
+			if b.notice == nil || b.notice.text != "another notice" {
+				t.Errorf("ready: notice %+v", b.notice)
+			}
+		})
 	}
 }
 
@@ -568,6 +600,52 @@ func TestSGLiveChanges(t *testing.T) {
 		change()
 		if b.sgliveChanged(); b.sgliveNow().Phase != sgliveClosed {
 			t.Errorf("%s: it goes on", name)
+		}
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// TestSGLiveSteps: the limit is saved and goes to the next gateway, and a new one
+// does not leave the old one running.
+func TestSGLiveSteps(t *testing.T) {
+	b := newBarApp(t, "")
+	for i, want := range []string{"25", "50"} {
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		args := b.gateway.Runs(t)[i].Args
+		if at := slices.Index(args, "--max-steps"); at < 0 || args[at+1] != want {
+			t.Fatalf("run %d: arguments %q, want %s steps", i, args, want)
+		}
+		if b.setSGLiveSteps(50); b.settings.Get().Features.SGLive.MaxSteps != 50 {
+			t.Fatal("the limit is not saved")
+		}
+		if closed := b.sgliveNow().Phase == sgliveClosed; closed != (i == 0) {
+			t.Fatalf("run %d: closed is %t", i, closed)
+		}
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// TestSGLiveApproveAll: off until the user turns it on, and a gateway that asks less
+// does not outlive the switch.
+func TestSGLiveApproveAll(t *testing.T) {
+	b := newBarApp(t, "")
+	for i, want := range []bool{false, true, false} {
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		if args := b.gateway.Runs(t)[i].Args; slices.Contains(args, "--approve-all") != want {
+			t.Fatalf("run %d: arguments %q", i, args)
+		}
+		if state := b.sgliveSettingsModel(); state.ApproveAll != want || strings.Contains(state.Screen.Text, "when it is not sure") == want {
+			t.Fatalf("run %d: the settings say %+v", i, state)
+		}
+		if b.setSGLiveApproveAll(!want); b.settings.Get().Features.SGLive.ApproveAll == want {
+			t.Fatal("the switch is not saved")
+		}
+		if b.sgliveNow().Phase != sgliveClosed {
+			t.Fatalf("run %d goes on after the switch", i)
 		}
 	}
 	b.quit()

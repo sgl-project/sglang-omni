@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from gateway.bar.state import ROW_NAME, describe, feedback_label, one_line
+from gateway.bar.state import (
+    PROGRESS_PARTS,
+    ROW_NAME,
+    describe,
+    feedback_label,
+    one_line,
+)
 
 MAX_REPORTED_UPDATES = 3
 SENTENCE_END_CHINESE = "。！？"
@@ -146,6 +152,7 @@ class TaskProgress:
         else:
             result = feedback_label(self.status, chinese)
         attempt_summary = f"{step} · {action} · {result}"
+        reported, attempt = PROGRESS_PARTS[0 if chinese else 1]
         if not reported_summary:
             return attempt_summary
         elif chinese:
@@ -155,10 +162,10 @@ class TaskProgress:
                 separator = " "
             else:
                 separator = "。"
-            return f"已汇报：{reported_summary}{separator}当前尝试：{attempt_summary}"
+            return f"{reported}{reported_summary}{separator}{attempt}{attempt_summary}"
         else:
             if reported_summary[-1] in SENTENCE_END_CHINESE + SENTENCE_END_LATIN:
                 separator = " "
             else:
                 separator = ". "
-            return f"Reported: {reported_summary}{separator}Current attempt: {attempt_summary}"
+            return f"{reported}{reported_summary}{separator}{attempt}{attempt_summary}"

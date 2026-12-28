@@ -89,7 +89,13 @@ def replace_the_mac() -> None:
 
     class Monitor:
         def __init__(self, callback: Callable[[bool], None]) -> None:
-            read_pipe("keys.pipe", lambda key: callback(key == "escape"))
+            self.escape_stops = True
+
+            def press(key: str) -> None:
+                if key != "escape" or self.escape_stops:
+                    callback(key == "escape")
+
+            read_pipe("keys.pipe", press)
 
         def stop(self) -> None:
             log("gateway.log", "monitor stopped")

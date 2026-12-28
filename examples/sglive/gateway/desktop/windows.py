@@ -27,6 +27,7 @@ from pynput import keyboard, mouse
 
 # Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
 SETTLE_S = 0.4
+HOLD_CHECK_S = 0.05
 # How long a cancelled paste keeps its text on the clipboard for a Control+V still in flight.
 PASTE_GRACE_S = 0.5
 VK_OEM_PLUS = 0xBB
@@ -826,6 +827,25 @@ def scroll_steps(delta_pixels: float) -> int:
     return steps if delta_pixels > 0 else -steps
 
 
+def resolve_key(name: str):
+    """Resolve one key name for hold or held-click dispatch on Windows."""
+    cleaned = name.strip()
+    if not cleaned and name == " ":
+        return keyboard.Key.space
+    lowered = cleaned.lower()
+    if lowered == "controlormeta":
+        return keyboard.Key.ctrl
+    if lowered == "option":
+        return keyboard.Key.alt
+    if lowered == "plus":
+        return "+"
+    if lowered in KEYS:
+        return KEYS[lowered]
+    if len(cleaned) == 1:
+        return lowered
+    raise PlaywrightError(f"unknown key {name!r}")
+
+
 class DesktopKeyboard:
     def __init__(self, guard: Callable[[], None] | None = None) -> None:
         self.controller = keyboard.Controller()
@@ -834,6 +854,42 @@ class DesktopKeyboard:
     def check_guard(self) -> None:
         if self.guard is not None:
             self.guard()
+
+    async def down(self, name: str) -> None:
+        self.check_guard()
+        self.controller.press(resolve_key(name))
+
+    async def up(self, name: str) -> None:
+        # Release without re-checking system prompts so a held key is never left stuck down.
+        self.controller.release(resolve_key(name))
+
+    async def hold(self, keys: list[str], milliseconds: int) -> None:
+        """Keep one or more keys held down for milliseconds, releasing them on stop, error, or focus change."""
+        if not keys:
+            raise PlaywrightError("no keys to hold")
+        resolved = [resolve_key(name) for name in keys]
+        self.check_guard()
+        before = user32.GetForegroundWindow() or 0
+        clock = asyncio.get_running_loop().time
+        pressed = []
+        try:
+            for key in resolved:
+                self.controller.press(key)
+                pressed.append(key)
+            deadline = clock() + milliseconds / 1000
+            while (remaining_s := deadline - clock()) > 0:
+                self.check_guard()
+                current = user32.GetForegroundWindow() or 0
+                if before and current and current != before:
+                    raise PlaywrightError("Foreground window changed during hold")
+                await asyncio.sleep(min(HOLD_CHECK_S, remaining_s))
+        finally:
+            for key in reversed(pressed):
+                try:
+                    self.controller.release(key)
+                except Exception:
+                    pass
+        await asyncio.sleep(0.12)
 
     async def press(self, combo: str) -> None:
         self.check_guard()
@@ -859,7 +915,10 @@ class DesktopKeyboard:
                 pressed.append(key)
         finally:
             for key in reversed(pressed):
-                self.controller.release(key)
+                try:
+                    self.controller.release(key)
+                except Exception:
+                    pass
         # A lone arrow or letter key opens nothing, so a game is not held to the pace of window animations.
         await asyncio.sleep(
             0.12
@@ -1248,6 +1307,8 @@ class DesktopPage:
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
+# Shift, Control, Alt and both Windows keys.
+MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
 # Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
 # (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
@@ -1301,6 +1362,8 @@ class InputListeners(tuple):
 
     client_process_id: int | None
     bar: BarProcess | None
+    # False while the user has another shortcut for stopping.
+    escape_stops = True
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
@@ -1319,6 +1382,15 @@ def on_physical_input(callback) -> InputListeners:
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
             is_escape = data.vkCode == 0x1B
+            if is_escape and not listeners.escape_stops:
+                if not any(
+                    user32.GetAsyncKeyState(key) & 0x8000 for key in MODIFIER_KEY_CODES
+                ):
+                    return True
+                else:
+                    is_escape = False
+            else:
+                pass
             if exempt := listeners.exempt_process_ids():
                 is_client = (
                     not is_escape
