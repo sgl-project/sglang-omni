@@ -23,9 +23,9 @@ final class DirectInputTap: @unchecked Sendable {
     private var defaultAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
                                                             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
-    /// Fall back to an engine if the input is not float PCM, runs below
-    /// minimumRate, or a required listener cannot be installed; the log says
-    /// which. A chosen input follows only rate changes.
+    /// Fall back to an engine if the input is not float PCM, has several
+    /// streams, runs below minimumRate, or a required listener cannot be
+    /// installed; the log says which. A chosen input follows only rate changes.
     init?(deviceID: AudioObjectID, followsDefault: Bool, minimumRate: Double = InputHold.minimumRate,
           changed: @escaping @Sendable (DirectInputTap) -> Void) {
         self.deviceID = deviceID
@@ -47,6 +47,11 @@ final class DirectInputTap: @unchecked Sendable {
               f.commonFormat == .pcmFormatFloat32, f.sampleRate > 0, f.channelCount > 0 else {
             log("capture: input \(deviceID) cannot be read directly: its stream is not float PCM "
                 + "(format \(asbd.mFormatID), flags \(asbd.mFormatFlags), \(Int(asbd.mSampleRate)) Hz, \(asbd.mChannelsPerFrame) channels)")
+            return nil
+        }
+        // The IOProc gets one buffer per stream, and format describes only the first.
+        guard inputBufferCount(deviceID) == 1 else {
+            log("capture: input \(deviceID) cannot be read directly: it does not have exactly one stream")
             return nil
         }
         nominalRate = rate

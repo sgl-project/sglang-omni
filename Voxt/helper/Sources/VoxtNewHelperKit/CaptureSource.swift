@@ -108,6 +108,14 @@ public func bindsChosenInput(_ device: UInt32, defaultInput: UInt32) -> Bool {
     device != defaultInput
 }
 
+/// Whether a recording starts with a direct read of its input instead of
+/// an engine. An engine opens the default output too: on a Bluetooth one it
+/// waits for the headset to wake, then gives silence for the headset's
+/// latency (#6521). Not after a restart, in case the read gave nothing.
+public func startsDirectly(input: String?, output: String?, restarting: Bool) -> Bool {
+    !restarting && output == "bluetooth" && (input == "builtin" || input == "usb")
+}
+
 /// An IOProc remains bound to its original device and format. A chosen
 /// input passes nil for defaultInput; a default of zero has no replacement yet.
 public func directInputNeedsRestart(device: UInt32, defaultInput: UInt32?, initialRate: Double, currentRate: Double) -> Bool {

@@ -116,13 +116,16 @@ func captureDevices() -> [CaptureDevice] {
         guard let uid = stringProperty(id, kAudioDevicePropertyDeviceUID) else { continue }
         var rate = Float64(0)
         _ = property(id, kAudioDevicePropertyNominalSampleRate, &rate)
-        var transport = UInt32(0)
-        _ = property(id, kAudioDevicePropertyTransportType, &transport)
         out.append(CaptureDevice(id: uid, name: stringProperty(id, kAudioObjectPropertyName) ?? uid,
                                  channels: inputChannelCount(id), sampleRate: Int(rate), default: id == def,
-                                 transport: transportName(transport)))
+                                 transport: transport(id)))
     }
     return out.sorted { $0.default && !$1.default }
+}
+
+func transport(_ device: AudioObjectID) -> String? {
+    var type = UInt32(0)
+    return property(device, kAudioDevicePropertyTransportType, &type) ? transportName(type) : nil
 }
 
 func findDevice(uid: String) -> AudioObjectID? {
