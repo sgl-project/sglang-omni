@@ -595,7 +595,7 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
     const { method, sessionId, text } = message;
     if (method === 'toolset') {
       const request = JSON.parse(text);
-      if (!['browser', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
+      if (!['browser', 'chrome', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
       history.begin(sessionId, request);
       if (typeof request.rules !== 'string') return { ok: false };
       rules = request.rules;
@@ -605,6 +605,8 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
       turn.sendAttempted = false;
       mode = request.mode;
       turn.app = mode === 'safari' ? 'com.apple.Safari' : mode === 'firefox' ? 'org.mozilla.firefox' : undefined;
+      // The user's own Chrome, for sites that need them, or for all that this turn opens.
+      turn.chrome = { session: request.chromeSession, all: mode === 'chrome' };
       turn.stopped = false;
       turn.whys.clear();
       turn.remembered.clear();

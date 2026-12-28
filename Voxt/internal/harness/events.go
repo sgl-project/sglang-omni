@@ -239,6 +239,7 @@ func (s *Session) take(e event) {
 			}
 		})
 		s.endSignIn(completed)
+		s.endGrant(completed)
 		if !replay && completed.ID != "" && s.repeatedRead(completed, string(data.Message.Content)) {
 			s.mu.Lock()
 			if s.snap.State == Working && len(s.snap.Words) == s.passed {
@@ -426,15 +427,6 @@ func (s *Session) askPermission(p *process, m incoming) {
 	_ = json.Unmarshal(want.Reason, &reason) // no string is no reason
 	known := true
 	switch {
-	case step.Tool == "voxt_browser" && s.cfg.Computer && s.cfg.BrowserLabels["extension"] == "true":
-		// Only route to the extension. Chrome must approve the task in its
-		// popup before opening a tab or reading its pinned document.
-		args, u := ask.browserTarget()
-		action := args["action"]
-		p.reply(m.ID, allowed(reason == "voxt-extension-action" && ask.Matched && now.State == Working && len(now.Asks) == 0 &&
-			(action == "open" || action == "read") && u.Scheme == "https" && u.Port() == "" && u.RawQuery == "" && !u.ForceQuery &&
-			(u.Fragment == "" || u.Fragment == "inbox")))
-		return
 	case step.Tool == "voxt_browser":
 		known = s.cfg.Computer && ask.takeFacts(reason)
 	case step.Tool == "voxt_computer":

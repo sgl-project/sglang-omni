@@ -169,7 +169,7 @@ func (host *meetingDemoHost) showTaskBackups(versions bool) {
 }
 func (host *meetingDemoHost) checkTaskComputer(interactive bool) { host.record("checkTaskComputer") }
 func (host *meetingDemoHost) showTaskComputerHelper()            { host.record("showTaskComputerHelper") }
-func (host *meetingDemoHost) setTaskExtension(on bool)           { host.record("setTaskExtension %t", on) }
+func (host *meetingDemoHost) setTaskAccount(chrome bool)         { host.record("setTaskAccount %t", chrome) }
 func (host *meetingDemoHost) forgetTaskSignIn(name string)       { host.record("forgetTaskSignIn %s", name) }
 func (host *meetingDemoHost) setTaskComputer(on bool)            { host.record("setTaskComputer %t", on) }
 func (host *meetingDemoHost) setTaskPermission(mode string) {

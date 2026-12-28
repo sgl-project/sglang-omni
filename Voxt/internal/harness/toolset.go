@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/chromebridge"
 )
 
 // Keep the requested browser fixed, but leave file work to the SDK's
@@ -20,7 +22,10 @@ func taskToolset(words string, computer bool) string {
 	if app == "safari" || app == "firefox" {
 		return app
 	}
-	if app != "" || personal || direct || mailboxRequest.MatchString(words) {
+	if personal {
+		return "chrome"
+	}
+	if app != "" || direct || mailboxRequest.MatchString(words) {
 		return "browser"
 	}
 	return "normal"
@@ -43,10 +48,18 @@ func (s *Session) taskPrompt(said request, reminder string, cfg Config, mode str
 			id = "org.mozilla.firefox"
 		}
 		suffix = "\n\nUse only voxt_computer with " + id + " for browsing. Read first. If the page is not visible, ask me to bring it forward."
-	case "browser":
+	case "browser", "chrome":
 		suffix = "\n\nUse only voxt_browser for web access."
+		if mode == "chrome" {
+			suffix += " In this request it is not a separate browser: its pages open in background tabs of my own Chrome, with my sign-ins."
+		}
 	}
 	text += suffix
+	// A task that was in the user's Chrome goes on there. Each turn has new
+	// pages, so a stop in Chrome holds for one turn.
+	if s.chrome.session != "" || cfg.Account == "chrome" || mode == "chrome" {
+		s.chrome = ownChrome{session: chromebridge.NewSession()}
+	}
 	// Bind the suffix to this exact prompt, including the browser choice.
 	payload, err := json.Marshal(struct {
 		Mode        string `json:"mode"`
@@ -57,7 +70,9 @@ func (s *Session) taskPrompt(said request, reminder string, cfg Config, mode str
 		Words     string `json:"words"`
 		Selection string `json:"selection"`
 		Resumed   bool   `json:"resumed"`
-	}{mode, fmt.Sprintf("%x", sha256.Sum256([]byte(text))), len(suffix), standing(cfg), said.words, said.selection, s.p.resumed})
+		// Sites that need the user open in their own Chrome, "" for not.
+		ChromeSession string `json:"chromeSession"`
+	}{mode, fmt.Sprintf("%x", sha256.Sum256([]byte(text))), len(suffix), standing(cfg), said.words, said.selection, s.p.resumed, s.chrome.session})
 	if err != nil {
 		return "", err
 	}

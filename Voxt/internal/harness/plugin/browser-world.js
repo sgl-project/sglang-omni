@@ -120,7 +120,7 @@
     // changes their account: sure means that the control shows by its kind, or by all
     // that it says, that it only finds or shows something. This is against mistakes,
     // not against a hostile site, which needs no click to change what it holds itself.
-    function controlFacts(node, action, words, harmless, value) {
+    function controlFacts(node, { action, words, harmless, value = '', mine }) {
         const names = (e) => [e.name, e.id, e.title, e.placeholder, ...[...(e.labels ?? [])].map((l) => l.innerText), e.getAttribute('aria-label')].join('\n');
         const acting = (text) => new RegExp(words, 'i').test(text);
         // A choice can be saved at once, unless its form has a button for that and the markup runs nothing before.
@@ -143,7 +143,7 @@
             // A list or a rich text can be saved at once, without a button.
             seen.acts = !!(list || rich) && (acting(names(node)) || (list && (acting(value) ||
                 [...node.options].some((o) => o.text.replace(/\s+/g, ' ').trim().slice(0, 60) === value && acting(o.label + '\n' + o.value)))));
-            seen.harmless = !(list || rich) || harmless;
+            seen.harmless = !(list || rich) || harmless || (rich && !!mine);
             // The whole label of a list, as "Who can view this" is a setting.
             seen.sure = !list || waits() || plain([...[...node.labels ?? []].map((l) => l.innerText), node.getAttribute('aria-label'), node.title],
                 /^(?:(?:sort|filter|order)(?: by\b.*)?|sort order|show|view|(?:(?:items|results|rows) )?per page|排序(?:方式)?|筛选|显示|每页(?:显示|条数)?)$/i);
@@ -347,21 +347,23 @@
             };
         },
         // What this very control is, without using it.
-        facts: ({ action, words, harmless, value, ...which }) => controlFacts(control(which), action, words, harmless, value),
+        facts: (step) => controlFacts(control(step), step),
         // The message that a click on it would send, nothing if it is none, false if it cannot be told.
         preview(which) {
             const node = control(which);
             const draft = compose(node);
+            if (draft?.length > 64000) return false; // no card shows that much
             // A localized or incomplete composer may not expose all the fields.
             const form = around(node, '[role=dialog],form');
             if (!draft && form && has('textarea,[contenteditable=true],input[type=email]', form)) return false;
             return draft;
         },
         // approved and review are what the user allowed: the facts of the control and the message.
-        act({ action, words, harmless, value, name, review, approved, ...which }) {
+        act({ action, words, harmless, value, mine, name, review = null, approved, ...which }) { // an extension gets no null
             const node = control(which);
             if (!node?.isConnected || node.ownerDocument?.defaultView === null || !visible(node) || label(node) !== name || secret(node)) throw Error('Another control');
-            if (approved && JSON.stringify(controlFacts(node, action, words, harmless, value ?? '')) !== approved) throw Error('Another effect');
+            const seen = approved && JSON.parse(approved); // an extension gets its fields in another order
+            if (seen && Object.entries(controlFacts(node, { action, words, harmless, value: value ?? '', mine })).some(([name, now]) => seen[name] !== now)) throw Error('Another effect');
             if (action === 'fill' && select(node)) {
                 const picked = options(node).filter((o) => option(o) === value);
                 if (picked.length !== 1) throw Error('No such option');
@@ -382,7 +384,7 @@
             }
             if (action !== 'click' || !clickable(node)) throw Error('Another control');
             if (review !== false && (compose(node) ?? null) !== review) return false;
-            // The task sees only this tab, and a new one would bring a minimized window back.
+            // The task sees only this tab, and a new one would come to the front.
             for (const [e, name] of [[node.closest?.('a[href]'), 'target'], [node.form, 'target'], [node.form && node, 'formtarget']]) {
                 const to = e && (e.getAttribute?.(name) ?? (name === 'target' && e.ownerDocument?.querySelector('base[target]')?.getAttribute('target')));
                 if (to && !/^_(?:self|parent|top)$/i.test(to) && !all('iframe,frame').some((frame) => frame.name === to)) e.setAttribute(name, '_self');

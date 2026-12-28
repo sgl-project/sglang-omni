@@ -95,16 +95,21 @@ func (a *Ask) takeFacts(reason string) bool {
 	if own != site && (f.Op != "sign_in" || f.Stage == "ask") {
 		return false
 	}
-	action := args["action"]
+	action, chrome := args["action"], strings.HasPrefix(f.Account, chromePrefix)
+	if action == "sign_in" && chrome {
+		action = "open" // the user is signed in there already, or is asked to once it is open
+	}
 	switch f.Op {
 	case "read": // an open asks for the read of its page in the same step
 		ok = action == "read" || action == "open"
 	case "mail_send":
 		ok = action == "click"
+	case "sign_in":
+		ok = action == f.Op || chrome && action == "open" && f.Stage != "again"
 	default:
 		ok = action == f.Op
 	}
-	if !ok || f.Op == "sign_in" && (u.Scheme != "https" || u.RawQuery != "") {
+	if !ok || f.Op == "sign_in" && !chrome && (u.Scheme != "https" || u.RawQuery != "") {
 		return false
 	}
 	a.Op, a.Origin, a.Account, a.Control, a.Stage = f.Op, f.Origin, f.Account, f.Control.Label, f.Stage

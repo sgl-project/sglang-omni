@@ -86,8 +86,8 @@ func (a *app) taskConfig(dir string, model settings.TaskModel) (harness.Config, 
 	return cfg, nil
 }
 
-func configureTaskBrowser(cfg *harness.Config, enabled, extension bool) {
-	cfg.Computer = enabled
+func configureTaskBrowser(cfg *harness.Config, enabled bool, account string) {
+	cfg.Computer, cfg.Account = enabled, account
 	if !enabled {
 		return
 	}
@@ -96,9 +96,6 @@ func configureTaskBrowser(cfg *harness.Config, enabled, extension bool) {
 		"active":  i18n.T("Background control"),
 		"paused":  i18n.T("Paused · You’re in control"),
 		"outside": i18n.T("Paused · Outside approved site"),
-	}
-	if extension {
-		cfg.BrowserLabels["extension"] = "true"
 	}
 }
 
@@ -144,7 +141,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 	target, field, home, spoken := a.tasks.target, a.tasks.field, a.tasks.home, a.tasks.spoken
 	to, selection := a.tasks.to, a.tasks.selection
 	run, id := item.run, item.snap.ID
-	computer, extension := a.prefs.Features.TaskComputer, a.prefs.Features.TaskExtension
+	computer, account := a.prefs.Features.TaskComputer, a.prefs.Features.TaskAccount
 	rests := !item.snap.State.Busy()
 	keyVersion := a.tasks.keyVersion
 	fresh := run == nil || item.snap.State == harness.Failed || rests && item.keyVersion != keyVersion
@@ -181,7 +178,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 		var missingFolder bool
 		var browserProblem string
 		if rests && !item.sglive {
-			browserProblem = harness.BrowserProblem(cmp.Or(string(resume), words), computer, extension)
+			browserProblem = harness.BrowserProblem(cmp.Or(string(resume), words), computer, account)
 		}
 		if bound {
 			st, statErr := os.Stat(item.dir)
@@ -191,7 +188,7 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			err = errTaskBlocked
 		} else if fresh {
 			cfg, err = a.taskConfig(item.dir, item.model)
-			configureTaskBrowser(&cfg, computer, extension)
+			configureTaskBrowser(&cfg, computer, account)
 		}
 		var before *taskFolderScan
 		if err == nil && rests && !item.sglive { // SGLive works on the screen, not in the folder
@@ -414,13 +411,13 @@ func (a *app) warmTask() {
 	if a.tasks.warm != nil || a.tasks.missing || a.tasks.noKey || a.quitting || a.taskModelProblem(nil) != nil {
 		return
 	}
-	computer, extension := a.prefs.Features.TaskComputer, a.prefs.Features.TaskExtension
+	computer, account := a.prefs.Features.TaskComputer, a.prefs.Features.TaskAccount
 	dir, model := a.tasksDir(), a.prefs.Features.TaskModel
 	a.async(func() {
 		cfg, err := a.taskConfig(dir, model)
-		configureTaskBrowser(&cfg, computer, extension)
+		configureTaskBrowser(&cfg, computer, account)
 		a.post(func() {
-			if err != nil || computer != a.prefs.Features.TaskComputer || extension != a.prefs.Features.TaskExtension || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
+			if err != nil || computer != a.prefs.Features.TaskComputer || account != a.prefs.Features.TaskAccount || model != a.prefs.Features.TaskModel || a.taskModelProblem(nil) != nil || !a.prefs.Features.TasksOn || a.tasks.warm != nil || a.quitting {
 				return
 			}
 			a.tasks.warm, a.tasks.warmAs = a.taskRunFor(cfg), cfg
@@ -500,16 +497,12 @@ func taskContext(selection taskSelection) string {
 }
 
 func taskBrowserHint(problem string) string {
-	var msg string
-	switch problem {
-	case "disabled":
+	if problem == "disabled" {
 		return i18n.T("Turn on “Control Mac apps and browsers” in Vocode settings, then resend.")
-	case "isolated":
-		msg = i18n.T("Isolated Chrome cannot use your tabs. For one read-only page, enable the Chrome extension in Vocode settings.")
-	case "missing":
-		msg = i18n.T("Chrome bridge unavailable. Connect the Voxt extension and native host, or turn off extension mode for isolated Chrome.")
-	case "readonly":
-		msg = i18n.T("The Chrome extension can only read one new tab at an HTTPS URL without query parameters. Turn off extension mode for isolated browsing and approved actions.")
 	}
+	if problem == "mailbox" {
+		return i18n.T("Voxt is not connected to your Chrome. Choose Connect in the Voxt extension there, or set “When a site needs my account” to “Use Voxt’s browser” in Vocode settings.")
+	}
+	msg := i18n.T("Voxt is not connected to your Chrome. Choose Connect in the Voxt extension there, or ask without “my Chrome” and use Voxt’s browser.")
 	return msg + " " + i18n.T("Or bring the signed-in page forward and start with “Use Safari” or “Use Firefox”. Approve that app when asked.")
 }

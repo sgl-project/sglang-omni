@@ -49,6 +49,10 @@ func (s *Session) present(ask Ask, open asked) {
 	}
 	switch ask.Verdict.Do {
 	case trust.Allow:
+		if s.routeGrant(ask) != nil {
+			s.refuse(ask.Step, whyNoChrome, open)
+			return
+		}
 		open.p.reply(open.rpc, allowed(true))
 	case trust.Refuse:
 		s.refuse(ask.Step, whyNot(ask.Verdict), open)
@@ -134,6 +138,9 @@ func (s *Session) answered(a Ask, yes, more bool, grant func(trust.Place)) {
 		if s.Snapshot().State == Stopping {
 			return
 		}
+	}
+	if yes && decided && s.routeGrant(a) != nil {
+		yes, why = false, whyNoChrome
 	}
 	if !yes && decided {
 		delete(s.asks, a.ID)

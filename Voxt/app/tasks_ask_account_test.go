@@ -42,6 +42,22 @@ func TestTaskSignInCards(t *testing.T) {
 			t.Errorf("open with %q: %q", account, v.Where)
 		}
 	}
+	// In the user's own Chrome the button shows the page, and Voxt keeps nothing. The task says what it saw.
+	for stage, confirm := range map[string]string{"ask": "Sign in", "done": "I’ve signed in"} {
+		step := harness.Step{Tool: "voxt_browser", Input: `{"action":"sign_in","url":"https://example.org/","description":"Use another\u202e account"}`}
+		v := buildTaskAsk(i18n.CurrentTranslator(), harness.Ask{Op: "sign_in", Stage: stage, Origin: "https://example.org", Account: "chrome:one", Step: step}, taskStateInput{})
+		if !v.SignIn || v.OfferMore != "" || v.Confirm != confirm || v.Impact != "" || strings.Contains(v.Where, "separate Chrome window") || !strings.Contains(v.Where, "“Use another") || strings.Contains(v.Where, "\u202e") {
+			t.Errorf("%s in the user's own Chrome: %+v", stage, v)
+		}
+	}
+	// In the user's own Chrome, also as the answer to a sign-in.
+	step := harness.Step{Tool: "voxt_browser", Input: `{"action":"sign_in","url":"https://example.org/"}`}
+	for op, title := range map[string]string{"open": "Open example.org in your own Chrome?", "read": "Share this page’s text and controls with your task model?"} {
+		v := buildTaskAsk(i18n.CurrentTranslator(), harness.Ask{Op: op, Origin: "https://example.org", Account: "chrome:one", Step: step}, taskStateInput{})
+		if v.Sentence != title || !strings.Contains(v.Where, "as whoever is signed in there") || strings.Contains(v.Where, saved) || v.SignIn {
+			t.Errorf("%s: %+v", op, v)
+		}
+	}
 }
 
 func TestSettingsSignIns(t *testing.T) {

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBrowser, taskBrowser, wait } from './browser.mjs';
-import { actingAddress } from './browser-page.mjs';
+import { actingAddress, showingAddress } from './browser-page.mjs';
 import { pipeDriver } from './browser-pipe.mjs';
 
 wait.ms = 5;
@@ -1000,7 +1000,9 @@ test('a saved sign-in opens without a window, and only its own site with its own
     assert.deepEqual([filled.op, filled.known, filled.control.sure], ['fill', true, true]);
     const asked = async url => { const n = cards.length; await tool.run({ action: 'open', url }).catch(() => {}); return cards[n]; };
     assert.equal((await asked(origin + '/mail/2')).known, true, 'the page listed it');
-    assert.equal((await asked(origin + '/mail/?q=made+up')).known, false);
+    assert.equal((await asked(origin + '/mail/?q=made+up')).known, true, 'a search on a page that was read');
+    assert.equal((await asked(origin + '/mail/?to=made+up')).known, false);
+    assert.equal((await asked(origin + '/new?q=made+up')).known, false, 'no page it read');
     assert.deepEqual([(await asked('https://mail2.example/')).account, s.calls.includes('Browser.close')], ['saved-id', false], 'the same profile');
     // The address that a page with the account moved to counts as read, before the model gets it.
     const next = fixture(false, ['mail.example', 'mail2.example']), told = {}, again = toolFor(next, told);
@@ -1037,4 +1039,13 @@ test('an address acts by its verbs, not by the name of what it shows', () => {
         ['/post/123', false], ['/forms/post', false], ['/book/9/comment/2', false], ['/?action=post', true], ['/post/123/delete', true],
         ['/post-message', true], ['/#/post/1/publish', true], ['/unsubscribe', true], ['/cancelOrder', true],
     ]) assert.equal(actingAddress(new URL('https://a.example' + path)), acts, path);
+});
+
+test('an address is only another view of its page if all of it says so', () => {
+    for (const [path, shows] of [
+        ['/mail/u/0/#inbox', true], ['/mail/u/0/#search/is%3Aunread', true], ['/mail/u/0/#search/is%3Astarred', true], ['/mail/u/0/#search/is%3Astarred+delete', false], ['/pulls?q=is%3Aopen&page=2', true],
+        ['/mail/?view=cm&to=a@b.example', false], ['/vote?up=1', false], ['/list?q=x&go=1', false], ['/#compose?send=1', false], ['/#a%2Fdelete', false],
+        ['/login', false], ['/cb#access_token=x', false], ['/list?q=unsubscribe', false],
+        ['/url?q=https://evil.example/?d=x', false], ['/url?q=%2F%2Fevil.example', false], ['/url?q=%252F%252Fevil.example', false],
+    ]) assert.equal(showingAddress(new URL('https://a.example' + path)), shows, path);
 });

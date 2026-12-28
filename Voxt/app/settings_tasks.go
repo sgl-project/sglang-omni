@@ -63,19 +63,8 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		}
 	})
 	if state.Computer {
-		ext := i18n.T("Read pages in my Chrome (extension)")
-		note := i18n.T("Isolated Chrome opens HTTPS links in your request without asking, unless they contain “?”. You can allow opening, reading, typing and ordinary clicks on a site for this task. Sending, buying, deleting and signing in always ask.")
-		if state.Extension {
-			note = i18n.T("Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.")
-		}
-		settingRowNoteTip(c, "tasks-extension", ext, i18n.T("Off by default. Use the Voxt extension and native host to read one new tab in your signed-in Chrome. Approve each task in Chrome."), note, func() {
-			if ui.Switch(c.Key("extension"), &state.Extension).Label(ext).Disabled(state.Busy).Changed() && !state.Busy {
-				actions.setTaskExtension(state.Extension)
-			}
-		})
-		if !state.Extension {
-			signInSettings(c, state.Setup, actions)
-		}
+		taskAccountRow(c, state, actions)
+		signInSettings(c, state.Setup, actions)
 		taskPermissionRows(c, state.Setup, actions)
 	}
 	capsule := i18n.T("Show floating task capsule")
@@ -83,6 +72,24 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		local.taskCapsule = state.Capsule
 		if toggle(c.Key("tasks-capsule"), &local.taskCapsule).Label(capsule).Changed() {
 			actions.setTaskCapsule(local.taskCapsule)
+		}
+	})
+}
+
+// taskAccountRow chooses the browser for sites that need the user's account.
+func taskAccountRow(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions) {
+	title := i18n.T("When a site needs my account")
+	options := []string{i18n.T("Use Voxt’s browser"), i18n.T("Use my Chrome (for developers)")}
+	chosen, note := options[0], i18n.T("Isolated Chrome opens HTTPS links in your request without asking, unless they contain “?”. You can allow opening, reading, typing and ordinary clicks on a site for this task. Sending, buying, deleting and signing in always ask.")
+	if state.Chrome {
+		chosen, note = options[1], i18n.T("Not connected. Install the Voxt extension and its native host, then choose Connect in the extension after each start of Chrome.")
+		if state.Setup != nil && state.Setup.Chrome {
+			note = i18n.T("Connected. Tasks open the sites you allow in background tabs of your Chrome.")
+		}
+	}
+	settingRowNoteTip(c, "tasks-account", title, i18n.T("A task in your Chrome acts as whoever is signed in there. Voxt cannot tell which account that is. Allowing a site covers what the task opens, reads and presses there, not what the page itself requests. Sending, buying, deleting and signing in still ask."), note, func() {
+		if ui.Select(c.Key("tasks-account"), &chosen, options).Label(title).Width(px(c.Theme(), 260)).Disabled(state.Busy).Changed() && !state.Busy {
+			actions.setTaskAccount(chosen == options[1])
 		}
 	})
 }

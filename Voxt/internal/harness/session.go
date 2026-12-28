@@ -49,6 +49,7 @@ type Session struct {
 	// Only the jobs use what follows.
 	turnUsage
 	trust        *trust.Task
+	chrome       ownChrome
 	seenMessages map[[2]string]bool
 
 	p        *process   // nil while none runs
@@ -385,6 +386,7 @@ func (s *Session) begin(said request, reminder, backupDir, mode string) {
 // Cancel the turn itself. Answering an open question first would let
 // dsh start another model call before it received the cancellation.
 func (s *Session) stop(by time.Time, owned map[int]bool, scanErr error, finish func() bool) {
+	s.leaveChrome()
 	s.update(func(now *Snapshot) {
 		now.Asks = nil
 		for i := range now.Steps {

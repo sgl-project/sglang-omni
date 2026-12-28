@@ -18,6 +18,20 @@ export function actingAddress(url) {
     return /\b(?:cancel|destroy|logout|signout)/i.test(path) || acts.test(path.replace(/\b(?:log|sign) ?(?:in|on)\b/gi, ' '));
 }
 
+// Whether an address differs from that of its page only by a search, a part of a list or a place on it. None holds
+// another address: a page that leads on to it could carry what was read to another site.
+export function showingAddress(url) {
+    let said;
+    try {
+        said = decodeURIComponent(url.search + url.hash);
+    } catch {
+        return false;
+    }
+    // What a search asks to be so, as is:starred, does nothing.
+    return !/\/\/|\\|%2f/i.test(said) && !acts.test(said.replace(/\bis:\w+/gi, '').replace(/[\W_]+/g, ' ')) && !actingAddress(url) && !signInData(url) && !loginURL(url) &&
+        [...url.searchParams.keys()].every((key) => /^(?:q|query|search|keywords?|page|p|sort|order|filter|tab|lang|hl)$/i.test(key));
+}
+
 // What a sign-in leaves in an address. The model must not get it.
 export const signInData = (url) =>
     [url.search, url.hash.replace(/^#[^?=&]*\?|^#/, '')].some((part) => [...new URLSearchParams(part).keys()].some((key) =>

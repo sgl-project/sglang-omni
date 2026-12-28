@@ -89,7 +89,7 @@ type settingsTasksActions interface {
 	keyActions
 	setTaskModel(id string)
 	chooseTasksFolder()
-	setTaskExtension(on bool)
+	setTaskAccount(chrome bool)
 	forgetTaskSignIn(name string)
 	setTaskComputer(on bool)
 	showTaskComputerHelper()

@@ -8,9 +8,12 @@ const page = (raw) => {
 };
 
 export function createKnown() {
-  const addresses = new Set(), sources = new Set();
+  const addresses = new Set(), paths = new Set(), sources = new Set(), changing = new Set();
   let words = '';
+  const bare = (url) => page(url)?.replace(/[?#].*$/, '');
+  const path = (url) => url.origin + url.pathname.replace(/\/+$/, '');
   const only = (source) => [...sources].every((one) => one === source);
+  const inWords = (text) => !!text?.trim() && words.includes(text.trim());
   return {
     more({ words: text = '', selection }) {
       words += '\n' + text;
@@ -22,10 +25,17 @@ export function createKnown() {
     // Whether all private content came from this one place.
     only,
     // An address that was opened, or that a page listed.
-    add: (url) => { addresses.add(page(url)); },
+    add: (url) => { addresses.add(page(url)); paths.add(bare(url)); },
     // The front page of a site says nothing.
     address: (url) => !!page(url) && (page(url) === new URL(url).origin + '/' || addresses.has(page(url))),
+    // The same page as one of them, whatever it is asked for.
+    visited: (url) => !!page(url) && paths.has(bare(url)),
+    // An address that a page named as something that acts, such as "Cancel order", also if it is listed as harmless elsewhere.
+    acting: (raw) => { const url = new URL(raw); changing.add(url.hash ? url.href : path(url) + url.search); },
+    acts: (url) => [url.href, path(url) + url.search, path(url)].some((one) => changing.has(one)),
+    // Whether the user wrote this very text.
+    inWords,
     // Whether typing text at source tells nothing private to another place.
-    text: (text, source) => only(source) || !!text?.trim() && words.includes(text.trim()),
+    text: (text, source) => only(source) || inWords(text),
   };
 }

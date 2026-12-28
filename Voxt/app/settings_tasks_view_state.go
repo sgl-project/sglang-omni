@@ -15,12 +15,14 @@ type taskComputerSetup struct {
 	Screen   bool `json:"screen,omitempty"`
 	// SignIns are the sites whose sign-in the task browser keeps.
 	SignIns []settingsSignInViewState `json:"sign_ins,omitempty"`
+	// Chrome: the Voxt extension in the user's own Chrome is connected.
+	Chrome bool `json:"chrome,omitempty"`
 }
 
 type settingsTasksViewState struct {
 	Setup          *taskComputerSetup          `json:"setup,omitempty"`
+	Chrome         bool                        `json:"chrome,omitempty"` // for sites that need the user's account
 	Shortcuts      featureShortcutsViewState   `json:"shortcuts"`
-	Extension      bool                        `json:"extension,omitempty"`
 	Computer       bool                        `json:"computer,omitempty"`
 	Address        string                      `json:"address,omitempty"`
 	Model          string                      `json:"model,omitempty"`
@@ -36,7 +38,7 @@ type settingsTasksViewState struct {
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
-	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, Extension: f.TaskExtension, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
+	state := settingsTasksViewState{Folder: folder, Computer: f.TaskComputer, Chrome: f.TaskAccount == settings.TaskAccountChrome, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
 	state.Permissions = []settingsLanguageViewState{
 		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
 		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},

@@ -95,19 +95,20 @@ func TestTaskSitesCanBeRevoked(t *testing.T) {
 	}
 }
 
-func TestTaskExtensionOptIn(t *testing.T) {
+func TestTaskAccountOptIn(t *testing.T) {
 	a, _, _ := newTasksApp(t)
-	if a.tasksSettingsModel().Extension {
-		t.Fatal("extension must be opt-in")
+	if a.tasksSettingsModel().Chrome {
+		t.Fatal("the user's own Chrome must be opt-in")
 	}
-	a.setTaskExtension(true)
-	if !a.tasksSettingsModel().Extension {
-		t.Fatal("extension setting not saved")
-	}
+	a.setTaskAccount(true)
 	var cfg harness.Config
-	configureTaskBrowser(&cfg, true, true)
-	if cfg.BrowserLabels["extension"] != "true" {
-		t.Fatal("the setting does not reach the task")
+	configureTaskBrowser(&cfg, true, a.prefs.Features.TaskAccount)
+	if !a.tasksSettingsModel().Chrome || cfg.Account != "chrome" {
+		t.Fatalf("the choice does not reach the task: %+v", cfg)
+	}
+	a.setTaskAccount(false)
+	if a.tasksSettingsModel().Chrome || a.prefs.Features.TaskAccount != "" {
+		t.Fatal("not taken back")
 	}
 }
 

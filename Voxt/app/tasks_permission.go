@@ -356,7 +356,7 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 }
 
 func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask harness.Ask) {
-	saved := ask.Account != "" && !strings.HasPrefix(ask.Account, "once:")
+	saved := ask.Account != "" && !strings.Contains(ask.Account, ":") // not "once:" or "chrome:"
 	if ask.Op == "sign_in" {
 		// The window can be on another site by now, such as one that signs in for many.
 		host := ask.Origin
@@ -368,7 +368,16 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		v.Where = v.Where + "\n" + translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
 		v.Impact = translator.T("Uses the sign-in saved on this Mac.")
 		v.Confirm = translator.T("Sign in")
-		if ask.Stage != "ask" {
+		if strings.HasPrefix(ask.Account, "chrome:") {
+			// The button shows the page. The task alone knows what it saw there, such as an account without a mailbox.
+			v.Impact, v.Where = "", plainText(ask.Origin)+"\n"+translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
+			if ask.Stage != "ask" {
+				v.Confirm = translator.T("I’ve signed in")
+			}
+			if d := requestLabel(oneLine(stepArgs(ask.Step).Description)); d != "" {
+				v.Where += "\n" + translator.T("The task says its goal is “%s”.", d)
+			}
+		} else if ask.Stage != "ask" {
 			v.Impact = ""
 			v.Where = plainText(ask.Origin) + "\n" + translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
 			v.Confirm = translator.T("I’ve signed in")
@@ -382,6 +391,11 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		}
 	} else if saved && (ask.Op == "open" || ask.Op == "read") {
 		v.Where += "\n" + translator.T("Uses the sign-in saved on this Mac.")
+	} else if strings.HasPrefix(ask.Account, "chrome:") && (ask.Op == "open" || ask.Op == "read") {
+		if u, err := url.Parse(ask.Origin); err == nil && ask.Op == "open" {
+			v.Sentence = translator.T("Open %s in your own Chrome?", plainText(u.Hostname()))
+		}
+		v.Where += "\n" + translator.T("Uses a background tab in your Chrome, as whoever is signed in there. Click or type there to take over.")
 	} else if m := ask.Mail; m != nil {
 		v.Mail = &taskMailDraft{From: m.From, To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")

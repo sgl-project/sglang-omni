@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/chromebridge"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -173,6 +174,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		signIns := loadSignIns()
+		_, chromeErr := chromebridge.Account()
 		bin, err := a.harnessBinary()
 		var status harness.ComputerAccess
 		if err == nil {
@@ -182,7 +184,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 			if !a.computerSetup.Checking || a.computerSetup.serial != serial {
 				return
 			}
-			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording, SignIns: signIns}
+			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording, SignIns: signIns, Chrome: chromeErr == nil}
 			if !interactive || a.shownPath() != tasksSettingsPath {
 				return
 			}
@@ -207,11 +209,18 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 	})
 }
 
-func (a *app) setTaskExtension(on bool) {
-	if a.tasksBusy() || a.prefs.Features.TaskExtension == on {
+func (a *app) setTaskAccount(chrome bool) {
+	account := ""
+	if chrome {
+		account = settings.TaskAccountChrome
+	}
+	if a.tasksBusy() || a.prefs.Features.TaskAccount == account {
 		return
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskExtension = on })
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAccount = account })
+	if chrome {
+		a.checkTaskComputer(false)
+	}
 	a.closeIdleTaskRuns()
 }
 

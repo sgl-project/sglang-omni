@@ -51,6 +51,9 @@ type Config struct {
 	Approve       bool
 	BrowserLabels map[string]string
 	Computer      bool // Offer the optional macOS accessibility tool.
+	// Account is "chrome" if pages that need the user's account open in their
+	// own Chrome, and anything else for a browser of Voxt's.
+	Account string
 	// BaseURL and Model select a Chat Completions endpoint together.
 	// Leave both empty for the built-in DeepSeek route.
 	BaseURL, Model string
