@@ -102,7 +102,9 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 	}
 	root := ui.Column(context).Fill().Padding(layout.Pad)
 	if context.Shortcut(0, ui.KeyEscape) {
-		if local.addOpen || local.moreOpen {
+		if card := actions.cardLocal().Card; card != nil && card.sessionAddOpen {
+			card.sessionAddOpen = false
+		} else if local.addOpen || local.moreOpen {
 			local.addOpen, local.moreOpen = false, false
 		} else {
 			actions.escape()
@@ -142,7 +144,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 					actions.close()
 				}
 			})
-			sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card) // no rule under the header
+			sessionRow(context, state.Sessions, 0, actions.card, actions.cardLocal().Card, nil) // no rule under the header
 			// Switching a chip can replace the editor during this draw.
 			if !actions.current() {
 				return
