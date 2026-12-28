@@ -1046,6 +1046,8 @@ class DesktopPage:
         chromium = is_chromium(target.pid)
         point = target.point(action["x"], action["y"])
         try:
+            if bundle_id(target.pid) == APP_IDS["safari"]:
+                await still_ours()
             if chromium:
                 if not ax.press_control(
                     control, *point, double, held, chromium=True, check_only=True
@@ -1261,6 +1263,29 @@ class DesktopPage:
             await asyncio.sleep(READ_STOP_S)
             check_input()
 
+        def safari_answers_point(
+            point: tuple[float, float], verb: str = "pressed"
+        ) -> None:
+            error, _ = AX.AXUIElementCopyElementAtPosition(
+                AX.AXUIElementCreateSystemWide(), *point, None
+            )
+            if error == AX.kAXErrorCannotComplete:
+                raise PlaywrightError(
+                    f"Safari did not answer, so nothing was {verb}. Wait, then look again."
+                )
+
+        def safari_answers_keyboard(verb: str) -> None:
+            if bundle_id(target.pid) != APP_IDS["safari"]:
+                return
+            error, _ = AX.AXUIElementCopyAttributeValue(
+                AX.AXUIElementCreateApplication(target.pid), "AXFocusedUIElement", None
+            )
+            if error == AX.kAXErrorCannotComplete:
+                raise PlaywrightError(
+                    f"Safari did not answer, so nothing was {verb}. Wait, then look again."
+                )
+            check_input()
+
         async def page_is_ours() -> None:
             """Check the browser after the hover, before dispatching the press."""
             if is_chromium(target.pid):
@@ -1279,14 +1304,16 @@ class DesktopPage:
                 # Before the press, as the app may not confirm one that it did.
                 page.pressed_at, page.seen = time.monotonic(), False
             elif bundle_id(target.pid) == APP_IDS["safari"]:
-                point = target.point(action["x"], action["y"])
-                error, _ = AX.AXUIElementCopyElementAtPosition(
-                    AX.AXUIElementCreateSystemWide(), *point, None
-                )
-                if error == AX.kAXErrorCannotComplete:
-                    raise PlaywrightError(
-                        "Safari did not answer, so nothing was pressed. Wait, then look again."
-                    )
+                safari_answers_point(target.point(action["x"], action["y"]), "pressed")
+            await still_ours()
+
+        async def drag_is_ours() -> None:
+            if bundle_id(target.pid) == APP_IDS["safari"]:
+                for point in (
+                    target.point(action["x"], action["y"]),
+                    target.point(action["to_x"], action["to_y"]),
+                ):
+                    safari_answers_point(point, "dragged")
             await still_ours()
 
         async with self.pointer_guard(target, action):
@@ -1295,6 +1322,7 @@ class DesktopPage:
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
             elif is_typing:
+                safari_answers_keyboard("typed")
                 was_rebuilt = await self.type_text(
                     target,
                     action["text"],
@@ -1305,6 +1333,7 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S)
                 return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
+                safari_answers_keyboard("pressed")
                 current_focus = ax.focus(target.pid)
                 ax.check_input(current_focus)
                 if (
@@ -1319,6 +1348,7 @@ class DesktopPage:
                 await asyncio.sleep(KEY_SETTLE_S if fast else SETTLE_S)
             elif kind == "hold":
                 check_hold_time(action["ms"])
+                safari_answers_keyboard("pressed")
                 ax.check_input(ax.focus(target.pid))
                 await hold(action["key"], action["ms"], check_target)
                 await asyncio.sleep(KEY_SETTLE_S)
@@ -1467,7 +1497,7 @@ class DesktopPage:
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
-                await drag(start_x, start_y, end_x, end_y, still_ours)
+                await drag(start_x, start_y, end_x, end_y, drag_is_ours)
                 await asyncio.sleep(SETTLE_S)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":
