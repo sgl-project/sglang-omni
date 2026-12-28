@@ -304,6 +304,7 @@ func (a *app) regenerateMeetingSummary(id string) {
 }
 
 func (a *app) openMeetingSpeechModels() {
+	a.showMainWindow()
 	a.navigate(modelsPath)
 }
 

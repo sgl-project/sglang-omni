@@ -42,7 +42,7 @@ func TestMeetingProblemMessageKeys(t *testing.T) {
 		want string
 	}{
 		{meeting.ProblemKeyLiveBacklog, "Live captions are falling behind. The final transcript will catch up after you end the meeting."},
-		{meeting.ProblemKeySpeakerStopped, "Live speaker labels are unavailable. Recording continues. Check the speaker model in Meeting settings before your next meeting."},
+		{meeting.ProblemKeySpeakerStopped, "Live speaker labels are unavailable because the speaker model or service could not start. Recording and transcription continue."},
 		{meeting.ProblemKeyDiskLow, "Disk space is running low. End the meeting soon or free space on this Mac."},
 		{meeting.ProblemKeyHelperOld, "Recording system audio needs a newer Voxt helper. Update Voxt, or record the microphone only."},
 		{"meeting.track.degraded.system", "One audio track stopped. Voxt switched to a simpler capture mode."},

@@ -316,7 +316,14 @@ func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height i
 				allow.Background(k.Ink(.06))
 			}
 			if allow.Children(func() { cardNote(c, problem.Action).TextColor(k.AccentInk).SingleLine() }).Clicked() {
-				actions.allowMeetingSystemAudio()
+				switch problem.ActionKind {
+				case meetingProblemActionDownload:
+					actions.downloadMeetingSpeakerModel()
+				case meetingProblemActionSettings:
+					actions.openMeetingSpeechModels()
+				default:
+					actions.allowMeetingSystemAudio()
+				}
 			}
 		}
 	})

@@ -549,7 +549,7 @@
   "After the meeting is more accurate, and the summary comes about a minute later. Both run on this Mac": "会后区分更准确，但总结大约晚一分钟。两种都在这台 Mac 上运行",
   "Chat apps like Slack ask first, after two minutes": "Slack 等聊天应用会在两分钟后先询问",
   "Pick one when the whole meeting is in it": "整场会议都用一种语言时再选",
-  "Downloaded. Speakers are told apart from your next meeting": "已下载。从下一场会议开始区分说话人",
+  "Downloaded. Speakers are told apart.": "已下载。现在可以区分说话人。",
   "Offer to record": "提示录制",
   "When a call starts": "通话开始时",
   "Cohere runs on the Neural Engine and tells speakers apart with Nemotron 3. Good on battery": "Cohere 在神经网络引擎上运行，并用 Nemotron 3 区分说话人。适合用电池时",
