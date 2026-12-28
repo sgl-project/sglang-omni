@@ -21,6 +21,7 @@ from gateway.executor.page_scripts import (
     ON_AREA_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
+    SAME_ICON_JS,
     STROKES_JS,
 )
 from gateway.executor.prefill import (
@@ -964,6 +965,21 @@ class BrowserActions:
         page = self.page
         tab_generation = self.tabs.generation
         permission = self.may_act.generation
+
+        def interrupted() -> bool:
+            return (
+                page is not self.page
+                or tab_generation != self.tabs.generation
+                or self.stopped.is_set()
+                or not self.may_act.is_set()
+                or permission != self.may_act.generation
+            )
+
+        first_icon = None
+        with suppress(PlaywrightError):
+            first_icon = await self.answered(self.read_icon(action))
+        if interrupted():
+            raise PlaywrightError("Interrupted before the click. Nothing was clicked.")
         yield
         # note (Songyi Li): Review order can put Pay under the pointer before the second press.
         second = {"action": "click", "x": action["x"], "y": action["y"]}
@@ -971,16 +987,14 @@ class BrowserActions:
             risky = await self.dropdown_blocks(second) or await self.answered(
                 self.risky_press(second, first_click=action)
             )
+            if not risky and not second.get("target"):
+                icon = await self.answered(self.read_icon(second))
+                risky = icon is not None and not await self.answered(
+                    icon.evaluate(SAME_ICON_JS, first_icon)
+                )
         except PlaywrightError:
             risky = True
-        if (
-            risky
-            or page is not self.page
-            or tab_generation != self.tabs.generation
-            or self.stopped.is_set()
-            or not self.may_act.is_set()
-            or permission != self.may_act.generation
-        ):
+        if risky or interrupted():
             raise SecondClickSkipped(
                 "Clicked once. Skipped the second click. Check the screen before acting again."
             )
