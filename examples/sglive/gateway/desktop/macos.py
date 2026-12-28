@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequen
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from types import EllipsisType
 from typing import Protocol
 
@@ -80,6 +81,10 @@ SLOW_KEYS = ("enter", "return", "numpadenter", "tab", "escape", "esc")
 # input, so Return opens nothing; a paste goes through its own editing path.
 # How long a cancelled paste keeps its text on the clipboard for a Command+V still in flight.
 PASTE_GRACE_S = 0.5
+# Nothing confirms a paste into an app that hides its focus, and a slow app would paste the restored clipboard.
+UNSEEN_PASTE_GRACE_S = 2
+# The time from a click to the text typed there includes a look at the screen and one reply of the model.
+TYPING_TARGET_S = 10
 # Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
 ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
 CHROMIUM_PREFIXES = (
@@ -383,6 +388,17 @@ def is_chromium(pid: int) -> bool:
     return (bundle_id(pid) or "").lower().startswith(CHROMIUM_PREFIXES)
 
 
+def is_electron(pid: int) -> bool:
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = app.bundleURL() if app else None
+    return (
+        bundle is not None
+        and Path(
+            bundle.path(), "Contents/Frameworks/Electron Framework.framework"
+        ).exists()
+    )
+
+
 def front_app() -> AppKit.NSRunningApplication:
     # NSWorkspace caches the front app until the main CFRunLoop processes activation changes.
     Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0, False)
@@ -451,6 +467,9 @@ class DesktopPage:
     url = "desktop://macos"
     pointer_bar: BarProcess | None = None
     last_display_id: int | None = None
+    # The target of the last click, while nothing but typing has followed it.
+    typing_target: Target | None = None
+    typing_deadline: float = 0
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -473,6 +492,11 @@ class DesktopPage:
         generation = self.monitor.generation
         app = front_app()
         pid = app.processIdentifier()
+        if self.typing_target is not None and self.typing_target.pid != pid:
+            # Coming back to the app does not tell where its focus is now.
+            self.typing_target = None
+        else:
+            pass
         if pid not in self.asked:
             self.asked.add(pid)
             if is_chromium(pid):
@@ -1033,6 +1057,50 @@ class DesktopPage:
                     raise
         return element != approved_focus
 
+    def accepts_unseen_paste(self, target: Target) -> bool:
+        """Whether text can go to the place just clicked in an app that does not say what has the focus."""
+        # The target has the input generation, so any input of the user since the click makes it another one.
+        return (
+            bool(target.window)
+            and self.typing_target == target
+            and time.monotonic() < self.typing_deadline
+            and not is_chromium(target.pid)
+            # An Electron app reports its focus, but only some time after it is first asked for its page.
+            and not is_electron(target.pid)
+            and ax.hides_focus(target.pid)
+        )
+
+    async def paste_unseen(
+        self, target: Target, text: str, check_input: CheckInput
+    ) -> None:
+        """Paste into an app such as WeChat, which draws its own text fields and reports none of them."""
+
+        def check_typing() -> None:
+            check_input()
+            self.check(target)
+            ax.check_input(None, for_typing=True)
+
+        with ax.Paste(text) as paste:
+            check_typing()
+            if not self.accepts_unseen_paste(target):
+                raise PlaywrightError("Text focus changed before paste")
+            elif paste.use_unicode:
+                # As in type_text: the clipboard could not be backed up, so it is left alone.
+                await type_characters(text, check_typing)
+            elif not paste.owns_clipboard():
+                raise PlaywrightError("Clipboard changed before paste")
+            else:
+                keypress("Command+v")
+                restore_at = time.monotonic() + UNSEEN_PASTE_GRACE_S
+                try:
+                    await asyncio.sleep(UNSEEN_PASTE_GRACE_S)
+                except asyncio.CancelledError:
+                    # As in type_text: the Command+V can still be queued.
+                    await asyncio.sleep(max(0, restore_at - time.monotonic()))
+                    raise
+        # Nothing tells whether the text arrived. This ends the step, so the model looks before it presses Return.
+        raise Unanswered("The app does not say whether the text was entered")
+
     async def press_listed(
         self,
         target: Target,
@@ -1217,7 +1285,17 @@ class DesktopPage:
     ) -> dict[str, str | bool | tuple[float, float] | None] | None:
         kind = action["action"]
         is_typing = kind in ("type", "type_text")
-        if expected_text_focus is ...:
+        # A routed type_text has no next look at the screen, so it needs a field that it can check.
+        is_unseen = (
+            kind == "type"
+            and expected_text_focus is None
+            and self.accepts_unseen_paste(target)
+        )
+        if not is_typing:
+            self.typing_target = None
+        else:
+            pass
+        if is_unseen or expected_text_focus is ...:
             expected_text_focus = None
         elif is_typing and expected_text_focus is None:
             raise PlaywrightError("No focused text target")
@@ -1294,6 +1372,8 @@ class DesktopPage:
             if kind == "open_app":
                 await open_app(action["name"], still_ours)
                 await asyncio.sleep(SETTLE_S)
+            elif is_unseen:
+                await self.paste_unseen(target, action["text"], check_input)
             elif is_typing:
                 was_rebuilt = await self.type_text(
                     target,
@@ -1455,6 +1535,11 @@ class DesktopPage:
                         modifier_flags(held),
                     )
                     execution_method = "pointer"
+                    # A click on a listed control or one that adds to a selection does not choose a place to type.
+                    self.typing_target = (
+                        target if control is None and not held else None
+                    )
+                    self.typing_deadline = time.monotonic() + TYPING_TARGET_S
                 else:
                     execution_method = "accessibility"
                 if control and control.get("role") == "menu":
