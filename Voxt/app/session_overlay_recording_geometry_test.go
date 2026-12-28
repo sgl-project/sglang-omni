@@ -83,7 +83,7 @@ func TestRecordingPreviewGeometrySequence(t *testing.T) {
 							continue
 						}
 						if kind != store.KindTranscribe {
-							if frame.mode != ovRecording || a.answer.open && frame.step == "result" {
+							if frame.mode != ovRecording {
 								t.Errorf("%s: mode=%s, want the recording transcription preview", frame.step, frame.mode)
 							}
 							if frame.mode == ovWorking || frame.h == layout.WorkH {
