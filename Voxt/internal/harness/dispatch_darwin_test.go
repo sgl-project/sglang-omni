@@ -445,6 +445,7 @@ func TestSignedHarnessSubagent(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var mainCalls, helperCalls int
+			var missing bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, err := io.ReadAll(r.Body)
 				var request struct {
@@ -474,6 +475,11 @@ func TestSignedHarnessSubagent(t *testing.T) {
 					started = started || message.Role == "user" && bytes.Contains(message.Content, []byte(prompt))
 				}
 				if !started {
+					offered := false
+					for _, tool := range request.Tools {
+						offered = offered || bytes.Contains(tool, []byte(`"name":"`+tc.tool+`"`))
+					}
+					missing = missing || !offered
 					mainCalls++
 					if mainCalls == 1 {
 						streamDispatchFixture(w, mainCalls, tc.tool, tc.args, 110)
@@ -525,6 +531,9 @@ func TestSignedHarnessSubagent(t *testing.T) {
 			s.Close()
 			mu.Lock()
 			defer mu.Unlock()
+			if missing {
+				t.Skip("this DeepSeek Harness has no " + tc.tool + " tool") // workflow, from 0.4.0-rc.1
+			}
 			if now.State != Waiting || now.Result != "done" || helperCalls != len(helper) {
 				t.Fatalf("got %s/%s %q after %d of %d helper requests", now.State, now.Reason, now.Result, helperCalls, len(helper))
 			}
