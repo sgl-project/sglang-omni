@@ -258,14 +258,14 @@ class StaticFA3VerifyGraphRunner(DecodeCudaGraphRunner):
             attn_backend, forward_batch
         )  # noqa: leading-underscore  # SGLang capture hook
 
-    def _init_replay_attn_metadata_from_view(  # noqa: leading-underscore  # SGLang replay hook
+    def _init_replay_attn_metadata(  # noqa: leading-underscore  # SGLang replay hook
         self,
         forward_batch: ForwardBatch,
         *,
         raw_bs: int,
         bs: int,
         num_tokens: int,
-        glue_key: tuple[int, str, str] | None,
+        glue_key: tuple[int, str, str],
         attention_variant: str | None,
     ) -> None:
         # A prefill or a different padded bucket can change the backend's active view.
@@ -504,9 +504,7 @@ class FunCosyVoice3DSparkWorker(DSparkWorkerV2):
                 is None  # noqa: leading-underscore  # FA3 ring pages require separate handling
                 and runner.lora_manager is None
             ):
-                runner._decode_cuda_graph_runner_cls = (
-                    lambda: StaticFA3VerifyGraphRunner
-                )  # noqa: leading-underscore  # SGLang runner factory
+                runner.decode_graph_runner_cls = StaticFA3VerifyGraphRunner
             else:
                 pass
 

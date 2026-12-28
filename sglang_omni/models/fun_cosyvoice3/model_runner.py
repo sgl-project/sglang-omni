@@ -13,6 +13,7 @@ from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.runtime_context import get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.speculative.ragged_verify import RaggedVerifyLayout
 
@@ -401,7 +402,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         # DFlash rebuilds the host lengths from committed KV counts before the next decode.
         if (
             not is_prefill
-            and not batch.enable_overlap
+            and not get_schedule().launches_before_result
             and batch.forward_mode.is_decode()
             and current_platform.is_cuda()
             and not self.tp_worker.model_runner.attn_backend.needs_cpu_seq_lens

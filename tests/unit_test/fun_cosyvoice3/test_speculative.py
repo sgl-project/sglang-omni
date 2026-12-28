@@ -15,6 +15,7 @@ import pytest
 import torch
 from sglang.srt.environ import envs
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.mem_cache import allocation_sizing
 from sglang.srt.model_executor.forward_batch_info import ForwardMode, PPProxyTensors
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
@@ -27,6 +28,7 @@ from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 
 from sglang_omni.models.fun_cosyvoice3 import dspark_draft, dspark_worker
+from sglang_omni.models.fun_cosyvoice3.decode_burst import reserve_burst_kv
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
     DECODE_BURST_ROUNDS,
     DRAFT_ARCHITECTURE,
@@ -70,6 +72,7 @@ from sglang_omni.sampling.speculative_noise import (
     seeded_uniform_noise,
     seeded_verify_noise,
 )
+from sglang_omni.scheduling import omni_scheduler
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
@@ -109,17 +112,37 @@ def test_speculative_decode_only_discards_rebuilt_host_lengths(
     host_lengths = lengths.clone()
     batch = SimpleNamespace(
         forward_mode=mode,
-        enable_overlap=overlap,
         seq_lens=lengths,
         seq_lens_cpu=host_lengths,
         seq_lens_sum=12,
     )
-    runner.after_speculative_step(
-        batch, is_prefill=mode.is_extend(), num_draft_tokens=VERIFY_TOKENS_PER_STEP
-    )
+    with get_context().override_server_args(disable_overlap_schedule=not overlap):
+        runner.after_speculative_step(
+            batch, is_prefill=mode.is_extend(), num_draft_tokens=VERIFY_TOKENS_PER_STEP
+        )
     assert batch.seq_lens is lengths
     assert batch.seq_lens_cpu is (host_lengths if keep_lengths else None)
     assert batch.seq_lens_sum == (12 if keep_lengths else None)
+
+
+def test_the_scheduler_keeps_kv_for_a_whole_burst(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scheduler that imported SGLang's decode ahead before the draft worker started would keep one round's KV, and a burst would write past it."""
+    monkeypatch.setattr(
+        allocation_sizing,
+        "max_speculative_num_draft_tokens",
+        allocation_sizing.max_speculative_num_draft_tokens,
+    )
+    with get_context().override_server_args(
+        page_size=1,
+        speculative_algorithm=SpeculativeAlgorithm.DSPARK.name,
+        speculative_num_draft_tokens=VERIFY_TOKENS_PER_STEP,
+    ):
+        round_ahead = omni_scheduler.get_decode_ahead()
+        reserve_burst_kv()
+
+        assert omni_scheduler.get_decode_ahead() == round_ahead * DECODE_BURST_ROUNDS
 
 
 @pytest.mark.accelerator
@@ -137,18 +160,20 @@ def test_static_verify_graph_refreshes_pages_after_bucket_and_slot_changes(
     backend.runner_ids = SimpleNamespace(
         is_translating=False, reads_are_translated=False
     )
-    runner = SimpleNamespace(attn_backend=backend, lora_manager=None)
+    runner = SimpleNamespace(
+        attn_backend=backend, lora_manager=None, decode_graph_runner_cls=None
+    )
     worker = object.__new__(FunCosyVoice3DSparkWorker)
     worker._target_worker = SimpleNamespace(
         model_runner=runner
     )  # noqa: leading-underscore  # SGLang graph runner contract
-    worker.draft_model_runner = SimpleNamespace(attn_backend=None)
+    worker.draft_model_runner = SimpleNamespace(
+        attn_backend=None, decode_graph_runner_cls=None
+    )
     monkeypatch.setattr(dspark_worker.DSparkWorkerV2, "init_attention_backends", Mock())
     worker.init_attention_backends()
-    assert (
-        runner._decode_cuda_graph_runner_cls() is StaticFA3VerifyGraphRunner
-    )  # noqa: leading-underscore  # SGLang graph runner contract
-    assert not hasattr(worker.draft_model_runner, "_decode_cuda_graph_runner_cls")
+    assert runner.decode_graph_runner_cls is StaticFA3VerifyGraphRunner
+    assert worker.draft_model_runner.decode_graph_runner_cls is None
 
     backend.max_num_pages = 64
     backend.page_size = 1
@@ -174,12 +199,6 @@ def test_static_verify_graph_refreshes_pages_after_bucket_and_slot_changes(
     graph_runner = object.__new__(StaticFA3VerifyGraphRunner)
     graph_runner.attn_backend = backend
     graph_runner.backend = SimpleNamespace(supports_shared_read_events=False)
-    graph_runner._metadata_prep_fork_resolved = (
-        True  # noqa: leading-underscore  # SGLang graph runner contract
-    )
-    graph_runner._metadata_prep_fork = (
-        None  # noqa: leading-underscore  # SGLang graph runner contract
-    )
     graph_runner._run_in_graph_metadata_prep(
         backend, batch
     )  # noqa: leading-underscore  # SGLang graph runner contract
@@ -194,12 +213,12 @@ def test_static_verify_graph_refreshes_pages_after_bucket_and_slot_changes(
         batch.seq_lens.copy_(torch.tensor(lengths))
         backend.req_to_token.add_(1000)
         backend.forward_metadata = None
-        graph_runner._init_replay_attn_metadata_from_view(  # noqa: leading-underscore  # SGLang graph runner contract
+        graph_runner._init_replay_attn_metadata(  # noqa: leading-underscore  # SGLang graph runner contract
             batch,
             raw_bs=1 if slots[1] == 0 else 2,
             bs=2,
             num_tokens=16,
-            glue_key=None,
+            glue_key=(2, "target_verify", ""),
             attention_variant=None,
         )
         graph.replay()
@@ -955,7 +974,8 @@ def test_sampling_state_upload_does_not_wait_for_the_decode_stream() -> None:
         temperatures=torch.ones(2, 1, device=device),
         top_ks=torch.full((2,), 20, device=device),
         top_ps=torch.ones(2, device=device),
-        need_top_p_sampling=True,
+        facts=SamplingFacts(need_top_p=True),
+        sampling_seeds=None,
     )
     previous_mode = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("error")
@@ -1333,6 +1353,7 @@ def test_worker_restages_every_step_a_captured_graph_can_hold(
 def test_the_inherited_verify_leaves_the_output_penalties_to_the_exact_accept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The exact accept applies the output penalties, and a verify that did too would count them twice."""
     worker, batch = decode_step_worker(
         SimpleNamespace(markov_head=SimpleNamespace(sampling_state=None)),
         None,
@@ -1425,9 +1446,8 @@ def test_single_decode_reuses_only_the_same_request(
         sampling.temperatures = torch.full((count, 1), 0.8, device=device)
         sampling.top_ks = torch.full((count,), 20, dtype=torch.int32, device=device)
         sampling.top_ps = torch.ones(count, device=device)
-        sampling.need_top_p_sampling = True
-        sampling.max_top_k = 20
-        sampling.sampling_seed = None
+        sampling.facts = SamplingFacts(need_top_p=True, need_top_k=True, max_top_k=20)
+        sampling.sampling_seeds = None
         for tokens in ([], [1, 2, 1], list(range(10, 18)), [12], list(range(20, 34))):
             requests[0].output_ids.extend(tokens)
             expected = build_step_sampling_state(
