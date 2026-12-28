@@ -413,6 +413,20 @@
               },
               {
                 "kind": "asr",
+                "id": "elevenlabs",
+                "account": "asr.elevenlabs",
+                "name": "ElevenLabs",
+                "model": "scribe_v3",
+                "where": "Remote",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
                 "id": "soniox",
                 "account": "asr.soniox",
                 "name": "Soniox",

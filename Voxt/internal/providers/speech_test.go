@@ -365,10 +365,11 @@ func TestAliyunQwen3ASRFlashRoutesToChatCompletionsWithSystemContext(t *testing.
 
 func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
 	presets := SpeechPresets()
-	if len(presets) != 17 {
-		t.Fatalf("expected 17 speech presets, got %d", len(presets))
+	if len(presets) != 18 {
+		t.Fatalf("expected 18 speech presets, got %d", len(presets))
 	}
 	wantContext := map[string]bool{
+		"elevenlabs":  false,
 		"soniox":      true,
 		"aliyun":      true,
 		"openai":      true,
@@ -388,6 +389,7 @@ func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
 		"openrouter":  false,
 	}
 	wantCodec := map[string]string{
+		"elevenlabs":  "wav",
 		"openai":      "m4a",
 		"siliconflow": "m4a",
 		"openrouter":  "m4a",
@@ -428,5 +430,49 @@ func TestSpeechPresetsDeclarativeCapabilities(t *testing.T) {
 		if !seen[id] {
 			t.Errorf("missing expected speech preset %q", id)
 		}
+	}
+}
+
+func TestElevenLabsUpload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("xi-api-key") != "test-key" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected upload method or authentication")
+		}
+		if r.FormValue("model_id") != "scribe_v3" || r.FormValue("language_code") != "zh" || r.FormValue("tag_audio_events") != "false" || r.FormValue("model") != "" {
+			t.Errorf("unexpected form: %v", r.Form)
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(file)
+		pcm, rate, channels, wavErr := asr.ReadWAV(data)
+		if err != nil || wavErr != nil || rate != asr.SampleRate || channels != 1 || len(pcm) != asr.BytesPerSecond {
+			t.Errorf("bad WAV: %v, %v", err, wavErr)
+		}
+		io.WriteString(w, `{"text":" 你好 ","language_code":"zho"}`)
+	}))
+	defer srv.Close()
+	c, err := NewASR(settings.Provider{ID: "elevenlabs", Endpoint: srv.URL}, "test-key", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := asr.Recognize(t.Context(), c, asr.Silence(time.Second), "zh-Hans", nil, "", asr.Feed{})
+	if err != nil || res.Text != "你好" || res.Model != "scribe_v3" || res.Lang != "zho" {
+		t.Fatalf("transcription %+v, %v", res, err)
+	}
+}
+
+func TestElevenLabsRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"detail":{"status":"invalid_api_key","message":"invalid test-key"}}`)
+	}))
+	defer srv.Close()
+	res := TestSpeech(t.Context(), settings.Provider{ID: "elevenlabs", Endpoint: srv.URL}, "test-key", nil)
+	if asr.KindOf(res.Err) != asr.KindAuth || strings.Contains(res.Err.Error(), "test-key") || !strings.Contains(res.Err.Error(), "[key]") {
+		t.Fatalf("unexpected authentication error: %v", res.Err)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/aliyun"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/doubao"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/elevenlabs"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/gemini"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/mimo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/muse"
@@ -300,6 +301,11 @@ func newASR(p settings.Provider, key string, client *http.Client) (asr.Provider,
 			return openai.New(cfg)
 		}
 		return aliyun.New(cfg)
+	case elevenlabs.ID:
+		if strings.TrimSpace(cfg.Endpoint) == "" {
+			cfg.Endpoint = pr.Endpoint
+		}
+		return elevenlabs.New(cfg)
 	case soniox.ID:
 		return soniox.New(cfg)
 	case mimo.ID:
