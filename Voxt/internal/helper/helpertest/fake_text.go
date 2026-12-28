@@ -190,7 +190,11 @@ func (f *fake) textio(m proto.Message) {
 		case hasText(sel):
 			res.Text, res.Via = sel, proto.ViaAX
 		default:
-			if cp := f.opts["copy-selection"]; cp != "" && p.AllowCopy {
+			allow := p.AllowCopy
+			if terminal := f.opts["terminal"]; terminal != "" {
+				allow = p.PID == front.PID && p.TerminalCopy == terminal && (terminal == "xterm" || p.AllowCopy)
+			}
+			if cp := f.opts["copy-selection"]; cp != "" && allow {
 				res.Text, res.Via, res.Steps = cp, proto.ViaCopy, append(res.Steps, "copy: changed")
 				if f.has("copy-selection-image") {
 					res.Image = Shot(812)

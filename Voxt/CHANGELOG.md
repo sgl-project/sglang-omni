@@ -64,6 +64,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- Translate can read selected output in supported Mac terminals and embedded xterm.js terminals when Accessibility reports only the input cursor.
 - **Selected-text translation stays in the small overlay**: with live text in lines, reading a selection no longer opens a wrapped live preview before translation starts.
 - **SGLive** stays open when an earlier settings change finishes saving after you open the bar. Screen sharing consent applies only to the model you chose.
 - SGLive now clears its permission reminder when you grant access or close the bar, even if you pressed the shortcut again while waiting.
@@ -178,6 +179,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- 在支持的 Mac 终端和内嵌 xterm.js 终端里，即使辅助功能只读到输入光标，翻译也会尝试复制选中的输出，避免直接开始录音。
 - **SGLive** 连续更改设置后立即打开悬浮条，先前的设置保存完毕时不再关闭悬浮条。屏幕共享授权只对你选定的模型生效。
 - 即使等待授权时再次按下快捷键，SGLive 也会在你授权或关闭悬浮条后撤下权限提示。
 - **转录预览可以回看前文**：打开时就为第一行留好位置，之后平滑展开，默认最多八行。停止录音后，“转录中”和“翻译中”在预览上方居中。文字超出时，移入正文即可看到并拖动滚动条。向上翻看时，新文字不会把你带回底部。

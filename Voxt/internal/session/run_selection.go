@@ -88,6 +88,8 @@ func (r *run) readSelectionIn(source proto.App, settleMS int, listened <-chan st
 		// A Rewrite answer can also be handed to a task.
 		params.BindTaskField = r.req.Task || r.settings.Features.TasksOn
 		timeout, params.CopyTimeoutMS = cfg.RewriteReadTimeout, rewriteCopyMS
+	} else if r.req.Kind == store.KindTranslate && source.PID > 0 && !r.req.SelectionWithoutCopy {
+		params.TerminalCopy = terminalCopy(source.BundleID)
 	}
 	read := func() (proto.SelectionResult, error) {
 		ctx, cancel := context.WithTimeout(r.ctx, timeout)

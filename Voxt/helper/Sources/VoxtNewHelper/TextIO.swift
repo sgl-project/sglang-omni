@@ -129,7 +129,7 @@ final class TextIO: @unchecked Sendable {
         let pid = SelectionRead.app(asked: p.pid, front: await front.current().pid)
         let original = p.bindTaskField == true ? taskField(in: pid, skipOwn: true) : nil
         let world = SelectionWorld(
-            read: { await self.readSelectionOnce(pid: pid) },
+            read: { await self.readSelectionOnce(pid: pid, params: p) },
             now: { monotonicMs() },
             sleep: { ns in try? await Task.sleep(nanoseconds: ns) }
         )
@@ -162,6 +162,7 @@ final class TextIO: @unchecked Sendable {
         // in Electron): the text may be selected outside the field, where
         // only ⌘C reads it.
         var webCaret = false
+        var terminalFocused: (@Sendable () async -> Bool)?
         while true {
             if let r = await world.read() {
                 steps.append("focus=\(r.role ?? "?")")
@@ -184,6 +185,12 @@ final class TextIO: @unchecked Sendable {
                 }
                 caretOnly = SelectionRead.endsAtCaret(range: r.range.map { TextRange(location: $0.location, length: $0.length) },
                                                       editable: r.editable, blankSelection: blankAX)
+                // Terminal output can be selected independently of the input
+                // caret. A fresh copy can include the last line break.
+                if let focused = r.terminalFocused {
+                    terminalFocused = focused
+                    break
+                }
                 // An empty reading on a non-editable element (a page's AX
                 // or a PDF view lags the ⌘A the same way, #3835) settles
                 // too — range empty or absent (fixture c23 reads an
@@ -211,15 +218,15 @@ final class TextIO: @unchecked Sendable {
             let pollMs = p.caretPollMs ?? Int(SelectionRead.defaultCaretPollMs)
             await world.sleep(UInt64(pollMs) * 1_000_000)
         }
-        if caretOnly && !webCaret {
+        if caretOnly && !webCaret && terminalFocused == nil {
             steps.append("caret-only")
             return done(nil, SelectionVia.none)
         }
-        guard p.allowCopy == true, let copyWorld else { return done(nil, SelectionVia.none) }
+        guard p.allowCopy == true || terminalFocused != nil, let copyWorld else { return done(nil, SelectionVia.none) }
         let copyMs = Double(p.copyTimeoutMs ?? 300)
         let copied = await Self.copySelection(timeoutMs: webCaret ? min(copyMs, 300) : copyMs,
                                               modifierWaitMs: Double(p.modifierWaitMs ?? Int(SelectionRead.defaultModifierWaitMs)),
-                                              world: copyWorld)
+                                              world: copyWorld, terminalFocused: terminalFocused)
         steps.append(copied.note)
         if webCaret, let text = copied.text, SelectionRead.isWholeLine(text) {
             steps.append("a whole line")
@@ -231,7 +238,7 @@ final class TextIO: @unchecked Sendable {
 
     /// The focused element's facts for one selection reading; nil when
     /// nothing is focused.
-    private func readSelectionOnce(pid: Int) async -> SelectionReading? {
+    private func readSelectionOnce(pid: Int, params: SelectionParams) async -> SelectionReading? {
         guard let e = focusedElement(pid: pid_t(pid), skipOwn: true) else { return nil }
         var r = SelectionReading(role: string(e, kAXRoleAttribute), selected: string(e, kAXSelectedTextAttribute),
                                  range: range(e), ranged: nil, marker: nil, editable: false)
@@ -259,6 +266,14 @@ final class TextIO: @unchecked Sendable {
         var settable = DarwinBoolean(false)
         AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
         r.editable = settable.boolValue || inEditableRegion(e)
+        if let mode = params.terminalCopy, params.pid == pid, pid > 0,
+           [r.selected, r.ranged, r.marker].allSatisfy({ $0?.isEmpty ?? true }),
+           let target = TerminalFocus(e, pid: pid, mode: mode, allowCopy: params.allowCopy == true, role: r.role) {
+            r.terminalFocused = {
+                let front = await onMain { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+                return self.secureInputOwner() == nil && target.matches(front: front, focused: self.focusedElement(pid: nil))
+            }
+        }
         return r
     }
 
@@ -266,7 +281,8 @@ final class TextIO: @unchecked Sendable {
     static let copySettleMs = 50.0
 
     /// ⌘C, wait for the clipboard to change, read it, put the old one back.
-    static func copySelection(timeoutMs: Double, modifierWaitMs: Double, world: CopyWorld) async -> (text: String?, image: Data?, note: String) {
+    static func copySelection(timeoutMs: Double, modifierWaitMs: Double, world: CopyWorld,
+                              terminalFocused: (@Sendable () async -> Bool)? = nil) async -> (text: String?, image: Data?, note: String) {
         // Keys the user still holds (Control of a Control+C shortcut) turn
         // the helper's ⌘C into another key in the app: wait for them to lift.
         var f = world.heldFlags()
@@ -284,10 +300,16 @@ final class TextIO: @unchecked Sendable {
         }
         let held = flags(f)
         let key = await world.copyKey()
+        func terminalUnchanged(_ count: Int) async -> Bool {
+            guard let terminalFocused else { return true }
+            guard !Task.isCancelled, await terminalFocused(), await world.changeCount() == count else { return false }
+            return !Task.isCancelled
+        }
         // The snapshot comes after the wait: a clipboard change during it
         // is someone's newer clipboard, not the ⌘C's result, and it is
         // what the restore puts back.
         let (snap, c0) = await world.snapshot()
+        guard await terminalUnchanged(c0) else { return (nil, nil, "copy: terminal changed") }
         // A modifier may have gone down while the earlier paste finished.
         f = world.heldFlags()
         guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
@@ -313,12 +335,16 @@ final class TextIO: @unchecked Sendable {
             let c = await world.changeCount()
             if c == last { still += 1 } else { last = c; still = 0 }
         }
+        // If focus moved while waiting for Copy, the clipboard may belong
+        // to another app. Neither translate its text nor restore over it.
+        guard await terminalUnchanged(last) else { return (nil, nil, "copy: terminal changed") }
         let (text, types, data, file) = await world.readAndRestore(snap)
         // A write that still lands just after the restore is the app's
         // copy, not the user's: put the user's clipboard back once more.
         let ours = await world.changeCount()
         await world.sleep(UInt64(copySettleMs) * 1_000_000)
-        if await world.changeCount() != ours { await world.restore(snap) }
+        let latest = await world.changeCount()
+        if latest != ours, await terminalUnchanged(latest) { await world.restore(snap) }
         let selected = ClipboardPicture.imageForCopiedSelection(types: types, data: data, file: file, maxSide: screenMaxSide, text: text)
         let image = selected.flatMap { ScreenWindow.jpeg($0) }
         return (text?.isEmpty == false ? text : nil, image, "copy: changed" + held)
@@ -637,6 +663,7 @@ struct SelectionReading: Sendable {
     var ranged: String?
     var marker: String?
     var editable: Bool
+    var terminalFocused: (@Sendable () async -> Bool)?
 }
 
 /// What TextIO.selection runs against: one reading of the focused

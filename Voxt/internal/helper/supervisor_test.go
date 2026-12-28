@@ -484,6 +484,14 @@ func TestTextIO(t *testing.T) {
 	if sel, _ := request[proto.SelectionResult](t, c, proto.MethodTextSelection, proto.SelectionParams{AllowCopy: true}); sel.Text != "line" || sel.Via != proto.ViaCopy {
 		t.Errorf("copy %+v", sel)
 	}
+	term := start(t, "terminal=xterm,copy-selection=output")
+	term.ready(t)
+	for pid, want := range map[int]string{812: "output", 1024: ""} {
+		got, err := request[proto.SelectionResult](t, term, proto.MethodTextSelection, proto.SelectionParams{PID: pid, TerminalCopy: "xterm"})
+		if err != nil || got.Text != want {
+			t.Errorf("terminal selection in pid %d: %+v %v", pid, got, err)
+		}
+	}
 	// A selection file follows the same hasText rule as selection=:
 	// a U+FFFC-only (image-only) reading is not text and falls to the
 	// copy; an empty file stays no reading.

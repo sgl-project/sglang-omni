@@ -114,3 +114,53 @@ func TestTranslateAReadOnlySelection(t *testing.T) {
 		}
 	}
 }
+
+// A terminal can show a caret to Accessibility while its output is selected.
+// Translate must ask for the right fallback before starting the microphone.
+func TestTranslateTerminalSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, bundle, terminal, copied string
+		withoutCopy, speak             bool
+	}{
+		{"iTerm2", "com.googlecode.iterm2", "app", "build failed", false, false},
+		{"Terminal", "com.apple.Terminal", "app", "first line\nsecond line", false, false},
+		{"Orca", "com.stablyai.orca", "xterm", "build failed", false, false},
+		{"VS Code terminal", vscode.BundleID, "xterm", "build failed", false, false},
+		{"VS Code editor", vscode.BundleID, "", "an unselected line", false, true},
+		{"no selection", "com.mitchellh.ghostty", "app", "", false, true},
+		{"copy forbidden", "com.apple.Terminal", "app", "unrelated text", true, true},
+		{"xterm copy forbidden", vscode.BundleID, "xterm", "unrelated text", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := &fakeSelector{terminal: tc.terminal, copyText: tc.copied}
+			h := newHarness(t, &fakeFile{text: "hello"}, &fakeLLM{text: "翻译结果"}, func(c *Config, _ *settings.Settings) { c.Select = sel })
+			if !tc.speak {
+				h.asr = nil // translating a selection must work without a speech model
+			}
+			target := proto.App{PID: 812, BundleID: tc.bundle}
+			id, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: target, SelectionWithoutCopy: tc.withoutCopy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.speak {
+				h.speak(id, 5)
+			}
+			end := h.rec.wait(t)
+			if end.State != Done || tc.speak != (h.audio.recorded() > 0) {
+				t.Fatalf("state %s, recorded %d frames", end.State, h.audio.recorded())
+			}
+			if tc.speak && end.Selection != "" || !tc.speak && (end.SelectionVia != proto.ViaCopy || end.Selection != tc.copied) {
+				t.Errorf("selection %q via %q", end.Selection, end.SelectionVia)
+			}
+			// The terminal's focused AXTextArea accepts a paste even though the
+			// user selected output. Never write the translation to the prompt.
+			if !tc.speak && (end.Inserted || !end.Card || len(h.text.pastes()) != 0) {
+				t.Errorf("card %v, inserted %v, pastes %q", end.Card, end.Inserted, h.text.pastes())
+			}
+			if p := sel.params(); len(p) != 1 || p[0].PID != target.PID ||
+				(tc.withoutCopy && p[0].TerminalCopy != "") || (tc.bundle == vscode.BundleID && p[0].AllowCopy) {
+				t.Errorf("selection params %+v", p)
+			}
+		})
+	}
+}

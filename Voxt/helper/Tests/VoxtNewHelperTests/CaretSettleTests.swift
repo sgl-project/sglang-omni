@@ -14,6 +14,7 @@ final class CaretSettleTests: XCTestCase {
         var readings: [SelectionReading?]
         var now = 0.0
         var reads = 0
+        var copies = 0
 
         init(_ readings: [SelectionReading?]) { self.readings = readings }
 
@@ -199,9 +200,103 @@ final class CaretSettleTests: XCTestCase {
         XCTAssertEqual(r.steps?.last, "caret-only")
     }
 
-    private func copyWorld(_ text: String, held: CGEventFlags = []) -> CopyWorld {
-        CopyWorld(snapshot: { ([], 1) }, changeCount: { 2 }, heldFlags: { held }, copyKey: { 8 }, postCopy: { _ in },
-                  readAndRestore: { _ in (text, ["public.utf8-plain-text"], [:], nil) },
-                  now: { 0 }, sleep: { _ in })
+    /// An output selection can coexist with an empty input caret. With a
+    /// confirmed terminal, even an entire line ending in a newline is real.
+    func testTranslateTerminalSelection() async throws {
+        for mode in ["app", "xterm"] {
+            var p = SelectionParams()
+            p.allowCopy = mode == "app"
+            p.terminalCopy = mode
+            let field = SelectionReading(role: "AXTextArea", selected: nil,
+                                         range: CFRange(location: 959, length: 0),
+                                         ranged: nil, marker: mode == "app" ? nil : "", editable: true,
+                                         terminalFocused: { true })
+            for text in ["word", "a whole line\n", "first\nsecond\n"] {
+                let f = Fake(Array(repeating: field, count: 11))
+                let result = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld(text))
+                XCTAssertEqual(result.via, SelectionVia.copy)
+                XCTAssertEqual(result.text, text)
+                XCTAssertEqual(f.reads, 1)
+            }
+        }
+    }
+
+    func testTerminalInputIdentification() {
+        XCTAssertTrue(TerminalFocus.isTerminalInput(classes: ["xterm-helper-textarea"], label: nil))
+        for label in ["Terminal input", "Terminal 1, zsh\nPress …", "终端 2，zsh", "终端输入"] {
+            XCTAssertTrue(TerminalFocus.isTerminalInput(classes: [], label: label))
+        }
+        for label in ["Terminal", "Terminal settings", "Terminal 1.swift", "Editor content", ""] {
+            XCTAssertFalse(TerminalFocus.isTerminalInput(classes: [], label: label))
+        }
+        XCTAssertFalse(TerminalFocus.isTerminalInput(classes: ["inputarea"], label: "Terminal input"))
+    }
+
+    func testTerminalCopyChecksFocusAndClipboard() async throws {
+        var p = SelectionParams()
+        p.terminalCopy = "xterm"
+        p.allowCopy = false
+        p.caretSettleMs = 0
+        p.copyTimeoutMs = 40
+        let field = SelectionReading(role: "AXTextArea", selected: nil, range: CFRange(location: 0, length: 0),
+                                     ranged: nil, marker: "", editable: true)
+        for (focus, copies) in [(nil, 0), (false, 0), (true, 1)] {
+            var target = field
+            if let focus { target.terminalFocused = { focus } }
+            let f = Fake([target])
+            let r = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld(nil, fake: f))
+            XCTAssertEqual(f.copies, copies)
+            XCTAssertNil(r.text)
+            XCTAssertEqual(r.via, SelectionVia.none)
+        }
+        // The clipboard changed while checking the original field. Do not
+        // post Copy or mistake the new clipboard for the terminal selection.
+        var target = field
+        target.terminalFocused = { true }
+        let f = Fake([target])
+        var changed = copyWorld("not selected", fake: f)
+        changed.changeCount = { 2 }
+        let r = try await TextIO.selection(p, world: f.world(), copyWorld: changed)
+        XCTAssertNil(r.text)
+        XCTAssertEqual(f.copies, 0)
+    }
+
+    func testTerminalSelectionUsesAccessibilityFirst() async throws {
+        var p = SelectionParams()
+        p.allowCopy = true
+        p.terminalCopy = "app"
+        let selected = SelectionReading(role: "AXTextArea", selected: "word", range: CFRange(location: 2, length: 4),
+                                        ranged: nil, marker: nil, editable: true, terminalFocused: { true })
+        let f = Fake([selected])
+        let result = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld("other", fake: f))
+        XCTAssertEqual(result.text, "word")
+        XCTAssertEqual(result.via, SelectionVia.ax)
+        XCTAssertEqual(f.copies, 0)
+    }
+
+    func testTerminalLostFocusAfterCopy() async throws {
+        // A later clipboard change might belong to the new window.
+        let f = Fake([])
+        f.readings = [SelectionReading(role: "AXTextArea", selected: nil, range: CFRange(location: 1, length: 0),
+                                       ranged: nil, marker: nil, editable: true, terminalFocused: { f.copies == 0 })]
+        var p = SelectionParams()
+        p.terminalCopy = "app"
+        p.allowCopy = true
+        var copy = copyWorld("other window", fake: f)
+        copy.readAndRestore = { _ in
+            XCTFail("must leave the new clipboard alone")
+            return (nil, [], [:], nil)
+        }
+        let result = try await TextIO.selection(p, world: f.world(), copyWorld: copy)
+        XCTAssertEqual(f.copies, 1)
+        XCTAssertNil(result.text)
+        XCTAssertEqual(result.via, SelectionVia.none)
+    }
+
+    private func copyWorld(_ text: String?, held: CGEventFlags = [], fake: Fake = Fake([])) -> CopyWorld {
+        CopyWorld(snapshot: { ([], 1) }, changeCount: { text == nil ? 1 : 1 + fake.copies }, heldFlags: { held },
+                  copyKey: { 8 }, postCopy: { _ in fake.copies += 1 },
+                  readAndRestore: { _ in (text ?? "old clipboard", ["public.utf8-plain-text"], [:], nil) },
+                  now: { fake.now }, sleep: { fake.now += Double($0) / 1_000_000 })
     }
 }

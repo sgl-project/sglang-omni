@@ -31,7 +31,7 @@ type TextRange struct {
 
 // SelectionParams reads the selected text of the app in front:
 // Accessibility first (the selected text, the text of the selected range,
-// WebKit's and Chromium's text markers), then, with AllowCopy, ⌘C, waiting
+// WebKit's and Chromium's text markers), then, if permitted, ⌘C, waiting
 // up to CopyTimeoutMS (default 300) for the clipboard to change, which is
 // then put back. The app decides AllowCopy (not where ⌘C copies a whole
 // line on an empty selection: VS Code, Cursor…).
@@ -39,7 +39,11 @@ type SelectionParams struct {
 	// BindTaskField asks the helper to remember the original field and selection for Insert.
 	BindTaskField bool `json:"bindTaskField,omitempty"`
 	AllowCopy     bool `json:"allowCopy,omitempty"`
-	CopyTimeoutMS int  `json:"copyTimeoutMs,omitempty"`
+	// TerminalCopy lets Translate try a terminal selection hidden behind
+	// a caret. "app" requires AllowCopy; "xterm" requires a focused xterm
+	// control, even in editors where ordinary copy is not allowed.
+	TerminalCopy  string `json:"terminalCopy,omitempty"`
+	CopyTimeoutMS int    `json:"copyTimeoutMs,omitempty"`
 	// CaretSettleMS (default 600) and CaretPollMS (default 60): a
 	// caret-only Accessibility reading can predate a selection made with
 	// ⌘A in the same motion as the shortcut, so it waits out a settle, a

@@ -85,7 +85,7 @@ func SpeechScript(s settings.Settings, locale string, reads []string) string {
 	return lang.ChineseScript(MainLanguage(s, locale), append(slices.Clip(reads), locale))
 }
 
-// AllowCopy says whether VoxtNew may press ⌘C in an app to read its
+// AllowCopy says whether VoxtNew may generally press ⌘C in an app to read its
 // selection when Accessibility shows none (the helper's allowCopy).
 // Not in editors that copy the whole line when nothing is selected (VS
 // Code and its forks, Sublime Text, Zed, JetBrains IDEs…): the "selection"
@@ -105,6 +105,17 @@ func AllowCopy(bundleID string) bool {
 	}
 	l := strings.ToLower(id)
 	return !strings.Contains(l, "vscode") && !strings.Contains(l, "vscodium")
+}
+
+// Terminal output can be selected independently of the input caret.
+// In an editor, only the focused xterm control can opt into this fallback.
+func terminalCopy(bundleID string) string {
+	switch bundleID {
+	case "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
+		"net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty", "dev.warp.Warp-Stable":
+		return "app"
+	}
+	return "xterm"
 }
 
 // copiesLine are apps whose ⌘C copies the current line on an empty

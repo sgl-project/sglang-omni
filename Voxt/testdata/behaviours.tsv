@@ -54,6 +54,7 @@ Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestFeatureClean
 Transcribe: when to clean up (ahead, by sentence, after Stop)	L	TestHeadStartNothingEarly	none
 Spoken translation	L	TestTranslateSpeechCard	none
 Selection translation, both directions	L	TestTranslateSelectionEndToEnd	No check that the result is in the target language
+Translate selected terminal output	E	TestTranslateTerminalSelection	Real terminal focus and clipboard behavior need the Mac check in manual-test.md 3.2
 Translation follow-up and fallback model	L	TestTranslateContinue	none
 Rewrite a selection by a spoken instruction	L	TestRewriteSelectionInCard	none
 Rewrite a selection by a spoken instruction	L	TestRewriteBlankSelectionReadsTheCopy	none

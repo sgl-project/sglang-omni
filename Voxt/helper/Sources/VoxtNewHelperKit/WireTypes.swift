@@ -416,6 +416,7 @@ public struct FocusResult: Codable, Sendable {
 public struct SelectionParams: Codable, Sendable {
     public var bindTaskField: Bool?
     public var allowCopy: Bool?
+    public var terminalCopy: String?
     public var copyTimeoutMs: Int?
     /// A caret-only reading waits out a settle for a selection made with
     /// ⌘A in the shortcut's motion (#4467), a reading every caretPollMs.
