@@ -68,7 +68,7 @@ func (a *Ask) browserRead(origin string) bool {
 	if action != "read" && action != "open" {
 		return false
 	}
-	if origin != browserOrigin(u) {
+	if origin != BrowserOrigin(u) {
 		return false
 	}
 	a.BrowserRead = true
@@ -79,8 +79,8 @@ func (a *Ask) browserRead(origin string) bool {
 	return true
 }
 
-// browserOrigin is u's origin as a browser writes it.
-func browserOrigin(u *url.URL) string {
+// BrowserOrigin is u's origin as a browser writes it.
+func BrowserOrigin(u *url.URL) string {
 	host := strings.ToLower(u.Host)
 	if u.Scheme == "https" && u.Port() == "443" || u.Scheme == "http" && u.Port() == "80" {
 		host = strings.TrimSuffix(host, ":"+u.Port())
@@ -91,7 +91,7 @@ func browserOrigin(u *url.URL) string {
 // browserAct is a click or a text on a page that the site's choice can cover.
 func (a *Ask) browserAct(origin string) bool {
 	action, u := a.browserTarget()
-	if (action != "click" && action != "fill") || origin != browserOrigin(u) {
+	if (action != "click" && action != "fill") || origin != BrowserOrigin(u) {
 		return false
 	}
 	if a.Matched && readableBrowserURL(*u) {

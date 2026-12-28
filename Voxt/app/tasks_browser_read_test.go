@@ -261,6 +261,26 @@ func TestTaskSiteGrant(t *testing.T) {
 		r.a.replyTask(item.id, ask.ID, true)
 		show(step("after "+ask.ID, "read", site+"/page/1"), false)
 	}
+	// The default port is the same site.
+	grant("before port")
+	show(step("port", "open", "https://EXAMPLE.org:443/page/2"), true)
+	show(step("asks", "click", site+":443/page/2"), false)
+	r.a.replyTask(item.id, "asks", true)
+	act := step("act", "click", site+"/page/2")
+	act.BrowserAct = site
+	show(act, true)
+	show(step("other port", "open", site+":8443/"), false)
+	r.a.replyTask(item.id, "other port", true)
+
+	// It ends with the turn, for pages and for clicks.
+	for _, next := range []harness.Ask{step("next open", "open", site+"/page/2"), {ID: "next act", Matched: true, BrowserAct: site, Step: act.Step}} {
+		grant("before " + next.ID)
+		r.change(item, func(s *harness.Snapshot) {
+			s.Started, s.State, s.Asks = s.Started.Add(time.Second), harness.Working, nil
+		})
+		show(next, false)
+		r.a.replyTask(item.id, next.ID, true)
+	}
 	grant("before revoke")
 	r.a.revokeTaskPermissions()
 	show(step("revoked", "open", site+"/page/2"), false)

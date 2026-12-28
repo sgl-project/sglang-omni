@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"net/url"
 	"path/filepath"
-	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -185,7 +184,7 @@ func siteOf(page string) string {
 	if err != nil {
 		return ""
 	}
-	return u.Scheme + "://" + strings.ToLower(u.Host)
+	return harness.BrowserOrigin(u)
 }
 
 func (a *app) allowTaskReads(id, ask string) { a.allowTaskPages(id, ask, false) }

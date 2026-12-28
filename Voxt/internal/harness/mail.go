@@ -49,7 +49,7 @@ func (a *Ask) browserReason(reason string) bool {
 	}
 	if kind, origin, ok := strings.Cut(reason, ":"); ok && slices.Contains([]string{"voxt-sign-in", "voxt-signed-in", "voxt-sign-in-again"}, kind) {
 		action, u := a.browserTarget()
-		if action != "sign_in" || u.Scheme != "https" || u.RawQuery != "" || origin != browserOrigin(u) {
+		if action != "sign_in" || u.Scheme != "https" || u.RawQuery != "" || origin != BrowserOrigin(u) {
 			return false
 		}
 		a.SignIn = strings.TrimPrefix(origin, "https://")
