@@ -1460,6 +1460,29 @@ def test_metadata_only_processor_rejects_indivisible_geometry(
         processor([[FrameSize(width=1200, height=600)]], max_slice_nums=4)
 
 
+def test_pixel_processor_follows_the_served_downsample_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checkpoint image processor sizes cold placeholders from its own attribute, so it must carry the served mode."""
+    loaded = Mock()
+    loaded.image_processor.downsample_mode = "16x"
+    preprocessor = object.__new__(MiniCPMOPreprocessor)
+    preprocessor._processor = None  # noqa: leading-underscore  # production contract
+    preprocessor._processor_lock = (  # noqa: leading-underscore  # production contract
+        threading.Lock()
+    )
+    preprocessor.model_dir = "checkpoint-fixture"
+    preprocessor.device = torch.device("cpu")
+    preprocessor.downsample_mode = "4x"
+    monkeypatch.setattr(
+        preprocessor_mod.AutoProcessor,
+        "from_pretrained",
+        lambda *unused_arguments, **unused_keywords: loaded,
+    )
+
+    assert preprocessor.processor.image_processor.downsample_mode == "4x"
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("size", [(713, 439), (23, 41), (448, 448), (1500, 20)])
 def test_cuda_image_packing_matches_reference(

@@ -48,13 +48,24 @@ def test_warmup_uses_ephemeral_sampling_override_and_closes_session() -> None:
     assert deployment.adapter_factory().limits.operation_timeout_s == 30.0
     assert request.params["force_listen_count"] == 0
     assert request.params["listen_prob_scale"] == 0.0
-    assert request.params["max_new_tokens_per_unit"] == 2
+    assert request.params["max_new_tokens_per_unit"] == (
+        config.sampling.max_new_tokens_per_unit
+    )
+    assert request.params["listen_speak_decision_mode"] == "binary"
+    assert 0.0 < request.params["speak_threshold"] < 1e-30
     assert config.sampling.model_dump() == original_sampling
     audio_chunks = [chunk for chunk in client.appended if chunk.payload]
     assert len(audio_chunks) == 4
+    first_payload = audio_chunks[0].payload
+    assert isinstance(first_payload, dict)
+    assert len(first_payload["images"]) == 1
+    assert first_payload["images"][0].startswith(b"\xff\xd8")
+    pcm_payloads = [first_payload["pcm"]] + [
+        chunk.payload for chunk in audio_chunks[1:]
+    ]
     assert all(
-        len(chunk.payload) == deployment.capabilities.native_unit_bytes
-        for chunk in audio_chunks
+        isinstance(pcm, bytes) and len(pcm) == deployment.capabilities.native_unit_bytes
+        for pcm in pcm_payloads
     )
     assert client.appended[-1].eos
     assert client.closed.is_set()
