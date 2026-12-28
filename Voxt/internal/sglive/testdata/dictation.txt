@@ -1,12 +1,16 @@
+< {"type": "ready", "screen": "browser"}
 > {"pid":1,"type":"hello"}
-> {"text":"开始听写","type":"text"}
-< {"type": "user_text", "text": "开始听写", "partial": false}
-< {"type": "dictation", "on": true, "typing": false}
-> {"text":"今天天气不错","type":"text"}
-< {"type": "user_text", "text": "今天天气不错", "partial": false}
-< {"type": "action_started", "action_id": 1, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}}
-< {"type": "action", "action_id": 1, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}, "t": 1797998030.092319, "model_ms": 0.0, "exec_ms": 3.4367089974693954, "prompt_tokens": null, "status": "succeeded", "summary": {"speech_end_to_first_action_ms": {"n": 1, "p50": 3.9, "p90": 3.9}, "action_interval_ms": null, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": null, "model_ms": {"n": 1, "p50": 0.0, "p90": 0.0}, "prompt_tokens": null, "cached_tokens": null, "context_characters": null}}
-< {"type": "done", "status": "completed", "answer": "", "dictation": true}
-> {"text":"结束听写","type":"text"}
-< {"type": "user_text", "text": "结束听写", "partial": false}
-< {"type": "dictation", "on": false}
+> {"id":"r1","text":"开始听写","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "开始听写", "partial": false}
+< {"request": "r1", "type": "dictation", "on": true, "typing": false}
+< {"type": "ended", "request": "r1"}
+> {"id":"r2","text":"今天天气不错","type":"text"}
+< {"request": "r2", "type": "user_text", "text": "今天天气不错", "partial": false}
+< {"request": "r2", "type": "action_started", "action_id": 3, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}}
+< {"request": "r2", "type": "action", "action_id": 3, "step": 0, "px": null, "action": {"action": "type_text", "text": "今天天气不错"}, "t": 1798029877.8239274, "model_ms": 0.0, "exec_ms": 6.096400000387803, "prompt_tokens": null, "status": "succeeded", "summary": {"speech_end_to_first_action_ms": {"n": 14, "p50": 409.9, "p90": 1810.5}, "action_interval_ms": {"n": 5, "p50": 155.1, "p90": 691.7}, "interrupt_to_stop_ms": {"n": 5, "p50": 8.9, "p90": 64.7}, "asr_ms": null, "route_ms": {"n": 20, "p50": 59.2, "p90": 65.8}, "model_ms": {"n": 19, "p50": 209.2, "p90": 217.5}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 18, "p50": 0.0, "p90": 66}, "warm_up_asr_ms": null}}
+< {"request": "r2", "type": "done", "status": "completed", "answer": "", "dictation": true}
+< {"type": "ended", "request": "r2"}
+> {"id":"r3","text":"结束听写","type":"text"}
+< {"request": "r3", "type": "user_text", "text": "结束听写", "partial": false}
+< {"request": "r3", "type": "dictation", "on": false}
+< {"type": "ended", "request": "r3"}

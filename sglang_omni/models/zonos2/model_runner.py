@@ -336,15 +336,18 @@ class Zonos2ModelRunner(ModelRunner):
         # as codes(N) is ready (event recorded before the next forward was queued)
         # and runs on a separate stream, so this no longer whole-stream-syncs on
         # forward(N+1). One D2H of the packed [B, n+2] snapshot.
-        device_module = torch.get_device_module(packed.device)
-        if self.copy_stream is None:
-            self.copy_stream = device_module.Stream(device=packed.device)
+        if packed.device.type == "cpu":
+            packed_cpu = packed
         else:
-            pass
-        self.copy_stream.wait_event(codes_ready_event)
-        with device_module.stream(self.copy_stream):
-            packed_cpu = packed.to("cpu", non_blocking=True)
-        self.copy_stream.synchronize()
+            device_module = torch.get_device_module(packed.device)
+            if self.copy_stream is None:
+                self.copy_stream = device_module.Stream(device=packed.device)
+            else:
+                pass
+            self.copy_stream.wait_event(codes_ready_event)
+            with device_module.stream(self.copy_stream):
+                packed_cpu = packed.to("cpu", non_blocking=True)
+            self.copy_stream.synchronize()
         codes_cpu = packed_cpu[:, :n]
         eos_set_cpu = packed_cpu[:, n]
         eos_val_cpu = packed_cpu[:, n + 1]

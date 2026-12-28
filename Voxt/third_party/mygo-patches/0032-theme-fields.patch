@@ -1,0 +1,173 @@
+diff --git a/ui/combobox.go b/ui/combobox.go
+index 6dc8b7b..860b982 100644
+--- a/ui/combobox.go
++++ b/ui/combobox.go
+@@ -282,8 +282,7 @@ func styleOptions(c *context, p *comboboxParts, options []string) *node {
+ // Its Label names the input.
+ func field(c *context, fn func() *node) (*node, *node) {
+ 	t := c.theme
+-	f := coreRow(c).AlignItems(Center).Gap(t.Space(1.5)).Padding(t.Space(1.5), t.Space(2.5)).
+-		Radius(t.Radius).Background(t.Surface).Border(1, t.Border).Role(RoleNone).Cursor(CursorText)
++	f := t.field(coreRow(c), t.Space(1.5), t.Space(2.5)).AlignItems(Center).Gap(t.Space(1.5)).Role(RoleNone).Cursor(CursorText)
+ 	f.flags |= flagClickable | flagHover
+ 	var in *node
+ 	f.Children(func() { in = fn() })
+@@ -380,7 +379,7 @@ func coreAutocomplete(c *context, value *string, suggestions []string) *node {
+ 	p := comboboxBase(c, value, false)
+ 	in := p.Input
+ 	t := c.theme
+-	in.Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
++	t.field(in, t.Space(1.5), t.Space(2.5))
+ 	in.styleFn = func(e *node) { inputBorder(t, e, e) }
+ 	var shown []string
+ 	if q := strings.TrimSpace(*value); q != "" && p.Filtering() {
+diff --git a/ui/form.go b/ui/form.go
+index 542c77b..c0ad135 100644
+--- a/ui/form.go
++++ b/ui/form.go
+@@ -1,6 +1,10 @@
+ package ui
+ 
+-import "github.com/egoist/mygo/internal/text"
++import (
++	"slices"
++
++	"github.com/egoist/mygo/internal/text"
++)
+ 
+ // formBuild is a Form being built: the boxes of its fields' labels, which
+ // its layout makes as wide as the widest.
+@@ -274,6 +278,11 @@ func inputBorder(t *Theme, box, in *node) {
+ 	switch {
+ 	case in.invalid:
+ 		box.borderC = t.Danger
++	case in.Focused() && t.Field.A > 0:
++		ring := shadow{spread: 3, color: t.Focus}
++		if !slices.Contains(box.shadows, ring) { // painted again without a build
++			box.Shadow(0, 0, 0, 3, t.Focus)
++		}
+ 	case in.Focused():
+ 		box.borderC = t.Accent
+ 	case box.Hovered():
+diff --git a/ui/textbuffer_input.go b/ui/textbuffer_input.go
+index 90fae0b..de71bab 100644
+--- a/ui/textbuffer_input.go
++++ b/ui/textbuffer_input.go
+@@ -24,7 +24,7 @@ func coreTextAreaBufferBase(c *context, value *TextBuffer) *node {
+ func styledBufferInput(c *context, value *TextBuffer, multiline bool) *node {
+ 	t := c.theme
+ 	e := bufferInputBase(c, value, multiline)
+-	e.Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
++	t.field(e, t.Space(1.5), t.Space(2.5))
+ 	if multiline {
+ 		e.MinHeight(t.Space(20))
+ 	}
+diff --git a/ui/textinput.go b/ui/textinput.go
+index 77ef196..0adb368 100644
+--- a/ui/textinput.go
++++ b/ui/textinput.go
+@@ -15,7 +15,7 @@ func coreTextArea(c *context, value *string) *node { return textInput(c, value,
+ func textInput(c *context, value *string, multiline bool) *node {
+ 	t := c.theme
+ 	e := textInputBase(c, value, multiline)
+-	e.Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
++	t.field(e, t.Space(1.5), t.Space(2.5))
+ 	if multiline {
+ 		e.MinHeight(t.Space(20))
+ 	}
+diff --git a/ui/theme.go b/ui/theme.go
+index 28d7d8c..2386f10 100644
+--- a/ui/theme.go
++++ b/ui/theme.go
+@@ -54,6 +54,20 @@ type Theme struct {
+ 	// FontSize is the size of text, Font its family ("" is the system's).
+ 	FontSize float32
+ 	Font     string
++
++	// Field and FieldBorder are the face and the outline of text inputs,
++	// a hairline; zero uses Surface and Border.
++	Field, FieldBorder Color
++
++	// Panel is the face of tooltips, popovers and drop-downs, PanelBorder
++	// its hairline and PanelShadow its shadow; Highlight is the fill of a
++	// drop-down's highlighted option, whose text keeps its color. Zero uses
++	// Background, Border and Accent.
++	Panel, PanelBorder, PanelShadow, Highlight Color
++
++	// ButtonEdge is the light along a button's top edge and ButtonShadow
++	// the shadow under it, in place of its border; zero keeps the border.
++	ButtonEdge, ButtonShadow Color
+ }
+ 
+ // Space returns n units of the theme's Spacing, to size elements of your
+@@ -79,6 +93,14 @@ func (t *Theme) inverse() (fill, text Color) {
+ 	return fill, text
+ }
+ 
++// field gives e, a text input's box, its face: v and h are its padding.
++func (t *Theme) field(e *node, v, h float32) *node {
++	if t.Field == Transparent {
++		return e.Padding(v, h).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
++	}
++	return e.Padding(v+0.5, h+0.5).Radius(t.Radius).Background(t.Field).Border(0.5, t.FieldBorder)
++}
++
+ func (t *Theme) scrollbarWidth() float32 {
+ 	if t.ScrollbarWidth <= 0 {
+ 		return 6
+diff --git a/ui/tooltip.go b/ui/tooltip.go
+index e030b35..8bc8e88 100644
+--- a/ui/tooltip.go
++++ b/ui/tooltip.go
+@@ -106,7 +106,11 @@ func (e *node) Tooltip(s string) *node {
+ 	tooltipBase(c, e, func(tip *node) {
+ 		tip.MaxWidth(t.Space(80)).Padding(t.Space(1.25), t.Space(2)).Radius(t.Space(1.25)).
+ 			Background(fill).TextColor(text).FontSize(t.FontSize - 1)
+-		tip.Shadow(0, 2, 8, 0, RGBA(0, 0, 0, 0.2))
++		if t.Panel.A > 0 {
++			tip.Border(0.5, t.PanelBorder).Shadow(0, 4, 14, 0, t.PanelShadow)
++		} else {
++			tip.Shadow(0, 2, 8, 0, RGBA(0, 0, 0, 0.2))
++		}
+ 		tip.Children(func() { coreText(c, s) })
+ 		tip.AttachTo(e, AnchorTop, AnchorBottom).Margin(0, 0, t.Space(1.5), 0)
+ 	})
+diff --git a/ui/widgets.go b/ui/widgets.go
+index abefedb..83a212f 100644
+--- a/ui/widgets.go
++++ b/ui/widgets.go
+@@ -165,7 +165,10 @@ func styleButton(c *context, b *node, primary bool) {
+ 		b.segment = true
+ 	}
+ 	b.Background(base).TextColor(fg)
+-	if border.A > 0 {
++	if t.ButtonEdge.A > 0 && base.A > 0 {
++		// The border's room stays: a button is as tall with either look.
++		b.Padding(t.Space(1.5)+1, t.Space(3.5)+1).InsetShadow(0, 0.5, 0, 0, t.ButtonEdge).Shadow(0, 0.5, 1, 0, t.ButtonShadow)
++	} else if border.A > 0 {
+ 		b.Border(1, border)
+ 	}
+ 	b.styleFn = func(b *node) {
+@@ -622,7 +625,12 @@ func corePopover(c *context, anchor *node, open *bool, fn func()) *node {
+ // stylePanel gives the panel of a popup the theme's look.
+ func stylePanel(c *context, panel *node) {
+ 	t := c.theme
+-	panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius+2).Background(t.Background).Border(1, t.Border)
++	panel.Margin(t.Space(1), 0, 0, 0).Padding(t.Space(1)).Radius(t.Radius + 2)
++	if t.Panel.A > 0 {
++		panel.Background(t.Panel).Border(0.5, t.PanelBorder).Shadow(0, 12, 36, 0, t.PanelShadow)
++		return
++	}
++	panel.Background(t.Background).Border(1, t.Border)
+ 	panel.Shadow(0, 6, 20, 0, RGBA(0, 0, 0, 0.18))
+ }
+ 
+@@ -651,6 +659,8 @@ func coreSelect(c *context, selected *string, options []string) *node {
+ 				for _, opt := range options {
+ 					item := sel.Item(opt).Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius)
+ 					switch {
++					case item.Highlighted() && t.Highlight.A > 0:
++						item.Background(t.Highlight)
+ 					case item.Highlighted():
+ 						item.Background(t.Accent).TextColor(t.AccentText)
+ 					case opt == *selected:

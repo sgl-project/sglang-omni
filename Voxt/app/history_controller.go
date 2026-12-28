@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -64,15 +65,17 @@ type historyViewCacheKey struct {
 	llmModel        string
 	detailWidth     float64
 	readingFont     string
+	hideFailed      bool
+	onlyRecordings  bool
 }
 
 var revealInFinder = func(path string) { mygo.Shell.ShowItemInFolder(path) }
 
 func (h *historyLocalUI) kind() store.Kind {
-	if h.tab == len(store.Kinds) {
+	if h.tab <= 0 {
 		return ""
 	}
-	return store.Kinds[min(max(h.tab, 0), len(store.Kinds)-1)]
+	return store.Kinds[min(h.tab, len(store.Kinds))-1]
 }
 
 func (h *historyLocalUI) wants() string {
@@ -145,7 +148,13 @@ func (a *app) historyPageModel(now time.Time) historyViewState {
 	var detail *historyDetailStateInput
 	asrModel, llmModel := "", ""
 	font := settings.ResolveFont(a.prefs.Appearance.Font)
-	if selected := a.hist.selected(a.histUI.sel); selected != nil {
+	entries := filterHistory(a.hist.list, a.histUI.hideFailed, a.histUI.onlyRecordings)
+	// Beside the list the details show an entry whenever there is one.
+	chosen := a.histUI.sel
+	if chosen == "" && a.histUI.beside && len(entries) > 0 {
+		chosen = entries[0].ID
+	}
+	if selected := a.hist.selected(chosen); selected != nil {
 		asrModel = a.entryModel(local.ASR, selected.ASRProvider, selected.ASRModel)
 		llmModel = a.entryModel(local.LLM, selected.LLMProvider, selected.LLMModel)
 		detail = &historyDetailStateInput{Entry: *selected, Retry: a.hist.retry, ASRModel: asrModel, LLMModel: llmModel, ReadingFont: font}
@@ -153,15 +162,16 @@ func (a *app) historyPageModel(now time.Time) historyViewState {
 	_, zoneOffset := now.Zone()
 	key := historyViewCacheKey{
 		seq: a.hist.seq, listFor: a.hist.listFor, loading: a.hist.loading, stale: a.hist.stale, err: a.hist.err,
-		tab: a.histUI.tab, query: a.histUI.query, selectedID: a.histUI.sel, retryID: a.hist.retry.id, retryStage: string(a.hist.retry.stage), retryDraft: a.hist.retry.draft,
+		tab: a.histUI.tab, query: a.histUI.query, selectedID: chosen, retryID: a.hist.retry.id, retryStage: string(a.hist.retry.stage), retryDraft: a.hist.retry.draft,
 		keepHistory: a.prefs.Privacy.KeepHistory, audioMissing: a.histSet.audioMissing, defaultAudioDir: a.defaultAudioDir,
 		homeDir: a.homeDir, locale: i18n.Locale(), location: now.Location().String(), zoneOffset: zoneOffset,
 		minute: now.Unix() / 60, asrModel: asrModel, llmModel: llmModel, detailWidth: a.prefs.Appearance.HistoryDetailWidth, readingFont: font,
+		hideFailed: a.histUI.hideFailed, onlyRecordings: a.histUI.onlyRecordings,
 	}
 	if key != a.hist.viewKey {
 		a.hist.view = buildHistoryViewState(i18n.CurrentTranslator(), historyViewStateInput{
-			Entries: a.hist.list, Kind: a.histUI.kind(), Read: a.hist.listFor != "",
-			Error: a.hist.err, Query: a.histUI.query, SelectedID: a.histUI.sel, Retry: a.hist.retry,
+			Entries: entries, HideFailed: a.histUI.hideFailed, OnlyRecordings: a.histUI.onlyRecordings, Kind: a.histUI.kind(), Read: a.hist.listFor != "",
+			Error: a.hist.err, Query: a.histUI.query, SelectedID: chosen, Retry: a.hist.retry,
 			KeepHistory: a.prefs.Privacy.KeepHistory, SettingsAvailable: true, AudioMissing: a.histSet.audioMissing,
 			DefaultAudioDir: a.defaultAudioDir, HomeDir: a.homeDir, Now: now, Detail: detail,
 			DetailWidth: a.prefs.Appearance.HistoryDetailWidth,
@@ -181,6 +191,32 @@ func (a *app) showHistoryTab(tab int) {
 	a.loadHistory()
 }
 
+// filterHistory leaves out what the page's filter hides.
+func filterHistory(entries []store.Entry, hideFailed, onlyRecordings bool) []store.Entry {
+	if !hideFailed && !onlyRecordings {
+		return entries
+	}
+	return slices.DeleteFunc(slices.Clone(entries), func(entry store.Entry) bool {
+		return hideFailed && entry.Status == store.StatusFailed || onlyRecordings && entry.Audio == ""
+	})
+}
+
+func (a *app) setHistoryFilter(hideFailed, onlyRecordings bool) {
+	a.histUI.hideFailed, a.histUI.onlyRecordings, a.histUI.sel = hideFailed, onlyRecordings, ""
+}
+
+// addWordFromHistory opens Dictionary's Add a word.
+func (a *app) addWordFromHistory() {
+	a.navigate("/dictionary")
+	a.openDictionaryTerm("")
+}
+
+// addWordFromCard is the same from a result's card, over another app.
+func (a *app) addWordFromCard() {
+	a.openWindow()
+	a.addWordFromHistory()
+}
+
 func (a *app) openHistoryDetail(id string) { a.histUI.sel = id }
 func (a *app) closeHistoryDetail()         { a.histUI.sel = "" }
 
@@ -188,7 +224,7 @@ func (a *app) openHistoryFeature(feature string) {
 	a.navigate("/" + feature)
 }
 
-func (a *app) openHistoryPrivacy() { a.navigate("/settings/privacy") }
+func (a *app) openHistoryPrivacy() { a.navigate("/settings/storage") }
 
 // saveHistoryDetailWidth keeps the detail width in DIPs at 100 %, 0 for the default.
 func (a *app) saveHistoryDetailWidth(width float64) {
@@ -270,11 +306,11 @@ func (a *app) deleteHistoryEntry(id string) {
 
 func (a *app) openHistoryEntry(entry store.Entry) {
 	for index, kind := range store.Kinds {
-		if kind == entry.Kind && a.histUI.tab != index {
-			a.histUI.tab, a.hist.listFor = index, ""
+		if kind == entry.Kind && a.histUI.tab != 0 && a.histUI.tab != index+1 {
+			a.histUI.tab, a.hist.listFor = index+1, ""
 		}
 	}
-	a.histUI.query = ""
+	a.histUI.query, a.histUI.hideFailed, a.histUI.onlyRecordings = "", false, false
 	a.histUI.sel = entry.ID
 	a.navigate("/history")
 }
@@ -290,7 +326,7 @@ func (a *app) entryModel(kind local.Kind, id, model string) string {
 		}
 	}
 	if model != "" && model != id {
-		name += " · " + model
+		name = i18n.T("%s (%s)", name, model)
 	}
 	return name
 }

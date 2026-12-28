@@ -15,7 +15,7 @@ func coreTextArea(c *context, value *string) *node { return textInput(c, value, 
 func textInput(c *context, value *string, multiline bool) *node {
 	t := c.theme
 	e := textInputBase(c, value, multiline)
-	e.Padding(t.Space(1.5), t.Space(2.5)).Radius(t.Radius).Background(t.Surface).Border(1, t.Border)
+	t.field(e, t.Space(1.5), t.Space(2.5))
 	if multiline {
 		e.MinHeight(t.Space(20))
 	}

@@ -1,8 +1,10 @@
+< {"type": "ready", "screen": "browser"}
 > {"pid":1,"type":"hello"}
-> {"text":"press the missing key","type":"text"}
-< {"type": "user_text", "text": "press the missing key", "partial": false}
-< {"type": "phase", "phase": "routing"}
-< {"type": "task", "text": "press the missing key", "route": "press_key"}
-< {"type": "action_started", "action_id": 2, "step": 0, "px": null, "action": {"action": "press_key", "key": "NoSuchKey"}}
-< {"type": "action", "action_id": 2, "step": 0, "px": null, "action": {"action": "press_key", "key": "NoSuchKey"}, "t": 1797993186.192746, "model_ms": 1.0113330063177273, "exec_ms": 3.3130840020021424, "prompt_tokens": null, "status": "failed", "message": "Keyboard.press: Unknown key: \"NoSuchKey\"", "summary": {"speech_end_to_first_action_ms": {"n": 3, "p50": 272.7, "p90": 299.4}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 6, "p50": 1.0, "p90": 16.8}, "model_ms": {"n": 4, "p50": 106.1, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 5, "p50": 0, "p90": 0}}}
-< {"type": "error", "message": "Error: Keyboard.press: Unknown key: \"NoSuchKey\"", "terminal": true}
+> {"id":"r1","text":"press the missing key","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "press the missing key", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "press the missing key", "route": "press_key"}
+< {"request": "r1", "type": "action_started", "action_id": 2, "step": 0, "px": null, "action": {"action": "press_key", "key": "NoSuchKey"}}
+< {"request": "r1", "type": "action", "action_id": 2, "step": 0, "px": null, "action": {"action": "press_key", "key": "NoSuchKey"}, "t": 1798029857.9949555, "model_ms": 59.16590000560973, "exec_ms": 5.463900000904687, "prompt_tokens": null, "status": "failed", "message": "Keyboard.press: Unknown key: \"NoSuchKey\"", "summary": {"speech_end_to_first_action_ms": {"n": 3, "p50": 353.2, "p90": 394.8}, "action_interval_ms": {"n": 1, "p50": 15.3, "p90": 15.3}, "interrupt_to_stop_ms": null, "asr_ms": null, "route_ms": {"n": 5, "p50": 58.1, "p90": 64.2}, "model_ms": {"n": 4, "p50": 134.5, "p90": 211.9}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 5, "p50": 0, "p90": 0}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "error", "message": "Error: Keyboard.press: Unknown key: \"NoSuchKey\"", "code": "internal", "terminal": true}
+< {"type": "ended", "request": "r1"}

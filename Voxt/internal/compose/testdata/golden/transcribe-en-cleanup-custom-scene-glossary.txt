@@ -1,5 +1,5 @@
-# profile: custom:cleanup+scene+glossary
-# layers: custom cleanup scene glossary example custom-cleanup
+# profile: custom:cleanup+glossary+scene
+# layers: custom cleanup glossary scene example custom-cleanup
 
 Write English with full-width punctuation. Keep {{UNKNOWN}} as is.
 
@@ -15,14 +15,14 @@ Basic cleanup:
 - Keep names, product names, technical terms, commands, code, file paths, URLs, email addresses and numbers exactly.
 - Write in the language spoken: if the user speaks Chinese, output Chinese; if English, English; keep a mix as spoken. Never translate, never unify the languages.
 
-Scene: the text goes into Slack. The user's rules for it:
-Casual chat in Slack: no trailing period.
-Use the scene to choose wording and form only; do not add facts that were not said.
-
 Glossary: write these terms exactly as below, also when the recognizer heard them differently.
 - Kubernetes
 - VoxtNew (heard as: aura link, 奥拉链接)
 - DeepSeek (heard as: deep seek)
+
+Scene: the text goes into Slack. The user's rules for it:
+Casual chat in Slack: no trailing period.
+Use the scene to choose wording and form only; do not add facts that were not said.
 
 Example (it only illustrates the rules above; it is not the text to clean, so never output it). The user message is:
 <input>

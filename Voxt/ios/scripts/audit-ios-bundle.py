@@ -505,8 +505,20 @@ def audit_bundle(
     # 6. Privacy manifests (ITMS-91053): main app + both app extensions must bundle a valid PrivacyInfo.xcprivacy.
     privacy_targets = [
         ("privacy:main", app_path / "PrivacyInfo.xcprivacy"),
-        ("privacy:keyboard", app_path / "PlugIns" / "VoxtKeyboardExtension.appex" / "PrivacyInfo.xcprivacy"),
-        ("privacy:liveactivity", app_path / "PlugIns" / "VoxtLiveActivityExtension.appex" / "PrivacyInfo.xcprivacy"),
+        (
+            "privacy:keyboard",
+            app_path
+            / "PlugIns"
+            / "VoxtKeyboardExtension.appex"
+            / "PrivacyInfo.xcprivacy",
+        ),
+        (
+            "privacy:liveactivity",
+            app_path
+            / "PlugIns"
+            / "VoxtLiveActivityExtension.appex"
+            / "PrivacyInfo.xcprivacy",
+        ),
     ]
     for check_name, manifest_path in privacy_targets:
         if not manifest_path.is_file():
@@ -514,7 +526,11 @@ def audit_bundle(
             continue
         doc, err = load_plist_or_strings(manifest_path)
         if err or not isinstance(doc, dict):
-            record(check_name, False, err or f"Invalid plist at {manifest_path.relative_to(app_path)}")
+            record(
+                check_name,
+                False,
+                err or f"Invalid plist at {manifest_path.relative_to(app_path)}",
+            )
             continue
         tracking = doc.get("NSPrivacyTracking")
         api_types = doc.get("NSPrivacyAccessedAPITypes")

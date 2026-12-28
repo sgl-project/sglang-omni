@@ -27,7 +27,14 @@ public:
                 const omni_common::DraftOptions &draft)
       : transcriber_(model_directory, draft), realtime_(realtime) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
+#if defined(_WIN32)
+    // Note (Jiaxin Deng): MLX's CUDA backend compiles kernels on first use;
+    // done at load, a first dictation does not wait about a minute for them.
+    transcriber_.WarmKernels();
+#endif
   }
+  // Its transcriber warmed its own tiles and draft above.
+  void WarmKernels() override {}
 
   asr_service::Transcription
   Prepare(std::vector<float> samples,
@@ -217,6 +224,14 @@ public:
     // Note (Jiaxin Deng): freed MLX buffers go back to the system, so an idle
     // server holds only the model.
     mlx::core::set_cache_limit(0);
+#if defined(_WIN32)
+    // Note (Jiaxin Deng): as Qwen3-ASR's WarmKernels; a cold first VAD call
+    // otherwise takes 16 s of NVRTC.
+    const std::vector<float> second(omni_common::kSampleRate);
+    service_.SpeechTimestamps(second, service_.defaults());
+    silero_vad::StreamState state;
+    service_.FeedSamples(second, state);
+#endif
   }
 
   asr_service::Transcription

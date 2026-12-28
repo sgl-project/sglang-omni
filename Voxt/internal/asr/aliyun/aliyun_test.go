@@ -388,7 +388,6 @@ func TestRealtimeTrailingEOFPreservesTranscriptAndSalvage(t *testing.T) {
 				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.updated"}`))
 			case "session.finish":
 				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"1","transcript":"你好世界","language":"zh"}`))
-				time.Sleep(15 * time.Millisecond)
 				// Force raw TCP EOF without session.finished or WS close frame.
 				conn.CloseNow()
 				return

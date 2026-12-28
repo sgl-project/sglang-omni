@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/openai"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -121,7 +122,7 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 	}
 	preset := strings.TrimSpace(req.Preset)
 	if preset == "" {
-		return SpeechResult{}, asr.Errorf("", asr.KindConfig, "speech service is required")
+		preset = openai.ID
 	}
 	p, err := providers.NewASR(settings.Provider{
 		ID: preset, Endpoint: req.Endpoint, Model: req.Model, AppID: req.AppID,
@@ -193,9 +194,10 @@ func toMeetingSegments(in []SpeakerSegment, fallbackDuration time.Duration) ([]m
 		if endDur > duration {
 			duration = endDur
 		}
+		// No Source: the phone's one microphone hears everyone, and meeting.Others
+		// takes a line marked as the microphone's for the user's own.
 		msegs = append(msegs, meeting.Segment{
 			ID:      sg.ID,
-			Source:  meeting.SourceMic,
 			Speaker: sg.Speaker,
 			Start:   startDur,
 			End:     endDur,

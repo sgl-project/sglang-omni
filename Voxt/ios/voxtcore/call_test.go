@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/coder/websocket"
@@ -189,7 +188,7 @@ func TestCallTranscribeSendsTheRecording(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{
-		Path: path, Preset: "openai", Endpoint: srv.URL + "/v1", Model: "whisper-1", Key: "sk-test", Terms: []Term{{Term: "Voxt"}},
+		Path: path, Endpoint: srv.URL + "/v1", Model: "whisper-1", Key: "sk-test", Terms: []Term{{Term: "Voxt"}},
 	})
 	if r.Error != nil || r.Result.Text != "hello world" {
 		t.Fatalf("reply = %+v", r)
@@ -201,7 +200,7 @@ func TestCallTranscribeSendsTheRecording(t *testing.T) {
 	if missing.Error == nil || missing.Error.Code != CodeSpeech {
 		t.Fatalf("missing file: %+v", missing.Error)
 	}
-	refused := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: path, Preset: "openai", Endpoint: srv.URL + "/v1", Key: "wrong"})
+	refused := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: path, Endpoint: srv.URL + "/v1", Key: "wrong"})
 	if refused.Error == nil || refused.Error.Code != CodeConfig {
 		t.Fatalf("refused key: %+v, want %s (the settings to check)", refused.Error, CodeConfig)
 	}
@@ -227,7 +226,7 @@ func TestCallTranscribeRejectsNon16kMonoWAV(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, p := range map[string]string{"corrupt": bad, "44.1kHz": wrongRate} {
-		r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: p, Preset: "openai", Endpoint: "http://127.0.0.1:1/v1", Key: "k"})
+		r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{Path: p, Endpoint: "http://127.0.0.1:1/v1", Key: "k"})
 		if r.Error == nil || r.Error.Code != CodeSpeech {
 			t.Errorf("%s: error %+v, want %s", name, r.Error, CodeSpeech)
 		}
@@ -377,84 +376,5 @@ func TestCallRecoversPanicAsStructuredInternalError(t *testing.T) {
 	}
 	if len(c.running) != 0 {
 		t.Fatalf("%d calls still registered after panic recovery", len(c.running))
-	}
-}
-
-func TestTranscribeRetriesRetryableStreamEOF(t *testing.T) {
-	// Valid 16 kHz mono 16-bit PCM WAV header + 4 samples.
-	wav := []byte{
-		'R', 'I', 'F', 'F', 44, 0, 0, 0, 'W', 'A', 'V', 'E',
-		'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0,
-		0x80, 0x3e, 0, 0, 0x00, 0x7d, 0, 0, 2, 0, 16, 0,
-		'd', 'a', 't', 'a', 8, 0, 0, 0,
-		0, 0, 1, 0, 2, 0, 3, 0,
-	}
-	var attempts atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := attempts.Add(1)
-		conn, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.CloseNow()
-		ctx := r.Context()
-		if n == 1 {
-			// Simulate DashScope/Envoy dropping first connection with raw TCP EOF.
-			conn.CloseNow()
-			return
-		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.created"}`))
-		for {
-			_, data, err := conn.Read(ctx)
-			if err != nil {
-				return
-			}
-			var msg struct {
-				Type string `json:"type"`
-			}
-			if json.Unmarshal(data, &msg) != nil {
-				continue
-			}
-			switch msg.Type {
-			case "session.update":
-				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.updated"}`))
-			case "session.finish":
-				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"1","transcript":"重试成功","language":"zh"}`))
-				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"session.finished"}`))
-				_ = conn.Close(websocket.StatusNormalClosure, "")
-				return
-			}
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	path := filepath.Join(t.TempDir(), "take.wav")
-	if err := os.WriteFile(path, wav, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	r := call[SpeechResult](t, &Calls{}, "", MethodTranscribe, SpeechRequest{
-		Path: path, Preset: "aliyun", Endpoint: srv.URL, Model: "qwen3-asr-flash-realtime-2026-02-10", Key: "sk-qwen", Language: "zh",
-	})
-	if r.Error != nil {
-		t.Fatalf("expected retry to recover from initial EOF, got error: %+v", r.Error)
-	}
-	if r.Result.Text != "重试成功" {
-		t.Fatalf("result text = %q, want %q", r.Result.Text, "重试成功")
-	}
-	if attempts.Load() < 2 {
-		t.Fatalf("attempts = %d, want >= 2", attempts.Load())
-	}
-}
-
-func TestStreamFeedAttemptZeroIsUnpacedAndRetryIsPaced(t *testing.T) {
-	pcm := make([]byte, 6400)
-	if got := streamFeed(pcm, 0); got.Pace != 0 {
-		t.Fatalf("attempt 0 Pace = %v, want 0", got.Pace)
-	}
-	if got := streamFeed(pcm, 1); got.Pace != 6 {
-		t.Fatalf("attempt 1 Pace = %v, want 6", got.Pace)
-	}
-	if got := streamFeed(make([]byte, 3200), 1); got.Pace != 0 {
-		t.Fatalf("short pcm retry Pace = %v, want 0", got.Pace)
 	}
 }

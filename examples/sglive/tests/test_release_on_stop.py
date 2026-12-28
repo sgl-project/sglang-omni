@@ -5,9 +5,13 @@ import time
 from unittest.mock import AsyncMock
 
 import pytest
-from gateway import executor, server
-from gateway.executor import Executor, Tabs
-from gateway.listen_ahead import Draft, ListenAhead
+from gateway.executor import browser as executor_browser
+from gateway.executor import options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.session.gateway import Gateway
+from gateway.session.listen_ahead import Draft, ListenAhead
+from patching import patch_all
 from playwright.async_api import Keyboard, Mouse, async_playwright
 
 PAGE = """<textarea id=old autofocus>old</textarea><textarea id=next></textarea>
@@ -32,10 +36,10 @@ def test_stop_releases_what_an_action_holds(
         yield line + "\n"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
-    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
 
-    def start(gateway: server.Gateway):
+    def start(gateway: Gateway):
         gateway.executor.may_act.set()
         return gateway.executor.run("request")
 
@@ -46,7 +50,7 @@ def test_stop_releases_what_an_action_holds(
 def test_stop_releases_a_routed_shortcut(
     monkeypatch: pytest.MonkeyPatch, busy: bool
 ) -> None:
-    def start(gateway: server.Gateway):
+    def start(gateway: Gateway):
         gateway.executor.may_act.set()
         gateway.task_target = None, None
         return gateway.fast({"action": "press_key", "key": "ControlOrMeta+a"}, 0.0)
@@ -59,7 +63,7 @@ def test_stop_releases_what_a_listen_ahead_draft_holds(
 ) -> None:
     monkeypatch.setattr(ListenAhead, "live_check", AsyncMock(return_value=""))
 
-    def start(gateway: server.Gateway):
+    def start(gateway: Gateway):
         gateway.executor.may_act.set()
         ahead = ListenAhead(gateway)
         draft = Draft("type hello", action={"action": "type", "text": "hello"})
@@ -75,10 +79,10 @@ def test_a_drag_stopped_before_the_press_sends_no_release(
         yield "drag 100 500 600 600 card\n"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
-    monkeypatch.setattr(executor, "STYLE", "line")
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
 
-    def start(gateway: server.Gateway):
+    def start(gateway: Gateway):
         gateway.executor.may_act.set()
         return gateway.executor.run("request")
 
@@ -110,9 +114,9 @@ async def stop_midway(
             browser = await playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
-        page = await browser.new_page(viewport=executor.VIEWPORT)
+        page = await browser.new_page(viewport=options.VIEWPORT)
         await page.set_content(PAGE)
-        gateway = server.Gateway()
+        gateway = Gateway()
         gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
         gateway.executor = Executor(
             "", "local", gateway.tabs, gateway.broadcast, AsyncMock(return_value=True)

@@ -72,3 +72,43 @@ curl --no-buffer http://127.0.0.1:8000/v1/audio/speech \
 The batch speech endpoint accepts `cfg_value`, `inference_timesteps`, `min_len` and `streaming_prefix_len` as shared defaults or per-item overrides. The speech WebSocket accepts the same controls in `session.config` and applies them to each sentence. Send numeric values, not booleans. Use integers for seeds, step counts and patch counts.
 
 Pass `seed` to repeat the noise sequence for a request. If omitted, the engine chooses a random seed. The same seed does not guarantee identical audio across attention backends, batches or hardware.
+
+## Intel XPU
+
+First follow the [Intel XPU installation instructions](../other_platforms/installation_xpu.md). VoxCPM2 then serves on one Intel GPU with the configuration above and no other change. As on CUDA, it compiles the local encoder and diffusion decoder at startup and decodes audio incrementally, through a captured AudioVAE graph on a second stream, for both streaming and non-streaming requests.
+
+```bash
+hf download openbmb/VoxCPM2 --local-dir /models/VoxCPM2
+ZE_AFFINITY_MASK=0 sgl-omni serve --config examples/configs/voxcpm2.yaml --model-path /models/VoxCPM2 --host 127.0.0.1 --port 8000
+curl http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"input":"Hello, this is a speech test.","response_format":"wav","seed":7}' --output speech.wav
+curl --no-buffer http://127.0.0.1:8000/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"input":"Hello, this is a speech test.","stream":true,"response_format":"pcm","seed":7}' --output speech.pcm
+```
+
+Measured on one Intel Arc Pro B60 (23.91 GiB) with seed 7 for single requests and seeds 100 to 107 for concurrent streams, after one warm-up request at each concurrency:
+
+| Measurement | Result |
+| --- | --- |
+| Startup to ready | 74 s on the first start, 38 s once the compile cache is warm |
+| Peak device memory | 12.10 GiB |
+| Streaming PCM, 11.04 s of speech | first audio after 0.068 s, a 160 ms chunk every 33 ms, real-time factor 0.21 |
+| WAV, 4.32 s and 11.04 s of speech | 0.90 s and 2.25 s |
+| Four concurrent streams | 13.5 to 14.1 s of audio per second, first audio within 0.21 s |
+| Eight concurrent streams | 20.0 to 20.3 s of audio per second, first audio within 0.21 s |
+
+Whisper large-v3 transcribes every measured output without a word error, including the reference-only, continuation and `ref_continuation` modes. A seeded request served alone returns the same samples across requests and server restarts, and its WAV equals the concatenated streaming PCM. The first request at a new concurrency waits about 1 s longer for its first audio. For VoxCPM2, the batch speech endpoint and the speech WebSocket are untested on Intel GPUs, and eight concurrent SeedTTS EN cloning requests crash its engine stage in XPU graph replay ([#5884](https://github.com/sgl-project/sglang-omni/issues/5884)).
+
+VoxCPM 1.5 and 1.0 serve the same way with `examples/configs/voxcpm.yaml` or `examples/configs/voxcpm1.yaml` and a local snapshot of `openbmb/VoxCPM1.5` or `openbmb/VoxCPM-0.5B` as `--model-path`. VoxCPM 1.5 compiles and fuses as on CUDA, and VoxCPM 1.0 keeps its unfused language model. On Intel GPUs both send themselves one short streaming request before they report ready, so the first streaming request waits at most 0.13 s for its first audio, even on a first start. Measured as above:
+
+| Measurement | VoxCPM 1.0 | VoxCPM 1.5 |
+| --- | --- | --- |
+| Startup to ready | 45 s on the first start, 25 s once the compile cache is warm | 67 s and 28 s |
+| Peak device memory | 7.97 GiB | 9.44 GiB |
+| Streaming PCM | 12.24 s of speech, first audio after 0.076 s, an 80 ms chunk every 24 ms, real-time factor 0.30 | 9.44 s of speech, first audio after 0.054 s, a 160 ms chunk every 24 ms, real-time factor 0.16 |
+| WAV, 4.32 s and the long text | 1.08 s and 2.95 s | 0.51 s and 1.05 s |
+| Four concurrent streams | 8.1 to 8.2 s of audio per second, first audio within 0.25 s | 11.9 to 12.3 s of audio per second, first audio within 0.17 s |
+| Eight concurrent streams | 9.8 to 10.0 s of audio per second, first audio within 0.25 s | 14.1 to 14.2 s of audio per second, first audio within 0.20 s |
+| SeedTTS EN cloning, 50 requests, eight at a time | 8.0 s of audio per second, WER 1.6%, speaker similarity 0.78 | 10.7 s of audio per second, WER 1.1%, speaker similarity 0.76 |
+
+Speaker similarity is the CAM++ cosine between cloned speech and its reference recording, where two halves of one recording score 0.74 on average and two different speakers 0.28, and WER is from Whisper large-v3 with the benchmark English normalizer. A non-streaming request whose length, rounded up to 2.56 s of audio, the server has not decoded before waits up to 0.8 s longer on VoxCPM 1.0 and up to 1.2 s longer on VoxCPM 1.5. On a first start, the first time several requests prefill together they wait 7.5 to 8 s once while an attention kernel compiles. Served on the same B60, the batch speech endpoint returns every item in order with per-item errors, and the speech WebSocket streams each sentence in order, recovers from a client disconnect and serves four sessions at once.

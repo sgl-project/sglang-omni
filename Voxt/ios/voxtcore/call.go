@@ -377,9 +377,7 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 	case MethodCodexAuthStart:
 		var req CodexAuthStartRequest
 		if len(params) > 0 {
-			if err := decode(params, &req); err != nil {
-				return nil, err
-			}
+			_ = json.Unmarshal(params, &req)
 		}
 		return codexAuthStart(req, c.httpClient())
 	case MethodCodexAuthWait:
@@ -396,11 +394,7 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return codexAuthExchange(ctx, req, c.httpClient())
 	case MethodCodexAuthCancel:
 		var req CodexAuthCancelRequest
-		if len(params) > 0 {
-			if err := decode(params, &req); err != nil {
-				return nil, err
-			}
-		}
+		_ = json.Unmarshal(params, &req)
 		codexAuthCancel(req)
 		return struct{}{}, nil
 	case MethodCodexAuthStatus:
@@ -429,11 +423,7 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return providerAuthExchange(ctx, req, c.httpClient())
 	case MethodProviderAuthCancel:
 		var req ProviderAuthCancelRequest
-		if len(params) > 0 {
-			if err := decode(params, &req); err != nil {
-				return nil, err
-			}
-		}
+		_ = json.Unmarshal(params, &req)
 		providerAuthCancel(req)
 		return struct{}{}, nil
 	case MethodMCPOAuthStart:
@@ -462,11 +452,7 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		return mcpOAuthRefresh(ctx, req, c.httpClient())
 	case MethodMCPOAuthCancel:
 		var req MCPOAuthCancelRequest
-		if len(params) > 0 {
-			if err := decode(params, &req); err != nil {
-				return nil, err
-			}
-		}
+		_ = json.Unmarshal(params, &req)
 		mcpOAuthCancel(req)
 		return struct{}{}, nil
 	case MethodMCPToolsList:

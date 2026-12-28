@@ -2,8 +2,8 @@
 
 Usage: voice_run.py WS_URL WAV_DIR SCENARIO   with SCENARIO one of form_confirm, form_interrupt_stop, wiki, wiki_interrupt
 
-With FRONT_WS set as for the gateway, the first utterance waits for the full-duplex front to be ready.
-With CDP_PORT set to the gateway's, these scenarios end with RESULT PASS or FAIL, judged from the gateway's own page.
+With FRONT_WS set to the gateway's --front-ws, the first utterance waits for the full-duplex front to be ready.
+With CDP_PORT set to the gateway's --cdp-port, these scenarios end with RESULT PASS or FAIL, judged from the gateway's own page.
 """
 
 import asyncio
@@ -205,4 +205,7 @@ async def main(url: str, wavs: str, scenario: str) -> None:
             print("RESULT", "PASS" if ok else "FAIL", found)
 
 
+# The lines quote the gateway's events, Chinese transcripts among them; written to a file or a pipe on Windows, stdout
+# would otherwise use the locale encoding and the first such line would end the log with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(*sys.argv[1:4]))

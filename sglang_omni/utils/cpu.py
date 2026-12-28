@@ -20,6 +20,7 @@ from sglang_omni.utils.gpu_memory import (
 logger = logging.getLogger(__name__)
 
 GPU_LOCAL_CPUS_ENV = "SGLANG_OMNI_BIND_GPU_LOCAL_CPUS"
+LAUNCHER_CPUS_ENV = "SGLANG_OMNI_LAUNCHER_CPUS"
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
 _PROC_SELF_CGROUP = Path("/proc/self/cgroup")
 PCI_DEVICES_ROOT = Path("/sys/bus/pci/devices")
@@ -27,14 +28,16 @@ PCI_DEVICES_ROOT = Path("/sys/bus/pci/devices")
 MAX_VIDEO_DECODE_THREADS = 16
 
 
-def read_self_cgroup_paths(proc_self_cgroup: Path) -> tuple[str | None, str | None]:
-    """Return the process's cgroup-v2 and cpu-controller cgroup paths."""
+def read_self_cgroup_paths(
+    proc_self_cgroup: Path, controller: str
+) -> tuple[str | None, str | None]:
+    """Return the process's cgroup-v2 path and its cgroup-v1 path for *controller*."""
     v2_path: str | None = None
-    v1_cpu_path: str | None = None
+    v1_controller_path: str | None = None
     try:
         lines = proc_self_cgroup.read_text(encoding="utf-8").splitlines()
     except OSError:
-        return v2_path, v1_cpu_path
+        return v2_path, v1_controller_path
 
     for line in lines:
         parts = line.split(":", 2)
@@ -45,11 +48,11 @@ def read_self_cgroup_paths(proc_self_cgroup: Path) -> tuple[str | None, str | No
         _hierarchy_id, controllers, relative_path = parts
         if not controllers:
             v2_path = relative_path
-        elif "cpu" in controllers.split(","):
-            v1_cpu_path = relative_path
+        elif controller in controllers.split(","):
+            v1_controller_path = relative_path
         else:
             pass
-    return v2_path, v1_cpu_path
+    return v2_path, v1_controller_path
 
 
 def relative_cgroup_path(path: str | None) -> Path:
@@ -101,7 +104,7 @@ def cgroup_cpu_quota_count(
     proc_self_cgroup: Path = _PROC_SELF_CGROUP,
 ) -> int | None:
     """Return the cgroup CPU quota as a CPU count, or None if unlimited."""
-    v2_path, v1_cpu_path = read_self_cgroup_paths(proc_self_cgroup)
+    v2_path, v1_cpu_path = read_self_cgroup_paths(proc_self_cgroup, "cpu")
 
     quota_counts: list[int] = []
     v2_relative = relative_cgroup_path(v2_path)
@@ -153,6 +156,69 @@ def cgroup_cpu_quota_count(
             else:
                 pass
     return min(quota_counts) if quota_counts else None
+
+
+def read_cgroup_bytes(path: Path) -> int | None:
+    """A cgroup byte counter, or None when the file is missing, unlimited ("max") or beyond any real limit."""
+    try:
+        value = int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return value if 0 <= value < 1 << 60 else None
+
+
+def read_cgroup_stat(path: Path, key: str) -> int:
+    """A counter from a cgroup memory.stat file, 0 when it is missing."""
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition(" ")
+            if name == key:
+                return int(value)
+            else:
+                pass
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def cgroup_memory_limits_and_usage(
+    *,
+    cgroup_root: Path = _CGROUP_ROOT,
+    proc_self_cgroup: Path = _PROC_SELF_CGROUP,
+) -> list[tuple[int, int]]:
+    """Limit and usage of the process's cgroup and of every ancestor that has a limit.
+
+    Each limit caps the process, and which one is tightest depends on the fraction applied
+    to it, so the caller sizes against all of them. Usage leaves out inactive file cache,
+    which the kernel reclaims before it fails an allocation.
+    """
+    v2_path, v1_memory_path = read_self_cgroup_paths(proc_self_cgroup, "memory")
+    if v2_path is None and v1_memory_path is None:
+        return []
+    else:
+        pass
+
+    v1_files = ("memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file")
+    limits_and_usage: list[tuple[int, int]] = []
+    # A v1 memory hierarchy is mounted at memory/ or, alone, at the cgroup root itself.
+    for relative, controller_root, (limit_name, usage_name, cache_name) in (
+        (v2_path, cgroup_root, ("memory.max", "memory.current", "inactive_file")),
+        (v1_memory_path, cgroup_root / "memory", v1_files),
+        (v1_memory_path, cgroup_root, v1_files),
+    ):
+        parts = relative_cgroup_path(relative).parts
+        for part_count in range(len(parts), -1, -1):
+            directory = controller_root.joinpath(*parts[:part_count])
+            limit = read_cgroup_bytes(directory / limit_name)
+            usage = read_cgroup_bytes(directory / usage_name)
+            if limit is not None and usage is not None:
+                usage = max(
+                    usage - read_cgroup_stat(directory / "memory.stat", cache_name), 0
+                )
+                limits_and_usage.append((limit, usage))
+            else:
+                pass
+    return limits_and_usage
 
 
 def effective_cpu_count() -> int:

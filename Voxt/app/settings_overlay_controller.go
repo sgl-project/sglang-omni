@@ -15,8 +15,7 @@ const ovSaveDelay = 400 * time.Millisecond
 
 func (a *app) overlaySettingsModel() settingsOverlayViewState {
 	state := buildSettingsOverlayViewState(i18n.CurrentTranslator(), a.prefs.Overlay)
-	state.Palette = a.prefs.Appearance.Palette
-	state.Font = settings.ResolveFont(a.prefs.Appearance.Font)
+	state.Dark, state.Palette, state.Font = a.prefs.Overlay.Dark, a.prefs.Appearance.Palette, settings.ResolveFont(a.prefs.Appearance.Font)
 	return state
 }
 
@@ -48,11 +47,15 @@ func (a *app) overlayEdited() {
 	f := &a.settingsForm.ovStyle
 	o := f.overlay()
 	o.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
+	if o.Position != a.prefs.Overlay.Position || o.Margin != a.prefs.Overlay.Margin {
+		a.prefs.Panel = settings.Panel{} // the place set here is the one to see
+	}
 	a.prefs.Overlay = o
 	a.resolveOverlayFace()
 	a.overlayStyleChanged()
 	if a.win == nil {
-		a.updateSettings(func(s *settings.Settings) { s.Overlay = o })
+		panel := a.prefs.Panel
+		a.updateSettings(func(s *settings.Settings) { s.Overlay, s.Panel = o, panel })
 		return
 	}
 	at := time.Now()
@@ -63,8 +66,8 @@ func (a *app) overlayEdited() {
 				return // a later change saves
 			}
 			f.saveAt = time.Time{}
-			o := a.prefs.Overlay
-			a.updateSettings(func(s *settings.Settings) { s.Overlay = o })
+			o, panel := a.prefs.Overlay, a.prefs.Panel
+			a.updateSettings(func(s *settings.Settings) { s.Overlay, s.Panel = o, panel })
 		})
 	})
 }

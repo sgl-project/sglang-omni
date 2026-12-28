@@ -1,11 +1,13 @@
+< {"type": "ready", "screen": "browser"}
 > {"pid":1,"type":"hello"}
-> {"text":"start the long job","type":"text"}
-< {"type": "user_text", "text": "start the long job", "partial": false}
-< {"type": "phase", "phase": "routing"}
-< {"type": "task", "text": "start the long job", "route": "look"}
-< {"type": "phase", "phase": "observing"}
-< {"type": "action_started", "action_id": 1, "step": 0, "action": {"action": "wait"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
-< {"type": "action", "t": 1797993190.087428, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 205.56858299823944, "exec_ms": 1500.9950829989975, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "wait"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 5, "p50": 299.4, "p90": 1737.6}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": {"n": 1, "p50": 1.5, "p90": 1.5}, "asr_ms": null, "route_ms": {"n": 9, "p50": 1.0, "p90": 16.8}, "model_ms": {"n": 6, "p50": 208.4, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 7, "p50": 0, "p90": 0}}}
+> {"id":"r1","text":"start the long job","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "start the long job", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "task", "text": "start the long job", "route": "look"}
+< {"request": "r1", "type": "phase", "phase": "observing"}
+< {"request": "r1", "type": "action_started", "action_id": 1, "step": 0, "action": {"action": "wait"}, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null}
+< {"request": "r1", "type": "action", "t": 1798029862.769165, "px": null, "px_end": null, "desktop_point": null, "desktop_end_point": null, "execution_method": null, "action_id": 1, "status": "succeeded", "message": "", "failed": false, "step": 0, "model_ms": 215.1672999971197, "exec_ms": 1514.2036999968695, "prompt_tokens": null, "cached_tokens": null, "action": {"action": "wait"}, "prefilled": null, "summary": {"speech_end_to_first_action_ms": {"n": 5, "p50": 394.8, "p90": 1810.5}, "action_interval_ms": {"n": 1, "p50": 15.3, "p90": 15.3}, "interrupt_to_stop_ms": {"n": 1, "p50": 4.0, "p90": 4.0}, "asr_ms": null, "route_ms": {"n": 9, "p50": 59.2, "p90": 65.8}, "model_ms": {"n": 6, "p50": 208.4, "p90": 215.2}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 7, "p50": 0, "p90": 0}, "warm_up_asr_ms": null}}
+< {"request": "r1", "type": "phase", "phase": "verifying"}
 > {"type":"stop"}
-< {"type": "phase", "phase": "verifying"}
-< {"type": "stopped", "reason": "button", "gateway_ms": 0.83, "summary": {"speech_end_to_first_action_ms": {"n": 5, "p50": 299.4, "p90": 1737.6}, "action_interval_ms": {"n": 1, "p50": 3.4, "p90": 3.4}, "interrupt_to_stop_ms": {"n": 2, "p50": 1.2, "p90": 1.5}, "asr_ms": null, "route_ms": {"n": 9, "p50": 1.0, "p90": 16.8}, "model_ms": {"n": 6, "p50": 208.4, "p90": 212.1}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 7, "p50": 0, "p90": 0}}}
+< {"type": "ended", "request": "r1"}
+< {"type": "stopped", "reason": "button", "gateway_ms": 5.1, "summary": {"speech_end_to_first_action_ms": {"n": 5, "p50": 394.8, "p90": 1810.5}, "action_interval_ms": {"n": 1, "p50": 15.3, "p90": 15.3}, "interrupt_to_stop_ms": {"n": 2, "p50": 4.6, "p90": 5.1}, "asr_ms": null, "route_ms": {"n": 9, "p50": 59.2, "p90": 65.8}, "model_ms": {"n": 6, "p50": 208.4, "p90": 215.2}, "prompt_tokens": null, "cached_tokens": null, "context_characters": {"n": 7, "p50": 0, "p90": 0}, "warm_up_asr_ms": null}}

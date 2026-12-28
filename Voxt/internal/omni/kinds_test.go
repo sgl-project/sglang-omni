@@ -145,17 +145,16 @@ func withServers(t *testing.T, names ...string) func(*Config) {
 	}
 	return func(c *Config) {
 		bin := t.TempDir()
+		suffix := ""
+		if runtime.GOOS == "windows" {
+			suffix = ".exe" // as the Windows runtime ships them
+		}
 		for _, name := range append([]string{"qwen3_asr_server"}, names...) {
-			if err := os.Link(exe, filepath.Join(bin, name)); err != nil {
+			if err := os.Link(exe, filepath.Join(bin, name+suffix)); err != nil {
 				t.Fatal(err)
 			}
-			if runtime.GOOS == "windows" {
-				if err := os.Link(exe, filepath.Join(bin, name+".exe")); err != nil {
-					t.Fatal(err)
-				}
-			}
 		}
-		c.Binary = filepath.Join(bin, "qwen3_asr_server")
+		c.Binary = filepath.Join(bin, "qwen3_asr_server"+suffix)
 	}
 }
 

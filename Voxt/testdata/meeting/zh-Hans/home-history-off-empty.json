@@ -2,6 +2,7 @@
   "name": "home-history-off-empty",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": false,
     "slogan": {
       "before": "按 ",
@@ -10,26 +11,6 @@
     },
     "missing": null,
     "ready": [
-      {
-        "key": "home-asr",
-        "title": "语音识别",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture speech model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
-      {
-        "key": "home-llm",
-        "title": "语言模型",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture language model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
       {
         "key": "home-mic",
         "title": "麦克风",
@@ -933,6 +914,11 @@
       "can_forward": false
     },
     "insights": {
+      "kind": "highlights",
+      "theme": 0,
+      "title": "这段时间，我和 Voxt",
+      "move": 0,
+      "date": "2026年1月2日",
       "stats": [
         {
           "parts": [
@@ -1135,6 +1121,21 @@
         ""
       ]
     },
-    "outfit": "new-year"
+    "models": [
+      {
+        "id": "home-asr",
+        "role": "听懂你说的话",
+        "name": "Fixture speech model",
+        "state": "就绪",
+        "status": "success"
+      },
+      {
+        "id": "home-llm",
+        "role": "整理、翻译和写作",
+        "name": "Fixture language model",
+        "state": "就绪",
+        "status": "success"
+      }
+    ]
   }
 }
