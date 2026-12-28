@@ -49,6 +49,9 @@ config.settings = config.from_command_line()
 from gateway.executor import requests as request_module
 model_call = request_module.model_call
 call_starts = {}
+first_text = {}
+current_call = contextvars.ContextVar("qualification_call", default=None)
+baseline_timing = not hasattr(request_module, "MODEL_TIMING")
 @asynccontextmanager
 async def measured_call(kind):
     started = time.monotonic_ns()
@@ -56,10 +59,29 @@ async def measured_call(kind):
     try:
         async with model_call(kind) as call_id:
             call_starts[call_id] = started
-            yield call_id
+            token = current_call.set(call_id)
+            try:
+                yield call_id
+            finally:
+                current_call.reset(token)
     finally:
         call_starts.pop(call_id, None)
+        first_text.pop(call_id, None)
 request_module.model_call = measured_call
+if baseline_timing:
+    lines = request_module.sse_lines
+    async def measured_lines(reply):
+        async for line in lines(reply):
+            call_id = current_call.get()
+            if call_id and call_id not in first_text and line.startswith("data:"):
+                try:
+                    data = json.loads(line[5:])
+                    if any(choice.get("delta", {}).get("content") for choice in data.get("choices", [])):
+                        first_text[call_id] = time.monotonic_ns()
+                except (ValueError, AttributeError, TypeError):
+                    pass
+            yield line
+    request_module.sse_lines = measured_lines
 from gateway import server
 diagnostic_log = open(os.environ["SGLIVE_QUALIFICATION_DIAGNOSTICS"], "a", buffering=1)
 log_lock = threading.Lock()
@@ -70,6 +92,8 @@ def observe(event):
             if started is not None:
                 event.setdefault("sent_monotonic_ns", started)
                 event.setdefault("ended_monotonic_ns", time.monotonic_ns())
+                if baseline_timing and event.get("first_text_ms") is None and event["id"] in first_text:
+                    event["first_text_ms"] = (first_text[event["id"]] - started) / 1e6
         turn = TURN.get()
         with log_lock:
             diagnostic_log.write(json.dumps({"observed_ns": time.monotonic_ns(),

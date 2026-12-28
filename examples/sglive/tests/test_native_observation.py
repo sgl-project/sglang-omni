@@ -683,6 +683,125 @@ def test_qualification_compares_only_the_latest_action_note():
     )
 
 
+@pytest.mark.parametrize("baseline", [True, False])
+def test_qualification_first_text_instruments_only_the_baseline(baseline):
+    import contextvars
+    import json
+    from contextlib import asynccontextmanager
+
+    from scripts.qualify_pipeline import GATEWAY_BOOTSTRAP
+
+    @asynccontextmanager
+    async def model_call(kind):
+        yield "call"
+
+    async def lines(reply):
+        for line in reply:
+            yield line
+
+    request_module = SimpleNamespace(model_call=model_call, sse_lines=lines)
+    if not baseline:
+        request_module.MODEL_TIMING = object()
+    source = GATEWAY_BOOTSTRAP.split("model_call = request_module.model_call", 1)[
+        1
+    ].split("from gateway import server", 1)[0]
+    namespace = {
+        "request_module": request_module,
+        "contextvars": contextvars,
+        "asynccontextmanager": asynccontextmanager,
+        "time": time,
+        "json": json,
+    }
+    exec("model_call = request_module.model_call" + source, namespace)
+
+    async def run():
+        async with request_module.model_call("step"):
+            result = [
+                line
+                async for line in request_module.sse_lines(
+                    [
+                        "data: invalid",
+                        'data: {"choices":[{"delta":{"content":"hello"}}]}',
+                    ]
+                )
+            ]
+            assert len(result) == 2
+            assert ("call" in namespace["first_text"]) is baseline
+            assert (request_module.sse_lines is lines) is not baseline
+        assert not namespace["first_text"]
+        assert not namespace["call_starts"]
+
+    asyncio.run(run())
+
+
+@native_only
+def test_stream_qualification_compares_images_from_the_same_source(monkeypatch):
+    from contextlib import nullcontext
+    from pathlib import Path
+
+    from scripts import qualify_stream
+
+    class Sample:
+        def __init__(self, content):
+            self.content = content
+
+        def same_image(self, previous):
+            return self.content == previous.content
+
+    clock = [0.0]
+    frames = iter(
+        [
+            ("stream", "a"),
+            ("one_shot", "x"),
+            ("stream", "a"),
+            ("one_shot", "y"),
+            ("stream", "b"),
+            ("one_shot", "y"),
+        ]
+    )
+    page = Mock()
+    page.foreground.return_value = SimpleNamespace(pid=123)
+    page.screen_stream = SimpleNamespace(
+        generation=0, output=None, condition=nullcontext()
+    )
+    page.stop_capture = AsyncMock()
+    fixture = Mock(pid=123)
+    fixture.poll.return_value = None
+
+    def launch(arguments):
+        Path(arguments[arguments.index("--state") + 1]).touch()
+        return fixture
+
+    def screenshot(*args, **kwargs):
+        source, content = next(frames)
+        kwargs["timings"]["capture_source"] = source
+        return Sample(content)
+
+    async def to_thread(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(qualify_stream, "DesktopPage", Mock(return_value=page))
+    monkeypatch.setattr(qualify_stream, "InputMonitor", Mock())
+    monkeypatch.setattr(qualify_stream, "subprocess", SimpleNamespace(Popen=launch))
+    monkeypatch.setattr(qualify_stream, "screenshot", screenshot)
+    monkeypatch.setattr(
+        qualify_stream, "asyncio", SimpleNamespace(to_thread=to_thread, sleep=sleep)
+    )
+    monkeypatch.setattr(
+        qualify_stream,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], process_time=lambda: 0),
+    )
+    result = asyncio.run(qualify_stream.measure(0.55))
+    assert result["stream_content_changes"] == 1
+    assert result["one_shot_content_changes"] == 1
+    assert result["content_changes"] == 2
+    page.stop_capture.assert_awaited_once()
+
+
 def test_late_diagnostics_remain_with_their_original_trial(tmp_path):
     import json
 

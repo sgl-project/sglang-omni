@@ -49,8 +49,9 @@ async def measure(seconds: float) -> dict:
                     "The qualification fixture did not become foreground"
                 )
             retained = deque(maxlen=8)
-            previous = None
-            attempts = failures = changes = hits = misses = fallbacks = 0
+            previous = {}
+            changes = {"stream": 0, "one_shot": 0}
+            attempts = failures = hits = misses = fallbacks = 0
             materializations = 0
             materialization_ms = 0.0
             snapshots = []
@@ -79,9 +80,13 @@ async def measure(seconds: float) -> dict:
                     )
                     page.check(target)
                     page.leave_system_prompts()
-                    if previous is not None and not sample.same_image(previous):
-                        changes += 1
-                    previous = sample
+                    source = timings.get("capture_source")
+                    if source in changes:
+                        if source in previous and not sample.same_image(
+                            previous[source]
+                        ):
+                            changes[source] += 1
+                        previous[source] = sample
                     retained.append(sample)
                 except (TimeoutError, PlaywrightError):
                     failures += 1
@@ -108,7 +113,9 @@ async def measure(seconds: float) -> dict:
                 "seconds": time.monotonic() - started,
                 "attempts": attempts,
                 "failures": failures,
-                "content_changes": changes,
+                "content_changes": sum(changes.values()),
+                "stream_content_changes": changes["stream"],
+                "one_shot_content_changes": changes["one_shot"],
                 "stream_hits": hits,
                 "stream_misses": misses,
                 "one_shots": fallbacks,

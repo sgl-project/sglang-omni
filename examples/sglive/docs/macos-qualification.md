@@ -60,7 +60,7 @@ Run on an isolated, authorized Mac with Screen Recording and Accessibility permi
 ```bash
 ROOT=$(git rev-parse --show-toplevel)
 CANDIDATE=$(git rev-parse HEAD)
-RAW=5462bdc60465618f7727000426db4067bcabc527
+RAW=758cb126ebf1f3f65fa88e8d713f9abc81cbcd2f
 git worktree add --detach /tmp/sglive-raw3 "$RAW"
 git worktree add --detach /tmp/sglive-raw6 "$RAW"
 python3 - <<'PY'
@@ -77,7 +77,7 @@ git worktree remove /tmp/sglive-raw3
 git worktree remove --force /tmp/sglive-raw6
 ```
 
-Inspect status snapshots for sustained complete callbacks, content changes, stalls, hit rate, materialization time, process CPU and peak RSS. Raw callback and materialization fields unavailable in the old adapter remain unknown. CPU and RSS cover the diagnostic process, excluding the fixture. Repeat in alternating order if a difference is observed. These results do not establish an end-to-end speedup.
+Inspect status snapshots for sustained complete callbacks, stalls, hit rate, materialization time, process CPU and peak RSS. Stream and one-shot content changes compare successive images from the same source. The total is their sum and excludes unknown sources. Raw callback and materialization fields unavailable in the old adapter remain unknown. CPU and RSS cover the diagnostic process, excluding the fixture. Repeat in alternating order if a difference is observed. These results do not establish an end-to-end speedup.
 
 After ownership, run scripted M4 workflow, M3 draft and WAIT cases, self-hosted Listen isolation, hosted Draft and token-cost qualification, then native Voxt smoke. Use the commands above with a shared authorized configuration for real-model runs. Unaffected cases do not need repeating.
 
