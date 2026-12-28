@@ -1910,6 +1910,39 @@ def test_no_effect_click_on_a_focused_field_points_at_submitting(
     run_script(monkeypatch, [click, click, "done"], check, form)
 
 
+@pytest.mark.parametrize(
+    "on_click,has_caret",
+    [
+        ("", True),
+        ("getSelection().collapse(document.querySelector('div').lastChild,1)", False),
+        ("if(++count%2===0)getSelection().removeAllRanges()", True),
+    ],
+    ids=["at click", "redirected", "intermittent selection loss"],
+)
+def test_unchanged_editor_click_reports_only_a_matching_caret(
+    monkeypatch: pytest.MonkeyPatch, on_click: str, has_caret: bool
+) -> None:
+    """A click placed the caret but the next step was told the click had no effect."""
+    content = (
+        '<div contenteditable style="outline:0"><b>Schedule</b><br>Other</div>'
+        f"<script>let count=0;onclick=()=>{{{on_click}}}</script>"
+    )
+    events: list[dict] = []
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate("document.activeElement.isContentEditable")
+        assert ("EDITOR FOCUSED" in texts[1]) is has_caret
+        assert ("NO EFFECT" in texts[1]) is not has_caret
+        assert len(runner.metrics) == 3
+        assert events[-1]["status"] == "stuck"
+
+    run_script(
+        monkeypatch, ["click 30 20 Schedule\n"] * 4, check, content, events=events
+    )
+
+
 CLICKED_CONTROLS = """<style>body > * {position:absolute; left:0; margin:0; width:400px; height:40px; outline:0}</style>
 <input style="top:240px" type=range min=10 max=50 value=30>
 <div style="top:320px" role=slider tabindex=0 aria-valuenow=7 aria-valuemax=9></div>

@@ -35,6 +35,8 @@ from gateway.executor.prompts import MAX_HOLD_MS, MAX_MOUSE_HOLD_MS
 from gateway.executor.requests import is_own_server, request_key
 from gateway.executor.screen import (
     CONTROL_NOTES,
+    EDITOR_NOTE,
+    NO_EFFECT_NOTE,
     OPEN_NOTE,
     OPENING_NOTE,
     REPEATED_BATCHES,
@@ -43,6 +45,7 @@ from gateway.executor.screen import (
     NormalizedRegion,
     ScreenSample,
     comparable_previous,
+    history_parts,
     looks_same,
     no_effect,
     ordinary_settle_ready,
@@ -189,9 +192,14 @@ def page_change(before: list[str] | None, now: list[str] | None) -> str:
 PAGE_CHANGE_CHARS = 300
 
 
-def without_page_change(line: str) -> str:
-    """A line of the history without the note of page_change."""
-    return re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
+def repeat_key(line: str) -> str:
+    """Ignore page updates and intermittent caret loss when counting identical clicks."""
+    line = re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
+    if EDITOR_NOTE in line:
+        action, feedback = history_parts(line)
+        if feedback.startswith(EDITOR_NOTE):
+            return f"{action}   {NO_EFFECT_NOTE}{feedback[len(EDITOR_NOTE):]}"
+    return line
 
 
 def changed_line(history: list[str]) -> int:
@@ -1504,7 +1512,10 @@ class BrowserActions:
         )
         if clicked_control:
             control, position = clicked_control
-            note += CONTROL_NOTES[control].format(position)
+            if control == "editor":
+                note = EDITOR_NOTE if note == NO_EFFECT_NOTE else note
+            else:
+                note += CONTROL_NOTES[control].format(position)
         elif (
             note
             and DESKTOP
