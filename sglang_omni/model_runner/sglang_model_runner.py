@@ -4,6 +4,7 @@ import copy
 import dataclasses
 import logging
 import os
+import pkgutil
 from collections.abc import Iterator
 from dataclasses import dataclass
 from threading import Lock
@@ -644,8 +645,6 @@ class CFGCudaGraphRunner(DecodeCudaGraphRunner):
 
 def register_omni_model() -> None:
     """Register sglang_omni model classes directly in SGLang's model registry."""
-    import importlib
-
     from sglang.srt.models.registry import ModelRegistry
 
     sglang_omni_models = {
@@ -689,11 +688,8 @@ def register_omni_model() -> None:
         "ReducedVocabularyDSparkDraftModel": "sglang_omni.speculative.dspark_draft:ReducedVocabularyDSparkDraftModel",
     }
     for arch, path in sglang_omni_models.items():
-        module_path, _, attr = path.partition(":")
         try:
-            ModelRegistry.models[arch] = getattr(
-                importlib.import_module(module_path), attr
-            )
+            ModelRegistry.models[arch] = pkgutil.resolve_name(path)
         except ImportError as exc:
             # note (ratish): a model whose optional package is absent is skipped;
             # a failed import of the serving stack itself must stop the boot.
