@@ -50,6 +50,38 @@ from sglang_omni.utils.misc import add_prefix
 logger = logging.getLogger(__name__)
 
 
+def is_moe_block_device_resident(moe: Qwen3MoeSparseMoeBlock) -> bool:
+    """Return whether all MoE block tensors reside on a single non-CPU device."""
+    experts = moe.experts
+    target_device = experts.w13_weight.device
+    if target_device.type in ("cpu", "meta"):
+        return False
+    else:
+        pass
+    if experts.w2_weight.device != target_device:
+        return False
+    else:
+        pass
+    if hasattr(moe, "gate") and hasattr(moe.gate, "weight"):
+        if moe.gate.weight.device != target_device:
+            return False
+        else:
+            pass
+    else:
+        pass
+    for tensor in moe.parameters():
+        if tensor.device != target_device:
+            return False
+        else:
+            pass
+    for tensor in moe.buffers():
+        if tensor.device != target_device:
+            return False
+        else:
+            pass
+    return True
+
+
 def config_uses_mrope(config: PretrainedConfig) -> bool:
     """Return whether the exact Qwen text config declares M-RoPE."""
     for field in ("rope_parameters", "rope_scaling"):
@@ -315,23 +347,48 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 vocab_size=self.config.vocab_size,
                 should_load_flashinfer_sampling=(
                     get_exec().kernel.sampling_backend == "flashinfer"
+                    and self.lm_head.weight.device.type == "cuda"
                 ),
             )
         )
-        moe = next(
-            layer.mlp
-            for layer in self.model.layers
-            if isinstance(layer, Qwen3MoeDecoderLayer)
-            and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
-        )
-        experts = moe.experts
-        if not (
-            isinstance(experts.quant_method, UnquantizedFusedMoEMethod)
-            and experts.quant_method.runner.runner_backend.is_triton()
-        ):
+        saw_triton_moe = False
+        moe: Qwen3MoeSparseMoeBlock | None = None
+        for layer in self.model.layers:
+            if not (
+                isinstance(layer, Qwen3MoeDecoderLayer)
+                and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
+            ):
+                continue
+            else:
+                pass
+            candidate = layer.mlp
+            candidate_experts = candidate.experts
+            if not (
+                isinstance(candidate_experts.quant_method, UnquantizedFusedMoEMethod)
+                and candidate_experts.quant_method.runner.runner_backend.is_triton()
+            ):
+                continue
+            else:
+                pass
+            saw_triton_moe = True
+            if is_moe_block_device_resident(candidate):
+                moe = candidate
+                break
+            else:
+                pass
+        if not saw_triton_moe:
             return
         else:
             pass
+        if moe is None:
+            logger.info(
+                "Skipping thinker MoE kernel precompilation because no Triton MoE "
+                "layer has all weights resident on an accelerator device"
+            )
+            return
+        else:
+            pass
+        experts = moe.experts
         num_experts = experts.w13_weight.shape[0]
         top_k = self.config.num_experts_per_tok
         variant_token_counts: dict[tuple, int] = {}
