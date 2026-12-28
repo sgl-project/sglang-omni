@@ -1,11 +1,14 @@
-"""Opt-in macOS desktop acceptance checks against a disposable local Chromium page."""
+"""Opt-in macOS desktop acceptance checks against disposable Chromium and Electron pages."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import subprocess
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -228,7 +231,63 @@ async def exercise(
         await gateway.http.aclose()
 
 
-async def run(executable: str | None, by_id: bool, first_click: str) -> None:
+async def electron_channel(page: DesktopPage, executable: str) -> None:
+    """The first click could reach the Electron tree row without opening its channel."""
+    fixture = Path(__file__).with_name("electron_channel.cjs")
+    with (
+        TemporaryDirectory() as profile,
+        subprocess.Popen([executable, fixture, profile]) as process,
+    ):
+        try:
+            async with asyncio.timeout(10):
+                while front_app().processIdentifier() != process.pid:
+                    await asyncio.sleep(0.05)
+                rows = []
+                while not rows:
+                    target = page.foreground()
+                    if target.pid != process.pid:
+                        raise RuntimeError("Electron test window lost focus")
+                    await asyncio.sleep(0.1)
+                    if not (target.window and target.display_id):
+                        continue
+                    if target != page.foreground():
+                        continue
+                    await page.page_ready(target)
+                    rows = [
+                        item
+                        for item in await page.elements(target)
+                        if item["role"] == "row" and item["name"] == "general"
+                    ]
+
+            (row,) = rows
+            left, top, right, bottom = row["rect"]
+            width, height = target.size
+            action = {
+                "action": "click",
+                "element": "general",
+                "x": round((left + right) / 2 / width * 1000),
+                "y": round((top + bottom) / 2 / height * 1000),
+            }
+            page.check(target)
+            hits = await page.action_hits(target, action)
+            await page.act(target, action, row, expected_hits=hits)
+            async with asyncio.timeout(5):
+                while not (await page.title()).endswith(" / row"):
+                    page.check(target)
+                    await asyncio.sleep(0.05)
+            # Note (Haoechifan): a duplicate press can arrive after the first title update.
+            await asyncio.sleep(0.25)
+            page.check(target)
+            title = await page.title()
+            assert title.endswith("SGLive channel / general opened / row"), title
+            print(title)
+        finally:
+            process.terminate()
+
+
+async def run(
+    executable: str | None, by_id: bool, first_click: str, electron: str | None = None
+) -> None:
     if not __debug__:
         raise RuntimeError("Run without -O so the acceptance assertions are enabled")
     previous = front_app()
@@ -242,6 +301,9 @@ async def run(executable: str | None, by_id: bool, first_click: str) -> None:
     monitor = InputMonitor(cancel)
     try:
         page = DesktopPage(monitor, None)
+        if electron:
+            await electron_channel(page, electron)
+            return
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(
                 headless=False, executable_path=executable
@@ -295,5 +357,11 @@ if __name__ == "__main__":
         default="green",
         help="The first control to click; any other than green ends the run after it",
     )
+    parser.add_argument(
+        "--electron",
+        help="Run only the nested channel check with a local Electron executable",
+    )
     args = parser.parse_args()
-    asyncio.run(run(args.executable, args.by_id, args.first))
+    if args.electron and (args.executable or args.by_id or args.first != "green"):
+        parser.error("--electron runs a standalone check and takes no Chromium options")
+    asyncio.run(run(args.executable, args.by_id, args.first, args.electron))
