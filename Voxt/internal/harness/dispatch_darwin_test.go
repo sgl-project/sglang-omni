@@ -121,6 +121,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 				}
 			}
 			var calls atomic.Int32
+			var sent []json.RawMessage // the messages of the last request
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n := int(calls.Add(1))
 				if n > tc.calls || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture" {
@@ -162,6 +163,17 @@ func TestSignedHarnessDispatch(t *testing.T) {
 						t.Error(err)
 					}
 					t.Logf("request %d: %d bytes", n, len(b))
+					// The provider bills what repeats the last request at its lower price.
+					var req struct{ Messages []json.RawMessage }
+					if json.Unmarshal(b, &req) != nil || len(req.Messages) < len(sent) {
+						t.Error("invalid model request")
+					}
+					for i := range min(len(sent), len(req.Messages)) {
+						if !bytes.Equal(sent[i], req.Messages[i]) {
+							t.Errorf("request %d changed message %d of the one before", n, i)
+						}
+					}
+					sent = req.Messages
 					switch n {
 					case 1, 2:
 						streamDispatchFixture(w, n, "read", map[string]string{"file_path": history[n-1]}, tc.tokens)
@@ -171,16 +183,16 @@ func TestSignedHarnessDispatch(t *testing.T) {
 						}
 						streamDispatchFixture(w, n, "", nil, tc.tokens)
 					case 4, 5:
-						if bytes.Contains(b, []byte("earlier-report-0")) || !bytes.Contains(b, []byte("earlier-report-1")) ||
+						if !bytes.Contains(b, []byte("earlier-report-0")) || !bytes.Contains(b, []byte("earlier-report-1")) ||
 							!bytes.Contains(b, []byte("Update the test document.")) || !bytes.Contains(b, []byte("请再检查一次。")) {
-							t.Error("expected only the recent read and both turns after compaction")
+							t.Error("expected both reads and both turns")
 						}
 						if n == 4 {
 							streamDispatchFixture(w, n, "read", map[string]string{"file_path": path}, tc.tokens)
 							return
 						}
 						if !bytes.Contains(b, []byte(marker)) {
-							t.Error("missing fresh read after compaction")
+							t.Error("missing fresh read")
 						}
 						streamDispatchFixture(w, n, "", nil, tc.tokens)
 					}
@@ -215,8 +227,8 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					}
 					copies := bytes.Count(body, []byte(marker))
 					t.Logf("request %d: %d bytes, %d copies of document", n, len(body), copies)
-					if copies != 2 || bytes.Count(body, []byte("Identical read omitted")) != n-3 {
-						t.Error("expected only the last two matching reads in full")
+					if copies != n-1 || bytes.Contains(body, []byte("Identical read omitted")) {
+						t.Error("small reads of a running turn must stay as they were sent")
 					}
 				}
 				if tc.name == "followup" {
@@ -229,7 +241,7 @@ func TestSignedHarnessDispatch(t *testing.T) {
 					}
 					count := bytes.Count(b, []byte("Voxt task guidance."))
 					t.Logf("request %d: %d bytes, %d sets of standing instructions", n, len(b), count)
-					if count != 1 || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
+					if count != n || !bytes.Contains(b, []byte("Update the test document.")) || n == 2 && !bytes.Contains(b, []byte("请再检查一次。")) {
 						t.Error("incorrect prompt history")
 					}
 					streamDispatchFixture(w, n, "", nil, tc.tokens)
