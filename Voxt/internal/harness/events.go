@@ -258,6 +258,8 @@ func (s *Session) take(e event) {
 	}
 }
 
+var justDone = regexp.MustCompile(`(?i)^\s*(?:已完成|已經完成|done|completed|finished)[。.!！]?\s*$`)
+
 // heard is something dsh said.
 func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
@@ -268,12 +270,17 @@ func (s *Session) heard(text, sessionID string, tokens int) {
 			s.limitLocked(now)
 		}
 		now.Retrying = false
+		short := s.nudged && s.idle && sessionID == now.ID && len([]rune(text)) < 8
+		if s.nudged && s.given != "" && sessionID == now.ID && justDone.MatchString(text) {
+			s.answer = s.given // what goOn asks for
+			return
+		}
 		if sessionID == now.ID {
 			s.answer = ""
 		}
 		switch {
 		case sessionID != now.ID || text == "":
-		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
+		case short && strings.HasPrefix(text, "好的"):
 			// The "ok" that goOn asks for: the user did not.
 		default:
 			s.answer = text
@@ -431,7 +438,7 @@ func (s *Session) askPermission(p *process, m incoming) {
 			p.reply(m.ID, allowed(false))
 			return
 		}
-		if requestedBrowserOpen(now, step) {
+		if !ask.BrowserRead && requestedBrowserOpen(now, step) {
 			p.reply(m.ID, allowed(true))
 			return
 		}

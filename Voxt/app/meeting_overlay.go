@@ -346,6 +346,16 @@ func meetingCardBody(c *ui.Context, state meetingOverlayViewState, actions meeti
 	}
 }
 
+// meetingCardTranscriptText draws committed text at full strength and the
+// streaming preview at Transcribe's preview strength, scaled with the card.
+func meetingCardTranscriptText(c *ui.Context, row meetingOverlayTranscriptRow, font string, scale float32) ui.Element {
+	text := cardRow(c, row.Text).FontSize(layout.CardRowSize * scale).FixedLineHeight(meetingCardLineH * scale)
+	if row.Live {
+		text = text.Opacity(ovPreviewAlpha)
+	}
+	return readingFont(text, font)
+}
+
 // meetingCardTranscript is the last lines said, each beside a bar in its
 // speaker's colour, the oldest fainter: a name where the speaker changes. A card at its tallest keeps the newest in sight.
 // With no speakers to tell apart it is the text alone.
@@ -368,7 +378,7 @@ func meetingCardTranscript(c *ui.Context, rows []meetingOverlayTranscriptRow, sp
 					if row.First && row.Who != "" {
 						cardNote(c, row.Who).FontSize(layout.CardNoteSize * scale).FontWeight(600).FixedLineHeight(meetingCardSubH * scale).TextColor(ink).SingleLine().Ellipsis("…")
 					}
-					readingFont(cardRow(c, row.Text).FontSize(layout.CardRowSize*scale).FixedLineHeight(meetingCardLineH*scale), font)
+					meetingCardTranscriptText(c, row, font, scale)
 					if row.Translation != "" {
 						cardNote(c, row.Translation).FontSize(layout.CardNoteSize*scale).FixedLineHeight(meetingCardSubH*scale).Margin(1, 0, 0)
 					}
@@ -398,7 +408,7 @@ func meetingCardMemo(c *ui.Context, state meetingOverlayViewState, animation mee
 			return
 		}
 		for index, row := range state.Rows {
-			line := readingFont(cardRow(c.Key(row.Key), row.Text).FontSize(layout.CardRowSize*scale).FixedLineHeight(meetingCardLineH*scale), font)
+			line := meetingCardTranscriptText(c.Key(row.Key), row, font, scale)
 			if index < len(state.Rows)-1 {
 				line.Opacity(.5)
 			}
