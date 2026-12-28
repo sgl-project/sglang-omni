@@ -713,6 +713,24 @@ async def receive_until(
                 pass
 
 
+@pytest.mark.asyncio
+async def test_a_cancel_tells_the_adapter_how_much_input_came_before_it() -> None:
+    class InputCountingAdapter(GatedAdapter):
+        cancelled_at: int | None = None
+
+        async def cancel_at_input(self, accepted_samples: int) -> None:
+            self.cancelled_at = accepted_samples
+
+    adapter = InputCountingAdapter([])
+    async with open_runtime(adapter) as runtime:
+        await runtime.append(b"\1" * UNIT_BYTES * 3, 0, None, "client_append_0")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        await runtime.cancel()
+        adapter.release.set()
+
+    assert adapter.cancelled_at == UNIT_BYTES * 3 // 2
+
+
 def ready_observation(
     timestamp_ns: int, run_id: str = "run-a"
 ) -> SessionUnitReadyObservation:

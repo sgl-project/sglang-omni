@@ -629,7 +629,7 @@ class SessionRuntime:
                 else:
                     kept_inputs.append(pending_input)
             self.pending_ordered_inputs = kept_inputs
-            await self.adapter.cancel()
+            await self.adapter.cancel_at_input(self.accepted_samples)
             self.mark_activity()
 
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:

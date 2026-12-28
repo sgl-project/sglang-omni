@@ -369,6 +369,10 @@ class InteractionAdapter:
     async def cancel(self) -> None:
         raise ProtocolError("not_supported", "this session does not cancel responses")
 
+    async def cancel_at_input(self, accepted_samples: int) -> None:
+        """A cancel arriving after accepted_samples of input, some of which may still wait for the model."""
+        await self.cancel()
+
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:
         raise ProtocolError("not_supported", "this session does not truncate responses")
 
