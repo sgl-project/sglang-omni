@@ -2346,6 +2346,8 @@ class Stage:
                     else:
                         pass
                     break
+            # note (shichangs): The next blocking read could otherwise retain a full batch of routed tensors.
+            del out, stream_run
 
     async def route_stream_run(self, messages: list[OutgoingMessage]) -> None:
         """Route targeted stream messages in order, one dispatch per same-process run and one packed batch per remote target."""

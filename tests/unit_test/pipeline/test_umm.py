@@ -731,26 +731,36 @@ def start_relay():
     return relay, thread
 
 
-def test_idle_output_relay_releases_the_last_segment_and_result() -> None:
-    """The last stream item and completed payload stayed live while the relay waited for another request."""
+@pytest.mark.asyncio
+async def test_idle_output_relay_releases_the_last_segment_and_result() -> None:
+    """The output stage retained the last segment and result after delivery."""
     relay, thread = start_relay()
+    output = make_stage(name="output", scheduler=relay, is_terminal=True)
+    output.control_plane.send_stream = AsyncMock()
+    output.active_requests.add("req")
+    drain = asyncio.create_task(output.drain_outbox())
     try:
-        item = StreamItem(0, {"kind": "image"}, "orchestrator")
-        segment = weakref.ref(item)
+        stream_item = StreamItem(0, {"kind": "image"}, "orchestrator")
+        segment = weakref.ref(stream_item)
         payload = initial(stream=True)
         released = threading.Event()
         weakref.finalize(payload, released.set)
-        relay.inbox.put(IncomingMessage("req", "stream_chunk", item))
+        relay.inbox.put(IncomingMessage("req", "stream_chunk", stream_item))
         relay.inbox.put(IncomingMessage("req", "new_request", payload))
-        del item, payload
+        del stream_item, payload
 
-        assert relay.outbox.get(timeout=2).data == {"kind": "image"}
-        assert relay.outbox.get(timeout=2).data.request_id == "req"
-        assert released.wait(timeout=2)
+        assert await asyncio.to_thread(released.wait, 2)
+        assert not drain.done()
         assert segment() is None
+        stream = output.control_plane.send_stream.call_args.args[0]
+        assert stream.chunk == {"kind": "image"}
+        (completion,) = output.control_plane.completions
+        assert completion.success and completion.request_id == "req"
     finally:
         relay.stop()
         thread.join(timeout=2)
+        output.end_outbox_drain()
+        await asyncio.wait_for(drain, 2)
 
 
 async def stop_real_stages(stages, controller, relay, relay_thread):
