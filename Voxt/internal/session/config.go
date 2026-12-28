@@ -23,13 +23,11 @@ type Config struct {
 	// one).
 	Select Selector
 	// Window takes a JPEG of app pid's front window (the helper's
-	// screen.window; nil without a picture) for the language model, when
-	// the settings send one (Privacy.SendWindow). Nil: never.
+	// screen.window; nil without a picture) for Translate or Transcribe
+	// clean-up, when Privacy.SendWindow is on. Never for Rewrite.
 	Window func(ctx context.Context, pid int) ([]byte, error)
-	// ClipboardImage reads the picture on the clipboard as a JPEG (the
-	// helper's clipboard.image; nil without one) for Rewrite's language
-	// model, when the settings send it (Privacy.SendClipboardImage).
-	// Nil: never.
+	// ClipboardImage is the legacy automatic-image hook. Rewrite never
+	// calls it: manual paste and drop use the composer's helper call.
 	ClipboardImage func(ctx context.Context) ([]byte, error)
 	// BoxInput returns the Rewrite input box's typed text and pictures
 	// (JPEGs, encoded once when they were pasted) as they are when the

@@ -92,14 +92,10 @@ func TestWindowPicture(t *testing.T) {
 	}
 }
 
-// TestClipboardImage: with Privacy.SendClipboardImage on, Rewrite reads
-// the clipboard's picture before the selection (whose ⌘C would replace
-// it) and sends it instead of the window's when no text is selected or
-// a copied [Image] placeholder denotes an image selection. Other text
-// selections, including duplicates on follow-ups, take the text path
-// (#4152). Off, with no picture or when reading fails, the model gets
-// the text (or the window) and the rewrite lands.
-// Translate and a try never read the clipboard.
+// TestClipboardImage: Rewrite never reads the clipboard or captures the
+// window on its own, even with the legacy automatic-image settings on.
+// A newly selected image still follows the existing selection rules;
+// Translate and a try never read the clipboard either.
 func TestClipboardImage(t *testing.T) {
 	clip, selected, shot := []byte{0xff, 0xd8, 'A', 0xff, 0xd9}, []byte{0xff, 0xd8, 'B', 0xff, 0xd9}, []byte{0xff, 0xd8, 'w', 0xff, 0xd9}
 	for _, tc := range []struct {
@@ -119,22 +115,22 @@ func TestClipboardImage(t *testing.T) {
 		want          [][]byte
 		wantReadClip  bool
 	}{
-		{name: "upgraded settings stay text-only", kind: store.KindRewrite, on: true, legacy: true, pic: clip, wantReadClip: true},
-		{name: "a fresh selection sends no picture", kind: store.KindRewrite, on: true, pic: clip, wantReadClip: true},
-		{name: "the same selection on a follow-up sends no picture", kind: store.KindRewrite, on: true, previous: []compose.Turn{{Selection: "ship friday?"}}, pic: clip, wantReadClip: true},
-		{name: "a copied image placeholder sends the newly copied image", kind: store.KindRewrite, on: true, copyText: "[Image]", copiedImage: selected, pic: clip, want: [][]byte{selected}, wantReadClip: true},
-		{name: "literal placeholder text through Accessibility sends no picture", kind: store.KindRewrite, on: true, selection: "[Image]", pic: clip, wantReadClip: true},
-		{name: "literal placeholder text through copy sends no picture", kind: store.KindRewrite, on: true, copyText: "[Image]", pic: clip, wantReadClip: true},
-		{name: "undecodable placeholder text sends no earlier picture", kind: store.KindRewrite, on: true, copyText: "[Image]", withSelection: true, pic: clip, wantReadClip: true},
-		{name: "deliberate text and image sends the copied image", kind: store.KindRewrite, on: true, selection: "chart caption", withSelection: true, pic: clip, want: [][]byte{clip}, wantReadClip: true},
-		{name: "newly copied text and image prefers the new image", kind: store.KindRewrite, on: true, copyText: "caption [Image]", copiedImage: selected, withSelection: true, pic: clip, want: [][]byte{selected}, wantReadClip: true},
+		{name: "upgraded settings stay text-only", kind: store.KindRewrite, on: true, legacy: true, pic: clip, wantReadClip: false},
+		{name: "a fresh selection sends no picture", kind: store.KindRewrite, on: true, pic: clip, wantReadClip: false},
+		{name: "the same selection on a follow-up sends no picture", kind: store.KindRewrite, on: true, previous: []compose.Turn{{Selection: "ship friday?"}}, pic: clip, wantReadClip: false},
+		{name: "a copied image placeholder stays text-only", kind: store.KindRewrite, on: true, copyText: "[Image]", copiedImage: selected, pic: clip, wantReadClip: false},
+		{name: "literal placeholder text through Accessibility sends no picture", kind: store.KindRewrite, on: true, selection: "[Image]", pic: clip, wantReadClip: false},
+		{name: "literal placeholder text through copy sends no picture", kind: store.KindRewrite, on: true, copyText: "[Image]", pic: clip, wantReadClip: false},
+		{name: "undecodable placeholder text sends no earlier picture", kind: store.KindRewrite, on: true, copyText: "[Image]", withSelection: true, pic: clip, wantReadClip: false},
+		{name: "deliberate text and image sends the copied image", kind: store.KindRewrite, on: true, selection: "chart caption", withSelection: true, pic: clip, wantReadClip: false},
+		{name: "newly copied text and image stays text-only", kind: store.KindRewrite, on: true, copyText: "caption [Image]", copiedImage: selected, withSelection: true, pic: clip, wantReadClip: false},
 		{name: "privacy off drops an image placeholder", kind: store.KindRewrite, copyText: "[Image]", copiedImage: selected, pic: clip, wantReadClip: false},
 		{name: "privacy off drops mixed content even with text and image on", kind: store.KindRewrite, copyText: "caption [Image]", copiedImage: selected, withSelection: true, pic: clip, wantReadClip: false},
-		{name: "no selection: the picture goes", kind: store.KindRewrite, on: true, noSel: true, pic: clip, want: [][]byte{clip}, wantReadClip: true},
+		{name: "no selection: the picture goes", kind: store.KindRewrite, on: true, noSel: true, pic: clip, wantReadClip: false},
 		{name: "off", kind: store.KindRewrite, pic: clip},
-		{name: "wins over the window", kind: store.KindRewrite, on: true, window: true, noSel: true, pic: clip, want: [][]byte{clip}, wantReadClip: true},
-		{name: "no picture: the window", kind: store.KindRewrite, on: true, window: true, want: [][]byte{shot}, wantReadClip: true},
-		{name: "reading fails", kind: store.KindRewrite, on: true, err: errors.New("helper gone"), wantReadClip: true},
+		{name: "wins over the window", kind: store.KindRewrite, on: true, window: true, noSel: true, pic: clip, wantReadClip: false},
+		{name: "no picture: the window", kind: store.KindRewrite, on: true, window: true, wantReadClip: false},
+		{name: "reading fails", kind: store.KindRewrite, on: true, err: errors.New("helper gone"), wantReadClip: false},
 		{name: "a try", kind: store.KindRewrite, on: true, try: true, pic: clip},
 		{name: "translate", kind: store.KindTranslate, on: true, pic: clip},
 	} {
@@ -222,11 +218,9 @@ func equalBytes(a, b [][]byte) bool {
 	return true
 }
 
-// TestBoxImages: a Rewrite sent from the input box attaches the box's
-// own pictures, required, and neither reads the clipboard nor takes the
-// window's picture; an empty box keeps today's rule (the clipboard's
-// picture, else the window's), and the snapshot says which picture went
-// (Snapshot.ImageHint).
+// TestBoxImages: a Rewrite sent from the input box attaches only the box's
+// own pictures, required. An empty box attaches nothing automatically,
+// whatever the legacy clipboard and window settings say.
 func TestBoxImages(t *testing.T) {
 	box1, box2 := []byte{0xff, 0xd8, '1', 0xff, 0xd9}, []byte{0xff, 0xd8, '2', 0xff, 0xd9}
 	clip, shot := []byte{0xff, 0xd8, 'c', 0xff, 0xd9}, []byte{0xff, 0xd8, 'w', 0xff, 0xd9}
@@ -241,9 +235,9 @@ func TestBoxImages(t *testing.T) {
 	}{
 		{name: "box pictures win", images: [][]byte{box1, box2}, clipOn: true, windowOn: true, clip: clip,
 			want: [][]byte{box1, box2}, wantHint: "box"},
-		{name: "empty box: the clipboard", clipOn: true, windowOn: true, clip: clip,
-			want: [][]byte{clip}, wantHint: "clipboard", wantReadClip: true},
-		{name: "empty box: the window", windowOn: true, want: [][]byte{shot}, wantHint: "window", wantSh: true},
+		{name: "empty box attaches no automatic image", clipOn: true, windowOn: true, clip: clip,
+			wantHint: ""},
+		{name: "empty box with legacy window setting", windowOn: true, wantHint: ""},
 		{name: "empty box, nothing on", wantHint: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

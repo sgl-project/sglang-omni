@@ -12,15 +12,17 @@ import (
 // waits longer for it.
 const windowTimeout = 3 * time.Second
 
-// shootWindow starts taking a picture of the target app's window, when
-// the settings send one to the language model (Privacy.SendWindow): at
-// the start, while the window the user speaks into is still in front
-// (the input box's session defers it until the box's other inputs are
-// known, then shows it for review before the request). Not for a try, nor in Voxt itself,
-// nor for Transcribe without its clean-up (no language model), nor when
-// the picture would not be sent: the box's own pictures, and the
-// clipboard's, win over it.
+// shootWindow starts taking a picture of the target app's window for
+// Translate or Transcribe clean-up when Privacy.SendWindow is on. Rewrite
+// returns before any capture: its pictures come only from the composer.
+// Not for a try, nor in Voxt itself, nor for Transcribe without its
+// clean-up (no language model), nor when the picture would not be sent.
 func (r *run) shootWindow() {
+	// Rewrite takes pictures only from the composer's paste or drop path.
+	// In particular, opening its shortcut must not capture the target window.
+	if r.kindNow() == store.KindRewrite {
+		return
+	}
 	cfg := r.m.cfg
 	t := r.req.Target
 	noLLM := r.req.Kind == store.KindTranscribe && !r.windowCleanup()
@@ -41,10 +43,15 @@ func (r *run) shootWindow() {
 	r.shot = sync.OnceValue(func() []byte { return <-done })
 }
 
-// readClipboardImage reads the picture on the clipboard for Rewrite's
-// language model, when the settings send it
-// (Privacy.SendClipboardImage).
+// readClipboardImage is the legacy automatic-image hook. Rewrite returns
+// before any clipboard access; manual paste and drop use the composer's
+// own helper call instead.
 func (r *run) readClipboardImage() {
+	// A Rewrite shortcut is not permission to inspect the clipboard. Only
+	// the composer's own paste action attaches a picture to a Rewrite.
+	if r.kindNow() == store.KindRewrite {
+		return
+	}
 	cfg := r.m.cfg
 	if !r.settings.Privacy.SendClipboardImage || cfg.ClipboardImage == nil {
 		return

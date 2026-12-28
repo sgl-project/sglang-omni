@@ -27,7 +27,6 @@ func fileOnlySettings(translator *i18n.Translator, s *settings.Settings) []fileO
 	return []fileOnlySetting{
 		{"general.copyResult", translator.T("Also copy the result to the clipboard"), "", &s.General.CopyResult},
 		{"general.closeToTray", translator.T("Keep running when the window closes"), "", &s.General.CloseToTray},
-		{"privacy.sendClipboardImageWithSelection", translator.T("Send selected text and a copied picture together"), "", &s.Privacy.SendClipboardImageWithSelection},
 		{"privacy.historySelection", translator.T("Programs that read the history also get the text you selected"), "", &s.Privacy.HistorySelection},
 		{"history.keepCount", translator.T("Most entries kept for each feature"), "", &s.History.KeepCount},
 		{"models.llmWait", translator.T("Longest wait for the LLM service"), "", &s.Models.LLMWait},
