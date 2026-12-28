@@ -3,7 +3,16 @@
     <string name="initial_note">Hugging Face से आवाज़ के लिए Qwen3-ASR 0.6B और लेखन के लिए Qwen3.5 0.8B डाउनलोड करें (1.52 GB)। इसके बाद दोनों मॉडल ऑफ़लाइन काम करते हैं।</string>
     <string name="initial_keep_open">Voxt खुला रखें। आप डाउनलोड रोककर फिर से शुरू कर सकते हैं।</string>
     <string name="initial_verify">मॉडल की जाँच हो रही है…</string>
-    <string name="initial_keyboard">ऑफ़लाइन डिक्टेशन सेट अप करने के लिए Voxt खोलें।</string>
+    <string name="system_speech">सिस्टम डिक्टेशन</string>
+    <string name="system_notice">फ़ोन की वाक् सेवा (अक्सर Google) इंटरनेट पर ऑडियो भेज सकती है। बोलते समय रुकने पर डिक्टेशन खत्म हो सकता है।</string>
+    <string name="system_keyboard">सिस्टम डिक्टेशन · इंटरनेट का उपयोग संभव</string>
+    <string name="system_limits">सिस्टम डिक्टेशन इंटरनेट पर ऑडियो भेज सकता है। बैकग्राउंड रिकॉर्डिंग, ऑडियो सहेजने और वक्ताओं की पहचान के लिए स्थानीय वाक् मॉडल चुनें।</string>
+    <string name="system_unavailable">सिस्टम डिक्टेशन उपलब्ध नहीं है। Android की वाक् सेवा जाँचें या ऑफ़लाइन मॉडल चुनें।</string>
+    <string name="system_network">वाक् सेवा से कनेक्ट नहीं हो सका। इंटरनेट कनेक्शन जाँचें या ऑफ़लाइन मॉडल चुनें।</string>
+    <string name="system_language">वाक् सेवा में यह भाषा उपलब्ध नहीं है। मुख्य भाषा बदलें या दूसरा वाक् मॉडल चुनें।</string>
+    <string name="writing_required">पाठ सुधारने, अनुवाद, पुनर्लेखन और सारांश के लिए ऑफ़लाइन मॉडल डाउनलोड करें या सेटिंग → भाषा मॉडल में लेखन सेवा चुनें।</string>
+    <string name="recording_model_required">सहेजी गई रिकॉर्डिंग का लिप्यंतरण करने के लिए सेटिंग में रिकॉर्डिंग का समर्थन करने वाला वाक् मॉडल चुनें।</string>
+    <string name="use_offline">ऑफ़लाइन मॉडल इस्तेमाल करें</string>
     <string name="initial_ready">आवाज़ और लेखन के मॉडल ऑफ़लाइन इस्तेमाल के लिए तैयार हैं।</string>
     <string name="use_model_mirror">HF-Mirror का इस्तेमाल करें</string>
     <string name="mirror_hint">अगर Hugging Face उपलब्ध नहीं है, तो hf-mirror.com से डाउनलोड करें। Voxt उन्हीं फ़ाइल हैश की जाँच करता है।</string>

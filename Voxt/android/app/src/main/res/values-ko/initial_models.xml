@@ -3,7 +3,16 @@
     <string name="initial_note">Hugging Face에서 음성 인식용 Qwen3-ASR 0.6B와 글쓰기용 Qwen3.5 0.8B를 다운로드합니다(총 1.52GB). 이후 두 모델 모두 오프라인으로 사용할 수 있습니다.</string>
     <string name="initial_keep_open">Voxt를 열어 두세요. 다운로드를 일시 중지한 후 이어받을 수 있습니다.</string>
     <string name="initial_verify">모델 확인 중…</string>
-    <string name="initial_keyboard">Voxt를 열어 오프라인 받아쓰기를 설정하세요.</string>
+    <string name="system_speech">시스템 받아쓰기</string>
+    <string name="system_notice">휴대전화의 음성 인식 서비스(주로 Google)가 인터넷으로 음성을 전송할 수 있습니다. 말을 잠시 멈추면 받아쓰기가 끝날 수 있습니다.</string>
+    <string name="system_keyboard">시스템 받아쓰기 · 인터넷 사용 가능</string>
+    <string name="system_limits">시스템 받아쓰기는 인터넷으로 음성을 전송할 수 있습니다. 백그라운드 녹음, 오디오 저장 및 화자 구분에는 로컬 음성 인식 모델을 선택하세요.</string>
+    <string name="system_unavailable">시스템 받아쓰기를 사용할 수 없습니다. Android 음성 인식 서비스를 확인하거나 오프라인 모델을 선택하세요.</string>
+    <string name="system_network">음성 인식 서비스에 연결할 수 없습니다. 인터넷 연결을 확인하거나 오프라인 모델을 선택하세요.</string>
+    <string name="system_language">음성 인식 서비스에서 이 언어를 사용할 수 없습니다. 기본 언어를 변경하거나 다른 음성 인식 모델을 선택하세요.</string>
+    <string name="writing_required">문장 정리, 번역, 다시 쓰기 및 요약을 하려면 오프라인 모델을 다운로드하거나 설정 → 언어 모델에서 글쓰기 서비스를 선택하세요.</string>
+    <string name="recording_model_required">저장된 녹음을 텍스트로 변환하려면 설정에서 녹음 파일을 지원하는 음성 인식 모델을 선택하세요.</string>
+    <string name="use_offline">오프라인 모델 사용</string>
     <string name="initial_ready">음성 및 글쓰기 모델을 오프라인으로 사용할 수 있습니다.</string>
     <string name="use_model_mirror">HF-Mirror 사용</string>
     <string name="mirror_hint">Hugging Face에 연결할 수 없으면 hf-mirror.com에서 다운로드합니다. Voxt는 같은 해시값으로 파일을 확인합니다.</string>

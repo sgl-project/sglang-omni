@@ -39,16 +39,18 @@ internal fun Providers(app: Voxt, settings: Preferences, picker: (Download) -> U
     var catalog by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     Search("providers.search", search, R.string.search_accounts) { search = it }
-    Group(R.string.on_device) {
-        Line(stringResource(R.string.speech_models), Modifier.testTag("providers.onDevice"), value = settings.speech_name()) { picker(Download.SPEECH) }
+    Group(R.string.models) {
+        Line(stringResource(R.string.speech_models), Modifier.testTag("providers.onDevice"), value = settings.speech_label()) { picker(Download.SPEECH) }
         Divider()
-        Line(stringResource(R.string.language_models), Modifier.testTag("providers.writing"), value = settings.language_name()) { picker(Download.LANGUAGE) }
+        Line(stringResource(R.string.language_models), Modifier.testTag("providers.writing"),
+            value = if (app.models.can_write(settings.language_model)) settings.language_name() else stringResource(R.string.disabled)) { picker(Download.LANGUAGE) }
         Divider()
         Toggle("speech.localMemory", R.string.reduce_memory, settings.reduce_memory, R.string.reduce_memory_hint) {
             app.save(settings.copy(reduce_memory = it))
         }
         Divider()
-        Toggle("speech.localSpeakers", R.string.local_speakers, settings.local_speakers, R.string.local_speakers_hint) {
+        Toggle("speech.localSpeakers", R.string.local_speakers, settings.local_speakers, R.string.local_speakers_hint,
+            enabled = (settings.recording_model ?: settings.speech_model).local) {
             app.save(settings.copy(local_speakers = it))
         }
     }

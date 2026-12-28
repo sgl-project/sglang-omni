@@ -55,7 +55,7 @@ class VoiceKeyboard : InputMethodService() {
     private var pressed_at_milliseconds: Long? = null
     private var display_language = ""
     private val permitted: Boolean
-        get() = voxt.models.initial.progress.value.installed && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        get() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private val available: Boolean
         get() = currentInputEditorInfo?.let { allows_dictation(it.inputType) } == true
     private val dictation by lazy {
@@ -161,7 +161,7 @@ class VoiceKeyboard : InputMethodService() {
                     // An accidental slide must not route otherwise local speech to an online translator.
                     val online_translation = !settings.cleanup && settings.language_model == LanguageModel.SERVICE
                     choose(when {
-                        distance > slide_distance && !online_translation -> true
+                        distance > slide_distance && !online_translation && voxt.models.can_write(settings.language_model) -> true
                         distance < -slide_distance -> false
                         else -> started_in_translation
                     })
@@ -235,8 +235,7 @@ class VoiceKeyboard : InputMethodService() {
                     controls.microphone.alpha = 0.35f
                 }
                 !permitted -> {
-                    val notice = if (voxt.models.initial.progress.value.installed) R.string.need_permission else R.string.initial_keyboard
-                    controls.show(VoiceState(status = notice), R.string.open_app)
+                    controls.show(VoiceState(status = R.string.need_permission), R.string.open_app)
                     controls.microphone.contentDescription = screen.root.context.getString(R.string.open_app)
                     controls.microphone.alpha = 1f
                 }
@@ -252,24 +251,29 @@ class VoiceKeyboard : InputMethodService() {
                         controls.status.text = screen.root.context.getString(R.string.hold_release)
                     }
                     if (state.confirming_discard) controls.secondary.setText(R.string.discard_question)
-                    if (state.status == R.string.ready || state.recording) {
+                    if (state.status == R.string.ready || state.recording || state.status == R.string.finished && voxt.preferences.value.speech_model == SpeechModel.SYSTEM) {
                         val context = screen.root.context
                         val settings = voxt.preferences.value
                         val target = Locale.forLanguageTag(settings.target).getDisplayName(context.resources.configuration.locales[0])
                         val mode = when {
-                            state.recording -> controls.status.text
+                            state.recording || state.status == R.string.finished -> controls.status.text
                             translate -> "${context.getString(R.string.translate)} → $target"
                             else -> context.getString(R.string.ready)
                         }
                         val online = settings.speech_model == SpeechModel.SERVICE || (translate || settings.cleanup) && settings.language_model == LanguageModel.SERVICE
-                        controls.status.text = if (online) "$mode · ${context.getString(R.string.using_remote)}" else mode
+                        controls.status.text = when {
+                            translate && !voxt.models.can_write(settings.language_model) -> context.getString(R.string.writing_required)
+                            online -> "$mode · ${context.getString(R.string.using_remote)}"
+                            settings.speech_model == SpeechModel.SYSTEM -> "$mode · ${context.getString(R.string.system_keyboard)}"
+                            else -> mode
+                        }
                     }
                     controls.microphone.alpha = 1f
                 }
             }
             val edit = available && state.phase == Phase.READY
             screen.transcribe.isEnabled = edit || available && state.recording
-            screen.translate.isEnabled = screen.transcribe.isEnabled
+            screen.translate.isEnabled = screen.transcribe.isEnabled && (!state.recording || voxt.models.can_write(voxt.preferences.value.language_model))
             for (key in listOf(screen.delete, screen.space, screen.enter)) key.isEnabled = edit
             screen.transcribe.setBackgroundResource(if (!translate) R.drawable.keycap else 0)
             screen.translate.setBackgroundResource(if (translate) R.drawable.keycap else 0)

@@ -35,6 +35,6 @@ internal fun VoiceControlsBinding.show(state: VoiceState, idle_action: Int? = nu
     progress.visibility = if (busy) View.VISIBLE else View.GONE
     secondary.visibility = if (ready && idle_action == null) View.INVISIBLE else View.VISIBLE
     secondary.setText(if (ready && idle_action != null) idle_action else R.string.cancel)
-    pause.visibility = if (listening) View.VISIBLE else View.INVISIBLE
+    pause.visibility = if (listening && !state.system_speech) View.VISIBLE else View.INVISIBLE
     pause.setText(if (state.phase == Phase.PAUSED) R.string.resume else R.string.pause)
 }

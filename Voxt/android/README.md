@@ -4,23 +4,30 @@ Voxt transcribes, translates, rewrites and summarizes text on ARM64 phones runni
 
 | Package | First use | After setup |
 | --- | --- | --- |
-| Voxt Lite (about 55 MB for the preview) | Download 1.52 GB of speech and writing models over Wi-Fi. | The default models run offline. |
-| Voxt (about 1.65 GB) | The APK includes both models. | The same default models run offline. |
+| Voxt Lite (about 55 MB for the preview) | Open Voice and start dictating with Android’s speech service. No Voxt model download is required. | Keep using system speech or install the optional 1.52 GB Qwen pack. |
+| Voxt (about 1.65 GB) | The APK includes both Qwen models. | Speech and writing run offline by default. |
 
 The packages can coexist and keep independent histories, downloads and preferences. Allow several GB of free storage for installation and model files. Preview builds use a debug signature. Keep personal recordings and production service credentials off test builds.
 
 ## Try it on a phone
 
-In Lite, open **Voxt Lite** and tap **Download**. Keep the app open. You can pause and resume. If Hugging Face is unreachable, pause and enable **Use HF-Mirror** to request the same files from the third-party site `hf-mirror.com`. The choice also applies to optional model downloads. Voxt verifies each file against the same SHA-256 digest before installing it. Metered downloads require a separate opt-in. The app, selection actions and keyboard wait for setup to finish.
+1. Open **Voxt Lite**. On a fresh install, the Voice screen shows **System speech → Raw transcript**. Tap **Start recording**, allow microphone access and say a short sentence. Stop or pause speaking to finish. Tap **Edit** to revise the result, then **Copy**. You can undo **Clear**.
+2. To dictate in another app, open **Settings → Voxt keyboard → Enable keyboard**, turn on **Voxt Voice Lite** in Android settings, return to Voxt and tap **Choose keyboard**. Select **Voxt Voice Lite** and focus a text field in the other app. The full package calls its keyboard **Voxt Voice**.
+3. Tap the keyboard microphone and speak. Voxt inserts only the final text at the cursor. Tap **Switch keyboard** to return to a typing keyboard.
 
-1. Open **Voxt** and tap **Try a Mandarin sample** to transcribe a five-second recording without microphone access. After setup, use **Voice → More → Try a sample**.
-2. Tap **Start recording**, grant access while using the app and speak. The microphone label shows the input Android is using when the system reports it. Pausing releases the microphone and hides the label. Resume to continue, or stop to finish. Use **Edit** to change the result, then **Copy**. **Clear** can be undone.
-3. To dictate in another app, open **Settings → Voxt keyboard → Enable keyboard**, turn on **Voxt Voice** in Android settings, return to Voxt and tap **Choose keyboard**. Select **Voxt Voice** and focus a text field in the other app.
-4. Tap the keyboard microphone once to start and once to finish. Voxt inserts the final text at the cursor. Tap **Switch keyboard** to return to a typing keyboard.
+**System speech** uses Android’s selected recognition service, often Google. The provider may send audio over the internet. Android controls language availability and when a pause ends the utterance. Voxt requests the selected main language or leaves it to the service, stops listening after at most one minute and cancels if the app goes into the background while listening. System speech works with the live microphone only. It provides text without a copy of the audio. If the phone has no working service, enable one in Android or install an offline model. Voxt keeps existing model choices on upgrade and never retries a failed local recording through the system service.
+
+### Optional offline setup
+
+In Lite, tap **Set up offline dictation → Download** or open **Settings → Speech models** and select the download next to **Qwen3-ASR 0.6B**. Keep Voxt open. You can close the dialog, pause or resume the transfer. If Hugging Face is unreachable, pause and enable **Use HF-Mirror** to request the same files from the third-party site `hf-mirror.com`. Voxt verifies the same SHA-256 digests for both sources. Metered downloads require a separate opt-in.
+
+When the pack is ready, tap **Use offline models** to select Qwen for speech and writing. If you closed the dialog, choose **Qwen3-ASR 0.6B** and **Qwen3.5 0.8B** in the two model pickers. To switch back, choose **Settings → Speech models → System speech**. A separate **In-app recordings** choice overrides the default for the app only.
+
+With Qwen, try **Voice → More → Try a sample** to transcribe a five-second Mandarin recording without microphone access. For your own recordings, pause to release the microphone, resume to continue and stop to finish. The microphone label shows the input Android is using when available. AI cleanup, translation, rewriting, summaries and selected-text editing need a writing model from the pack or a separately selected writing service. Basic dictation, dictionary replacements and snippets work without one.
 
 **Settings → History and privacy** controls storage. App transcripts are saved locally by default. Original recordings and keyboard history are opt-in. Demo results stay out of history. The built-in models work offline. Downloading larger models uses the network. Selecting an online speech or writing service sends it the corresponding audio or text, including when dictating from the keyboard. Text copied to the system clipboard or inserted into another app is subject to that destination’s privacy settings.
 
-The keyboard disables dictation in fields Android identifies as passwords. Switching fields, hiding the keyboard or tapping **Cancel** discards the pending result. Permission and keyboard activation are separate choices. To continue an in-app recording when you switch apps or lock the phone, enable **Settings → History and privacy → Record in the background** and allow notifications. The recording notification offers pause, resume, stop and cancel.
+The keyboard disables dictation in fields Android identifies as passwords. Switching fields, hiding the keyboard or cancelling discards the pending result. Permission and keyboard activation are separate choices. For background recording, saved audio or speaker labels, select a local speech model. To continue an in-app recording when you switch apps or lock the phone, enable **Settings → History and privacy → Record in the background** and allow notifications. The recording notification offers pause, resume, stop and cancel.
 
 ## Find a recording or summary
 
@@ -50,7 +57,7 @@ Build Lite with the Gradle property below. The build skips the four large first-
 adb -d install -r app/build/outputs/apk/preview/app-preview.apk
 ```
 
-The preview uses release settings and the local Android debug signing key. It has debugging disabled and requires HTTPS. To run instrumentation against Lite, also build `:app:assembleDebug :app:assembleDebugAndroidTest` with `-PvoxtLite=true`, install both debug APKs and complete setup before running `org.sglang.voxt.compact.test/androidx.test.runner.AndroidJUnitRunner`.
+The preview uses release settings and the local Android debug signing key. It has debugging disabled and requires HTTPS. To run the full instrumentation suite against Lite, also build `:app:assembleDebug :app:assembleDebugAndroidTest` with `-PvoxtLite=true`, install both debug APKs and install the optional Qwen pack before running `org.sglang.voxt.compact.test/androidx.test.runner.AndroidJUnitRunner`.
 
 Omit the property to build the full offline client (`org.sglang.voxt`). Copy the first APK before switching packages within the same build type if you need both.
 
@@ -95,10 +102,12 @@ External drivers can use the exact Android `resource-id`, for example `By.res("v
 
 | Flow | Resource IDs in action order |
 | --- | --- |
-| First launch | `onboarding.next` to enter the app, or `onboarding.demo` to run the sample |
+| Lite first launch | `voice.systemNotice`, `voice.record` or `voice.offline` → `setup.download` / `setup.close` |
+| Full first launch | `onboarding.next` to enter the guide, or `onboarding.demo` to run the sample |
+| System dictation | `voice.record` → `voice.stage.listening` → stop or wait for the service → `voice.result` or `voice.notice` |
 | Navigate | `tab.voice`, `tab.history`, `tab.settings`, `navigation.back` |
 | Offline sample | `voice.more` → `voice.feature.demo` → wait for `voice.result` |
-| Record with permission | `voice.record` → wait for `voice.stage.listening` → `voice.stage.pause` → `voice.stage.resume` → `voice.record` → wait for `voice.result` |
+| Record locally with permission | `voice.record` → wait for `voice.stage.listening` → `voice.stage.pause` → `voice.stage.resume` → `voice.record` → wait for `voice.result` |
 | Cancel | `voice.stage.cancel` while recording, or `voice.cancel` while processing |
 | Edit and undo | `voice.result.edit` → `voice.result.editor` → `voice.result.save` → `voice.clear` → `voice.undo` |
 | Translate | `voice.more` → `voice.feature.translate` → `voice.source` → `voice.translate` |
@@ -107,7 +116,7 @@ External drivers can use the exact Android `resource-id`, for example `By.res("v
 | Summary sources | `history.filter.summaries` → `history.row.<UUID>` → `summary.detail.sourcesAnchor` → `meeting.play.<source UUID>` (checkable) or `meeting.source.<source UUID>` |
 | History selection | `history.select` → `history.selectAll` → `history.batch.more` → `history.batch.export` or `history.batch.ask` |
 | Follow-up questions | `voice.more` → `voice.feature.ask` → `recent.ask` → `meeting.followup.input` → `meeting.followup.send` |
-| Models | `voice.pipeline.speech` → `picker.speech.small` or `picker.done`, likewise for `language` |
+| Models | `voice.pipeline.speech` → `picker.speech.system`, `picker.speech.setup` or `picker.speech.small` when installed. Use `voice.pipeline.language` for writing. |
 | Settings | `settings.keyboard`, `settings.writingStyle`, `settings.languages`, `settings.dictionary`, `settings.providers`, `settings.privacy` |
 
 When a previous result is visible, use `voice.clear` to show `voice.more` again. Wait for the appropriate state before tapping the record button a second time. The same ID starts and finishes recording. `voice.notice` displays messages including errors. Allow time for cold model loading.
@@ -129,7 +138,9 @@ For a keyboard smoke test, use two ordinary fields and one password field in a t
 
 ## Recognition and limitations
 
-[Speech.kt](app/src/main/java/org/sglang/voxt/Speech.kt) runs Qwen3-ASR 0.6B INT8 with sherpa-onnx 2.0.4 and ONNX Runtime on four CPU threads by default. [Composition.kt](app/src/main/java/org/sglang/voxt/Composition.kt) uses Qwen3.5 0.8B with llama.cpp for writing. Optional downloads offer Qwen3-ASR 1.7B and Qwen3 4B. The activity and keyboard share one recognizer. Loading overlaps recording, inference is serialized and the recognizer is released after a minute of inactivity. GPU and NPU acceleration are disabled. The test device was a Galaxy S25+ running Android 16. The package targets ARM64 devices from Android 9 onward. Allow several GB of free memory during inference. Lower-memory phones and older Android versions still need device testing.
+[SystemSpeech.kt](app/src/main/java/org/sglang/voxt/SystemSpeech.kt) creates an Android `SpeechRecognizer` on the main thread for each utterance, shows optional partial results, waits for the final callback and releases the recognizer on completion or cancellation. The provider controls compute and network use. Voxt does not open a second microphone or pass stored recordings to it.
+
+[Speech.kt](app/src/main/java/org/sglang/voxt/Speech.kt) runs Qwen3-ASR 0.6B INT8 with sherpa-onnx 2.0.4 and ONNX Runtime on four CPU threads by default. [Composition.kt](app/src/main/java/org/sglang/voxt/Composition.kt) uses Qwen3.5 0.8B with llama.cpp for writing. Optional downloads offer Qwen3-ASR 1.7B and Qwen3 4B. The activity and keyboard share the local recognizer. Loading overlaps recording, inference is serialized and the recognizer is released after a minute of inactivity. The Qwen runtimes use the CPU. The test device was a Galaxy S25+ running Android 16. The package targets ARM64 devices from Android 9 onward. Allow several GB of free memory during local inference. Lower-memory phones and older Android versions still need device testing.
 
 [AudioSegments.kt](app/src/main/java/org/sglang/voxt/AudioSegments.kt) accepts 16 kHz mono PCM16. In ordinary dictation it keeps up to 20 seconds together, then finds the quietest 100 ms window between seconds 12 and 20 and splits at its start. The next segment retains the remaining samples. Capture continues while the previous segment is decoded. Short recordings can show an interim preview before the first split. The keyboard commits only once on stop. Users may see recognition errors at a split, especially in continuous or mixed-dialect speech.
 

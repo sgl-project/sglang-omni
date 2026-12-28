@@ -172,6 +172,9 @@ internal suspend fun write_text(
 
 internal suspend fun compose_text(app: Voxt, request: WritingRequest, settings: Preferences,
     preview: ((String) -> Unit)? = null): Written = coroutineScope {
+    if ((request.feature != Feature.TRANSCRIBE || settings.cleanup) && !app.models.can_write(settings.language_model)) {
+        return@coroutineScope Written(request.source, R.string.writing_required)
+    }
     val drafts = if (request.feature == Feature.SUMMARY && preview != null) Channel<String>(Channel.CONFLATED) else null
     if (drafts != null && preview != null) launch {
         for (draft in drafts) preview(draft)

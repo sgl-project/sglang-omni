@@ -65,6 +65,7 @@ internal object LocalSpeech {
     }
 
     suspend fun transcribe(context: Context, samples: FloatArray, selected: SpeechModel, hotwords: String = "", language: String = ""): String = withContext(inference) {
+        require(selected.local)
         release?.cancel()
         if (loaded != selected) {
             recognizer?.release()
@@ -203,6 +204,7 @@ internal suspend fun transcribe_audio(
     on_speaker_preview: ((Meeting) -> Unit)? = null,
     on_segment: (String) -> Unit,
 ): String {
+    require(settings.speech_model != SpeechModel.SYSTEM)
     val service = if (settings.speech_model == SpeechModel.SERVICE) settings.service(Download.SPEECH) else null
     val local_speakers = on_meeting != null && service == null && settings.local_speakers
     val diarize = local_speakers || on_meeting != null && service?.model?.contains("diarize", true) == true

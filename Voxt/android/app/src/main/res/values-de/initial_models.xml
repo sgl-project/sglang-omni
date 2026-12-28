@@ -3,7 +3,16 @@
     <string name="initial_note">Lade Qwen3-ASR 0.6B für Sprache und Qwen3.5 0.8B für Text von Hugging Face herunter (1,52 GB). Danach funktionieren beide Modelle offline.</string>
     <string name="initial_keep_open">Lass Voxt geöffnet. Du kannst den Download anhalten und fortsetzen.</string>
     <string name="initial_verify">Modelle werden überprüft…</string>
-    <string name="initial_keyboard">Öffne Voxt, um das Offline-Diktat einzurichten.</string>
+    <string name="system_speech">Systemdiktat</string>
+    <string name="system_notice">Der Sprachdienst deines Telefons (oft Google) sendet eventuell Audio über das Internet. Bei einer Pause kann das Diktat enden.</string>
+    <string name="system_keyboard">Systemdiktat · Ggf. online</string>
+    <string name="system_limits">Das Systemdiktat kann Audio online senden. Für Hintergrundaufnahmen, gespeichertes Audio und Sprechererkennung wähle ein lokales Sprachmodell.</string>
+    <string name="system_unavailable">Das Systemdiktat ist nicht verfügbar. Prüfe den Android-Sprachdienst oder wähle ein Offline-Modell.</string>
+    <string name="system_network">Keine Verbindung zum Sprachdienst. Prüfe die Internetverbindung oder wähle ein Offline-Modell.</string>
+    <string name="system_language">Diese Sprache ist beim Sprachdienst nicht verfügbar. Ändere die Hauptsprache oder wähle ein anderes Modell.</string>
+    <string name="writing_required">Für Korrekturen, Übersetzungen, Umformulierungen und Zusammenfassungen lade die Offline-Modelle oder wähle unter Einstellungen → Sprachmodelle einen Textdienst.</string>
+    <string name="recording_model_required">Wähle in den Einstellungen ein Spracherkennungsmodell, das gespeicherte Aufnahmen unterstützt.</string>
+    <string name="use_offline">Offline-Modelle verwenden</string>
     <string name="initial_ready">Beide Modelle sind offline verfügbar.</string>
     <string name="use_model_mirror">HF-Mirror verwenden</string>
     <string name="mirror_hint">Falls Hugging Face nicht erreichbar ist, lade die Modelle von hf-mirror.com. Voxt prüft dieselben Hashwerte.</string>

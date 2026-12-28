@@ -94,6 +94,7 @@ internal fun List<Entry>.recordings_on(day: LocalDate, zone: ZoneId): List<Entry
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReviewRecordings(review: RecordingReview, workspace: Workspace, history: List<Entry>, settings: Preferences) {
+    val writer_available = workspace.app.models.can_write(settings.language_model)
     val recent = review == RecordingReview.RECENT
     val zone = ZoneId.systemDefault()
     val now = remember { Instant.now() }
@@ -135,7 +136,8 @@ internal fun ReviewRecordings(review: RecordingReview, workspace: Workspace, his
                 }
                 if (entries.isEmpty()) Caption(stringResource(if (recent) R.string.no_results else R.string.no_recordings_today))
                 else {
-                    Caption("${stringResource(R.string.selected_count, selected.size)} · ${settings.language_name()}")
+                    if (writer_available) Caption("${stringResource(R.string.selected_count, selected.size)} · ${settings.language_name()}")
+                    else Caption(stringResource(R.string.writing_required))
                     if (settings.language_model == LanguageModel.SERVICE) Caption(stringResource(R.string.summary_service_warning))
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         items(entries, key = { it.id }) { entry ->
@@ -148,8 +150,8 @@ internal fun ReviewRecordings(review: RecordingReview, workspace: Workspace, his
                 }
             }
         }, confirmButton = {
-            if (recent) TextButton({ asking = true }, Modifier.testTag("recent.ask"), enabled = selected.isNotEmpty()) { Text(stringResource(R.string.ask)) }
-            else TextButton({ workspace.summarize(selected) }, Modifier.testTag("today.summarize"), enabled = selected.isNotEmpty()) {
+            if (recent) TextButton({ asking = true }, Modifier.testTag("recent.ask"), enabled = writer_available && selected.isNotEmpty()) { Text(stringResource(R.string.ask)) }
+            else TextButton({ workspace.summarize(selected) }, Modifier.testTag("today.summarize"), enabled = writer_available && selected.isNotEmpty()) {
                 Text(stringResource(R.string.summarize))
             }
         }, dismissButton = {
@@ -193,7 +195,7 @@ internal fun AskHistory(entries: List<Entry>, settings: Preferences, dismiss: ()
                 Line(stringResource(R.string.selected_count, reviewed.size), Modifier.testTag("history.ask.sources"),
                     value = stringResource(if (expanded) R.string.collapse_preview else R.string.expand_preview)) { expanded = !expanded }
                 if (expanded) SelectionContainer { Text(source, Modifier.testTag("history.ask.context")) }
-                Caption(settings.language_name())
+                if (LocalContext.current.voxt.models.can_write(settings.language_model)) Caption(settings.language_name())
                 FollowUp(source, "", settings, visible = true, enabled = source.isNotBlank())
             }
         }, confirmButton = { TextButton(dismiss, Modifier.testTag("history.ask.done")) { Text(stringResource(R.string.done)) } })
@@ -211,6 +213,10 @@ private fun FollowUp(source: String, summary: String, settings: Preferences, vis
     var work by remember { mutableStateOf<Job?>(null) }
     var error by remember { mutableStateOf<Int?>(null) }
     if (!visible) return
+    if (!context.voxt.models.can_write(settings.language_model)) {
+        Caption(stringResource(R.string.writing_required))
+        return
+    }
     Caption(stringResource(R.string.followup_hint))
     for ((index, turn) in conversation.withIndex()) {
         Caption(turn.question)
@@ -447,6 +453,7 @@ private fun RegenerateSummary(app: Voxt, settings: Preferences, version: Summary
     var instruction by rememberSaveable { mutableStateOf(version.instruction) }
     var options by remember { mutableStateOf(settings) }
     var save_default by rememberSaveable { mutableStateOf(false) }
+    val initial by app.models.initial.progress.collectAsState()
     val progress by app.models[Download.LANGUAGE].progress.collectAsState()
     AlertDialog(onDismissRequest = dismiss, modifier = Modifier.expose_test_tags(), title = { Text(stringResource(R.string.regenerate)) },
         text = {
@@ -458,6 +465,7 @@ private fun RegenerateSummary(app: Voxt, settings: Preferences, version: Summary
                 }
                 Caption(stringResource(R.string.language_models))
                 for (choice in LanguageModel.entries) {
+                    if (choice == LanguageModel.SMALL && !initial.installed) continue
                     if (choice == LanguageModel.LARGE && !progress.installed) continue
                     if (choice == LanguageModel.SERVICE) continue
                     Line(settings.copy(language_model = choice).language_name(), Modifier.testTag("meeting.regenerate.model.${choice.name.lowercase()}"),
@@ -475,6 +483,6 @@ private fun RegenerateSummary(app: Voxt, settings: Preferences, version: Summary
                 if (save_default) app.save(app.preferences.value.copy(summary_model = options.language_model,
                     summary_choice = options.language_choice.takeIf { options.language_model == LanguageModel.SERVICE }))
                 confirm(template, instruction.trim(), options)
-            }, Modifier.testTag("meeting.regenerate.confirm")) { Text(stringResource(R.string.regenerate)) }
+            }, Modifier.testTag("meeting.regenerate.confirm"), enabled = app.models.can_write(options.language_model)) { Text(stringResource(R.string.regenerate)) }
         }, dismissButton = { TextButton(dismiss, Modifier.testTag("dialog.cancel")) { Text(stringResource(R.string.cancel)) } })
 }

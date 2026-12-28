@@ -1,5 +1,6 @@
 package org.sglang.voxt
 
+import android.speech.SpeechRecognizer
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -25,6 +26,39 @@ import java.util.zip.ZipInputStream
 
 class LibraryTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun lite_without_models_opens_in_system_dictation_and_never_overwrites_an_installed_choice() {
+        for (saved in listOf(JSONObject(), Preferences(use_model_mirror = true).encode())) {
+            val fresh = read_preferences(saved).for_installed_models(false)
+            assertTrue(fresh.onboarded)
+            assertFalse(fresh.cleanup)
+            assertEquals(saved.optBoolean("use_model_mirror"), fresh.use_model_mirror)
+            for (keyboard in listOf(false, true)) {
+                val session = fresh.for_session(Feature.TRANSCRIBE, keyboard)
+                assertEquals(SpeechModel.SYSTEM, session.speech_model)
+                assertFalse(session.speech_model.local)
+            }
+            assertEquals(fresh, read_preferences(fresh.encode()).for_installed_models(true))
+        }
+        val existing = Preferences(onboarded = true, speech_model = SpeechModel.LARGE, recording_model = SpeechModel.SMALL, save_audio = true)
+        assertEquals(existing, read_preferences(existing.encode()).for_installed_models(true))
+        assertEquals(Preferences(), read_preferences(JSONObject()).for_installed_models(true))
+        val account = ServiceAccount(name = "Service", endpoint = "https://example.org/v1", speech = listOf("voice"), language = listOf("writer"))
+        val configured = Preferences(onboarded = true, accounts = listOf(account))
+            .select_service(Download.SPEECH, OnlineModel(account.id, "voice"))
+            .select_service(Download.LANGUAGE, OnlineModel(account.id, "writer"))
+        assertEquals(configured, read_preferences(configured.encode()).for_installed_models(false))
+    }
+
+    @Test
+    fun system_speech_distinguishes_missing_network_from_a_language_the_provider_does_not_support() {
+        assertEquals(R.string.system_network, system_speech_error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, connected = false))
+        assertEquals(R.string.system_language, system_speech_error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, connected = true))
+        assertEquals(R.string.system_language, system_speech_error(SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, connected = false))
+        assertEquals(R.string.no_speech, system_speech_error(SpeechRecognizer.ERROR_NO_MATCH, connected = true))
+        assertEquals(R.string.need_permission, system_speech_error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, connected = true))
+    }
 
     @Test
     fun existing_users_see_only_unused_features_once_while_new_users_finish_setup_without_another_prompt() {

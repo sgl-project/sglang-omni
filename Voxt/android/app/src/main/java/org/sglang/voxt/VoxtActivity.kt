@@ -254,7 +254,7 @@ class VoxtActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) open_intent(intent)
-        setContent { VoxtTheme { ModelSetup(voxt) { MainPage(workspace, ::request_access) } } }
+        setContent { VoxtTheme { MainPage(workspace, ::request_access) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -299,10 +299,9 @@ class VoxtActivity : ComponentActivity() {
         super.onPostResume()
         if (!record_from_tile) return
         record_from_tile = false
-        if (!voxt.models.initial.progress.value.installed) return
         val settings = workspace.app.preferences.value.for_session(Feature.TRANSCRIBE)
         if (workspace.recording_shortcut && workspace.permitted && settings.onboarded && !workspace.replaying_setup &&
-            settings.speech_model != SpeechModel.SERVICE && settings.language_model != LanguageModel.SERVICE) workspace.run()
+            settings.speech_model.local && settings.language_model != LanguageModel.SERVICE) workspace.run()
     }
 
     override fun onStop() {

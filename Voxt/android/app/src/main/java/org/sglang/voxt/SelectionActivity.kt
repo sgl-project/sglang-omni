@@ -53,7 +53,7 @@ class SelectionActivity : ComponentActivity() {
         }
         val editable = !intent.getBooleanExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true) && callingActivity != null
         enableEdgeToEdge()
-        setContent { VoxtTheme { ModelSetup(voxt) { Selection(selected, editable) } } }
+        setContent { VoxtTheme { Selection(selected, editable) } }
     }
 
     @Composable
@@ -62,6 +62,8 @@ class SelectionActivity : ComponentActivity() {
         var feature by remember { mutableStateOf(Feature.REWRITE) }
         var instruction by remember { mutableStateOf("") }
         val settings = preferences.for_session(feature)
+        var setup by remember { mutableStateOf(false) }
+        if (setup) ModelSetup(voxt) { setup = false }
         var result by remember(feature, instruction, settings.target) { mutableStateOf<Written?>(null) }
         val scope = rememberCoroutineScope()
         val focus = LocalFocusManager.current
@@ -83,6 +85,11 @@ class SelectionActivity : ComponentActivity() {
             if (feature == Feature.REWRITE) OutlinedTextField(instruction, { instruction = it.take(500) },
                 Modifier.fillMaxWidth().testTag("selection.instruction"), maxLines = 4, enabled = work == null,
                 label = { Text(stringResource(R.string.instruction)) })
+            if (!voxt.models.can_write(settings.language_model)) {
+                Caption(stringResource(R.string.writing_required))
+                TextButton({ setup = true }, Modifier.testTag("selection.offline")) { Text(stringResource(R.string.initial_title)) }
+                return@Column
+            }
             Caption(settings.language_name())
             if (settings.language_model == LanguageModel.SERVICE) Caption(stringResource(R.string.reprocess_service_text, settings.service(Download.LANGUAGE).endpoint))
             if (work == null) {

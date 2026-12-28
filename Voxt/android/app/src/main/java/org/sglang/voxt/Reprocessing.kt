@@ -67,6 +67,7 @@ internal suspend fun Voxt.reprocess(entry: Entry, mode: Reprocess, options: Pref
 internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: Reprocess, dismiss: () -> Unit) {
     val app = workspace.app
     val scope = rememberCoroutineScope()
+    val initial by app.models.initial.progress.collectAsState()
     val speech_pack by app.models[Download.SPEECH].progress.collectAsState()
     val language_pack by app.models[Download.LANGUAGE].progress.collectAsState()
     val selected = remember { entries.filter(mode::accepts) }
@@ -81,6 +82,8 @@ internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: R
     var stopping by remember { mutableStateOf(false) }
     val speech = mode == Reprocess.AUDIO
     val writing = selected.any { it.feature != Feature.TRANSCRIBE } || options.cleanup
+    val needs_speech = speech && options.speech_model == SpeechModel.SYSTEM
+    val needs_writer = writing && !app.models.can_write(options.language_model)
     fun process() {
         running = true
         scope.launch {
@@ -117,9 +120,10 @@ internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: R
                         Caption(stringResource(R.string.reprocess_selection, selected.size, entries.size))
                         if (speech) {
                             Caption(stringResource(R.string.speech_models))
+                            if (needs_speech) Caption(stringResource(R.string.recording_model_required))
                             for (model in SpeechModel.entries) {
+                                if (!model.local || model == SpeechModel.SMALL && !initial.installed) continue
                                 if (model == SpeechModel.LARGE && !speech_pack.installed) continue
-                                if (model == SpeechModel.SERVICE) continue
                                 val choice = options.copy(speech_model = model)
                                 Line(choice.speech_name(), Modifier.testTag("reprocess.speech.${model.name.lowercase()}"),
                                     selected = options.speech_model == model) { options = choice }
@@ -128,12 +132,14 @@ internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: R
                                 "reprocess.speech.service") { options = options.copy(speech_model = SpeechModel.SERVICE, speech_choice = it) }
                         }
                         Caption(stringResource(R.string.language_models))
+                        if (needs_writer) Caption(stringResource(R.string.writing_required))
                         if (selected.all { it.feature == Feature.TRANSCRIBE }) {
                             Line(stringResource(R.string.raw_mode), Modifier.testTag("reprocess.language.off"), selected = !options.cleanup) {
                                 options = options.copy(cleanup = false)
                             }
                         }
                         for (model in LanguageModel.entries) {
+                            if (model == LanguageModel.SMALL && !initial.installed) continue
                             if (model == LanguageModel.LARGE && !language_pack.installed) continue
                             if (model == LanguageModel.SERVICE) continue
                             val choice = options.copy(language_model = model, cleanup = true)
@@ -151,7 +157,7 @@ internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: R
             when {
                 completed -> TextButton(dismiss, Modifier.testTag("dialog.close")) { Text(stringResource(R.string.done)) }
                 running -> TextButton({ stopping = true }, Modifier.testTag("history.batch.cancel"), enabled = !stopping) { Text(stringResource(R.string.reprocess_stop)) }
-                else -> TextButton(::process, Modifier.testTag("reprocess.confirm"), enabled = selected.isNotEmpty()) { Text(stringResource(R.string.confirm)) }
+                else -> TextButton(::process, Modifier.testTag("reprocess.confirm"), enabled = selected.isNotEmpty() && !needs_speech && !needs_writer) { Text(stringResource(R.string.confirm)) }
             }
         }, dismissButton = {
             if (!running && !completed) TextButton(dismiss, Modifier.testTag("dialog.cancel")) { Text(stringResource(R.string.cancel)) }

@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,7 @@ internal fun FeatureGuide(workspace: Workspace) {
 @Composable
 internal fun Welcome(workspace: Workspace, settings: Preferences, access: (Boolean) -> Unit) {
     val app = workspace.app
+    val initial by app.models.initial.progress.collectAsState()
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     var step by rememberSaveable {
@@ -176,9 +178,15 @@ internal fun Welcome(workspace: Workspace, settings: Preferences, access: (Boole
                     }
                     SetupStep.MODELS -> {
                         var picker by remember { mutableStateOf<Download?>(null) }
-                        Text(stringResource(if (BuildConfig.LITE) R.string.initial_ready else R.string.intro), Modifier.testTag("onboarding.models"), lineHeight = 25.sp)
+                        Text(stringResource(when {
+                            !initial.installed -> R.string.system_notice
+                            BuildConfig.LITE -> R.string.initial_ready
+                            else -> R.string.intro
+                        }), Modifier.testTag("onboarding.models"), lineHeight = 25.sp)
                         Group {
-                            Toggle("onboarding.cleanup", R.string.cleanup, settings.cleanup, R.string.cleanup_hint) { app.save(settings.copy(cleanup = it)) }
+                            val available = app.models.can_write(settings.language_model)
+                            Toggle("onboarding.cleanup", R.string.cleanup, settings.cleanup, if (available) R.string.cleanup_hint else R.string.writing_required,
+                                enabled = available) { app.save(settings.copy(cleanup = it)) }
                         }
                         Group { ImportSettings(app) }
                         Providers(app, settings) { picker = it }
@@ -207,7 +215,7 @@ internal fun Welcome(workspace: Workspace, settings: Preferences, access: (Boole
                 }
             }
         }
-        if (step == SetupStep.WELCOME || step == SetupStep.TRIAL) {
+        if ((step == SetupStep.WELCOME || step == SetupStep.TRIAL) && initial.installed) {
             TextButton({ finish(); workspace.open(Feature.TRANSCRIBE); workspace.run(demo = true) }, Modifier.testTag("onboarding.demo").fillMaxWidth()) {
                 Text(stringResource(R.string.try_without_mic))
             }

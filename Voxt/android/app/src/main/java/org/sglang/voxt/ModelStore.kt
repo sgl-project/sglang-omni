@@ -272,6 +272,12 @@ internal class ModelStore(private val app: Voxt) {
 
     operator fun get(model: Download) = optional.getValue(model)
 
+    fun can_write(model: LanguageModel): Boolean = when (model) {
+        LanguageModel.SMALL -> initial.progress.value.installed
+        LanguageModel.LARGE -> get(Download.LANGUAGE).progress.value.installed
+        LanguageModel.SERVICE -> true
+    }
+
     suspend fun language_file(model: LanguageModel): File = withContext(Dispatchers.IO) {
         when {
             model == LanguageModel.LARGE -> get(Download.LANGUAGE).language_file()

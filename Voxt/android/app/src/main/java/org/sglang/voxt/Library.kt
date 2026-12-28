@@ -21,7 +21,9 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-internal enum class SpeechModel { SMALL, LARGE, SERVICE }
+internal enum class SpeechModel { SMALL, LARGE, SERVICE, SYSTEM;
+    val local get() = this == SMALL || this == LARGE
+}
 internal enum class LanguageModel { SMALL, LARGE, SERVICE }
 
 internal data class Preferences(
@@ -76,6 +78,13 @@ internal data class Preferences(
     val predicted_outputs: Boolean = false,
     val app_language: String = "",
 )
+
+internal fun Preferences.for_installed_models(offline_ready: Boolean): Preferences {
+    if (offline_ready) return this
+    // Older Lite builds could save download preferences before the user ever reached setup.
+    return copy(onboarded = true, speech_model = if (!onboarded && speech_model == SpeechModel.SMALL) SpeechModel.SYSTEM else speech_model,
+        cleanup = cleanup && language_model != LanguageModel.SMALL)
+}
 
 internal fun Preferences.for_session(feature: Feature, keyboard: Boolean = false): Preferences {
     if (keyboard) return this
@@ -406,7 +415,8 @@ class Voxt : Application() {
             storage.edit().putString("setup_step", value.name.takeUnless { value == SetupStep.WELCOME }).apply()
         }
     internal val preferences by lazy {
-        MutableStateFlow(read_preferences(JSONObject(storage.getString("preferences", "{}")!!)))
+        val saved = read_preferences(JSONObject(storage.getString("preferences", "{}")!!))
+        MutableStateFlow(saved.for_installed_models(models.initial.progress.value.installed))
     }
 
     override fun onCreate() {
@@ -426,8 +436,9 @@ class Voxt : Application() {
 
     internal fun save(settings: Preferences) {
         if (!settings.diagnostics) diagnostics.clear()
-        storage.edit().putString("preferences", settings.encode().toString()).apply()
-        preferences.value = settings
+        val available = settings.for_installed_models(models.initial.progress.value.installed)
+        storage.edit().putString("preferences", available.encode().toString()).apply()
+        preferences.value = available
     }
 }
 

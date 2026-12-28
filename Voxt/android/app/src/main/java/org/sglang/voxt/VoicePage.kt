@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -77,8 +78,12 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
     val linked = remember(history) { history.summary_counts() }
     val feature = draft.request.feature
     val active = settings.for_session(feature)
+    val initial by workspace.app.models.initial.progress.collectAsState()
+    val system = active.speech_model == SpeechModel.SYSTEM
+    val needs_writer = feature != Feature.TRANSCRIBE && !workspace.app.models.can_write(active.language_model)
     val ready = voice.phase == Phase.READY
     var picker by remember { mutableStateOf<Download?>(null) }
+    var setup by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val view = LocalView.current
     val colors = MaterialTheme.colorScheme
@@ -91,11 +96,15 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
             if (ready) {
                 Row(Modifier.weight(1f).padding(end = 6.dp).clip(CircleShape).background(colors.surface),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    Text(active.speech_name(), Modifier.testTag("voice.pipeline.speech").weight(1.1f).clickable { picker = Download.SPEECH }.padding(vertical = 13.dp),
+                    Text(active.speech_label(), Modifier.testTag("voice.pipeline.speech").weight(1.1f).clickable { picker = Download.SPEECH }.padding(vertical = 13.dp),
                         textAlign = TextAlign.Center, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Caption("→")
                     val plain = !settings.cleanup && feature == Feature.TRANSCRIBE
-                    Text(if (plain) stringResource(R.string.raw_transcript) else active.language_name(),
+                    Text(when {
+                        plain -> stringResource(R.string.raw_transcript)
+                        needs_writer -> stringResource(R.string.language_models)
+                        else -> active.language_name()
+                    },
                         Modifier.testTag("voice.pipeline.language").weight(1f).clickable { picker = Download.LANGUAGE }.padding(vertical = 13.dp),
                         color = colors.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -109,7 +118,7 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                 } else Options("voice.more", listOf(
                     R.string.translate to "voice.feature.translate", R.string.rewrite to "voice.feature.rewrite",
                     R.string.summarize_today to "voice.feature.today", R.string.ask_recent to "voice.feature.ask",
-                    R.string.demo to "voice.feature.demo", R.string.keyboard to "voice.feature.keyboard",
+                    (if (system && !initial.installed) R.string.initial_title else R.string.demo) to "voice.feature.demo", R.string.keyboard to "voice.feature.keyboard",
                 )) { choice ->
                     when (choice) {
                         R.string.translate -> workspace.open(Feature.TRANSLATE)
@@ -117,6 +126,7 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                         R.string.summarize_today -> workspace.recording_review = RecordingReview.TODAY
                         R.string.ask_recent -> workspace.recording_review = RecordingReview.RECENT
                         R.string.demo -> workspace.run(demo = true)
+                        R.string.initial_title -> setup = true
                         R.string.keyboard -> { workspace.tab = Tab.SETTINGS; workspace.section = Section.KEYBOARD }
                     }
                 }
@@ -157,7 +167,7 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(stringResource(if (voice.phase == Phase.PAUSED) R.string.pause else R.string.recording_now),
                                             Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                                        Caption(active.speech_name())
+                                        Caption(active.speech_label())
                                     }
                                     val preview = voice.speaker_preview
                                     if (preview != null) {
@@ -186,7 +196,7 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                             Group(R.string.transcript) { Text(draft.request.source, Modifier.padding(16.dp), lineHeight = 23.sp) }
                             Button({ workspace.run(typed = true) }, Modifier.testTag("meeting.retry")) { Text(stringResource(R.string.retry)) }
                         }
-                        feature != Feature.TRANSCRIBE -> Composer(workspace, settings)
+                        feature != Feature.TRANSCRIBE -> Composer(workspace, settings, needs_writer)
                         else -> {
                             workspace.cleared?.let { saved ->
                                 TextButton({ workspace.draft = saved; workspace.cleared = null }, Modifier.testTag("voice.undo")) {
@@ -198,17 +208,29 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                                 Spacer(Modifier.height(inset))
                                 Text(stringResource(R.string.ready_title), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                                 Caption(stringResource(R.string.ready_hint), Modifier.padding(top = 8.dp))
-                                TextButton({ workspace.run(demo = true) }, Modifier.testTag("voice.demo")) { Text(stringResource(R.string.try_without_mic)) }
+                                if (!system || initial.installed) {
+                                    TextButton({ workspace.run(demo = true) }, Modifier.testTag("voice.demo")) { Text(stringResource(R.string.try_without_mic)) }
+                                }
                             }
                         }
                     }
-                    if (!workspace.permitted && ready) {
+                    if (!workspace.permitted && ready && !system) {
                         TextButton({ access(false) }, Modifier.testTag("voice.allowMic")) { Text(stringResource(R.string.permission)) }
                     }
                 }
             }
         }
-        if (feature != Feature.SUMMARY || !ready) {
+        if (ready && needs_writer) {
+            Caption(stringResource(R.string.writing_required), Modifier.testTag("voice.writerRequired"))
+            TextButton({ picker = Download.LANGUAGE }, Modifier.testTag("voice.chooseWriter")) { Text(stringResource(R.string.language_models)) }
+        } else if (feature != Feature.SUMMARY || !ready) {
+            if (ready && system) {
+                Text(stringResource(R.string.system_notice), Modifier.testTag("voice.systemNotice").padding(horizontal = 12.dp),
+                    color = colors.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 14.sp, lineHeight = 20.sp)
+                if (!initial.installed) TextButton({ setup = true }, Modifier.testTag("voice.offline")) {
+                    Text(initial.percent?.let { stringResource(R.string.download_progress, it) } ?: stringResource(R.string.initial_title))
+                }
+            }
             VoiceStage(voice, feature, workspace.dictation) {
                 focus.clearFocus()
                 if (draft.result != null && feature == Feature.REWRITE) workspace.refine()
@@ -217,6 +239,7 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
         } else TextButton({ workspace.open(Feature.TRANSCRIBE) }, Modifier.testTag("voice.new")) { Text(stringResource(R.string.new_conversation)) }
     }
     picker?.let { model -> ModelPicker(workspace, settings, model) { picker = null } }
+    if (setup) ModelSetup(workspace.app) { setup = false }
 }
 
 @Composable
@@ -279,7 +302,7 @@ private fun Latest(workspace: Workspace, latest: Entry, summaries: Int) {
 }
 
 @Composable
-private fun Composer(workspace: Workspace, settings: Preferences) {
+private fun Composer(workspace: Workspace, settings: Preferences, needs_writer: Boolean) {
     val draft = workspace.draft
     val request = draft.request
     val translate = request.feature == Feature.TRANSLATE
@@ -315,7 +338,7 @@ private fun Composer(workspace: Workspace, settings: Preferences) {
             Spacer(Modifier.weight(1f))
             Button({ focus.clearFocus(); workspace.run(typed = true) },
                 modifier = Modifier.testTag(if (translate) "voice.translate" else "voice.rewrite"),
-                enabled = if (translate) request.source.isNotBlank() else request.instruction.isNotBlank()) {
+                enabled = !needs_writer && (if (translate) request.source.isNotBlank() else request.instruction.isNotBlank())) {
                 Text(stringResource(if (translate) R.string.translate_text else R.string.rewrite))
             }
         }
@@ -381,11 +404,11 @@ private fun VoiceStage(state: VoiceState, feature: Feature, dictation: Dictation
                     }
                     Icon(Icons.Outlined.Stop, stringResource(R.string.stop), Modifier.padding(start = 10.dp))
                 }
-                IconButton(dictation::pause_or_resume, Modifier.testTag(if (paused) "voice.stage.resume" else "voice.stage.pause")
+                if (!state.system_speech) IconButton(dictation::pause_or_resume, Modifier.testTag(if (paused) "voice.stage.resume" else "voice.stage.pause")
                     .background(colors.surface, CircleShape)) {
                     Icon(if (paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
                         stringResource(if (paused) R.string.resume else R.string.pause))
-                }
+                } else Spacer(Modifier.size(48.dp))
             }
             else -> {
                 Box(Modifier.size(172.dp, 52.dp).clip(CircleShape).background(colors.primary), contentAlignment = Alignment.Center) {

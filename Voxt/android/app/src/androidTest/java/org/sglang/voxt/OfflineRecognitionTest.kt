@@ -494,6 +494,40 @@ class OfflineRecognitionTest {
     }
 
     @Test
+    fun system_speech_never_opens_the_microphone_for_saved_audio_or_a_missing_writer() = runBlocking {
+        val app = context.voxt
+        val previous = app.preferences.value
+        val progress = app.models.initial.progress
+        val installed = progress.value
+        val delivered = mutableListOf<String>()
+        try {
+            progress.value = ModelProgress()
+            app.preferences.value = Preferences().for_installed_models(false)
+            val settings = app.preferences.value
+            val request = WritingRequest(Feature.TRANSCRIBE, "Project notes")
+            val result = compose_text(app, request, settings)
+            assertEquals(request.source, result.text)
+            assertEquals(null, result.warning)
+            val translation = request.copy(feature = Feature.TRANSLATE)
+            assertEquals(R.string.writing_required, compose_text(app, translation, settings).warning)
+            withContext(Dispatchers.Main) {
+                val dictation = Dictation(context, {}) { delivered.add(it) }
+                dictation.start(replay = File(app.cacheDir, "missing.wav"))
+                assertEquals(R.string.recording_model_required, dictation.state.status)
+                dictation.start(demo = true)
+                assertEquals(R.string.recording_model_required, dictation.state.status)
+                dictation.start(request = translation, keyboard_mode = { Feature.TRANSLATE })
+                assertEquals(R.string.writing_required, dictation.state.status)
+                assertEquals(Phase.READY, dictation.state.phase)
+                assertTrue(delivered.isEmpty())
+            }
+        } finally {
+            app.preferences.value = previous
+            progress.value = installed
+        }
+    }
+
+    @Test
     fun cancelling_then_restarting_delivers_only_the_new_result() = runBlocking {
         val complete = CompletableDeferred<Int>()
         val delivered = mutableListOf<String>()

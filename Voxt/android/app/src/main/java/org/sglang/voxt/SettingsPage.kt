@@ -87,8 +87,12 @@ internal fun SettingsPage(workspace: Workspace, settings: Preferences, entries: 
             else -> term_count.toString()
         },
         Section.SNIPPETS to settings.snippets.size.takeIf { it > 0 }?.toString().orEmpty(),
-        Section.PROVIDERS to if (settings.accounts.isEmpty()) stringResource(R.string.on_device) else stringResource(R.string.account_count, settings.accounts.size),
-        Section.SPEECH to settings.speech_name(), Section.LANGUAGE to if (settings.cleanup) settings.language_name() else stringResource(R.string.disabled),
+        Section.PROVIDERS to when {
+            settings.accounts.isNotEmpty() -> stringResource(R.string.account_count, settings.accounts.size)
+            settings.speech_model == SpeechModel.SYSTEM -> stringResource(R.string.system_speech)
+            else -> stringResource(R.string.on_device)
+        },
+        Section.SPEECH to settings.speech_label(), Section.LANGUAGE to if (settings.cleanup) settings.language_name() else stringResource(R.string.disabled),
         Section.CONNECTORS to if (settings.connectors.isEmpty()) "" else stringResource(R.string.connected_count, settings.connectors.size),
         Section.PRIVACY to stringResource(if (settings.save_history) R.string.enabled else R.string.disabled),
         Section.ABOUT to BuildConfig.VERSION_NAME,
@@ -242,7 +246,9 @@ private fun WritingSettings(app: Voxt, settings: Preferences, section: Section) 
     Group {
         when (section) {
             Section.TRANSCRIBE -> {
-                Toggle("writing.cleanup", R.string.cleanup, settings.cleanup, R.string.cleanup_hint) { app.save(settings.copy(cleanup = it)) }
+                val available = app.models.can_write(settings.language_model)
+                Toggle("writing.cleanup", R.string.cleanup, settings.cleanup, if (available) R.string.cleanup_hint else R.string.writing_required,
+                    enabled = available) { app.save(settings.copy(cleanup = it)) }
                 Divider()
                 Toggle("writing.paragraphs", R.string.paragraphs, settings.paragraphs, enabled = settings.cleanup) { app.save(settings.copy(paragraphs = it)) }
             }
@@ -319,8 +325,10 @@ private fun PrivacySettings(workspace: Workspace, settings: Preferences, entries
     }
     val archived by app.history.archived.collectAsState()
     var remove by remember { mutableStateOf<Deletion?>(null) }
+    val system = (settings.recording_model ?: settings.speech_model) == SpeechModel.SYSTEM
+    if (system || settings.speech_model == SpeechModel.SYSTEM) Caption(stringResource(R.string.system_limits))
     Group {
-        Toggle("privacy.background", R.string.background_recording, settings.background_recording, R.string.background_recording_hint) { enabled ->
+        Toggle("privacy.background", R.string.background_recording, settings.background_recording, R.string.background_recording_hint, enabled = !system) { enabled ->
             when {
                 !enabled || app.recording_notifications_enabled() -> {
                     notify_blocked = false
@@ -340,7 +348,8 @@ private fun PrivacySettings(workspace: Workspace, settings: Preferences, entries
             app.save(settings.copy(save_history = it, save_audio = settings.save_audio && it, keyboard_history = settings.keyboard_history && it))
         }
         Divider()
-        Toggle("privacy.saveAudio", R.string.save_audio, settings.save_audio, R.string.save_audio_hint, settings.save_history) { app.save(settings.copy(save_audio = it)) }
+        Toggle("privacy.saveAudio", R.string.save_audio, settings.save_audio, R.string.save_audio_hint,
+            settings.save_history && (!system || settings.speech_model != SpeechModel.SYSTEM)) { app.save(settings.copy(save_audio = it)) }
         Divider()
         Toggle("privacy.keyboardHistory", R.string.keyboard_history, settings.keyboard_history, R.string.keyboard_history_hint, settings.save_history) { app.save(settings.copy(keyboard_history = it)) }
         Divider()
@@ -377,6 +386,7 @@ private fun About(workspace: Workspace, settings: Preferences) {
     var license by remember { mutableStateOf<String?>(null) }
     val credits = remember { context.assets.open("CREDITS").bufferedReader().use { it.readText() } }
     VersionRow(workspace, settings)
+    Caption(stringResource(R.string.system_notice))
     Text(stringResource(R.string.about_detail))
     Group(R.string.licenses) {
         val names = remember { context.assets.list("licenses").orEmpty().toList() }

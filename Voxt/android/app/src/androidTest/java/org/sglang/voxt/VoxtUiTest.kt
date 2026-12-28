@@ -61,6 +61,45 @@ class VoxtUiTest {
     }
 
     @Test
+    fun system_dictation_opens_without_a_model_and_offline_setup_can_be_dismissed() {
+        val initial = app.models.initial.progress
+        val installed = initial.value
+        try {
+            initial.value = ModelProgress()
+            val settings = read_preferences(JSONObject()).for_installed_models(initial.value.installed)
+            launch(settings) { scenario ->
+                assertEquals(app.getString(R.string.system_speech), control("voice.pipeline.speech").text)
+                assertEquals(app.getString(R.string.raw_transcript), control("voice.pipeline.language").text)
+                assertTrue(control("voice.systemNotice").isEnabled)
+                assertTrue(control("voice.record").isClickable)
+                assertFalse(device.hasObject(By.res("setup.download")))
+                control("voice.offline").click()
+                assertTrue(control("setup.download").isClickable)
+                control("setup.close").click()
+                control("voice.pipeline.speech").click()
+                assertTrue(control("picker.speech.system").isClickable)
+                assertTrue(control("picker.speech.setup").isClickable)
+                assertFalse(device.hasObject(By.res("picker.speech.small")))
+                control("picker.done").click()
+                control("voice.more").click()
+                control("voice.feature.translate").click()
+                assertTrue(control("voice.writerRequired").isEnabled)
+                assertFalse(device.hasObject(By.res("voice.record")))
+                control("voice.chooseWriter").click()
+                control("picker.language.setup").click()
+                assertTrue(control("setup.download").isEnabled)
+                control("setup.close").click()
+                control("voice.clear").click()
+                scenario.recreate()
+                assertTrue(control("voice.record").isEnabled)
+                assertFalse(app.models.initial.downloading)
+            }
+        } finally {
+            initial.value = installed
+        }
+    }
+
+    @Test
     fun navigation_menus_and_dialogs_use_the_same_ids_in_both_languages() {
         for (language in listOf("en", "zh-Hans")) {
             val settings = Preferences(app_language = language, save_history = false)

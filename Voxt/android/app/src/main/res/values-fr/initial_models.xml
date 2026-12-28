@@ -3,7 +3,16 @@
     <string name="initial_note">Téléchargez Qwen3-ASR 0.6B pour la voix et Qwen3.5 0.8B pour le texte depuis Hugging Face (1,52 Go). Les deux modèles fonctionnent ensuite hors ligne.</string>
     <string name="initial_keep_open">Gardez Voxt ouvert. Vous pouvez suspendre et reprendre le téléchargement.</string>
     <string name="initial_verify">Vérification des modèles…</string>
-    <string name="initial_keyboard">Ouvrez Voxt pour configurer la dictée hors ligne.</string>
+    <string name="system_speech">Dictée système</string>
+    <string name="system_notice">Le service vocal du téléphone (souvent Google) peut envoyer l’audio en ligne. Une pause peut mettre fin à la dictée.</string>
+    <string name="system_keyboard">Dictée système · Internet possible</string>
+    <string name="system_limits">La dictée système peut transmettre l’audio en ligne. Choisissez un modèle vocal local pour enregistrer en arrière-plan, conserver l’audio ou identifier les voix.</string>
+    <string name="system_unavailable">Dictée système indisponible. Vérifiez le service vocal Android ou choisissez un modèle hors ligne.</string>
+    <string name="system_network">Connexion au service vocal impossible. Vérifiez Internet ou choisissez un modèle hors ligne.</string>
+    <string name="system_language">Cette langue est indisponible pour le service vocal. Modifiez la langue principale ou choisissez un autre modèle vocal.</string>
+    <string name="writing_required">Pour corriger, traduire, reformuler ou résumer, téléchargez les modèles hors ligne ou choisissez un service dans Réglages → Modèles de langage.</string>
+    <string name="recording_model_required">Pour transcrire un enregistrement, choisissez un modèle vocal compatible avec les fichiers audio dans les réglages.</string>
+    <string name="use_offline">Utiliser les modèles hors ligne</string>
     <string name="initial_ready">Les modèles de voix et de texte sont prêts à fonctionner hors ligne.</string>
     <string name="use_model_mirror">Utiliser HF-Mirror</string>
     <string name="mirror_hint">Si Hugging Face est inaccessible, utilisez hf-mirror.com. Voxt vérifie les mêmes empreintes de fichiers.</string>
