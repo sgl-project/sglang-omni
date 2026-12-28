@@ -3634,6 +3634,64 @@ def test_look_again_before_a_streamed_or_post_append_type(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("lines", "enable_notes"),
+    [
+        ("`type Wednesday`\ntype Friday", False),
+        ("`append Wednesday`\ntype Friday", False),
+        ("type Wednesday\nprogress Moving to Replace\ntype Friday", False),
+        ('type_json "Wednesday"\nnote Wednesday entered\ntype Friday', True),
+    ],
+    ids=[
+        "backtick_type",
+        "backtick_append",
+        "intervening_progress",
+        "intervening_note",
+    ],
+)
+def test_look_again_after_backtick_wrapped_or_non_focus_lines(
+    monkeypatch: pytest.MonkeyPatch, lines: str, enable_notes: bool
+) -> None:
+    """Backtick-wrapped typing and intervening progress or note lines must not bypass the consecutive-type guard."""
+    if enable_notes:
+        monkeypatch.setattr(executor_actions, "NOTES", True)
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert "Wednesday" in texts[1] and "Friday" not in texts[1]
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "Wednesday"
+        assert values[2] == "Friday"
+
+    replies = [
+        f"click 500 125 Find\n{lines}",
+        "click 500 625 Replace\ntype Friday",
+        "done",
+    ]
+    run_script(monkeypatch, replies, check, FIELDS)
+
+
+def test_focus_change_after_progress_still_allows_second_type_in_same_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A click after an intervening progress line still moves focus and lets the next type run."""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert len(texts) == 2
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "Wednesday"
+        assert values[2] == "Friday"
+
+    replies = [
+        "click 500 125 Find\ntype Wednesday\nprogress Moving to Replace\nclick 500 625 Replace\ntype Friday",
+        "done",
+    ]
+    run_script(monkeypatch, replies, check, FIELDS)
+
+
 def test_the_command_after_a_text_of_several_lines_still_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
