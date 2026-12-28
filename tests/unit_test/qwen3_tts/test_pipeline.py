@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import Future
@@ -2353,6 +2354,26 @@ def test_qwen3_tts_reference_code_batcher_declines_a_graph_without_host_reads(
         batcher.close()
 
     assert "qwen3_tts_reference_encoder_graph resolved=eager" in caplog.text
+
+
+def test_qwen3_tts_idle_reference_worker_releases_completed_batch() -> None:
+    """The idle worker kept the last waveform, future and reference codes alive."""
+    batcher = qwen3_request_builders.Qwen3TTSRefCodeBatcher(
+        fake_speech_tokenizer(), max_batch_wait_ms=0
+    )
+    try:
+        waveform = np.zeros(16, dtype=np.float32)
+        future = batcher.submit(waveform, 24000)
+        codes = future.result(timeout=2)
+        releases = [threading.Event() for _ in range(3)]
+        weakref.finalize(waveform, releases[0].set)
+        weakref.finalize(future, releases[1].set)
+        weakref.finalize(codes, releases[2].set)
+        del waveform, future, codes
+
+        assert all(released.wait(timeout=2) for released in releases)
+    finally:
+        batcher.close()
 
 
 def test_qwen3_tts_reference_code_batcher_pads_to_whole_frames() -> None:
@@ -6068,7 +6089,6 @@ def test_qwen3_tts_short_request_final_flush_decodes_synchronously() -> None:
 def test_qwen3_tts_handle_retains_exact_decode_input_until_resolve() -> None:
     """The handle keeps the decoder's exact input alive until resolve()."""
     import gc
-    import weakref
 
     class SlowEchoDecoder:
         # Reuse output storage to avoid allocation after delayed CUDA work

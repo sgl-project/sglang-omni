@@ -1270,8 +1270,12 @@ class Qwen3TTSRefCodeBatcher:
                     future.set_result(outcome)
             if shutdown:
                 return
+            elif batch:
+                # note (shichangs): The next drain can block indefinitely with the last clip and its codes still in scope.
+                del waveform, future, outcome
             else:
                 pass
+            del raw_batch, batch, outcomes
 
 
 class Qwen3TTSAdhocReferenceHook(
