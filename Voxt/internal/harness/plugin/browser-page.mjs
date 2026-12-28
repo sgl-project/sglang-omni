@@ -108,14 +108,14 @@ export const signInData = (url) =>
     [url.search, url.hash.replace(/^#[^?=&]*\?|^#/, '')].some((part) => [...new URLSearchParams(part).keys()].some((key) =>
         /^(?:code|ticket|session(?:_?id)?|[\w-]*token|samlresponse|assertion|otp)$/i.test(key)));
 
-// Runs in the page. A click or a text that only finds, shows or hides something
-// goes with the choice for the site. Whatever is unclear asks. The model has
-// said that the action changes nothing if harmless is true. Where the user is
-// signed in (account) that is not enough: a mistake changes their account. There
-// a control must also show by its kind, or by all that it says, that it only
-// finds or shows something. This is against mistakes, not against a hostile site,
-// which needs no click to change what it holds itself.
-export function ordinary(node, action, words, harmless, value, account) {
+// Runs in the page. States what is seen of a control, and never whether using
+// it is allowed: acts, submits and secret always ask, and so does whatever is
+// not seen to be harmless. The model has said that the step changes nothing if
+// harmless is true. Where the user is signed in that is not enough, as a mistake
+// changes their account: sure means that the control shows by its kind, or by all
+// that it says, that it only finds or shows something. This is against mistakes,
+// not against a hostile site, which needs no click to change what it holds itself.
+export function controlFacts(node, action, words, harmless, value) {
     const names = (e) => [e.name, e.id, e.title, e.placeholder, ...[...(e.labels ?? [])].map((l) => l.innerText), e.getAttribute('aria-label')].join('\n');
     const acting = (text) => new RegExp(words, 'i').test(text);
     // A choice can be saved at once, unless its form has a button for that and the markup runs nothing before.
@@ -126,61 +126,67 @@ export function ordinary(node, action, words, harmless, value, account) {
         for (let e = node; e; e = e.parentElement) up.push(e);
         return !up.some((e) => ['onclick', 'onchange', 'oninput'].some((name) => e.getAttribute(name) !== null));
     };
-    const seen = (...texts) => texts.map((s) => s?.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')).filter(Boolean);
+    const plain = (texts, only) => {
+        const said = texts.map((s) => s?.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')).filter(Boolean);
+        return said.length > 0 && said.every((s) => only.test(s));
+    };
+    const seen = { acts: false, submits: false, secret: false, harmless: false, sure: false };
     if (action === 'fill') {
-        if (account && node.tagName === 'SELECT' && !waits()) {
-            // The whole label, as "Who can view this" is a setting.
-            const said = seen(...[...node.labels ?? []].map((l) => l.innerText), node.getAttribute('aria-label'), node.title);
-            if (!said.length || !said.every((s) => /^(?:(?:sort|filter|order)(?: by\b.*)?|sort order|show|view|(?:(?:items|results|rows) )?per page|排序(?:方式)?|筛选|显示|每页(?:显示|条数)?)$/i.test(s))) return false;
-        }
-        // A list or a rich text can be saved at once, without a button.
-        if ((node.tagName === 'SELECT' || node.isContentEditable) && (!harmless || acting(names(node)) || (node.tagName === 'SELECT' && (acting(value) ||
-            [...node.options].some((o) => o.text.replace(/\s+/g, ' ').trim().slice(0, 60) === value && acting(o.label + '\n' + o.value)))))) return false;
+        const list = node.tagName === 'SELECT', rich = node.isContentEditable;
         // Submitting it asks. A site could collect a number like these before that.
-        return !/card.?(?:num|no\b)|\bcv[vc]\b|\biban\b|account.?num|routing|\bssn\b|social.?security|passport|passcode|\botp\b|one.?time|verification.?code|\b(?:pin|token|secret|api.?key)\b|卡号|账号|帳號|证件|身份证|护照|验证码|密码|密钥/i.test(names(node));
+        seen.secret = /card.?(?:num|no\b)|\bcv[vc]\b|\biban\b|account.?num|routing|\bssn\b|social.?security|passport|passcode|\botp\b|one.?time|verification.?code|\b(?:pin|token|secret|api.?key)\b|卡号|账号|帳號|证件|身份证|护照|验证码|密码|密钥/i.test(names(node));
+        // A list or a rich text can be saved at once, without a button.
+        seen.acts = !!(list || rich) && (acting(names(node)) || (list && (acting(value) ||
+            [...node.options].some((o) => o.text.replace(/\s+/g, ' ').trim().slice(0, 60) === value && acting(o.label + '\n' + o.value)))));
+        seen.harmless = !(list || rich) || harmless;
+        // The whole label of a list, as "Who can view this" is a setting.
+        seen.sure = !list || waits() || plain([...[...node.labels ?? []].map((l) => l.innerText), node.getAttribute('aria-label'), node.title],
+            /^(?:(?:sort|filter|order)(?: by\b.*)?|sort order|show|view|(?:(?:items|results|rows) )?per page|排序(?:方式)?|筛选|显示|每页(?:显示|条数)?)$/i);
+        return seen;
     }
     const says = [node.innerText, node.value, node.title, names(node)].join('\n');
     // A long text on a row, such as a message in a list, is what the row shows,
     // not what a click does. A short one can be a command.
+    const role = node.getAttribute('role');
     const row = node.matches('tr,[role=row],[role=option],[role=treeitem]');
     const command = row ? [node.innerText, node.value, node.title, ...names(node).split('\n')].filter((s) => s && String(s).trim().length <= 80).join('\n') : says;
     const submits = ['submit', 'image'].includes(node.type);
-    if (!harmless || acting(command) || node.getAttribute('role') === 'switch') return false;
-    const role = node.getAttribute('role');
+    seen.acts = acting(command);
+    seen.harmless = harmless && role !== 'switch';
     const shows = () => {
         // An entry of a list has more to say than a choice such as "Done".
         if (row) return role !== 'option' || (node.innerText || '').trim().length > 40;
         // Any other link is opened, not clicked. A bare "#" says nothing.
         if (node.matches('a[href]') && node.protocol !== 'javascript:' && /[^#!/]/.test(node.hash)) {
-            let hash;
+            let to;
             try {
-                hash = decodeURIComponent(node.hash);
+                to = decodeURIComponent(node.hash);
             } catch {
                 return false;
             }
-            return !/cancel|destroy|log-?out|sign-?out/i.test(hash) && !acting(hash.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\d]+/gu, ' '));
+            return !/cancel|destroy|log-?out|sign-?out/i.test(to) && !acting(to.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^\p{L}\d]+/gu, ' '));
         }
         if (role === 'tab' || node.matches('summary') || node.getAttribute('aria-expanded') !== null || ![null, 'false'].includes(node.getAttribute('aria-haspopup'))) return true;
-        const said = seen(node.innerText, node.tagName === 'INPUT' ? node.value : '', node.getAttribute('aria-label'), node.title);
-        return said.length > 0 && said.every((s) =>
-            /^(?:search|搜索|(?:next|previous|prev|older|newer)(?: (?:page|results|messages))?|(?:load|show|see|view|read) (?:more|less)(?: (?:results|messages))?|(?:expand|collapse)(?: all)?|(?:下|上)一?页|(?:加载|显示|查看)更多|展开(?:全部)?|收起)$/i.test(s));
+        return plain([node.innerText, node.tagName === 'INPUT' ? node.value : '', node.getAttribute('aria-label'), node.title],
+            /^(?:search|搜索|(?:next|previous|prev|older|newer)(?: (?:page|results|messages))?|(?:load|show|see|view|read) (?:more|less)(?: (?:results|messages))?|(?:expand|collapse)(?: all)?|(?:下|上)一?页|(?:加载|显示|查看)更多|展开(?:全部)?|收起)$/i);
     };
     // Ticking or picking something in a form does not send it.
-    if (['checkbox', 'radio'].includes(node.type) || (!submits && ['checkbox', 'radio'].includes(role))) return !account || waits();
-    if (!submits && ['tab', 'option', 'treeitem'].includes(role)) return !account || shows();
+    const ticks = ['checkbox', 'radio'].includes(node.type) || (!submits && ['checkbox', 'radio'].includes(role));
+    const picks = ticks || (!submits && ['tab', 'option', 'treeitem'].includes(role));
+    seen.sure = ticks ? waits() : !submits && shows();
     const form = node.form ?? node.closest('[role=dialog]') ?? node.closest('form');
-    if (!form) return !account || shows();
+    if (!form || picks) return seen;
     // A button in a form sends it, unless the form is seen to be a search.
     const finds = /\bsearch|\bquery\b|\bq\b|\bfind\b|\bfilter|keyword|搜索|搜寻|查找|查询|筛选|关键[字词]/i;
     const texts = [...form.querySelectorAll('input:not([type]),input[type=text],input[type=search]')];
-    if (!submits && !texts.length && !form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel]')) return !account || shows();
-    // Any other button there runs a script of its own.
-    if (account && !submits && !shows()) return false;
     // A field named "action" hides the form's own.
-    return form.method === 'get' && typeof form.action === 'string' && new URL(form.action, location.href).origin === location.origin &&
+    const search = form.method === 'get' && typeof form.action === 'string' && new URL(form.action, location.href).origin === location.origin &&
         !acting(form.action.replace(/[\W_]+/g, ' ')) && !/\bcancel/i.test(form.action) && !node.hasAttribute('formaction') && !node.hasAttribute('formmethod') &&
         !form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel],input[type=password],input[type=file]') &&
         (form.getAttribute('role') === 'search' || finds.test(says) || (texts.length === 1 && (texts[0].type === 'search' || finds.test(names(texts[0])))));
+    seen.sure ||= search && submits; // any other button there runs a script of its own
+    seen.submits = !search && (submits || texts.length > 0 || !!form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel]'));
+    return seen;
 }
 
 export function loginURL(url) {
@@ -201,7 +207,7 @@ export async function verifyRead(request, url) {
         functionDeclaration: function (expected) {
             return location.href === expected && location.origin === self.origin &&
                 document.readyState !== 'loading' &&
-                !document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete=username]');
+                !document.querySelector('input[type=password],input[autocomplete=one-time-code],input[autocomplete~=username]');
         }.toString(),
         arguments: [{ value: url.href }],
     });

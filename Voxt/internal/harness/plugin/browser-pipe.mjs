@@ -56,7 +56,7 @@ export function connectPipe(child, releaseProfile, navigate) {
                 return close();
             if (sessionId && msg.sessionId === sessionId) {
                 if (msg.method === 'Page.frameNavigated' && !msg.params.frame.parentId)
-                    navigate(msg.params.frame.url, msg.params.frame.id);
+                    navigate(msg.params.frame.url + (msg.params.frame.urlFragment ?? ''), msg.params.frame.id);
                 if (msg.method === 'Page.navigatedWithinDocument')
                     navigate(msg.params.url, msg.params.frameId, true);
             }

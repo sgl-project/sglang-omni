@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 // event is what is used of a session.event of dsh's: its subagents send
@@ -418,55 +420,32 @@ func (s *Session) askPermission(p *process, m incoming) {
 		}
 	}
 	ask := Ask{Step: step, Matched: want.SessionID != "" && want.SessionID == now.ID && want.ToolName != ""}
-	if step.Tool == "voxt_browser" {
-		var reason string
-		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil {
-			p.reply(m.ID, allowed(false))
-			return
-		}
-		if s.cfg.BrowserLabels["extension"] == "true" {
-			// Only route to the extension. Chrome must approve the task in its
-			// popup before opening a tab or reading its pinned document.
-			action, u := ask.browserTarget()
-			route := reason == "voxt-extension-action" && ask.Matched && now.State == Working && len(now.Asks) == 0 &&
-				(action == "open" || action == "read") && u.Scheme == "https" && u.Port() == "" && u.RawQuery == "" && !u.ForceQuery &&
-				(u.Fragment == "" || u.Fragment == "inbox")
-			p.reply(m.ID, allowed(route))
-			return
-		}
-		if !ask.browserReason(reason) {
-			p.reply(m.ID, allowed(false))
-			return
-		}
-		if !ask.BrowserRead && requestedBrowserOpen(now, step) {
-			p.reply(m.ID, allowed(true))
-			return
-		}
+	open := asked{p: p, rpc: m.ID, params: m.Params, step: &step}
+	var reason string
+	_ = json.Unmarshal(want.Reason, &reason) // no string is no reason
+	known := true
+	switch {
+	case step.Tool == "voxt_browser" && s.cfg.Computer && s.cfg.BrowserLabels["extension"] == "true":
+		// Only route to the extension. Chrome must approve the task in its
+		// popup before opening a tab or reading its pinned document.
+		args, u := ask.browserTarget()
+		action := args["action"]
+		p.reply(m.ID, allowed(reason == "voxt-extension-action" && ask.Matched && now.State == Working && len(now.Asks) == 0 &&
+			(action == "open" || action == "read") && u.Scheme == "https" && u.Port() == "" && u.RawQuery == "" && !u.ForceQuery &&
+			(u.Fragment == "" || u.Fragment == "inbox")))
+		return
+	case step.Tool == "voxt_browser":
+		known = s.cfg.Computer && ask.takeFacts(reason)
+	case step.Tool == "voxt_computer":
+		known = s.cfg.Computer && ask.takeApp(reason)
+	case step.Tool == "cua_run_code": // of the user's own computer tool, for one call at a time
+		ask.Facts = trust.Facts{Verified: true, Line: true, Place: trust.Place{Key: step.Tool}, Step: step.Tool + "\x00" + step.Input}
 	}
-	if step.Tool == "voxt_computer" {
-		var reason string
-		validCall := s.cfg.Computer && want.SessionID != "" && want.ToolName == step.Tool
-		const appPrompt = "voxt-session:Allow computer use to launch if needed, read, capture, and control "
-		if !validCall || json.Unmarshal(want.Reason, &reason) != nil {
-			p.reply(m.ID, allowed(false))
-			return
-		}
-		if reason == "voxt-mail-read" {
-			var args struct{ App, Action string }
-			if !ask.Matched || json.Unmarshal([]byte(step.Input), &args) != nil || args.App != "com.apple.mail" || args.Action != "read" {
-				p.reply(m.ID, allowed(false))
-				return
-			}
-			ask.MailRead = true
-			reason = "voxt-action"
-		}
-		if reason != "voxt-action" && !strings.HasPrefix(reason, appPrompt) {
-			p.reply(m.ID, allowed(false))
-			return
-		}
-		ask.ComputerConsent = strings.TrimPrefix(reason, "voxt-session:")
+	if !known {
+		s.refuse(step, whyUnclear, open)
+		return
 	}
-	s.ask(ask, asked{p: p, rpc: m.ID, params: m.Params, step: &step})
+	s.present(ask, open)
 }
 
 func (s *Session) askQuestions(p *process, m incoming) {

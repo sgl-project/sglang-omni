@@ -59,7 +59,7 @@ func (a *app) tasksSettingsModel() settingsTasksViewState {
 	}
 	for _, item := range a.tasks.items {
 		p := item.permissions
-		if !item.sglive && item.snap.State.Busy() && (p.browser != "" || p.page != "" || len(p.grants) > 0 || p.mode == settings.TaskAll || p.mode == settings.TaskCritical) {
+		if !item.sglive && (item.run != nil && item.run.Holds() || item.snap.State.Busy() && (len(p.grants) > 0 || p.mode == settings.TaskAll || p.mode == settings.TaskCritical)) {
 			state.CanRevoke = true
 			break
 		}
@@ -91,6 +91,9 @@ func (a *app) setTaskPermission(mode string) {
 func (a *app) revokeTaskPermissions() {
 	for _, item := range a.tasks.items {
 		item.permissions = taskPermissions{}
+		if item.run != nil {
+			item.run.Revoke()
+		}
 	}
 }
 

@@ -106,8 +106,8 @@ Tasks: the task folder backup is opt-in	L	TestTasksPageBackup	the real runtime i
 Tasks: file permission presets, refusal, single-file and same-folder grants, revocation within one turn	L	TestTaskFilePermissions	the real runtime is not driven
 Tasks: with Automatic on, a request is shown whole	L	TestTasksPageAsksFirst	the real runtime is not driven
 Tasks: computer access is opt-in and missing Mac permissions are checked together	L	TestTaskComputerSetupSkipsGranted	Mac permission dialogs require a real helper and manual confirmation
-Tasks: Apple Mail accessibility reads can reuse explicit approval within a turn	L	TestTaskMailReadGrant	reading a live mailbox requires Mac app consent
-Tasks: same-origin browser reads require an explicit turn grant and stop on handoff, denial or revocation	L	TestTaskBrowserReadGrant	actual browser navigation needs Chrome
+Tasks: Apple Mail accessibility reads can reuse explicit approval within a turn	L	TestMailReadsHoldForTheTurn	reading a live mailbox requires Mac app consent
+Tasks: a site is opened and read without a question only while the user's choice for it holds, and a refusal is about one step	L	TestTwoSitesStayGranted	actual browser navigation needs Chrome
 Tasks: approve individual background browser actions	L	TestTaskBrowserApproval	window focus and browser cleanup need a real Chrome session
 Tasks: a question is answered with its options	L	TestTasksPageQuestions	the real runtime is not driven
 Tasks: the selected text goes along, and the answer goes back into the app	L	TestTasksTakeTheSelectionAlongAndPutTheAnswerBack	a real app's selection and text field; the check of that field before the paste asks Accessibility and needs a real app

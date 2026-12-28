@@ -26,7 +26,7 @@ function fixture(start, approve, turn = {}) {
             },
             waterfall: async (_, method, req) => {
                 assert.equal(method, 'approval/request');
-                return (await approve(req.reason)) ? 'allowed-once' : 'rejected';
+                return (await approve(JSON.parse(req.reason.slice('voxt-facts:'.length)))) ? 'allowed-once' : 'rejected';
             },
         },
         (x) => x,
@@ -50,7 +50,7 @@ function fixture(start, approve, turn = {}) {
 }
 
 test('login requires an explicit window and a separate return decision', async () => {
-    for (const deny of ['voxt-sign-in', 'voxt-signed-in', 'not-ready', 'none']) {
+    for (const deny of ['ask', 'done', 'not-ready', 'none']) {
         const log = [];
         const url = 'https://mail.google.com/';
         const f = fixture(
@@ -62,9 +62,9 @@ test('login requires an explicit window and a separate return decision', async (
                     resume: async () => deny === 'not-ready' ? undefined : 'The user signed in.',
                 };
             },
-            (reason) => {
-                log.push(reason);
-                return !reason.startsWith(deny + ':');
+            ({ op, stage }) => {
+                log.push(op);
+                return stage !== deny;
             },
         );
         await f.run({ action: 'open', url });
@@ -72,14 +72,17 @@ test('login requires an explicit window and a separate return decision', async (
         if (deny === 'none') assert.match(await reading, /signed in/);
         else {
             await assert.rejects(reading, deny === 'not-ready' ? /still asks to sign in/ : /declined/);
-            assert.equal(log.filter(r => r.startsWith('voxt-sign')).length, { 'voxt-sign-in': 1, 'voxt-signed-in': 2, 'not-ready': 4 }[deny]);
+            assert.equal(log.filter(r => r === 'sign_in').length, { ask: 1, done: 2, 'not-ready': 4 }[deny]);
             const before = log.length;
-            await assert.rejects(f.run({ action: 'open', url }), /Wait for a new user request/);
-            assert.equal(log.length, before);
+            // A sign-in that failed ends the turn's browsing. One the user declined does not.
+            if (deny === 'not-ready') {
+                await assert.rejects(f.run({ action: 'open', url }), /Wait for a new user request/);
+                assert.equal(log.length, before);
+            } else assert.equal(await f.run({ action: 'open', url }), 'Opened');
         }
         f.close();
-        assert.equal(log.includes('visible'), deny !== 'voxt-sign-in');
-        assert.equal(log.filter((x) => x === 'closed').length, deny === 'voxt-sign-in' ? 1 : 2);
+        assert.equal(log.includes('visible'), deny !== 'ask');
+        assert.equal(log.filter((x) => x === 'closed').length, { ask: 1, done: 3 }[deny] ?? 2);
     }
 });
 
@@ -139,10 +142,8 @@ test(
             reviews = 0;
         const f = fixture(
             async () => (browser = await launch()),
-            async (reason) => {
-                if (['voxt-browser-action', 'voxt-browser-act:' + new URL(url).origin].includes(reason) || reason === 'voxt-browser-read:' + new URL(url).origin) return true;
-                assert.ok(reason.startsWith('voxt-mail-send:'));
-                const review = JSON.parse(reason.split('voxt-mail-send:')[1]);
+            async ({ op, mail: review }) => {
+                if (op !== 'mail_send') return true;
                 assert.deepEqual(review, draft);
                 if (decision === 'sender') senderReviews++;
                 else reviews++;
@@ -184,8 +185,6 @@ test(
             return f.run({ action: 'click', url, element: button.id, label: button.label });
         };
         await assert.rejects(send(), /declined/);
-        await assert.rejects(send(), /new user request/);
-        turn.stopped = false; // A new turn may ask again.
         decision = 'change';
         await assert.rejects(send(), /changed/);
         assert.equal(outbox.length, 0);
@@ -227,8 +226,8 @@ test('an uncertain send blocks another click until the turn ends, even after reo
                 return 'Clicked';
             },
             close() {},
-        }), (reason) => {
-            if (reason.startsWith('voxt-mail-send:')) approvals++;
+        }), ({ op }) => {
+            if (op === 'mail_send') approvals++;
             return true;
         }, turn);
         t.after(f.close);
@@ -394,8 +393,8 @@ test('an approved task reads and changes only the signed-in loopback account', {
     await browser.run({ action: 'open', url: login }, signal);
     await waitFor(login, 'Fixture ready');
     const approvals = [];
-    const task = fixture(async () => browser, async reason => {
-        approvals.push(reason);
+    const task = fixture(async () => browser, async ({ op }) => {
+        approvals.push(op);
         return true;
     });
     t.after(task.close);
@@ -407,5 +406,5 @@ test('an approved task reads and changes only the signed-in loopback account', {
     await waitFor(url, 'Inbox empty');
     assert.equal(JSON.parse(await task.run({ action: 'read', url })).text, 'Inbox empty');
     assert.equal(changes, 1);
-    assert.equal(approvals.length, 4);
+    assert.deepEqual(approvals, ['open', 'read', 'click', 'read']);
 });

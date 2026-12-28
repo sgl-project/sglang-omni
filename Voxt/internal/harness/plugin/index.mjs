@@ -4,6 +4,8 @@
 //   {"method": "steer", "sessionId", "text"}  -> {"ok": true}; refused when no turn runs: the host prompts instead
 //   {"method": "cancel", "sessionId"}         -> {"cancelling": true}, then {"ok": true} once all work has ended
 //   {"method": "status", "sessionId"}         -> {"ok": true, "was": "idle", "subagents": ["idle"], "jobs": ["id"]}
+//   {"method": "more", "words", "selection"}  -> what the user says or attaches in a turn, before the model gets it
+//   {"method": "why", "agent", "call", "text"} -> what the model is told when that call is refused next
 //
 // It also gives a conversation that is opened again the permission mode of this start: its log holds the one it began
 // with, which the runtime would go on with.
@@ -17,6 +19,8 @@ import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { callKey } from './approval.mjs';
+import { createKnown } from './known.mjs';
 import { originals, recover } from './originals.mjs';
 
 export const name = 'voxt-host';
@@ -447,7 +451,8 @@ export function guardUsage(ctx) {
 export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
-  const turn = {};
+  // whys tells the model why the app refused one call of a tool.
+  const turn = { known: createKnown(), whys: new Map() };
   // Agents that were told that some originals cannot be kept: 'denied', then 'read' once the model has the reason.
   const told = new Map();
   ctx.inject(['llm'], scope => {
@@ -585,7 +590,8 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
     return { ok: remaining.every((one) => one.status === 'idle') && running(remaining).length === 0 };
   };
 
-  const answer = async ({ method, sessionId, text }) => {
+  const answer = async (message) => {
+    const { method, sessionId, text } = message;
     if (method === 'toolset') {
       const request = JSON.parse(text);
       if (!['browser', 'normal', 'safari', 'firefox'].includes(request.mode)) return { ok: false };
@@ -599,8 +605,19 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
       mode = request.mode;
       turn.app = mode === 'safari' ? 'com.apple.Safari' : mode === 'firefox' ? 'org.mozilla.firefox' : undefined;
       turn.stopped = false;
+      turn.whys.clear();
+      if (request.resumed) turn.known.saw('earlier');
+      turn.known.more(request);
       const current = ctx.agents.get(sessionId);
       if (current) select(current);
+      return { ok: true };
+    }
+    if (method === 'more') {
+      turn.known.more(message);
+      return { ok: true };
+    }
+    if (method === 'why') {
+      turn.whys.set(callKey(message.agent, message.call), text);
       return { ok: true };
     }
     if (method === 'privacy') return { ok: process.platform === 'darwin' };

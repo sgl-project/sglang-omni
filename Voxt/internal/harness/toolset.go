@@ -30,7 +30,8 @@ func taskToolset(words string, computer bool) string {
 // It never enters the new prompt or authorizes navigation.
 type ResumeFrom string
 
-func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, error) {
+func (s *Session) taskPrompt(said request, reminder string, cfg Config, mode string) (string, error) {
+	text := reminder + said.text()
 	if _, desktop := desktopInvocation(cfg.Command); !desktop {
 		return text + "\n\n" + standing(cfg), nil
 	}
@@ -52,7 +53,11 @@ func (s *Session) taskPrompt(text string, cfg Config, mode string) (string, erro
 		Digest      string `json:"digest"`
 		SuffixBytes int    `json:"suffixBytes"`
 		Rules       string `json:"rules"`
-	}{mode, fmt.Sprintf("%x", sha256.Sum256([]byte(text))), len(suffix), standing(cfg)})
+		// What the plugin compares later steps with.
+		Words     string `json:"words"`
+		Selection string `json:"selection"`
+		Resumed   bool   `json:"resumed"`
+	}{mode, fmt.Sprintf("%x", sha256.Sum256([]byte(text))), len(suffix), standing(cfg), said.words, said.selection, s.p.resumed})
 	if err != nil {
 		return "", err
 	}

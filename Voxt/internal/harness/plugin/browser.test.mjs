@@ -4,7 +4,7 @@ import { program } from './computer.mjs';
 import { registerBrowser } from './browser.mjs';
 
 test('browser asks before launch and refuses invalid actions without starting Chrome', async () => {
-    const decisions = [], turn = {};
+    const decisions = [], turn = { stopped: false, whys: new Map() };
     let tool;
     const end = registerBrowser(
         {
@@ -24,7 +24,7 @@ test('browser asks before launch and refuses invalid actions without starting Ch
         (x) => x,
         undefined, undefined, turn,
     );
-    const exec = { agent: { session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
+    const exec = { agent: { id: 'root', session: { header: {} } }, callId: 'offline', signal: new AbortController().signal };
     const open = { url: 'https://example.invalid/', action: 'open', description: 'Test opening a page' };
     for (const url of ['file:///tmp/demo', 'javascript:alert(1)', 'https://name:password@example.invalid/']) {
         await assert.rejects(tool.execute({ ...open, url }, exec), /HTTP/);
@@ -33,17 +33,17 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     await assert.rejects(tool.execute({ ...open, action: 'fill', element: '3', label: 'Text' }, exec), /Missing/);
     assert.equal(decisions.length, 0);
     await assert.rejects(tool.execute(open, exec), /declined/);
-    await assert.rejects(tool.execute({ ...open, description: 'Try again' }, exec), /new user request/);
-    await assert.rejects(tool.execute({ ...open, action: 'read' }, exec), /new user request/);
-    await assert.rejects(tool.execute({ ...open, url: open.url + '?retry=1' }, exec), /new user request/);
-    assert.equal(decisions.length, 1);
-    assert.throws(() => program({ action: 'read', app: 'org.example.Notes' }, undefined, turn), /new user request/);
+    // A refusal is about that step: the app decides what the next one may do.
+    turn.whys.set('root offline', 'Blocked by the user.');
+    await assert.rejects(tool.execute({ ...open, url: open.url + '?other=1' }, exec), /^Error: Blocked by the user\.$/);
+    await assert.rejects(tool.execute(open, exec), /declined/); // the reason counted once
+    assert.equal(decisions.length, 3);
+    assert.equal(turn.stopped, false);
+    assert.ok(program({ action: 'read', app: 'org.example.Notes' }, undefined, turn));
     end();
-    await assert.rejects(tool.execute(open, exec), /new user request/);
-    turn.stopped = false; // new user turn
-    await assert.rejects(tool.execute(open, exec), /declined/);
-    assert.equal(decisions.length, 2);
-    assert.equal(decisions[0].reason, 'voxt-browser-action');
+    assert.deepEqual(JSON.parse(decisions[0].reason.slice('voxt-facts:'.length)), {
+        op: 'open', origin: 'https://example.invalid', account: '', known: true,
+    });
     assert.equal(decisions[0].callId, 'offline');
     assert.equal(decisions[0].toolName, 'voxt_browser');
 });
@@ -81,7 +81,7 @@ test('clicks review live drafts independently of button language and site', asyn
         effect() {},
         tools: { register(t) { tool = t; } },
         async waterfall(scope, method, request) {
-            reason = request.reason;
+            reason = JSON.parse(request.reason.slice('voxt-facts:'.length));
             return 'allowed-once';
         },
     }, x => x, x => x, async () => browser, undefined, turn);
@@ -93,16 +93,16 @@ test('clicks review live drafts independently of button language and site', asyn
         for (const label of ['傳送', '送信', 'Enviar', 'Send now', 'Send and archive', 'Schedule send', 'Envoyer']) {
             turn.sendAttempted = false; // One approved click per user turn.
             assert.match(await click(label), /Delivery unconfirmed/);
-            assert.equal(reason, 'voxt-mail-send:' + draft);
+            assert.deepEqual([reason.op, reason.mail], ['mail_send', { cc: '', bcc: '', subject: '', ...JSON.parse(draft) }]);
             turn.sendAttempted = false; // The model's word does not replace the review.
             await tool.execute({ action: 'click', url, element: '1', label, changes: 'no' }, exec);
-            assert.equal(reason, 'voxt-mail-send:' + draft);
+            assert.deepEqual([reason.op, reason.mail], ['mail_send', { cc: '', bcc: '', subject: '', ...JSON.parse(draft) }]);
         }
         turn.sendAttempted = false;
         draft = undefined;
         await assert.rejects(click('送信'), /verify the sender/);
         assert.equal(await click('Inbox'), 'ok');
-        assert.equal(reason, 'voxt-browser-action');
+        assert.equal(reason.op, 'click');
     }
 });
 

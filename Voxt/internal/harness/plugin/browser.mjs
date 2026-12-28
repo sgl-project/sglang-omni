@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { approval } from './approval.mjs';
-import { actingAddress, acts, compose, loginURL, ordinary, signInData, verifyRead } from './browser-page.mjs';
+import { actingAddress, acts, compose, controlFacts, loginURL, signInData, verifyRead } from './browser-page.mjs';
 import { connectPipe } from './browser-pipe.mjs';
+import { createKnown } from './known.mjs';
 import { markTask } from './marker.mjs';
 import { startChrome } from './browser-profile.mjs';
 
@@ -24,23 +26,15 @@ const signInHost = /^(?:accounts|login|signin|auth|sso|idp)\./i;
 const openedPage = 'Navigation started. Read the requested URL separately.';
 
 export function taskBrowser(child, releaseProfile, visible, labels, profileOrigin) {
-    let sessionId, mainFrame, navigation = 0, initialOrigin, reusable = !visible;
+    let sessionId, mainFrame, lastHref, navigation = 0;
     const { request, close } = connectPipe(child, releaseProfile, (href, frame, sameDocument) => {
         if (sameDocument && frame !== mainFrame) return;
         mainFrame = frame;
-        navigation++;
         // A page may set its own address again without changing it.
+        if (!sameDocument || href !== lastHref) navigation++;
+        lastHref = href;
         if (!sameDocument || href !== seen?.href) seen = undefined;
-        try {
-            const destination = new URL(href);
-            if (destination.origin !== initialOrigin || loginURL(destination)) reusable = false;
-        } catch {
-            reusable = false;
-        }
     });
-    // Addresses on this site that pages read here list as links. A task that
-    // makes up an address could put what it knows into the query.
-    const links = new Set();
     // The latest approved read: its text and every control, served in parts.
     let approvedOrigin, marker, resumed = false, context, seen;
     // The user can take a visible window back at any time.
@@ -86,23 +80,34 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
         if (res.exceptionDetails) throw Error('Page or control changed. Read the page again.');
         return res.result.value;
     };
-    // Only a continuously same-origin session can use site consent.
-    async function verify(url, signal, later = false) {
-        if (!reusable || url.origin !== initialOrigin) return;
-        const version = navigation;
+    // Whether the page that was opened is there and can be read in the same step.
+    async function verify(url, signal) {
         const timer = setTimeout(close, 5000);
         signal.addEventListener('abort', close, { once: true });
         try {
             signal.throwIfAborted();
-            if (await verifyRead(request, url) && reusable && version === navigation) return { version };
+            return await verifyRead(request, url);
         } catch {
-            // Unknown state must use ordinary approval.
+            return false; // a page just opened may still be loading: a later read checks it again
         } finally {
             clearTimeout(timer);
             signal.removeEventListener('abort', close);
         }
-        // A page just opened may still be loading. A later read checks it again.
-        if (!later) reusable = false;
+    }
+    // Where the browser is. version changes with each navigation of the page.
+    async function where(signal) {
+        const timer = setTimeout(close, 5000);
+        signal.addEventListener('abort', close, { once: true });
+        try {
+            signal.throwIfAborted();
+            const { frameTree: { frame } } = await request('Page.getFrameTree');
+            return { href: frameURL(frame).href, version: navigation };
+        } catch {
+            return { version: -1 }; // no step fits it
+        } finally {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', close);
+        }
     }
     // Give a page a moment to load, so that it can be read in the same step.
     async function loaded() {
@@ -204,7 +209,9 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             controls: list.filter((row) => row.length > 2),
         });
     }
-    async function run(args, signal, review = null, proof) {
+    // was is what the step was approved for: the page's version, the control as it was seen, and whether the page had no
+    // sign-in to read.
+    async function run(args, signal, review = null, was) {
         const url = new URL(args.url);
         const timer = setTimeout(close, 25000);
         signal.addEventListener('abort', close, { once: true });
@@ -215,6 +222,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 const tab = targetInfos.find((t) => t.type === 'page' && t.url === 'about:blank');
                 if (!tab) throw Error('No blank task browser tab');
                 ({ sessionId } = await request('Target.attachToTarget', { targetId: tab.targetId, flatten: true }));
+                await request('Page.enable');
                 await request('Browser.setDownloadBehavior', { behavior: 'deny' });
             }
             if (args.action === 'open') {
@@ -224,12 +232,6 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                         : 'Outside the approved session');
                 if (approvedOrigin) await background();
                 seen = undefined;
-                if (!initialOrigin) await request('Page.enable');
-                // An approved open starts over: on another site, or after a
-                // read that came before the page had loaded.
-                if (url.origin !== initialOrigin) links.clear();
-                initialOrigin = url.origin;
-                reusable = !visible || resumed;
                 if (visible && !approvedOrigin) await approveSite(url.origin);
                 const result = await request('Page.navigate', { url: url.href });
                 if (result.errorText) throw Error('Navigation failed: ' + result.errorText);
@@ -238,6 +240,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 return moved ? 'Navigation started. ' + moved : openedPage;
             }
             if (visible && (!resumed || url.origin !== approvedOrigin)) throw Error('Outside the approved session');
+            if (was?.version !== undefined && was.version !== navigation) throw Error('Page changed during approval. Read the page again.');
             if (args.action === 'read') {
                 seen = undefined;
                 if (visible) {
@@ -245,7 +248,6 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                     await drawn();
                 }
                 const version = navigation;
-                if (proof && (!reusable || version !== proof.version)) throw Error('Page changed during approval.');
                 const { frameTree } = await request('Page.getFrameTree');
                 mainFrame = frameTree.frame.id;
                 if (signInHost.test(new URL(frameTree.frame.url).hostname) && !(resumed && url.origin === approvedOrigin)) throw Error('Do not read sign-in pages. ' + needsSignIn(url));
@@ -254,17 +256,12 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                     worldName: 'voxt-task',
                 });
                 context = world.executionContextId;
-                if (version !== navigation) throw Error('Page changed during approval.');
+                if (version !== navigation) throw Error('Page changed during approval. Read the page again.');
                 const snapshot = await page(
                     false,
-                    function (expected, guarded, siteConsent) {
-                        if (document.querySelector('input[type=password],input[autocomplete=one-time-code]')) return { login: true };
-                        if (
-                            location.href !== expected ||
-                            (siteConsent && (self.origin !== location.origin || document.readyState === 'loading' ||
-                                document.querySelector('input[autocomplete=username]')))
-                        )
-                            throw Error();
+                    function (expected, guarded, plain) {
+                        if (document.querySelector('input[type=password],input[autocomplete=one-time-code]' + (plain ? ',input[autocomplete~=username]' : ''))) return { login: true };
+                        if (location.href !== expected || (plain && self.origin !== location.origin)) throw Error();
                         if (guarded && !globalThis.voxtBackground(true)) throw Error();
                         const visible = (e) =>
                             e.getClientRects().length && getComputedStyle(e).visibility === 'visible' && !e.disabled;
@@ -348,30 +345,27 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                     },
                     url.href,
                     visible,
-                    !!proof,
+                    !!was?.plain,
                 );
                 if (snapshot.login) throw Error(needsSignIn(url));
                 const installed = await request('Runtime.callFunctionOn', {
                     executionContextId: context,
-                    functionDeclaration: 'function(){Object.assign(globalThis.voxtControls,{compose:' + compose.toString() + ',ordinary:' + ordinary.toString() + '})}',
+                    functionDeclaration: 'function(){Object.assign(globalThis.voxtControls,{compose:' + compose.toString() + ',controlFacts:' + controlFacts.toString() + '})}',
                 });
                 if (installed.exceptionDetails || navigation !== version) throw Error('Page changed. Read the page again.');
                 // A letter can hold a link that signs in.
                 if (visible) snapshot.controls = snapshot.controls.filter((c) => !c.href || !signInData(new URL(c.href)));
                 seen = snapshot;
-                if (reusable) for (const { href, label, shown } of snapshot.controls)
-                    if (href && new URL(href).origin === initialOrigin && !(visible && (acts.test(label + '\n' + shown) || actingAddress(new URL(href))))) links.add(href);
                 return part(url, 1);
             }
             const refused = unusable(args);
             if (refused) throw Error(refused);
-            if (proof && proof.version !== navigation) throw Error('Page changed during approval.');
             const control = seen.controls.find((c) => c.id === args.element);
             const result = await page(
                 args.action === 'click' &&
                     url.origin === 'https://www.youtube.com' &&
                     ['播放', '播放 (k)', 'Play', 'Play (k)'].includes(control.label),
-                function (expected, control, action, value, review, guarded, words, harmless) {
+                function (expected, control, action, value, review, guarded, words, harmless, approved) {
                     if (guarded && !globalThis.voxtBackground(false)) throw Error();
                     if (location.href !== expected || globalThis.voxtControls?.href !== expected) {
                         globalThis.voxtControls = undefined;
@@ -388,7 +382,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                         /(password|one-time-code|cc-)/i.test(node.autocomplete || '')
                     )
                         throw Error();
-                    if (words && !globalThis.voxtControls.ordinary(node, action, words, harmless, value, guarded)) throw Error();
+                    if (approved && JSON.stringify(globalThis.voxtControls.controlFacts(node, action, words, harmless, value ?? '')) !== approved) throw Error();
                     if (action === 'fill' && node.tagName === 'SELECT') {
                         const picked = options(node).filter((o) => option(o) === value);
                         if (picked.length !== 1) throw Error();
@@ -428,8 +422,9 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                 args.value ?? null,
                 review,
                 visible,
-                proof ? acts.source : null,
+                acts.source,
                 args.changes === 'no',
+                was?.control ? JSON.stringify(was.control) : null,
             );
             if (seen) seen.acted = true;
             if (args.action !== 'click' || !result) return result;
@@ -438,9 +433,6 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             await loaded().catch(() => {});
             const moved = await movedFrom(url).catch(() => undefined);
             return moved ? result + ' ' + moved : result;
-        } catch (error) {
-            if (proof && args.action === 'read') reusable = false;
-            throw error;
         } finally {
             clearTimeout(timer);
             signal.removeEventListener('abort', close);
@@ -478,19 +470,17 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
             source: '(' + markTask.toString() + ')(' + JSON.stringify(origin) + ',' + JSON.stringify(labels) + ')',
         }));
     }
-    // A click or a text that the choice for the site covers, for this very control.
-    async function plain(url, args, signal) {
-        if (!reusable || url.origin !== initialOrigin || unusable(args)) return;
-        const version = navigation;
+    // What this very control is, without using it. Nothing if the page cannot tell now.
+    async function control(url, args, signal) {
+        if (unusable(args)) return;
         const timer = setTimeout(close, 5000);
         signal.addEventListener('abort', close, { once: true });
         try {
             signal.throwIfAborted();
-            const covered = await page(false, function (expected, id, action, words, harmless, value, account) {
-                const { href, nodes, ordinary } = globalThis.voxtControls ?? {};
-                return location.href === expected && href === expected && ordinary(nodes[Number(id) - 1], action, words, harmless, value, account);
-            }, url.href, args.element, args.action, acts.source, args.changes === 'no', args.value ?? '', visible);
-            if (covered === true && version === navigation) return { version };
+            return await page(false, function (expected, id, action, words, harmless, value) {
+                const { href, nodes, controlFacts } = globalThis.voxtControls ?? {};
+                return location.href === expected && href === expected ? controlFacts(nodes[Number(id) - 1], action, words, harmless, value) : undefined;
+            }, url.href, args.element, args.action, acts.source, args.changes === 'no', args.value ?? '');
         } catch {
             // Unknown state must use ordinary approval.
         } finally {
@@ -568,15 +558,20 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                     return;
                 }
                 resumed = true;
-                initialOrigin = approvedOrigin;
-                reusable = true;
                 return 'The user signed in. ' + (await movedFrom(target) ?? 'Read ' + target.href + ' to see whether it worked.');
             }
             await pause(50);
         }
         throw Error('Task browser paused. Stop and ask the user to check the task window.');
     }
-    return { run, close, ready, moved, plain, label: (id) => seen?.controls.find((c) => c.id === id)?.label, signedIn: () => visible, listed: (url) => reusable && links.has(url.href), part, preview, resume, verify, whole: () => JSON.stringify(seen) };
+    return {
+        run, close, ready, moved, control, where, part, preview, resume, verify,
+        label: (id) => seen?.controls.find((c) => c.id === id)?.label,
+        whole: () => JSON.stringify(seen),
+        // The links of the page last read. With the user's account a link can act, so one that says so is left out.
+        links: () => (seen?.controls ?? []).filter(({ href, label, shown }) =>
+            href && !(visible && (acts.test(label + '\n' + shown) || actingAddress(new URL(href))))).map((c) => c.href),
+    };
 }
 
 export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = launch, labels, turn = {}) {
@@ -586,8 +581,12 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
     });
     let lifetime = new AbortController();
     let browser, closing, lastRead;
+    // The profile of the open browser: signed out, or one for this sign-in.
+    let account = '';
+    const known = turn.known ??= createKnown();
     const dispose = () => {
         lastRead = undefined;
+        account = '';
         if (browser) closing = browser.close();
         browser = undefined;
         return closing;
@@ -610,7 +609,7 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 element: { type: 'string', description: 'Control id from read' },
                 label: { type: 'string', description: 'Exact control label from read' },
                 value: { type: 'string', description: 'Text for fill' },
-                ...(extension ? {} : { changes: { type: 'string', enum: ['yes', 'no'], description: 'For click, and for fill of a list or rich text: no if it only searches, finds, shows, hides, loads, sorts or filters something, goes to another page or ticks an option in a form that is not sent yet. yes if it could send, submit, buy, save, delete, follow or change anything, or if unsure' } }),
+                ...(extension ? {} : { changes: { type: 'string', enum: ['yes', 'no'], description: 'Needed for every click, and for fill of a list or rich text: no if it only searches, finds, shows, hides, loads, sorts or filters something, goes to another page or ticks an option in a form that is not sent yet. yes if it could send, submit, buy, save, delete, follow or change anything, or if unsure' } }),
                 ...(extension ? {} : { part: { type: 'string', description: 'For read: later part of the page last read, such as 2' } }),
                 description: {
                     type: 'string',
@@ -639,11 +638,13 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 if (!extension && !browser && !['open', 'sign_in'].includes(args.action)) throw Error('Open the task browser first');
                 if (!['click', 'fill'].includes(args.action) && ['element', 'label', 'value', 'changes'].some((k) => args[k] !== undefined))
                     throw Error('Only click and fill take element, label, value or changes');
+                // The app compares the site with the address that the browser goes to.
+                if (!args.url.toLowerCase().startsWith(url.origin)) throw Error('Write the address as ' + url.href);
                 if (args.action === 'sign_in') {
                     if (args.part !== undefined) throw Error('Only a page read has parts');
                     if (url.protocol !== 'https:' || url.port || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname)) throw Error('Sign-in needs the HTTPS address of a site');
-                    // It opens with what an earlier sign-in saved. The card names the site as Chrome does.
-                    if (url.search || actingAddress(url) || !args.url.toLowerCase().startsWith(url.origin))
+                    // It opens with what an earlier sign-in saved.
+                    if (url.search || actingAddress(url))
                         throw Error('Sign in at a plain address that only shows something, such as ' + url.origin + '/');
                 }
                 if (args.part && args.part !== '1') {
@@ -668,29 +669,48 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                 exec.signal.addEventListener('abort', close, { once: true });
                 try {
                     check();
-                    const request = approval(ctx, scopeTarget, exec, signal, 'voxt_browser');
-                    const approve = async reason => {
+                    const request = approval(ctx, scopeTarget, exec, signal, 'voxt_browser', turn);
+                    const approve = async facts => {
+                        let answer;
                         try {
-                            if (!(await request(reason))) throw Error('Browser action declined. Stop here.');
+                            answer = await request(facts);
                         } catch (error) {
                             if (!signal.aborted) turn.stopped = true;
                             throw error;
                         }
+                        // The user refused this step, not the browser.
+                        if (!answer.ok) {
+                            turn.stopped = extension;
+                            throw Error(answer.why);
+                        }
+                    };
+                    const at = async () => {
+                        const now = await browser?.where?.(signal);
+                        return { ...now, origin: /^https?:/.test(now?.href) ? new URL(now.href).origin : '' };
+                    };
+                    // known: the step gives away nothing that the task composed.
+                    const about = (op, safe) => ({ op, origin: url.origin, account, known: safe });
+                    const source = () => url.origin + ' ' + account;
+                    const shared = () => {
+                        if (account) known.saw(source());
+                        // After private reading a link could carry it to another site.
+                        if (known.only(source())) browser.links?.().forEach(known.add);
                     };
                     if (args.action === 'sign_in') {
-                        await approve('voxt-sign-in:' + url.origin);
+                        await approve({ op: 'sign_in', origin: url.origin, stage: 'ask' });
                         check();
                         // Do not let the model repeat a failed sign-in or keep
                         // asking to resume. Only the host can start another turn.
                         turn.stopped = true;
                         await dispose();
                         await start(true);
+                        account = 'once:' + randomUUID();
                         try {
                             await browser.run({ action: 'open', url: url.href }, signal);
                             let ready;
                             // The window goes with a failure, and the sign-in with it.
                             for (let i = 0; i < 3 && !ready; i++) {
-                                await approve((i ? 'voxt-sign-in-again:' : 'voxt-signed-in:') + url.origin);
+                                await approve({ op: 'sign_in', origin: (await at()).origin || url.origin, stage: i ? 'again' : 'done' });
                                 check();
                                 const timer = setTimeout(close, 60000);
                                 try {
@@ -702,13 +722,14 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             }
                             if (!ready) throw Error('The page still asks to sign in. Stop and tell the user.');
                             turn.stopped = false;
+                            known.add(url);
                             return ready;
                         } catch (error) {
                             await dispose();
                             throw error;
                         }
                     }
-                    let review, proof, composer = false;
+                    let review, control, plain = false, composer = false;
                     const send = /^(?:send(?: mail| email| message| now| and archive)?|schedule send|发送(?:邮件)?|寄出|傳送|送信|enviar)(?:\s*[(（].*)?$/i.test(args.label?.trim());
                     const previous = lastRead;
                     lastRead = undefined;
@@ -717,6 +738,12 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                     const moved = args.action !== 'open' && await browser?.moved?.(url, signal, args);
                     check();
                     if (moved) throw Error(moved);
+                    const now = await at();
+                    if (['click', 'fill'].includes(args.action)) control = await browser?.control?.(url, args, signal);
+                    check();
+                    // The user would be asked only because the model did not say.
+                    if (args.changes === undefined && control && !control.harmless && !control.acts && !control.submits && !control.secret)
+                        throw Error('Say in changes whether this step could change anything: yes or no. Then repeat it.');
                     if (args.action === 'click') {
                         const timer = setTimeout(close, 25000);
                         try {
@@ -731,37 +758,51 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                             composer = true;
                         }
                         // Next to a message, only a click that is seen to be ordinary goes without its review.
-                        if (!send && review && args.changes === 'no' && (proof = await browser?.plain?.(url, args, signal))) {
+                        if (!send && review && control?.harmless && !control.acts && !control.submits) {
                             review = undefined;
                             composer = true;
                         }
-                        if (review === false || (!review && send) || (review && Buffer.byteLength(review) > 65000))
+                        if (review === false || (!review && send) || (review && Buffer.byteLength(review) > 64000))
                             throw Error(
                                 'Could not verify the sender, recipients and message. Do not send. Return a draft for manual review.',
                             );
                     }
-                    const act = args.action === 'fill' || (args.action === 'click' && args.changes === 'no');
-                    proof ??= args.action === 'read' ? await browser?.verify?.(url, signal) :
-                        act && !review && !send ? await browser?.plain?.(url, args, signal) : undefined;
                     if (extension) {
                         if (browser) browser.check(args);
                         else (await import('./browser-extension.mjs')).checkAction(args);
                         check();
                     }
-                    await approve(extension ? 'voxt-extension-action' : review ? 'voxt-mail-send:' + review :
-                        proof ? (args.action === 'read' ? 'voxt-browser-read:' : 'voxt-browser-act:') + url.origin :
-                        args.action === 'open' && browser?.listed?.(url) ? 'voxt-browser-link:' + url.origin :
-                        // With the user's account an address can do anything.
-                        args.action === 'open' && browser?.signedIn?.() ? 'voxt-browser-once' : 'voxt-browser-action');
+                    if (extension) await approve('voxt-extension-action');
+                    else if (review) await approve({
+                        op: 'mail_send', origin: url.origin, account,
+                        mail: { from: '', to: '', cc: '', bcc: '', subject: '', body: '', ...JSON.parse(review) },
+                    });
+                    // With the user's account an address can do anything, also one that was opened before or that the
+                    // user only asked about.
+                    else if (args.action === 'open') await approve(about('open', known.address(url) && !(account && actingAddress(url))));
+                    // The user decides about each page that may ask to sign in, or that cannot be checked.
+                    else if (args.action === 'read') {
+                        plain = await browser?.verify?.(url, signal) ?? true;
+                        check();
+                        await approve(about('read', plain));
+                    }
+                    else await approve({
+                        ...about(args.action, args.action === 'click' || known.text(args.value, source())),
+                        control: { acts: false, submits: false, secret: false, harmless: false, sure: false, ...control },
+                    });
                     check();
                     // Do not repeat a failed launch or reopen the extension popup.
                     if (extension || !browser) turn.stopped = true;
-                    if (!browser) await start(false);
+                    if (!browser) {
+                        await start(false);
+                        turn.stopped = extension;
+                    }
+                    const was = { version: now.version, control: review ? undefined : control, plain };
                     try {
                         // A lost reply can follow a successful click. Reset only on a
                         // definite pre-click mismatch or a new user turn, never on close.
                         if (review) turn.sendAttempted = true;
-                        let result = await browser.run(args, signal, composer ? false : review, proof);
+                        let result = await browser.run(args, signal, composer ? false : review, was);
                         check();
                         if (result === false) {
                             if (review) turn.sendAttempted = false;
@@ -771,21 +812,22 @@ export function registerBrowser(ctx, defineTool, scopeTarget, launchBrowser = la
                         turn.stopped = false;
                         // Nearly every open is followed by a read. Ask for it now, under
                         // the same rules, and save the model a step.
-                        const opened = args.action === 'open' && !extension && result === openedPage &&
-                            await browser.verify?.(url, signal, true);
-                        if (opened) {
-                            await approve('voxt-browser-read:' + url.origin);
+                        if (args.action === 'open' && !account) known.add(url);
+                        if (args.action === 'open' && !extension && result === openedPage && await browser.verify?.(url, signal)) {
+                            const there = await at();
+                            await approve(about('read', true));
                             check();
-                            result = await browser.run({ action: 'read', url: args.url }, signal, null, opened);
+                            result = await browser.run({ action: 'read', url: args.url }, signal, null, { ...there, plain: true });
                             check();
                         } else if (args.action !== 'read') return result;
+                        shared();
                         // A change in a later part also makes this a new page.
                         let whole = browser.whole?.() ?? result;
                         // It may still be loading what a click asked for.
                         for (let i = 0; i < 2 && !extension && args.action === 'read' && previous?.url === url.href && previous.whole === whole; i++) {
                             await new Promise((resolve) => setTimeout(resolve, 4 * wait.ms));
                             check();
-                            result = await browser.run(args, signal, null, proof);
+                            result = await browser.run(args, signal, null, { plain });
                             check();
                             whole = browser.whole?.() ?? result;
                         }

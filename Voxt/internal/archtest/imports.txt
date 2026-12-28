@@ -41,6 +41,7 @@ fileasr historyapi
 fileasr meeting
 harness appbundle
 harness foldersnap
+harness trust
 helper core
 helper helper/proto
 helper/helpertest helper/proto

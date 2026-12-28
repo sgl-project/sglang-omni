@@ -1,0 +1,148 @@
+package harness
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
+)
+
+const (
+	factsPrefix = "voxt-facts:"
+	maxFacts    = 64 << 10
+)
+
+// facts is what the plugin saw about one browser step. It never says whether
+// the step may run.
+type facts struct {
+	Op      string
+	Origin  string
+	Account string // the browser profile, "" for a signed-out one
+	Known   bool
+	Stage   string
+	Mail    MailReview
+	Control struct{ Acts, Submits, Secret, Harmless, Sure bool }
+}
+
+var (
+	factFields = map[string][]string{
+		"open": {"account", "known"}, "read": {"account", "known"},
+		"click": {"account", "known", "control"}, "fill": {"account", "known", "control"},
+		"sign_in": {"stage"}, "mail_send": {"account", "mail"},
+	}
+	controlFields = []string{"acts", "submits", "secret", "harmless", "sure"}
+	mailFields    = []string{"from", "to", "cc", "bcc", "subject", "body"}
+)
+
+// parseFacts takes only the fields of the operation, and all of them.
+func parseFacts(reason string) (f facts, ok bool) {
+	data, ok := strings.CutPrefix(reason, factsPrefix)
+	if !ok || len(reason) > maxFacts {
+		return f, false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(data), &fields) != nil || json.Unmarshal([]byte(data), &f) != nil {
+		return f, false
+	}
+	want, known := factFields[f.Op]
+	if !known || !exactly(fields, append([]string{"op", "origin"}, want...)) {
+		return f, false
+	}
+	nested := func(raw json.RawMessage, want []string) bool {
+		var fields map[string]json.RawMessage
+		return json.Unmarshal(raw, &fields) == nil && exactly(fields, want)
+	}
+	switch f.Op {
+	case "click", "fill":
+		return f, nested(fields["control"], controlFields)
+	case "sign_in":
+		return f, slices.Contains([]string{"ask", "done", "again"}, f.Stage)
+	case "mail_send":
+		return f, nested(fields["mail"], mailFields) && f.Mail.valid()
+	}
+	return f, true
+}
+
+// exactly reports whether an object has the wanted fields and no other. A
+// null would leave a field at its zero value.
+func exactly(fields map[string]json.RawMessage, want []string) bool {
+	if len(fields) != len(want) {
+		return false
+	}
+	for _, name := range want {
+		if raw, ok := fields[name]; !ok || string(raw) == "null" {
+			return false
+		}
+	}
+	return true
+}
+
+// takeFacts checks the plugin's facts against the browser call they are about
+// and puts them on the ask. An ask it refuses must not be shown.
+func (a *Ask) takeFacts(reason string) bool {
+	f, ok := parseFacts(reason)
+	args, u := a.browserTarget()
+	site, public := trust.SiteOf(f.Origin)
+	if !ok || u == nil || site != f.Origin {
+		return false
+	}
+	// While the user signs in, the window can be on another site.
+	own, _ := trust.SiteOf(u.String())
+	if own != site && (f.Op != "sign_in" || f.Stage == "ask") {
+		return false
+	}
+	action := args["action"]
+	switch f.Op {
+	case "read": // an open asks for the read of its page in the same step
+		ok = action == "read" || action == "open"
+	case "mail_send":
+		ok = action == "click"
+	default:
+		ok = action == f.Op
+	}
+	if !ok || f.Op == "sign_in" && (u.Scheme != "https" || u.RawQuery != "") {
+		return false
+	}
+	a.Op, a.Origin, a.Stage = f.Op, f.Origin, f.Stage
+	a.Facts = trust.Facts{
+		Verified: a.Matched, Place: trust.Place{Key: site, Account: f.Account}, Whole: public,
+		Reads: f.Op == "open" || f.Op == "read", Clear: true, Known: f.Known,
+	}
+	step := []string{f.Op, site, f.Account, u.String()}
+	switch f.Op {
+	case "click", "fill":
+		c := f.Control
+		a.Facts.Clear = c.Harmless && (f.Account == "" || c.Sure)
+		a.Facts.Line = c.Acts || c.Submits || c.Secret
+		step = append(step, args["element"], args["label"], args["value"])
+	case "sign_in":
+		// Refusing the site signed out says nothing about signing in to it.
+		a.Facts.Line, a.Facts.Place = true, trust.Place{Key: own, Account: "sign-in"}
+		step = []string{f.Op, own}
+	case "mail_send":
+		a.Facts.Line, a.Mail = true, &f.Mail
+		step = append(step, f.Mail.To, f.Mail.CC, f.Mail.BCC, f.Mail.Subject, f.Mail.Body)
+	}
+	a.Facts.Step = strings.Join(step, "\x00")
+	return true
+}
+
+// takeApp is the same for the Mac app tool, whose reasons name no facts. Only
+// reading Mail can be granted for longer than the step.
+func (a *Ask) takeApp(reason string) bool {
+	const appPrompt = "voxt-session:Allow computer use to launch if needed, read, capture, and control "
+	args := stringArgs(a.Step.Input, "app", "action", "element", "value", "description")
+	if reason == "voxt-mail-read" && args["app"] == "com.apple.mail" && args["action"] == "read" {
+		a.MailRead, reason = true, "voxt-action"
+	}
+	if args == nil || reason != "voxt-action" && !strings.HasPrefix(reason, appPrompt) {
+		return false
+	}
+	a.Op, a.ComputerConsent = "app", strings.TrimPrefix(reason, "voxt-session:")
+	a.Facts = trust.Facts{
+		Verified: a.Matched, Place: trust.Place{Key: args["app"]}, Line: !a.MailRead, Whole: a.MailRead, Clear: true, Known: true,
+		Step: strings.Join([]string{"app", args["app"], args["action"], args["element"], args["value"], a.ComputerConsent}, "\x00"),
+	}
+	return true
+}

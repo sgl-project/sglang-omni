@@ -30,7 +30,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
-- **Fewer browser prompts in Tasks**: Allow this site for this turn covers opening and reading the pages of one site, also from the first page a task opens. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask. The same rule holds on every site, also in a signed-in mailbox. Where you signed in, a button that does not show what it does asks as well.
+- **Fewer browser prompts in Tasks**: Allow this site for this task covers opening and reading the pages of one site, also from the first page a task opens and when you write more to the same task. A new task asks again. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask. The same rule holds on every site, also in a signed-in mailbox.
+- **One decision per page and site in Tasks**: allowing a page also covers reading it in the same step, several sites can stay allowed in one task, and a site whose HTTPS address you write in your request opens and reads without a question, unless the address contains “?”. If you refuse, the task is told so and goes on without that step or site instead of stopping. After three refused steps the turn ends.
 - **Sign in on any site during a task**: when a page needs your account, the task opens a separate Chrome window where you sign in yourself, and then goes on. This used to work for Gmail and Outlook only. **Remember sign-ins** in the Tasks settings now applies to every site.
 - **Tasks that read web pages cost less**: opening a page also asks for its content, page details are listed briefly, and earlier reads stay unchanged so that the model provider bills them at its lower price for repeated input.
 - **Everyday tasks cost less, and Voxt itself keeps the originals of changed files**: Voxt now saves the original in `.trash` when a task changes or deletes a file, also from a command. Before, the model had to copy it first, which took extra steps.
@@ -158,7 +159,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
-- **任务里的浏览器少弹确认**：“本轮允许此网站”包含打开和读取同一网站的网页，任务打开第一页时就能选。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。所有网站规则相同，登录后的邮箱也一样。
+- **任务里的浏览器少弹确认**：“本任务内允许此网站”包含打开和读取同一网站的网页，任务打开第一页时即可选择，在同一任务中继续追问时不再重复询问。新任务会重新询问。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。所有网站规则相同，登录后的邮箱也一样。
+- **任务里的每个网页和网站只问一次**：允许打开一个网页，也就包含在同一步里读取它；一个任务内可以同时允许多个网站；你在要求里写明的 HTTPS 网址可直接打开和读取，带“?”的除外。你拒绝后，任务会得知原因，跳过这一步或这个网站继续，不再直接停下。拒绝三个步骤后，本轮结束。
 - **任务里可以登录任何网站**：网页需要你的账号时，任务会打开独立的 Chrome 窗口，由你自己登录，然后继续执行。以前只支持 Gmail 和 Outlook。任务设置里的**记住网站登录状态**现在适用于所有网站。
 - **读网页的任务更省钱**：打开网页时一并请求读取内容，网页信息用更短的写法，之前读过的内容保持不变，模型服务商会按重复输入的低价计费。
 - **日常任务更省钱，改过的文件由 Voxt 自动留原件**：任务修改或删除文件时，Voxt 会把原件存进 `.trash`，用命令改的也一样。以前要靠模型自己先复制，步骤更多。

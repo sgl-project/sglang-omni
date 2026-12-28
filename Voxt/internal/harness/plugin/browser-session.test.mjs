@@ -42,7 +42,7 @@ function fixture(visible = false) {
         readyState: 'complete', hidden: true, hasFocus: () => false, title: 'Inbox',
         documentElement: element(), head: { querySelector: () => null }, body: { innerText: 'Inbox' },
         createElement: element, addEventListener: listen,
-        querySelector: selector => selector.startsWith('a[') || document.login ? button : null,
+        querySelector: selector => selector.startsWith('a[') || document.login || document.username && selector.includes('username') ? button : null,
         querySelectorAll: selector => selector === 'video' ? [] : [button],
     };
     const world = createContext({
@@ -155,60 +155,117 @@ async function openOnly(s, tool) {
     s.document.readyState = 'complete';
 }
 
-function toolFor(s) {
+// One line for the facts of a step, with what the app makes of a control.
+function short(reason) {
+    if (!reason.startsWith('voxt-facts:')) return reason;
+    const { op, origin, account, stage, known, control: c } = JSON.parse(reason.slice(11));
+    if (stage) return op + ' ' + stage + ' ' + origin;
+    if (c) return op + ' ' + (c.secret ? 'secret' : c.submits ? 'submits' : c.acts ? 'acts' : c.harmless && (!account || c.sure) ? 'clear' : 'unclear');
+    return op + ' ' + origin + (op === 'open' && known ? ' known' : '') + (op === 'read' && !known ? ' unchecked' : '');
+}
+
+function toolFor(s, turn = {}) {
     let tool;
     const reasons = [];
     const end = registerBrowser({
         effect() {}, tools: { register(t) { tool = t; } },
         waterfall(_, method, req) {
-            reasons.push(req.reason);
-            return s.approve?.(req) ?? 'allowed-once';
+            reasons.push(short(req.reason));
+            return s.approve?.({ ...req, reason: reasons.at(-1) }) ?? 'allowed-once';
         },
-    }, x => x, x => x, async () => s.browser);
+    }, x => x, x => x, async () => s.browser, undefined, turn);
     return { end, reasons, run: (args, signal = fresh()) => tool.execute(args, {
         agent: { session: { header: {} } }, signal, callId: 'test',
     }) };
 }
 
-test('only verified same-origin reads offer site approval, and crossing away and back revokes it', async () => {
+test('each step names its site, and crossing away and back during approval ends it', async () => {
     const s = fixture(), tool = toolFor(s);
     await openOnly(s, tool);
     await tool.run({ action: 'read', url });
     await tool.run(click);
-    assert.deepEqual(tool.reasons, ['voxt-browser-action', 'voxt-browser-read:' + origin, 'voxt-browser-action']);
+    assert.deepEqual(tool.reasons, ['open ' + origin, 'read ' + origin, 'click acts']);
     s.approve = () => { s.navigate('https://outside.example/'); s.navigate(url); };
     await assert.rejects(tool.run({ action: 'read', url }), /changed during approval/);
     s.approve = undefined;
     await tool.run({ action: 'read', url });
-    assert.equal(tool.reasons.at(-1), 'voxt-browser-action');
+    assert.equal(tool.reasons.at(-1), 'read ' + origin);
     assert.equal(s.script, undefined);
 });
 
-test('an approved open offers site approval again, on another site and after a read that came too early', async () => {
-    const s = fixture(), tool = toolFor(s), other = 'https://news.example/list?p=2';
+test('a page of another site is another place, and one opened before is known', async () => {
+    const turn = {}, s = fixture(), tool = toolFor(s, turn), other = 'https://news.example/list?p=2';
     s.document.readyState = 'loading';
     await tool.run({ action: 'open', url });
     await tool.run({ action: 'read', url });
-    assert.equal(tool.reasons.at(-1), 'voxt-browser-action');
+    assert.equal(tool.reasons.at(-1), 'read ' + origin + ' unchecked', 'it is still loading');
     s.document.readyState = 'complete';
-    for (const next of [other, url]) {
+    for (const [next, open] of [[other, ''], [url, ' known'], [origin + '/mail/2', '']]) {
+        const before = tool.reasons.length;
         await tool.run({ action: 'open', url: next });
-        await tool.run({ action: 'read', url: next });
-        assert.equal(tool.reasons.at(-1), 'voxt-browser-read:' + new URL(next).origin);
+        assert.deepEqual(tool.reasons.slice(before), ['open ' + new URL(next).origin + open, 'read ' + new URL(next).origin]);
     }
 });
 
-test('login signals and failed checks fall back to ordinary approval', async () => {
+test('an open does not go on to read a page that asks to sign in or cannot be checked', async () => {
     for (const situation of ['login', 'error', 'signin']) {
         const s = fixture(), tool = toolFor(s);
         const target = situation === 'signin' ? origin + '/signin' : url;
-        await tool.run({ action: 'open', url: target });
         if (situation === 'login') s.document.login = true;
         if (situation === 'error') s.fail = 'Page.getFrameTree';
-        s.approve = () => 'rejected';
-        await assert.rejects(tool.run({ action: 'read', url: target }), /declined/);
-        assert.equal(tool.reasons.at(-1), 'voxt-browser-action', situation);
+        assert.match(await tool.run({ action: 'open', url: target }), /separately/);
+        assert.deepEqual(tool.reasons, ['open ' + origin], situation);
     }
+});
+
+test('a made-up address on the open site is not said to be known', async () => {
+    const turn = {}, s = fixture(), tool = toolFor(s, turn);
+    await tool.run({ action: 'open', url });
+    // It could carry what the task read in a file, which nothing here sees.
+    await tool.run({ action: 'open', url: origin + '/mail/?q=what+the+file+says' });
+    assert.equal(tool.reasons[2], 'open ' + origin);
+});
+
+test('a page that may ask to sign in is not read without a question of its own', async () => {
+    const s = fixture(), tool = toolFor(s);
+    s.document.username = true;
+    assert.match(await tool.run({ action: 'open', url }), /separately/);
+    await tool.run({ action: 'read', url });
+    assert.deepEqual(tool.reasons, ['open ' + origin, 'read ' + origin + ' unchecked']);
+    // The answer for an ordinary page does not cover the form that comes after it, also when the page is read again.
+    s.document.username = false;
+    s.approve = () => { s.document.username = true; };
+    await assert.rejects(tool.run({ action: 'read', url }), /asks to sign in/);
+    assert.equal(tool.reasons.at(-1), 'read ' + origin);
+    s.document.username = false;
+    s.approve = undefined;
+    await tool.run({ action: 'read', url });
+    setTimeout(() => { s.document.username = true; }, 5);
+    await assert.rejects(tool.run({ action: 'read', url }), /asks to sign in/);
+});
+
+test('a page that sets its own address again keeps the step the user allowed', async () => {
+    const s = await ready(false), tool = toolFor(s);
+    await openOnly(s, tool);
+    await tool.run({ action: 'read', url });
+    s.approve = () => s.navigate(url, true);
+    await tool.run(click);
+    assert.equal(s.button.clicks, 1);
+});
+
+test('a browser that cannot tell where it is runs no approved step and is not waited for', async t => {
+    const s = fixture(), tool = toolFor(s);
+    await openOnly(s, tool);
+    await tool.run({ action: 'read', url });
+    s.fail = 'Page.getFrameTree';
+    await assert.rejects(tool.run(click), /changed during approval/);
+    assert.equal(s.button.clicks, 0);
+    s.fail = undefined;
+    s.hang = 'Page.getFrameTree';
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const asked = s.browser.where(fresh());
+    t.mock.timers.tick(5000);
+    assert.deepEqual(await asked, { version: -1 });
 });
 
 test('a redirect names the final address and only that address is offered for approval', async () => {
@@ -223,11 +280,11 @@ test('a redirect names the final address and only that address is offered for ap
         }
         assert.equal(tool.reasons.length, 1, 'a stale address must not cost an approval');
         assert.ok(!s.calls.includes('Page.createIsolatedWorld'), 'nothing on the page was inspected');
-        // The new address still needs its own decision, and site consent stays with the origin first opened.
+        // The new address still needs its own decision, for its own site.
         s.approve = () => 'rejected';
         await assert.rejects(tool.run({ action: 'read', url: to }), /declined/);
         s.approve = undefined;
-        assert.equal(tool.reasons.at(-1), new URL(to).origin === origin ? 'voxt-browser-read:' + origin : 'voxt-browser-action');
+        assert.equal(tool.reasons.at(-1), 'read ' + new URL(to).origin);
         assert.equal(tool.reasons.length, 2);
     }
 });
@@ -310,12 +367,11 @@ test('a login form appearing during site approval prevents the read', async () =
     await openOnly(s, tool);
     s.approve = () => { s.document.login = true; };
     await assert.rejects(tool.run({ action: 'read', url }), /asks to sign in/);
-    assert.equal(tool.reasons.at(-1), 'voxt-browser-read:' + origin);
+    assert.equal(tool.reasons.at(-1), 'read ' + origin);
     assert.equal(s.world.voxtControls, undefined);
     s.approve = undefined;
     s.document.login = false;
     await tool.run({ action: 'read', url });
-    assert.equal(tool.reasons.at(-1), 'voxt-browser-action');
 });
 
 test('unrelated detach is ignored, target detach and pipe EOF each close once', async () => {
@@ -379,8 +435,8 @@ test('a long page is read in parts from the one approved snapshot', async () => 
     assert.equal(tool.reasons.length, 5);
 });
 
-test('only an address that a page read on this site lists is reported as its link', async () => {
-    const s = fixture(), tool = toolFor(s);
+test('an address is known once a page listed it, the user wrote it or it was opened', async () => {
+    const turn = {}, s = fixture(), tool = toolFor(s, turn);
     const listed = origin + '/mail/list?p=2';
     const links = [node('a', { href: '/mail/list?p=2' }, 'Next'), node('a', { href: 'https://outside.example/?p=2' }, 'Away')];
     s.document.querySelectorAll = selector => selector === 'video' ? [] : links;
@@ -390,26 +446,35 @@ test('only an address that a page read on this site lists is reported as its lin
         return tool.reasons[asked];
     };
     await openOnly(s, tool);
-    assert.equal(await reason(listed), 'voxt-browser-action', 'nothing was read yet');
+    assert.equal(await reason(listed + '#top'), 'open ' + origin, 'nothing was read yet');
     await tool.run({ action: 'open', url });
     await tool.run({ action: 'read', url });
-    assert.equal(await reason(origin + '/mail/list?p=2&q=words'), 'voxt-browser-action');
-    assert.equal(await reason(listed), 'voxt-browser-link:' + origin);
-    assert.equal(await reason(listed), 'voxt-browser-link:' + origin, 'also after leaving the page that lists it');
-    assert.equal(await reason('https://outside.example/?p=2'), 'voxt-browser-action');
-    assert.equal(await reason(listed), 'voxt-browser-action', 'not once the task left the site');
+    assert.equal(await reason(origin + '/mail/list?p=2&q=words'), 'open ' + origin);
+    assert.equal(await reason(listed), 'open ' + origin + ' known');
+    assert.equal(await reason('https://outside.example/?p=2'), 'open https://outside.example known');
+    assert.equal(await reason('https://outside.example/?p=3'), 'open https://outside.example');
+    turn.known.more({ words: '看看 https://named.example/a?b=1。' });
+    assert.equal(await reason('https://named.example/a?b=1'), 'open https://named.example known');
+    assert.equal(await reason('https://named.example/a?b=12'), 'open https://named.example');
+    // After private reading a page's links tell where they lead, but not that they are harmless.
+    turn.known.saw('com.apple.mail');
+    links.push(node('a', { href: 'https://late.example/x' }, 'Late'));
+    await tool.run({ action: 'open', url });
+    await tool.run({ action: 'read', url });
+    assert.equal(await reason('https://late.example/x'), 'open https://late.example');
 });
 
 test('an open returns its page under the read decision, and nothing when that cannot be asked', async () => {
     const s = fixture(), tool = toolFor(s);
     const page = JSON.parse(await tool.run({ action: 'open', url }));
     assert.equal(page.controls.length, 1);
-    assert.deepEqual(tool.reasons, ['voxt-browser-action', 'voxt-browser-read:' + origin]);
+    assert.deepEqual(tool.reasons, ['open ' + origin, 'read ' + origin]);
     assert.match(await tool.run({ action: 'open', url: origin + '/signin' }), /Read the requested URL separately/);
     assert.equal(tool.reasons.length, 3, 'a sign-in page is not offered');
-    s.approve = () => tool.reasons.length < 5;
-    await assert.rejects(tool.run({ action: 'open', url }), /declined/);
-    await assert.rejects(tool.run({ action: 'read', url }), /new user request/);
+    s.approve = () => tool.reasons.length < 5 ? 'allowed-once' : 'rejected';
+    await assert.rejects(tool.run({ action: 'open', url }), /declined this step/);
+    s.approve = undefined;
+    await tool.run({ action: 'read', url }); // a refusal is about one step
 });
 
 test('a snapshot has a ceiling and says so', async () => {
@@ -493,11 +558,11 @@ test('rows, roles, links and selects are listed with what is needed to use them'
     for (const [name, label] of Object.entries({
         row: 'Ana Plan', roleRow: 'Ben Notes', roleLink: 'Details', tab: 'Updates', menu: 'Mark as read', item: 'Message one', folder: 'Sent',
     })) {
-        await use(label);
+        await use(label, { action: 'click', changes: 'yes' });
         assert.equal(rows[name].clicks, 1, name);
-        assert.equal(tool.reasons.at(-1), 'voxt-browser-action');
+        assert.equal(tool.reasons.at(-1), name === 'menu' ? 'click acts' : 'click unclear', name);
     }
-    await use('Order', { action: 'fill', value: 'Oldest first' });
+    await use('Order', { action: 'fill', value: 'Oldest first', changes: 'no' });
     assert.equal(rows.order.selectedIndex, 1);
     assert.equal(tool.reasons.length, 10, 'each action has its own approval');
 });
@@ -517,23 +582,23 @@ test('a signed-in window lists no address that leads out of its site', async () 
     assert.doesNotMatch(page, /other\.example|private/);
 });
 
-test('in a signed-in mailbox the action decides what asks, as on any site', async () => {
-    const mail = 'https://outlook.live.com/mail/', act = 'voxt-browser-act:https://outlook.live.com', ask = 'voxt-browser-action';
+test('in a signed-in mailbox only a control that is recognised goes with the site', async () => {
+    const mail = 'https://outlook.live.com/mail/', act = 'click clear', ask = 'click unclear', acts = 'click acts';
     const s = fixture(true), tool = toolFor(s);
     await tool.run({ action: 'sign_in', url: mail });
     const message = node('div', { role: 'option' }, 'Bank Please confirm your order and update your address before Friday, or reply to this message');
     for (const [target, changes, want] of [
-        [node('button', { role: 'tab' }, '其他'), 'no', act], [node('button', {}, '其他'), 'no', ask], [message, 'no', act], [message, 'yes', ask],
-        [node('div', { role: 'option' }, 'Delete all'), 'no', ask], // short enough to be a command
-        [Object.assign(node('div', { role: 'option' }, message.innerText), { title: 'Delete all' }), 'no', ask],
-        [Object.assign(node('button', { role: 'option' }, 'Continue'), { type: 'submit', form: { method: 'post', querySelector: () => ({}), querySelectorAll: () => [] } }), 'no', ask],
-        ...['Send', 'Archive', '存档', '答复', '删除', 'Move to', '标记为已读', 'Report junk'].map(label => [node('button', {}, label), 'no', ask]),
-        [node('div', { role: 'checkbox' }, 'Not starred'), 'no', ask],
+        [node('button', {}, '其他'), 'no', ask], [node('div', { role: 'tab' }, '其他'), 'no', act], [message, 'no', act], [message, 'yes', ask],
+        [node('div', { role: 'option' }, 'Delete all'), 'no', acts], // short enough to be a command
+        [Object.assign(node('div', { role: 'option' }, message.innerText), { title: 'Delete all' }), 'no', acts],
+        [Object.assign(node('button', { role: 'option' }, 'Continue'), { type: 'submit', form: { method: 'post', querySelector: () => ({}), querySelectorAll: () => [] } }), 'no', 'click submits'],
+        ...['Send', 'Archive', '存档', '答复', '删除', 'Move to', '标记为已读', 'Report junk'].map(label => [node('button', {}, label), 'no', acts]),
+        [node('div', { role: 'checkbox' }, 'Not starred'), 'no', acts],
     ]) {
         s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
         s.world.URL = URL;
         await tool.run({ action: 'read', url: mail });
-        assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://outlook.live.com');
+        assert.equal(tool.reasons.at(-1), 'read https://outlook.live.com');
         const click = tool.run({ action: 'click', url: mail, element: '1', label: target.innerText, changes });
         if (target.innerText === 'Send') {
             await assert.rejects(click, /Could not verify the sender/);
@@ -559,42 +624,52 @@ test('the choice for a site covers what only finds or shows something, and the r
     };
     const submit = (label, form) => Object.assign(node('button', {}, label), { type: 'submit', form, hasAttribute: () => false });
     const input = (type, attrs = {}) => Object.assign(node('input', { 'aria-label': 'Field', ...attrs }), { type, value: '' });
-    const act = 'voxt-browser-act:' + origin, ask = 'voxt-browser-action';
+    const act = 'clear', ask = 'unclear', acts = 'acts', submits = 'submits';
     for (const [target, args, want] of [
         [node('button', {}, 'Next page'), { changes: 'no' }, act],
         [node('button', {}, 'Next page'), { changes: 'yes' }, ask],
-        [node('button', {}, 'Next page'), {}, ask], // the model did not say
-        [node('button', {}, 'Delete project'), { changes: 'no' }, ask],
-        [node('button', { 'aria-label': 'More' }, '提交订单'), { changes: 'no' }, ask],
+        [node('button', {}, 'Delete project'), { changes: 'no' }, acts],
+        [node('button', { 'aria-label': 'More' }, '提交订单'), { changes: 'no' }, acts],
         [node('button', { role: 'switch' }, 'Dark'), { changes: 'no' }, ask],
         [submit('Search', form('get', null)), { changes: 'no' }, act],
-        [submit('Search', form('post', null)), { changes: 'no' }, ask],
-        [submit('Search', form('get', null, 'https://other.example/')), { changes: 'no' }, ask],
-        [submit('Search', form('get', null, '/orders/5/cancel')), { changes: 'no' }, ask],
-        [submit('Continue', form('get', null, '/list', [Object.assign(node('input'), { name: 'research' })])), { changes: 'no' }, ask],
-        [submit('Search', form('get', null, node('input', { name: 'action' }))), { changes: 'no' }, ask], // a field hides the address
-        [submit('Go', form('get', {})), { changes: 'no' }, ask], // the form also has a text area or an address
+        [submit('Search', form('post', null)), { changes: 'no' }, submits],
+        [submit('Search', form('get', null, 'https://other.example/')), { changes: 'no' }, submits],
+        [submit('Search', form('get', null, '/orders/5/cancel')), { changes: 'no' }, submits],
+        [submit('Continue', form('get', null, '/list', [Object.assign(node('input'), { name: 'research' })])), { changes: 'no' }, submits],
+        [submit('Search', form('get', null, node('input', { name: 'action' }))), { changes: 'no' }, submits], // a field hides the address
+        [submit('Go', form('get', {})), { changes: 'no' }, submits], // the form also has a text area or an address
         [submit('Go', form('get', null)), { changes: 'no' }, act], // its one field is a search
-        [submit('Continue', form('get', null, '/list', [])), { changes: 'no' }, ask],
-        [submit('Continue', form('get', null, '/list', [address, address])), { changes: 'no' }, ask],
-        [Object.assign(submit('Continue', form('post', null, '/list', [address])), { type: 'button' }), { changes: 'no' }, ask],
-        [Object.assign(input('checkbox', { type: 'checkbox' }), { getAttribute: () => null, labels: [{ innerText: 'Delete my files' }] }), { changes: 'no' }, ask],
+        [submit('Continue', form('get', null, '/list', [])), { changes: 'no' }, submits],
+        [submit('Continue', form('get', null, '/list', [address, address])), { changes: 'no' }, submits],
+        [Object.assign(submit('Continue', form('post', null, '/list', [address])), { type: 'button' }), { changes: 'no' }, submits],
+        [Object.assign(input('checkbox', { type: 'checkbox' }), { getAttribute: () => null, labels: [{ innerText: 'Delete my files' }] }), { changes: 'no' }, acts],
         [Object.assign(input('radio', { type: 'radio' }), { form: form('post', {}), closest: () => null }), { changes: 'no' }, act],
-        [Object.assign(node('button', {}, 'Envoyer'), { type: 'button', closest: selector => selector.includes('dialog') ? form(undefined, {}) : null }), { changes: 'no' }, ask],
+        [Object.assign(node('button', {}, 'Envoyer'), { type: 'button', closest: selector => selector.includes('dialog') ? form(undefined, {}) : null }), { changes: 'no' }, submits],
         [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest', changes: 'no' }, act],
-        [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest' }, ask],
-        [list('With selected', 'Choose', 'Delete selected'), { action: 'fill', value: 'Delete selected', changes: 'no' }, ask],
+        [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest', changes: 'yes' }, ask],
+        [list('With selected', 'Choose', 'Delete selected'), { action: 'fill', value: 'Delete selected', changes: 'no' }, acts],
         [input('text'), { action: 'fill', value: 'lamp' }, act],
         [input('email'), { action: 'fill', value: 'a@example.invalid' }, act],
-        [input('text', { 'aria-label': 'Card number' }), { action: 'fill', value: '4242' }, ask],
-        [input('text', { 'aria-label': '身份证号' }), { action: 'fill', value: '1' }, ask],
+        [input('text', { 'aria-label': 'Card number' }), { action: 'fill', value: '4242' }, 'secret'],
+        [input('text', { 'aria-label': '身份证号' }), { action: 'fill', value: '1' }, 'secret'],
     ]) {
         s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
         s.world.URL = URL;
         await tool.run({ action: 'read', url });
         const label = target.getAttribute('aria-label') || target.labels?.[0].innerText || target.innerText;
         await tool.run({ action: 'click', url, element: '1', label, ...args });
-        assert.equal(tool.reasons.at(-1), want, label + JSON.stringify(args));
+        assert.equal(tool.reasons.at(-1), (args.action ?? 'click') + ' ' + want, label + JSON.stringify(args));
+    }
+    // The model did not say what a step does. It is told so, and the user is not asked.
+    for (const [target, args] of [[node('button', {}, 'Next page'), {}], [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest' }]]) {
+        s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
+        await tool.run({ action: 'read', url });
+        const label = JSON.parse(s.browser.whole()).controls[0].label;
+        const asked = tool.reasons.length, step = { action: 'click', url, element: '1', label, ...args };
+        await assert.rejects(tool.run(step), /Say in changes/);
+        assert.equal(tool.reasons.length, asked);
+        await tool.run({ ...step, changes: 'no' });
+        assert.equal(tool.reasons.at(-1), step.action + ' clear');
     }
     // What a button does is checked again at the click.
     const button = submit('Search', form('get', null));
@@ -615,24 +690,24 @@ test('any site can ask the user to sign in, and an account on another site needs
     const { s, tool } = start();
     let asked = 0;
     s.approve = ({ reason }) => {
-        if (reason.startsWith('voxt-sign-in:')) s.redirect = 'https://login.example/start';
+        if (reason.startsWith('sign_in ask')) s.redirect = 'https://login.example/start';
         // The user says it too early once. The window stays.
-        if (reason.startsWith('voxt-signed-in:')) assert.equal(s.world.location.href, s.redirect);
-        if (reason.startsWith('voxt-sign-in-again:') && ++asked) { s.redirect = undefined; s.navigate(moved); }
+        if (reason.startsWith('sign_in done')) assert.equal(s.world.location.href, s.redirect);
+        if (reason.startsWith('sign_in again') && ++asked) { s.redirect = undefined; s.navigate(moved); }
     };
 
     const ready = await tool.run({ action: 'sign_in', url: app });
-    assert.deepEqual(tool.reasons, ['voxt-sign-in:', 'voxt-signed-in:', 'voxt-sign-in-again:'].map(reason => reason + 'https://app.example'));
+    assert.deepEqual(tool.reasons, ['sign_in ask https://app.example', 'sign_in done https://login.example', 'sign_in again https://login.example']);
     assert.match(ready, /Read https:\/\/personal\.example\/board\/0\/ /);
     assert.doesNotMatch(ready, /private/);
     assert.match(s.script, /"https:\/\/personal\.example"/); // the badge names the new site
     const page = 'https://personal.example/board/0/';
     await assert.rejects(tool.run({ action: 'read', url: app }), /now at/);
     await tool.run({ action: 'read', url: page });
-    assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://personal.example');
+    assert.equal(tool.reasons.at(-1), 'read https://personal.example');
     await tool.run({ action: 'open', url: 'https://personal.example/board/1' });
-    assert.equal(tool.reasons.at(-2), 'voxt-browser-once'); // with an account, an address that no page listed asks
-    assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://personal.example');
+    assert.equal(tool.reasons.at(-2), 'open https://personal.example'); // with an account, an address that no page listed asks
+    assert.equal(tool.reasons.at(-1), 'read https://personal.example');
     s.windowState = 'normal'; // the user works in the window
     wait.user = 0;
     const count = tool.reasons.length;
@@ -642,7 +717,7 @@ test('any site can ask the user to sign in, and an account on another site needs
     setTimeout(() => { s.windowState = 'minimized'; }, 50);
     await tool.run({ action: 'read', url: 'https://personal.example/board/1' });
     assert.equal(tool.reasons.length, count + 1);
-    assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://personal.example'); // the site's choice still covers it
+    assert.equal(tool.reasons.at(-1), 'read https://personal.example'); // the site's choice still covers it
     await assert.rejects(tool.run({ action: 'open', url: 'https://other.example/' }), /only opens pages of https:\/\/personal\.example/);
     s.hang = 'Browser.getWindowForTarget'; // Chrome no longer answers, and the user stops the task
     const stop = new AbortController();
@@ -653,17 +728,19 @@ test('any site can ask the user to sign in, and an account on another site needs
     const refused = start();
     refused.s.approve = () => 'rejected';
     await assert.rejects(refused.tool.run({ action: 'sign_in', url: app }), /declined/);
-    await assert.rejects(refused.tool.run({ action: 'sign_in', url: app }), /new user request/);
+    refused.s.approve = undefined;
+    // The browser itself was not refused: the next step gets as far as the fake window.
+    await assert.rejects(refused.tool.run({ action: 'open', url: app }), /Outside the approved session/);
     await assert.rejects(start().tool.run({ action: 'sign_in', url: 'http://app.example/' }), /HTTPS/);
     for (const bad of ['https://app.example/unsubscribe', 'https://app.example/orders/5/cancel', 'https://app.example/#/orders/5/cancel', 'https://app.example/?a=1', 'https://\u0430pp.example/'])
-        await assert.rejects(start().tool.run({ action: 'sign_in', url: bad }), /plain address/);
+        await assert.rejects(start().tool.run({ action: 'sign_in', url: bad }), /plain address|Write the address/);
     await assert.rejects(start().tool.run({ action: 'sign_in', url: app, changes: 'no' }), /Only click and fill/);
 });
 
 test('a sign-in ends on account hosts and past login pages, and keeps its codes from the model', async () => {
     const sign = async (url, arrive) => {
         const s = fixture(true), tool = toolFor(s);
-        s.approve = ({ reason }) => { if (reason.startsWith('voxt-signed-in')) arrive(s); };
+        s.approve = ({ reason }) => { if (reason.startsWith('sign_in done')) arrive(s); };
         return [await tool.run({ action: 'sign_in', url }), tool.reasons.length];
     };
     assert.match((await sign('https://account.example/services', () => {}))[0], /Read https:\/\/account\.example\/services /);
@@ -675,7 +752,7 @@ test('a sign-in ends on account hosts and past login pages, and keeps its codes 
 });
 
 test('in a signed-in window a harmless label and the word of the model are not enough', async () => {
-    const at = 'https://shop.example/orders', act = 'voxt-browser-act:https://shop.example', ask = 'voxt-browser-action';
+    const at = 'https://shop.example/orders', act = true, ask = false;
     const button = (label, attrs = {}, more) => node('button', attrs, label, more);
     const link = (hash) => node('a', { href: at + hash }, 'Details', { hash });
     const form = (elements, attrs = {}) => ({ method: 'post', elements, querySelector: () => null, querySelectorAll: () => [], getAttribute: name => attrs[name] ?? null });
@@ -695,7 +772,8 @@ test('in a signed-in window a harmless label and the word of the model are not e
         [button('Next page'), act, act], [button('Load more'), act, act], [button('Next →'), act, act], [button('下一页'), act, act], [button('加载更多'), act, act],
         [button('Details', { 'aria-expanded': 'false' }), act, act], [button('Shipped', { role: 'tab' }), act, act], [button('Options', { 'aria-haspopup': 'menu' }), act, act],
         [node('tr', { role: 'row' }, 'Alice Lunch on Friday', { cursor: 'pointer' }), act, act], [node('div', { role: 'option' }, 'Done'), ask, act],
-        [link('#detail'), act, act], [link('#'), ask, act], [link('#/orders/5/cancel'), ask, act],
+        [link('#detail'), act, act], [link('#'), ask, act],
+        [node('textarea', { 'aria-label': 'Notes' }, '', { type: 'textarea', value: '' }), act, act, { action: 'fill', value: 'Hello' }], [link('#/orders/5/cancel'), ask, act],
         [link('#/%E8%AE%A2%E5%8D%95/42/%E5%88%A0%E9%99%A4'), ask, act], [link('#/orders/5/%63ancel'), ask, act], [link('#100%'), ask, act],
         [node('input', { type: 'button', title: 'Next page' }, '', { type: 'button', value: 'Open', title: 'Next page' }), ask, act],
         [node('input', { type: 'button' }, '', { type: 'button', value: 'Next page' }), act, act], [button('Search'), act, act], [button('搜索'), act, act],
@@ -716,7 +794,7 @@ test('in a signed-in window a harmless label and the word of the model are not e
             await tool.run({ action: 'read', url: at });
             const label = target.getAttribute('aria-label') || target.innerText || target.value;
             await tool.run({ action: 'click', url: at, element: '1', label, changes: 'no', ...more });
-            assert.equal(tool.reasons.at(-1), signedIn ? there : elsewhere, `${label} ${target.tagName} ${signedIn}`);
+            assert.equal(tool.reasons.at(-1).endsWith(' clear'), signedIn ? there : elsewhere, `${label} ${target.tagName} ${signedIn}`);
         }
         if (signedIn) {
             // The kind is checked again at the click.
@@ -732,7 +810,7 @@ test('in a signed-in window a harmless label and the word of the model are not e
 });
 
 test('in a signed-in window a link that changes something is not covered by the site', async () => {
-    const s = fixture(true), tool = toolFor(s), at = 'https://shop.example/orders';
+    const turn = {}, s = fixture(true), tool = toolFor(s, turn), at = 'https://shop.example/orders';
     s.document.querySelectorAll = selector => selector === 'video' ? [] : [
         node('a', { href: 'https://shop.example/orders/5/cancel' }, 'Continue'),
         node('a', { href: 'https://shop.example/removeItem/7' }, 'Next'),
@@ -740,13 +818,14 @@ test('in a signed-in window a link that changes something is not covered by the 
         node('a', { href: 'https://shop.example/orders/5/run', 'aria-label': 'More' }, 'Cancel order'),
     ];
     s.world.origin = 'https://shop.example';
+    turn.known.more({ words: 'What does https://shop.example/orders/5/cancel do?' }); // a question is no order
     await tool.run({ action: 'sign_in', url: at });
     await tool.run({ action: 'read', url: at });
-    for (const [path, reason] of [['/orders/5/cancel', 'voxt-browser-once'], ['/removeItem/7', 'voxt-browser-once'], ['/orders/5/run', 'voxt-browser-once'], ['/orders/5', 'voxt-browser-link:https://shop.example']]) {
+    for (const [path, reason] of [['/orders/5/cancel', ''], ['/removeItem/7', ''], ['/orders/5/run', ''], ['/orders/5', ' known']]) {
         s.approve = undefined;
         const before = tool.reasons.length;
         await tool.run({ action: 'open', url: 'https://shop.example' + path });
-        assert.equal(tool.reasons[before], reason);
+        assert.equal(tool.reasons[before], 'open https://shop.example' + reason);
         await tool.run({ action: 'open', url: at });
     }
 });

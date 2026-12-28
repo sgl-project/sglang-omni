@@ -49,7 +49,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		}
 	})
 	if state.CanRevoke {
-		settingRowNote(c, "tasks-revoke-row", i18n.T("Current turns"), i18n.T("Stop automatic approvals for all current turns."), func() {
+		settingRowNote(c, "tasks-revoke-row", i18n.T("Current tasks"), i18n.T("Take back what you allowed for longer than one step in every task."), func() {
 			if ghostButton(c.Key("tasks-revoke"), i18n.T("Revoke access")).Clicked() {
 				actions.revokeTaskPermissions()
 			}
@@ -64,7 +64,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 	if state.Computer {
 		ext := i18n.T("Read pages in my Chrome (extension)")
-		note := i18n.T("Isolated Chrome opens exact HTTPS links you request. You can allow opening, reading, typing and ordinary clicks on a site for this turn. Sending, buying, deleting and signing in always ask.")
+		note := i18n.T("Isolated Chrome opens HTTPS links in your request without asking, unless they contain “?”. You can allow opening, reading, typing and ordinary clicks on a site for this task. Sending, buying, deleting and signing in always ask.")
 		if state.Extension {
 			note = i18n.T("Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.")
 		}

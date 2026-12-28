@@ -1,5 +1,5 @@
 {
-  "Isolated Chrome opens exact HTTPS links you request. You can allow opening, reading, typing and ordinary clicks on a site for this turn. Sending, buying, deleting and signing in always ask.": "当前使用独立的 Chrome。你指定的完整 HTTPS 链接可直接打开。你可以在本轮内允许任务在某个网站上打开网页、读取内容、填写和普通点击。发送、购买、删除和登录始终会询问。",
+  "Isolated Chrome opens HTTPS links in your request without asking, unless they contain “?”. You can allow opening, reading, typing and ordinary clicks on a site for this task. Sending, buying, deleting and signing in always ask.": "当前使用独立的 Chrome。你写明的 HTTPS 链接可直接打开，带“?”的除外。你可以允许任务在某个网站上打开网页、读取内容、填写和普通点击，授权在该任务内有效。发送、购买、删除和登录始终会询问。",
   "Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.": "当前使用个人 Chrome，只读。Voxt 只打开一个经你批准的新标签页。扩展不可用或你拒绝授权时，任务会停止访问网页。",
   "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.": "打开 SGLive 并开启麦克风；SGLive 已打开时，用于开关麦克风",
   "Opens SGLive with the microphone on. While SGLive is open, it stops a running task, or else turns the microphone on or off.": "打开 SGLive 并开启麦克风；SGLive 已打开时，有任务则停止任务，否则开关麦克风",
@@ -589,8 +589,8 @@
   "Create and overwrite ordinary documents without asking.": "新建和覆盖普通文档都不询问",
   "Ask before changes outside the task and temporary folders.": "修改任务文件夹和临时文件夹以外的文件前先问",
   "Applies next turn to text documents in your home folder. Reading outside the task folder needs separate approval.": "从下一轮起生效，仅适用于个人文件夹内的普通文本文档。读取任务文件夹外的文件需单独批准。",
-  "Current turns": "正在进行的任务",
-  "Stop automatic approvals for all current turns.": "暂停所有进行中任务的本轮自动授权",
+  "Current tasks": "当前任务",
+  "Take back what you allowed for longer than one step in every task.": "撤销你在各任务中给出的持续授权",
   "Revoke access": "撤销授权",
   "Control Mac apps and browsers": "操作 Mac 上的 App 和浏览器",
   "Mac app actions need approval. You can allow repeated Apple Mail reads for one turn. App or page contents may go to the task model.": "操作 Mac App 前会询问你。你可以允许在本轮中多次读取 Apple 邮件。App 或网页内容可能发给任务模型。",

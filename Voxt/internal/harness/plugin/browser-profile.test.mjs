@@ -69,7 +69,7 @@ test('only an opted-in visible mailbox keeps its profile, and close waits for th
         assert.ok(args.includes('--disk-cache-dir=' + join(dir, 'cache')));
         assert.equal(args.includes('--incognito'), !keep);
         assert.equal(args.includes('--headless=new'), !visible);
-        assert.equal(args.includes('--use-mock-keychain'), false);
+        assert.equal(args.includes('--use-mock-keychain'), !keep);
         const closing = browser.close();
         if (keep) await assert.rejects(acquireProfile(gmail), /busy/);
         child.exitCode = 0;

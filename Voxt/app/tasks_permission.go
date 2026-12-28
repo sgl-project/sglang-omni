@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -355,17 +356,22 @@ func (v *taskAskViewState) describeBrowser(translator *i18n.Translator, step har
 }
 
 func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask harness.Ask) {
-	if ask.SignIn != "" {
+	if ask.Op == "sign_in" {
+		// The window can be on another site by now, such as one that signs in for many.
+		host := ask.Origin
+		if u, err := url.Parse(ask.Origin); err == nil {
+			host = u.Hostname()
+		}
 		v.SignIn = true
-		v.Sentence = translator.T("Sign in to %s", plainText(ask.SignIn))
+		v.Sentence = translator.T("Sign in to %s", plainText(host))
 		v.Where = v.Where + "\n" + translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
 		v.Impact = translator.T("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.")
 		v.Confirm = translator.T("Sign in")
-		if ask.SignedIn {
+		if ask.Stage != "ask" {
 			v.Impact = ""
-			v.Where = translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
+			v.Where = plainText(ask.Origin) + "\n" + translator.T("Sign in using Chrome, then come back here. Do not put passwords or verification codes in the chat.")
 			v.Confirm = translator.T("I’ve signed in")
-			if ask.SignInAgain {
+			if ask.Stage == "again" {
 				v.Warning = translator.T("The page still asks to sign in. Finish it in the Chrome window, then try again.")
 			}
 		}
