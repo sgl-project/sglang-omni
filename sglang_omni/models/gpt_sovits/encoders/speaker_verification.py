@@ -19,7 +19,7 @@ from sglang_omni.utils.audio_features import cached_fbank
 
 SPEAKER_SAMPLE_RATE = 16000
 # note (XXXXRT666): The 10 ms filter bank hop gives at most 1,000 frames for a ten-second reference. Capture the largest graph first to share its workspace.
-SPEAKER_GRAPH_FRAMES = (1000, 512)
+SPEAKER_GRAPH_FRAMES = (1000, 768, 640, 512, 448)
 # note (XXXXRT666): Stages two through four halve time with stride-two convolutions.
 SPEAKER_FRAME_STRIDE = 8
 # note (XXXXRT666): the blocks clip activations at this value instead of a plain ReLU
@@ -272,6 +272,7 @@ class ERes2NetV2(nn.Module):
         """Record single-reference graphs on the frontend's serial stream."""
         self.graphs.clear()
         with torch.cuda.stream(stream):
+            self.to(memory_format=torch.channels_last)
             for frames in SPEAKER_GRAPH_FRAMES:
                 features = self.conv1.weight.new_zeros(
                     (1, frames, self.config.mel_bins)

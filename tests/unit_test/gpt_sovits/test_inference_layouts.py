@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from sglang_omni.models.gpt_sovits.encoders.speaker_verification import (
+    SPEAKER_GRAPH_FRAMES,
     ERes2NetV2,
     ERes2NetV2Config,
 )
@@ -601,6 +602,9 @@ def test_speaker_graph_replays_alternating_reference_lengths() -> None:
         ]
         expected = [model.embed(waveform) for waveform in audio]
         model.capture_graphs(stream, torch.cuda.graph_pool_handle())
+        assert [graph.features.shape[1] for graph in model.graphs] == sorted(
+            SPEAKER_GRAPH_FRAMES
+        )
         with patch.object(model, "forward", side_effect=AssertionError("eager")):
             outputs = [model.embed(waveform) for waveform in audio]
         for output, reference in zip(outputs, expected, strict=True):
