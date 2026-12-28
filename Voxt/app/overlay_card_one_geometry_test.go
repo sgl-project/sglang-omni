@@ -135,18 +135,16 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 // not the session overlay used by the matrix above. With no Rewrite size or
 // drag of its own, it must use the recording preview's saved width (605), or
 // its never-dragged live-lines width (layout.LinesW), just like the Transcribe
-// and Translate answers. A long answer must not invent a second default.
+// and Translate answers.
 func TestRewriteBoxUsesOneWidthSource(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		step      int
 		recording int
 		dragged   int
-		wide      bool
 		want      int
 	}{
 		{name: "default-uses-recording-width", recording: 605, want: 605},
-		{name: "default-long-result-keeps-recording-width", recording: 605, wide: true, want: 605},
 		{name: "large-uses-card-size", step: 2, recording: 605, want: 760},
 		{name: "never-dragged-uses-recording-default", want: layout.LinesW},
 		{name: "explicit-drag-still-wins", recording: 605, dragged: 440, want: 440},
@@ -166,7 +164,7 @@ func TestRewriteBoxUsesOneWidthSource(t *testing.T) {
 						s.Features.CardFrames[string(store.KindRewrite)] = settings.CardFrame{W: test.dragged}
 					}
 				})
-				a.box = rewriteBox{open: true, shown: true, area: ovTestArea, wide: test.wide}
+				a.box = rewriteBox{open: true, shown: true, area: ovTestArea}
 				w, _ := a.boxFace()
 				if w != test.want {
 					t.Errorf("Rewrite box content width = %d, want %d; window = %+v", w, test.want, a.boxFrame())

@@ -50,12 +50,7 @@ func liveLinesKey(text, font string, wrap float32) ovSized {
 var linesMinH = layout.LinesHeight(cardResizeBodyMin)
 
 // linesWrap is where the live text wraps in a face w wide.
-func linesWrap(pill *sessionPillViewState, w int) float32 {
-	if pill.Frame.W == 0 {
-		return layout.LinesTextW
-	}
-	return float32(w - 2*layout.LivePadX)
-}
+func linesWrap(w int) float32 { return float32(w - 2*layout.LivePadX) }
 
 // linesFace is the bar's size with text in lines, its row rowW wide: as
 // high as the text, up to eight whole lines or the size the user dragged it
@@ -69,7 +64,7 @@ func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionO
 		}
 		most -= (most - layout.LinesHeight(0)) % layout.LineH
 	}
-	measured, exact := input.Measure(liveLinesKey(text, input.Overlay.ReadingFont, linesWrap(pill, w)))
+	measured, exact := input.Measure(liveLinesKey(text, input.Overlay.ReadingFont, linesWrap(w)))
 	h := layout.LinesHeight(0) - layout.LineH + max(int(math.Ceil(float64(measured.h))), layout.LineH)
 	if last := input.Memory.LiveHeight; last > 0 { // a guess waits for the measured text, and a rewritten end takes no line back
 		if !exact {
@@ -510,7 +505,7 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 		if state.Mode == ovWorking {
 			texts = append(texts, glowText(pill.WorkingLabel))
 			if pill.LockedText != "" && layoutState.LiveLines {
-				texts = append(texts, liveLinesKey(pill.LockedText, layoutState.ReadingFont, linesWrap(pill, layoutState.Width)))
+				texts = append(texts, liveLinesKey(pill.LockedText, layoutState.ReadingFont, linesWrap(layoutState.Width)))
 			}
 			break
 		}
@@ -525,7 +520,7 @@ func sessionOverlayTexts(state *sessionOverlayViewState, layoutState sessionOver
 			texts = append(texts, langText(pill.LangText))
 		}
 		if pill.LiveText != "" && layoutState.LiveLines && !pill.LiveHint {
-			texts = append(texts, liveLinesKey(pill.LiveText, layoutState.ReadingFont, linesWrap(pill, layoutState.Width)))
+			texts = append(texts, liveLinesKey(pill.LiveText, layoutState.ReadingFont, linesWrap(layoutState.Width)))
 		} else if pill.LiveText != "" {
 			texts = append(texts, liveTextKey(pill.LiveText, layoutState.ReadingFont))
 		}
