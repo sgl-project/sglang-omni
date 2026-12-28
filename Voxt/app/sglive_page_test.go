@@ -25,6 +25,7 @@ func sgliveInSidebar(a *app) (group, badge string) {
 // this Voxt contains SGLive and it is on, in the sidebar with the other features. Turning it off leaves the page.
 func TestSGLivePageShows(t *testing.T) {
 	a, tt, _, fake := newSGLiveApp(t)
+	a.navigate("/home")
 	check := func(want bool) {
 		t.Helper()
 		frames(tt)
@@ -58,10 +59,11 @@ func TestSGLivePageShows(t *testing.T) {
 
 	a.navigate(sgliveSetupPath)
 	a.setSGLiveOn(false)
-	check(false)
 	if a.router.Path() != "/home" || a.shownPath() != sgliveSetupPath {
 		t.Fatalf("turned off: %s under %s", a.router.Path(), a.shownPath())
 	}
+	a.navigate("/home")
+	check(false)
 	if a.navigate(sglivePath); a.shownPath() != "/home" {
 		t.Fatalf("the hidden page opens %s", a.shownPath())
 	}

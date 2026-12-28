@@ -64,3 +64,42 @@ func TestPillWorkingControlsFitFromThePreview(t *testing.T) {
 		}
 	}
 }
+
+// TestPillWorkingStaysWhenCancelShows: once the work is slow × appears in room that
+// was kept for it, so the word and Use transcript stay where they were.
+func TestPillWorkingStaysWhenCancelShows(t *testing.T) {
+	for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+		for _, size := range previewSizes(kind) {
+			t.Run(fmt.Sprintf("%s/%s", kind, size.name), func(t *testing.T) {
+				a := previewSizeApp(t, kind, size, false)
+				now := time.Now()
+				s := session.Snapshot{ID: "working", Kind: kind, State: session.Recording, StartedAt: now, Partial: "Meet at three"}
+				snap(a, s)
+				drawPreview(a)
+				at := func(stopped time.Time) (word, button float32, cancel bool) {
+					s.State, s.CanSkip, s.StoppedAt = session.Composing, kind == store.KindTranscribe, stopped
+					snap(a, s)
+					tt := drawPreview(a)
+					w, ok := tt.Find(a.ov.projection.view.Pill.WorkingLabel)
+					if !ok {
+						t.Fatal("no working word")
+					}
+					b, ok := tt.Find(i18n.T("Use transcript"))
+					if ok != s.CanSkip {
+						t.Fatalf("Use transcript shows: %t", ok)
+					}
+					_, cancel = tt.Find(i18n.T("Cancel"))
+					return w.X, b.X, cancel
+				}
+				word, button, cancel := at(now)
+				slowWord, slowButton, slowCancel := at(now.Add(-pillSlowAfter - time.Second))
+				if cancel || !slowCancel {
+					t.Fatalf("Cancel shows: %t, then %t", cancel, slowCancel)
+				}
+				if word != slowWord || button != slowButton {
+					t.Errorf("the word moves from %.1f to %.1f, Use transcript from %.1f to %.1f", word, slowWord, button, slowButton)
+				}
+			})
+		}
+	}
+}

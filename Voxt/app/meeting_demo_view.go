@@ -137,7 +137,10 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 					})
 				})
 			case "settings":
-				settingsPage(c, *fixture.state.Settings, host, host.settingsDialogUI)
+				state := *fixture.state.Settings
+				sidebarFrame(c, &host.settingsNav, nil, nil, host, host, host, &host.navUI, func() {
+					settingsPage(c, state, host, host.settingsDialogUI)
+				})
 			case "meeting-settings":
 				ui.Scroll(c.Key("demo-meeting-settings")).Grow(1).Children(func() {
 					pageColumn(c).Children(func() {
