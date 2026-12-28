@@ -211,7 +211,7 @@ func settingsGroups() []struct {
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
 		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", labTasks, "sglive"}},
-		{i18n.T("Voice and AI"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
+		{i18n.T("ASR and LLM"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
 	}
@@ -363,7 +363,7 @@ func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewSt
 		if saved := state.SearchSectionStates[id]; saved.Choice != nil {
 			choice = saved.Choice
 		}
-		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting, func() { actions.navigate("/settings/shortcuts") })
+		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting)
 		labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
 	case labTasks:
 		settingGroup(c, "", func() {

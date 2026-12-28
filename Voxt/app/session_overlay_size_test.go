@@ -35,14 +35,34 @@ func TestOverlaySizeModeMatrix(t *testing.T) {
 					}
 					a.overlaySync()
 
+					previewH := layout.PillH
+					if liveLines {
+						previewH = layout.LiveH
+					}
+					if path.name == "selected-translation" && state == session.Composing {
+						if a.ov.mode != ovRecording || a.ov.h != previewH {
+							t.Errorf("selected translation: %s %d×%d, want the transcription preview at %d high", a.ov.mode, a.ov.w, a.ov.h, previewH)
+						}
+						if a.ov.projection.view.Pill.Title != "Translating" {
+							t.Errorf("selected translation title = %q, want Translating", a.ov.projection.view.Pill.Title)
+						}
+						return
+					}
+
 					switch state {
 					case session.Reading:
-						// Reading has no live ASR text: it must not open the
-						// one-line or wrapped live preview.
-						if a.ov.mode != ovRecording || a.ov.h != layout.PillH || a.ov.w > layout.LinesW {
-							t.Errorf("reading: %s %d×%d, want recording at most %d wide and %d high", a.ov.mode, a.ov.w, a.ov.h, layout.LinesW, layout.PillH)
+						// Translate and Rewrite reserve the live-lines preview before
+						// the selection arrives; the one-line layout stays compact.
+						if a.ov.mode != ovRecording || a.ov.h != previewH || a.ov.w > layout.LinesW {
+							t.Errorf("reading: %s %d×%d, want recording at most %d wide and %d high", a.ov.mode, a.ov.w, a.ov.h, layout.LinesW, previewH)
 						}
 					case session.Recording:
+						if path.name == "selected-translation" {
+							if a.ov.mode != ovRecording || a.ov.h != previewH {
+								t.Errorf("selected translation recording: %s %d×%d, want preview height %d", a.ov.mode, a.ov.w, a.ov.h, previewH)
+							}
+							break
+						}
 						if a.ov.mode != ovRecording || a.ov.h != layout.LiveH {
 							t.Errorf("recording: %s %d×%d, want recording %d high", a.ov.mode, a.ov.w, a.ov.h, layout.LiveH)
 						}

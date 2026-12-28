@@ -46,7 +46,7 @@ func TestMovedPages(t *testing.T) {
 func TestSidebarItems(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
-	for _, name := range []string{"Home", "History", "Features", "Notes", "Transcribe", "Translate", "Rewrite", "Meetings", "Tasks", "Across features", "Dictionary", "Snippets", "Settings"} {
+	for _, name := range []string{"Home", "History", "Features", "Notes", "Transcribe", "Translate", "Rewrite", "Meetings", "Vocode", "Across features", "Dictionary", "Snippets", "Settings"} {
 		if !hasExact(tt, name) {
 			t.Errorf("no %s: %q", name, tt.Texts())
 		}
@@ -65,7 +65,7 @@ func TestSettingsHoldLab(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 3000)
 	for section, names := range map[string][]string{
-		"transcribe":      {"AI polish", "When it polishes", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
+		"transcribe":      {"LLM polish", "When it polishes", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"translate":       {"Translate into", "Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"rewrite":         {"Let speech recognition use your dictionary terms", "Instructions", "Show the full text", "Test", "Then press a key"},
 		"meetings":        {"Offer to record", "Let speech recognition use your dictionary terms", "Correction", "Summary", "Show the full text", "Test"},

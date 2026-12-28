@@ -73,11 +73,9 @@ func (r *run) write(raw, selection string) {
 	kind := r.kindNow()
 	boxed := r.boxed()
 	if kind == store.KindRewrite {
-		// The box's own text and pictures, as they are now (the user
-		// typed and pasted while it recorded). They win over the
-		// clipboard's picture and the window's, which an empty box
-		// leaves to today's rule — the window's is shot only now, so
-		// that one that will not be sent is never taken.
+		// The box's own text and pictures are the only inputs a Rewrite
+		// sends. The automatic clipboard and window paths return without
+		// reading or capturing anything for Rewrite.
 		readBox := func(reviewed bool) bool {
 			if !boxed || cfg.BoxInput == nil {
 				return true
@@ -120,8 +118,8 @@ func (r *run) write(raw, selection string) {
 			}
 		}
 		if boxed && r.req.Text != nil && len(r.req.Images) == 0 && r.clip == nil && !automaticImageSuppressed {
-			// A send again (Text) with no pictures of its own keeps
-			// today's rule: the clipboard's picture, else the window's.
+			// A send again keeps the legacy hooks, which return without
+			// reading the clipboard or capturing the window for Rewrite.
 			r.readClipboardImage()
 			r.previewClip()
 		}

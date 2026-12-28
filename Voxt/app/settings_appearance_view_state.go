@@ -2,26 +2,31 @@ package main
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
+type sidebarSetting struct {
+	Path    string `json:"path"`
+	Title   string `json:"title"`
+	Visible bool   `json:"visible"`
+}
+
 type settingsAppearanceViewState struct {
-	Theme        int       `json:"theme"`
-	ThemeOptions []string  `json:"theme_options"`
-	ThemeValues  []string  `json:"theme_values"`
-	Scale        int       `json:"scale"`
-	ScaleOptions []string  `json:"scale_options"`
-	ScaleValues  []float64 `json:"scale_values"`
-	Font         int       `json:"font"`
-	FontOptions  []string  `json:"font_options"`
-	FontValues   []string  `json:"font_values"`
-	ReduceMotion bool      `json:"reduce_motion"`
-	Notes        bool      `json:"notes"` // the feature is on
-	Meetings     bool      `json:"meetings"`
-	// Features is the one data-driven list used by the sidebar switches.
-	Features []settingsAppearanceFeatureViewState `json:"features,omitempty"`
+	Theme        int                                  `json:"theme"`
+	ThemeOptions []string                             `json:"theme_options"`
+	ThemeValues  []string                             `json:"theme_values"`
+	Scale        int                                  `json:"scale"`
+	ScaleOptions []string                             `json:"scale_options"`
+	ScaleValues  []float64                            `json:"scale_values"`
+	Font         int                                  `json:"font"`
+	FontOptions  []string                             `json:"font_options"`
+	FontValues   []string                             `json:"font_values"`
+	ReduceMotion bool                                 `json:"reduce_motion"`
+	Features     []settingsAppearanceFeatureViewState `json:"features,omitempty"`
+	Sidebar      []sidebarSetting                     `json:"sidebar"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
 	Palette        string `json:"palette"`
@@ -40,22 +45,37 @@ type settingsAppearanceFeatureViewState struct {
 }
 
 func sidebarFeatureStates(translator *i18n.Translator, features settings.Features) []settingsAppearanceFeatureViewState {
-	ids := []string{"notes", "meetings", "tasks", "sglive"}
-	out := make([]settingsAppearanceFeatureViewState, 0, len(ids))
-	for _, id := range ids {
-		on := !slices.Contains(features.Hidden, id)
-		switch id {
-		case "tasks":
-			on = features.TasksOn
-		case "sglive":
-			on = features.SGLive.On
+	var out []settingsAppearanceFeatureViewState
+	for _, group := range navGroups {
+		if group.id != "Features" {
+			continue
 		}
-		out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, "/"+id), On: on})
+		for _, page := range group.pages {
+			id := strings.TrimPrefix(page.path, "/")
+			on := !features.IsHidden(id)
+			if id == "sglive" {
+				on = features.SGLive.On
+			}
+			out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, page.path), On: on})
+		}
 	}
 	return out
 }
 
 func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance, features settings.Features) settingsAppearanceViewState {
+	var sidebar []sidebarSetting
+	for _, group := range navGroups {
+		for _, page := range group.pages {
+			path := page.path
+			if !sidebarOptional(path) {
+				continue
+			}
+			sidebar = append(sidebar, sidebarSetting{
+				Path: path, Title: pageTitleFor(translator, path),
+				Visible: !features.IsHidden(path[1:]) && !slices.Contains(appearance.SidebarHidden, path[1:]),
+			})
+		}
+	}
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(themeOrder, appearance.Theme)),
 		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Pure black"), translator.T("Translucent")},
@@ -66,8 +86,7 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		FontOptions:  []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
 		FontValues:   slices.Clone(settings.FontPresets),
 		ReduceMotion: appearance.ReduceMotion,
-		Notes:        !features.IsHidden(settings.HideNotes),
-		Meetings:     !features.IsHidden(settings.HideMeetings),
+		Sidebar:      sidebar,
 		Features:     sidebarFeatureStates(translator, features),
 		Palette:      appearance.Palette, DefaultPalette: settings.DefaultPalette,
 	}

@@ -157,10 +157,15 @@ func buildSessionOverlayViewState(translator *i18n.Translator, input sessionOver
 }
 
 func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlayProjectionInput, now time.Time) sessionPillViewState {
+	selected := usesRecordingPreview(input.Snapshot)
 	snapshot := pillSessionFor(input.Snapshot, input.HideLiveText, input.PillNoteID, input.PillNoteText)
+	title := uitext.KindTitleFor(translator, snapshot.Kind)
+	if input.Mode == ovRecording && selected && snapshot.State != session.Reading && snapshot.State != session.Recording {
+		title = pillWorkingWord(translator, snapshot)
+	}
 	state := sessionPillViewState{
 		Kind:          string(snapshot.Kind),
-		Title:         uitext.KindTitleFor(translator, snapshot.Kind),
+		Title:         title,
 		WorkingLabel:  pillWorkingWord(translator, snapshot),
 		WaitingLabel:  uitext.WaitTextFor(translator, snapshot),
 		SceneText:     sessionMarked(input.SessionNumber, uitext.SceneShort(snapshot)),
@@ -178,6 +183,8 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 		CanSwitch:     snapshot.Switchable && snapshot.State == session.Recording,
 		CanThink:      input.CanThink,
 		CanSkip:       snapshot.State == session.Composing && snapshot.CanSkip,
+		ReadOnly:      snapshot.ReadOnly,
+		Replace:       snapshot.Replace,
 	}
 	state.LiveText, state.LiveHint = pillLineFor(translator, snapshot, now)
 	noted := input.PillNoteText != "" && input.PillNoteID == snapshot.ID && snapshot.State == session.Recording
@@ -475,8 +482,9 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 	}
 	input := sessionOverlayProjectionInput{
 		Snapshot: a.sess, Mode: mode,
-		HideLiveText: a.prefs.Overlay.HideLiveText, ShowTime: a.prefs.Overlay.ShowTime,
-		PillNoteID: a.pillNote.id, PillNoteText: a.pillNote.text, Notice: a.notice, SessionNumber: a.sessionNumber(),
+		HideLiveText: a.prefs.Overlay.HideLiveText || mode == ovRecording && usesRecordingPreview(a.sess) && !a.prefs.Overlay.LiveLines,
+		ShowTime:     a.prefs.Overlay.ShowTime,
+		PillNoteID:   a.pillNote.id, PillNoteText: a.pillNote.text, Notice: a.notice, SessionNumber: a.sessionNumber(),
 	}
 	a.pillExtras(&input)
 	if input.Mode == ovRecording || input.Mode == ovWorking {

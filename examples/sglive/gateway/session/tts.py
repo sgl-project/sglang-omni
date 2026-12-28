@@ -250,9 +250,15 @@ class SpeechSynthesizer:
             )
             return state.speech_id if is_audible else None
 
-    async def speak(self, text: str, kind: SpeechKind) -> int | None:
+    async def speak(
+        self,
+        text: str,
+        kind: SpeechKind,
+        *,
+        confirmation: asyncio.Future[bool] | None = None,
+    ) -> int | None:
         text = text.strip()
-        if not text:
+        if not text or (confirmation is not None and confirmation.done()):
             return None
         else:
             self.speech_generation += 1
@@ -264,8 +270,10 @@ class SpeechSynthesizer:
                     record_interruption=False,
                     stop_queued_audio=True,
                 )
-                # A newer reply, barge-in or stop can arrive while we wait for the previous audio to stop.
-                if self.speech_generation != started_generation:
+                # Note (Zihao Wang): answering the prompt while the previous audio stops need not start a new reply.
+                if self.speech_generation != started_generation or (
+                    confirmation is not None and confirmation.done()
+                ):
                     return None
                 else:
                     self.next_speech_id += 1

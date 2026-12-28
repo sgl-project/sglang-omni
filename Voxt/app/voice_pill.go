@@ -21,7 +21,7 @@ func voiceFace(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 }
 
 // voiceFaceFill is the face's colour at the overlay's opacity alpha.
-func voiceFaceFill(t *ui.Theme, alpha float32) ui.Color { return popAt(sessionCardColors(t), alpha) }
+func voiceFaceFill(t *ui.Theme, alpha float32) ui.Color { return popAt(tok(t), alpha) }
 
 // pillName is the mode's name after its icon: dim while it starts (the
 // starting icon says what it waits for); named for a screen reader as the

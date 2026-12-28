@@ -63,6 +63,20 @@ class Turn:
 TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
 
 
+@dataclass
+class ModelTiming:
+    started: float
+    first_text_ms: float | None = None
+    usage: dict | None = None
+
+    def text_received(self) -> None:
+        if self.first_text_ms is None:
+            self.first_text_ms = (time.monotonic() - self.started) * 1000
+
+
+MODEL_TIMING: ContextVar[ModelTiming | None] = ContextVar("MODEL_TIMING", default=None)
+
+
 def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) -> None:
     """Names the model calls that follow in this task, and in the tasks it starts, after one turn: the client's
     request when it sent an id, so its client can find them."""
@@ -71,7 +85,7 @@ def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) 
 
 @asynccontextmanager
 async def model_call(kind: str) -> AsyncIterator[str]:
-    """Gives one request to a model server its id, then records the request with its send and end times.
+    """Gives one request to a model server its id, then records the request with its send and end times and how it ended.
 
     The times are wall-clock nanoseconds, the clock of the sglang-omni request profiler, so the server's own
     records of the request can be found by its id and lined up with the gateway's.
@@ -80,9 +94,20 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     # SGLang refuses a rid in use, and another gateway may send the same client id to one server.
     call_id = f"{turn.id if turn else 'gateway'}-{kind}-{uuid.uuid4().hex[:12]}"
     sent_ns = time.time_ns()
+    # A cancelled call, as for speech that went on or a step whose stream was left, ends before the server's answer.
+    outcome = "returned"
+    timing = ModelTiming(time.monotonic())
+    token = MODEL_TIMING.set(timing)
     try:
         yield call_id
+    except (asyncio.CancelledError, GeneratorExit):
+        outcome = "cancelled"
+        raise
+    except BaseException:
+        outcome = "raised"
+        raise
     finally:
+        MODEL_TIMING.reset(token)
         if turn is not None:
             await turn.emit(
                 {
@@ -92,6 +117,12 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "kind": kind,
                     "sent_ns": sent_ns,
                     "ended_ns": time.time_ns(),
+                    "outcome": outcome,
+                    "sent_monotonic_ns": int(timing.started * 1e9),
+                    "ended_monotonic_ns": time.monotonic_ns(),
+                    "elapsed_ms": (time.monotonic() - timing.started) * 1000,
+                    "first_text_ms": timing.first_text_ms,
+                    "usage": timing.usage,
                 }
             )
         else:

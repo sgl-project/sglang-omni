@@ -242,7 +242,7 @@ func pillSceneLabel(pill *sessionPillViewState) string {
 
 // The same + on both cards opens a choice without switching sessions.
 func sessionAddMenu(c *ui.Context, open *bool, actions sessionRowActions, enabled bool) {
-	k := sessionCardColors(c.Theme())
+	k := tok(c.Theme())
 	size, glyph := float32(sessionChipH), float32(12)
 
 	if !enabled {

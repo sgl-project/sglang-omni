@@ -142,10 +142,10 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `appearance.rail` | bool | `false` | `true` shows the sidebar as icons only | The sidebar’s own button |
 | `appearance.railChosen` | bool | `false` | the user chose names and icons | The sidebar’s own button |
-| `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Settings → Appearance → Features in the sidebar (`notes`, `transcribe`, `translate`, `rewrite`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Shortcuts and saved data stay available. Pending approvals and an open SGLive bar temporarily restore their links. |
+| `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Settings → Appearance → Features in the sidebar (`notes`, `transcribe`, `translate`, `rewrite`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Hiding a link preserves shortcuts and saved data. Use Enable or disable features in the picker to switch off a feature. Pending approvals and an open SGLive bar temporarily restore their links. |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |
-| `appearance.homeStatsRange` | string | absent (last 30 days) | Character count for the last 7 days (`7d`), 30 days (empty), 90 days (`90d`) or all recorded days (`all`), including today. The calendar, other metrics and share cards keep their own ranges. | Home → Activity → click the period beside the count |
+| `appearance.homeStatsRange` | string | absent (last 30 days) | Saved period from the previous calendar. The embedded share card uses its own totals. | No control on Home |
 | `appearance.homeHidden` | array of strings | absent | Suggestions closed on Home, for example `"meetings"` | Home: the × of a suggestion |
 
 ### Privacy (Settings → Privacy)
@@ -155,9 +155,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepHistory` | bool | `true` | History and storage → Keep a history |
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
-| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | In this file only (legacy; no Settings switch) |
-| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | In this file only (legacy; no Settings switch) |
-| `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | In this file only: Settings → How it works lists it once changed, and puts it back |
+| `privacy.sendWindow` | bool | `false` | Deprecated and ignored. No feature captures or attaches a window screenshot automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. Rewrite never reads the clipboard automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImageWithSelection` | bool | `false` | Deprecated and ignored. A selection's image is not attached to a Rewrite automatically | No effect; kept for older settings documents |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
 
@@ -313,7 +313,7 @@ Settings → Shortcuts → presets set the four main shortcuts at once; no field
 
 | Path | Type | Default | On the page |
 |---|---|---|---|
-| `features.tasksOn` | boolean | `true`; there is no switch in the window. `false`, read when Voxt starts, hides Tasks without deleting history or preferences. Voxt uses a signed DeepSeek Harness 0.3.0-rc.5 or later directly. If its version is unrecognized, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
+| `features.tasksOn` | boolean | `true`; Settings → Appearance → Features in the sidebar → Enable or disable features → Vocode. `false` disables Vocode without deleting history or preferences. Voxt uses a signed DeepSeek Harness 0.3.0-rc.5 or later directly. If its version is unrecognized, choose Install for Voxt to install a separate signed copy under the Voxt data directory in `harness/desktop/<version>`. This leaves the shared app unchanged. |
 | `features.sessionsOn` | boolean | `false`: no session row on the cards, no session list in the menu bar menu, and the session shortcuts do nothing (sessions are an experiment). While on with `privacy.keepHistory` on, the session list is kept over a restart in the database's `sessions` document; with history off it is not saved | Settings → Experiments → Sessions |
 | `features.sessions` | array of 4 shortcuts: Go to session 1, 2, 3 (go to that session when it exists; set only in the settings file, the page lists Next session alone), then Next session (the next one in the list, around) | `[{"keys": ""}, {"keys": ""}, {"keys": ""}, {"keys": "Option+Tab", "trigger": "tap"}]` (tap only; `"keys": ""` = that shortcut off) | In this file only |
 | `tuning.asr.piecesAfterSec`, `tuning.asr.pieceMinSec`, `tuning.asr.pieceMaxSec`, `tuning.asr.earlyPiecesAfterSec`, `tuning.asr.earlyPieceMinSec`, `tuning.asr.earlyPieceMaxSec`, `tuning.asr.pauseMinMS` | integers | absent or `0`: the speech model's own (60, 20, 45 s; early 20, 10, 25 s; 300 ms). Below zero is `0`; a shortest piece not below the longest keeps the model's range | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -539,7 +539,6 @@ These are only in the settings file: every setting taken out of the window is he
 |---|---|---|
 | `general.copyResult` | Also copy the result to the clipboard | `false` |
 | `general.closeToTray` | Keep running when the window closes | `true` |
-| `privacy.sendClipboardImageWithSelection` | Send selected text and a copied picture together | `false` |
 | `privacy.historySelection` | Programs that read the history also get the text you selected | `false` |
 | `history.keepCount` | Most entries kept for each feature | `0` (no limit); `50`, `100`, `300`, `500`, `1000` |
 | `models.llmWait` | Longest wait for the LLM service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
@@ -561,7 +560,7 @@ These are only in the settings file: every setting taken out of the window is he
 | `features.rewrite.polishInstruction` | Polish what you say to Rewrite | `true` |
 | `features.meeting.presentationSeconds` | Longest caption in Subtitles | `0` (3); `3`, `5`, `8` |
 | `features.translate.fallback` | Translate asks first | `""` (none); a language model id |
-| `features.tasksOn` | Show Tasks | `true`; `false` hides Tasks after a restart |
+| `features.tasksOn` | Vocode | `true`; `false` disables Vocode |
 | `features.cardSizes` | Size a card opens at | `{}`; `transcribe`, `translate`, `rewrite` → `0` small to `3` fill |
 | `features.sessions` | Shortcuts of sessions 1 to 3 | four shortcuts; the first three are only here |
 | `features.meeting.powerSavingModel` | Model of power-saving meetings | `""` (`ane.cohere-2b`); `ane.cohere-nano` |

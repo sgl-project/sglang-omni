@@ -21,7 +21,9 @@ import json
 import os
 import re
 import time
+from collections.abc import Coroutine, Mapping
 
+import websockets
 from gateway.config import settings
 from gateway.front_hooks import FrontHooks
 from gateway.session.memory import EventKind
@@ -717,13 +719,27 @@ class SophonFront(FrontHooks):
 
     # brain: Sophon's tool calls.
 
-    async def on_call(self, event: dict) -> None:
-        """Sophon decided what the user wants; every call gets exactly one result."""
+    def on_call(self, event: Mapping[str, object]) -> Coroutine[None, None, None]:
+        """Bind the call to the voice connection and confirmation present at receipt."""
+        return self.handle_call(event, self.gateway.front, self.gateway.pending_confirm)
+
+    async def handle_call(
+        self,
+        event: Mapping[str, object],
+        voice_connection: websockets.ClientConnection | None,
+        pending: asyncio.Future[bool] | None,
+    ) -> None:
         gateway = self.gateway
         call_id, name = event.get("call_id", ""), event.get("name", "")
-        pending = gateway.pending_confirm
         response_id = event.get("response_id")
-        if response_id in gateway.cancelled_response_ids:
+        if (
+            voice_connection is None
+            or voice_connection is not gateway.front
+            or (response_id is not None and not isinstance(response_id, str))
+            or response_id in gateway.cancelled_response_ids
+            or not isinstance(call_id, str)
+            or not isinstance(name, str)
+        ):
             return
         else:
             pass
@@ -740,7 +756,10 @@ class SophonFront(FrontHooks):
         await gateway.broadcast(
             {"type": "sophon_call", "name": name, "arguments": args}
         )
-        if response_id in gateway.cancelled_response_ids:
+        if (
+            voice_connection is not gateway.front
+            or response_id in gateway.cancelled_response_ids
+        ):
             return
         else:
             pass
@@ -768,21 +787,39 @@ class SophonFront(FrontHooks):
         elif name == "answer_confirmation":
             approve = args.get("approve")
             if isinstance(approve, bool):
-                output, spoken = await self.answer_confirmation(approve, pending)
+                output, spoken = await self.answer_confirmation(
+                    approve, pending, voice_connection, response_id
+                )
             else:
                 # Only a real true confirms: "false" or "no" as a string must not run the submit.
                 output, spoken = NOT_BOOLEAN, None
+            if (
+                voice_connection is not gateway.front
+                or response_id in gateway.cancelled_response_ids
+            ):
+                return
+            else:
+                pass
             gateway.release()
         else:
             output, spoken = f"没有 {name} 这个工具。", None
             # The executor must not stay paused on a call that decides nothing.
             gateway.release()
-        await self.send(tool_result(call_id, output))
-        if spoken:
+        if voice_connection is not gateway.front:
+            return
+        else:
+            await self.send(tool_result(call_id, output))
+        if spoken and voice_connection is gateway.front:
             await self.send(say(spoken))
+        else:
+            pass
 
     async def answer_confirmation(
-        self, approve: bool, pending: asyncio.Future[bool] | None
+        self,
+        approve: bool,
+        pending: asyncio.Future[bool] | None,
+        voice_connection: websockets.ClientConnection,
+        response_id: str | None,
     ) -> tuple[str, str | None]:
         gateway = self.gateway
         if pending is None or pending.done() or gateway.pending_confirm is not pending:
@@ -798,6 +835,13 @@ class SophonFront(FrontHooks):
                 # Voice after a call made in a pause: the user went on. Seen here too, because a microphone turned off drops the utterance without the silence that ends it.
                 spoke_on = spoke_on or (self.decided and gateway.silence_s == 0)
                 await asyncio.sleep(UTTERANCE_POLL_S)
+                if (
+                    voice_connection is not gateway.front
+                    or response_id in gateway.cancelled_response_ids
+                ):
+                    return NO_CONFIRMATION, None
+                else:
+                    pass
             # The utterance also ends without its silence when the microphone is turned off: its words were said.
             self.utterance_closed.set()
             if spoke_on or not self.decided or self.called_at != called_at:
@@ -853,11 +897,18 @@ class SophonFront(FrontHooks):
         """The call is answered at once (handed off), so Sophon stays free to hear "确认", "停" or a change of plan; the
         outcome is spoken with sglang.say when the executor finishes."""
         gateway = self.gateway
+        voice_connection = gateway.front
         if not instruction:
             await self.send(tool_result(call_id, "没有收到要做的事。"))
-            await self.send(say("没有收到要做的事。"))
             # The executor must not stay paused on a call that starts nothing.
-            gateway.release()
+            if voice_connection is gateway.front:
+                await self.send(say("没有收到要做的事。"))
+                if voice_connection is gateway.front:
+                    gateway.release()
+                else:
+                    pass
+            else:
+                pass
             return
         if self.running():
             # The task this one replaces is stopped first. begin_task then takes over without waiting, so the
@@ -865,7 +916,9 @@ class SophonFront(FrontHooks):
             # The gateway counts a stop that ends a task for good as soon as it is asked for, before the browser has stopped loading.
             stops = gateway.stop_generation
             await gateway.stop("superseded", self.last_speech_end)
-            if gateway.stop_generation != stops:
+            if voice_connection is not gateway.front:
+                return
+            elif gateway.stop_generation != stops:
                 # The user stopped everything while the old task was unwinding: the new one does not start.
                 await self.send(tool_result(call_id, STOPPED_BEFORE_START))
                 return

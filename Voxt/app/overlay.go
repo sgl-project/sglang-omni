@@ -115,12 +115,7 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	theme := overlayTheme(layoutState.Palette, layoutState.DarkFace)
-	if state.Mode == ovAnswer {
-		theme = sessionCardTheme(layoutState.Palette, layoutState.DarkFace)
-		theme.Scrollbar = ui.Transparent // long answers fade at the foot (cardFade)
-	}
-	context.SetTheme(theme)
+	context.SetTheme(sessionCardTheme(layoutState.Palette, layoutState.DarkFace, layoutState.BlackFace, state.Mode == ovAnswer))
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -146,7 +141,7 @@ func sessionOverlayView(
 	root.Children(func() {
 		switch state.Mode {
 		case ovAnswer:
-			face := overlaySurface(ui.Column(context.Key("ov-face")).Fill(), sessionCardColors(context.Theme()), layoutState.Radius, layoutState.Alpha)
+			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha)
 			hover := face.Hovered()
 			drawn := layoutState
 			drawn.Height, drawn.Moving = paperFace(context, face, &local.Overlay.face, state.SessionID, layoutState.Width, layoutState.Height,
@@ -173,32 +168,8 @@ func sessionOverlayView(
 	})
 }
 
-func sessionCardTheme(palette string, dark bool) *ui.Theme {
-	// The original overlay had neutral faces and an accent only on controls.
-	t := overlayThemeMode(palette, dark, dark)
-	if palette == "" || palette == defaultPalette {
-		accent := ui.Hex("#0A78F2")
-		if dark {
-			accent = ui.Hex("#2BB3A3")
-		}
-		k := *tok(t)
-		k.Accent = accent
-		styleThemeTokens(t, &k)
-	}
-	return t
-}
-
-func sessionCardColors(t *ui.Theme) *tokens {
-	k := *tok(t)
-	k.Pop = ui.RGB(250, 250, 252)
-	k.PopLine = ui.RGBA(0, 0, 0, .10)
-	if t.Dark {
-		k.Pop = ui.RGB(22, 22, 26)
-		k.PopLine = ui.RGBA(255, 255, 255, .12)
-	}
-	return &k
-}
-
+// overlayTheme is the overlays' theme, whatever the window's: the same
+// colours (ui_tokens.go), in the appearance dark says (settings.Overlay.Dark).
 func overlayTheme(palette string, dark bool) *ui.Theme {
 	return overlayThemeMode(palette, dark, false)
 }

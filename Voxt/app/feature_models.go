@@ -37,7 +37,7 @@ func featureModelStatusLine(c *ui.Context, state *featureModelStatusViewState, a
 
 func polishSetting(c *ui.Context, state *featureCleanupViewState, actions featureActions) {
 	enhance := state.Enhance
-	title := i18n.T("AI polish")
+	title := i18n.T("LLM polish")
 	settingRowNoteTip(c, "tr-enhance", title, i18n.T("Your LLM service tidies the text. If it’s slow or fails, your words are typed as heard. Esc stops waiting"), i18n.T("Removes ums and false starts, adds punctuation"), func() {
 		if toggle(c.Key("tr-enhance-switch"), &enhance).Label(title).Changed() {
 			actions.setFeatureEnhance(enhance)

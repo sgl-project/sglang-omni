@@ -110,6 +110,8 @@ class Routing:
     listen_ahead: ListenAhead | None
     speech: list[bytes]
     pending_audio: bytes
+    speech_caption: int | None = None
+    pending_caption: tuple[asyncio.Task, dict] | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -785,6 +787,7 @@ class Routing:
                 }
             )
         finally:
+            self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
             else:
@@ -914,9 +917,27 @@ class Routing:
             pass
         return {"action": "look" if verdict == "change" else verdict}
 
+    def transcript(self, text: str, partial: bool) -> dict:
+        event = {"type": "user_text", "text": text, "partial": partial}
+        # A stop heard on its own does not include the carried audio.
+        if (
+            not partial
+            and self.pending is asyncio.current_task()
+            and self.pending_text is None
+            and self.speech_caption is not None
+            and not is_stop(text)
+        ):
+            event["caption_id"] = self.speech_caption
+        return event
+
+    def clear_pending_caption(self) -> None:
+        if self.pending_caption and self.pending_caption[0] is asyncio.current_task():
+            self.pending_caption = None
+
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
-            await self.broadcast({"type": "user_text", "text": text, "partial": False})
+            self.clear_pending_caption()
+            await self.broadcast(self.transcript(text, False))
 
     async def route_utterance(
         self,
@@ -930,14 +951,19 @@ class Routing:
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
+        if DESKTOP and stopping and from_text:
+            await self.stop("voice", since, typed_stop=text)
+            return
         partial = not final.is_set() and not stopping
         progress = (
             self.held_progress
             if not stopping and question_id is None and REQUEST_ID.get() is None
             else None
         )
-        transcript = {"type": "user_text", "text": text, "partial": partial}
+        transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
+            if partial and not DESKTOP and self.pending is asyncio.current_task():
+                self.pending_caption = self.pending, self.transcript(text, False)
             await self.broadcast(transcript)
         else:
             pass
@@ -1201,6 +1227,7 @@ class Routing:
             if (
                 SPECULATE
                 and not CLIENT
+                and not (MACOS and self.listen_ahead)
                 and progress is None
                 and instant(text) is None
                 and not is_busy
@@ -1291,6 +1318,8 @@ class Routing:
                     route = {"action": "look"}
                 else:
                     pass
+                if MACOS and route["action"] != "look":
+                    self.close_screen()
                 if (
                     route["action"] not in ("look", "stop")
                     and self.judging is asyncio.current_task()
@@ -1314,8 +1343,17 @@ class Routing:
                 # A late reply after cancellation must not wait for a discarded utterance.
                 if self.pending is not asyncio.current_task():
                     return
+                route_ready_ns = time.monotonic_ns()
                 route_ms = (time.perf_counter() - started) * 1000
                 self.record("route_ms", route_ms)
+                await self.broadcast(
+                    {
+                        "type": "routing_timing",
+                        "elapsed_ms": route_ms,
+                        "started_ns": route_ready_ns - int(route_ms * 1e6),
+                        "completed_ns": route_ready_ns,
+                    }
+                )
                 if progress is not None:
                     await self.broadcast(transcript)
                     if self.pending is not asyncio.current_task():
@@ -2096,69 +2134,6 @@ class Routing:
                     raise Unanswered(message)
                 elif outcome != "done":
                     raise PlaywrightError(message)
-            elif MACOS:
-                if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
-                    return
-                try:
-                    await page.act(
-                        target,
-                        action,
-                        may_act=self.executor.may_act,
-                        stopped=self.executor.stopped,
-                        expected_hits=self.executor.approved_desktop_hits,
-                        expected_text_focus=self.executor.approved_desktop_text_focus,
-                        accept_rebuilt_field=self.executor.approved_rebuilt_field,
-                    )
-                except Unanswered as exc:
-                    # Note (Jiaxin Deng): a slow app still comes to the front by itself; unanswered typing stays an error.
-                    if kind != "open_app":
-                        raise
-                    result = {"status": "uncertain", "message": str(exc)}
-            elif kind == "type_text":
-                if not DESKTOP:
-                    executor = self.executor
-                    target = executor.tabs.typing_target
-                    # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
-                    try:
-                        async with asyncio.timeout(0.6):
-                            while executor.may_act.is_set():
-                                try:
-                                    focused = await executor.read_pressed(
-                                        "e=>[!!e&&!e.matches('body,html')]"
-                                    )
-                                except PlaywrightError:
-                                    focused = []
-                                if focused == [True]:
-                                    break
-                                else:
-                                    await asyncio.sleep(0.02)
-                    except TimeoutError:
-                        pass
-                    while not executor.may_act.is_set():
-                        await executor.may_act.wait()
-                    if executor.stopped.is_set():
-                        return
-                    pending = executor.untyped_dictation
-                    executor.untyped_dictation = None
-                    if executor.tabs.typing_target != target or (
-                        pending and pending[0] != target
-                    ):
-                        self.typed_target = None
-                        answer = (
-                            "页面变了，这句没有输入。"
-                            if CJK_CHARACTER.search(action["text"])
-                            else "The page changed. This sentence was not typed."
-                        )
-                        result = {"status": "failed", "message": answer}
-                if result["status"] == "succeeded":
-                    await self.executor.enter_text(action["text"])
-            elif kind == "press_key":
-                if key_target is not None and key_target != self.tabs.typing_target:
-                    raise PlaywrightError("The page changed before the dictation key")
-                async with released_on_cancel(page):
-                    await press_shortcut(page, action["key"])
-            elif kind == "open_app":
-                await page.open_app(action["name"])
             elif kind in ("set_system_volume", "adjust_system_volume"):
                 volume_percent = page.set_system_volume(
                     action["percent"], relative=kind == "adjust_system_volume"
@@ -2180,6 +2155,76 @@ class Routing:
                         if muted
                         else "System audio is unmuted."
                     )
+            elif MACOS:
+                if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
+                    return
+                try:
+                    await page.act(
+                        target,
+                        action,
+                        may_act=self.executor.may_act,
+                        stopped=self.executor.stopped,
+                        expected_hits=self.executor.approved_desktop_hits,
+                        expected_text_focus=self.executor.approved_desktop_text_focus,
+                        accept_rebuilt_field=self.executor.approved_rebuilt_field,
+                    )
+                except Unanswered as exc:
+                    # Note (Jiaxin Deng): a slow app still comes to the front by itself; unanswered typing stays an error.
+                    if kind != "open_app":
+                        raise
+                    result = {"status": "uncertain", "message": str(exc)}
+            elif kind == "type_text":
+                executor = self.executor
+                try:
+                    if not DESKTOP:
+                        target = executor.tabs.typing_target
+                        # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+                        try:
+                            async with asyncio.timeout(0.6):
+                                while executor.may_act.is_set():
+                                    try:
+                                        focused = await executor.read_pressed(
+                                            "e=>[!!e&&!e.matches('body,html')]"
+                                        )
+                                    except PlaywrightError:
+                                        focused = []
+                                    if focused == [True]:
+                                        break
+                                    else:
+                                        await asyncio.sleep(0.02)
+                        except TimeoutError:
+                            pass
+                        while not executor.may_act.is_set():
+                            await executor.may_act.wait()
+                        if executor.stopped.is_set():
+                            return
+                        pending = executor.untyped_dictation
+                        executor.untyped_dictation = None
+                        if executor.tabs.typing_target != target or (
+                            pending and pending[0] != target
+                        ):
+                            self.typed_target = None
+                            answer = (
+                                "页面变了，这句没有输入。"
+                                if CJK_CHARACTER.search(action["text"])
+                                else "The page changed. This sentence was not typed."
+                            )
+                            result = {"status": "failed", "message": answer}
+                    if result["status"] == "succeeded":
+                        await executor.enter_text(action["text"])
+                finally:
+                    # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
+                    if executor.handles:
+                        await asyncio.shield(executor.release())
+                    else:
+                        pass
+            elif kind == "press_key":
+                if key_target is not None and key_target != self.tabs.typing_target:
+                    raise PlaywrightError("The page changed before the dictation key")
+                async with released_on_cancel(page):
+                    await press_shortcut(page, action["key"])
+            elif kind == "open_app":
+                await page.open_app(action["name"])
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(
@@ -2219,6 +2264,7 @@ class Routing:
                 "model_ms": route_ms,
                 "exec_ms": (time.perf_counter() - started) * 1000,
                 "prompt_tokens": None,
+                **({"native_dispatch": page.dispatch_timing} if MACOS else {}),
                 **result,
             }
         )

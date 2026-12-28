@@ -39,6 +39,7 @@ type taskPanelActions interface {
 type taskPanelLook struct {
 	Palette string
 	Dark    bool // the dark face, or the light one
+	Black   bool // settings.Appearance.Theme == black
 	Radius  float32
 	Alpha   float32
 	Motion  bool
@@ -53,7 +54,7 @@ func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanel
 }
 
 func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look taskPanelLook) {
-	c.SetTheme(sessionCardTheme(look.Palette, look.Dark))
+	c.SetTheme(sessionCardTheme(look.Palette, look.Dark, look.Black, true))
 	defer c.Root().Background(ui.Transparent)
 	if !look.Motion {
 		c.DisableAnimations()
@@ -64,7 +65,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 	if state.Ticking {
 		c.After(time.Second) // the times
 	}
-	k := sessionCardColors(c.Theme())
+	k := tok(c.Theme())
 	// note (Xinhao Tan): as wide as the widest face, not the window, or a capsule measures no wider than the window it is drawn in.
 	ui.Column(c).Width(float32(max(panelCardW, state.Width)) + 2*layout.Pad).FillHeight().Padding(layout.Pad).AlignItems(ui.Start).Children(func() {
 		// MyGo sends each press to the innermost interactive element. Tabs
@@ -98,7 +99,7 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 				actions.toggleTaskPanelAfterFrame()
 			}
 		} else {
-			face = overlaySurface(ui.Column(c.Key("panel-face")).Shrink(0), k, look.Radius, look.Alpha).Size(float32(state.Width), float32(state.Height)).
+			face = voiceFace(c, ui.Column(c.Key("panel-face")).Shrink(0), look.Radius, look.Alpha).Size(float32(state.Width), float32(state.Height)).
 				Padding(0, 18, 14, 18).Gap(10)
 			if len(state.Sessions) > 0 {
 				face.Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8)
@@ -254,7 +255,7 @@ func panelCard(c *ui.Context, state *taskPanelViewState, actions taskPanelAction
 			taskFollowUpControls(c, &state.Draft, actions, local.draft)
 			d := &state.Draft
 			if task.CanContinue && task.Tone == toneStop && !task.HasDraft && !d.Sending && !d.Recognizing &&
-				(d.Voice == nil || !d.Voice.Recording) && local.draft == "" && ui.Button(c.Key("resume"), i18n.T("Resume task")).Clicked() {
+				(d.Voice == nil || !d.Voice.Recording) && local.draft == "" && cardPrimary(c.Key("resume"), i18n.T("Resume task"), true) {
 				actions.continueTask(task.ID)
 			}
 		})
@@ -285,7 +286,7 @@ func taskDraftField(c *ui.Context, draft *taskDraftViewState, placeholder string
 	ready := draft.Ready && strings.TrimSpace(local.draft) != ""
 	var field ui.Element
 	if draft.Voice != nil {
-		field = ui.TextAreaBase(c.Key("draft"), &local.draft).FontSize(17).TextColor(ovCardText(c)).Lines(2, 3)
+		field = ui.TextAreaBase(c.Key("draft"), &local.draft).FontSize(layout.CardTextSize).TextColor(ovCardText(c)).Lines(2, 3)
 		if draft.To == "" {
 			field.Grow(1).MinHeight(0)
 		} else {
@@ -379,10 +380,7 @@ func taskStopButton(c *ui.Context) bool {
 }
 
 func taskSendButton(c *ui.Context, draft *taskDraftViewState, ready bool) bool {
-	if draft.Voice != nil {
-		return cardPrimary(c.Key("send"), i18n.T("Send"), ready)
-	}
-	return primaryButton(c.Key("send"), i18n.T("Send")).Disabled(!ready).Clicked()
+	return cardPrimary(c.Key("send"), i18n.T("Send"), ready)
 }
 
 // Stop only ends recording. The user reviews the draft before sending.
@@ -435,7 +433,7 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 
 func panelRequest(c *ui.Context, text string, k *tokens) ui.Element {
 	return ui.Box(c).AlignSelf(ui.End).MaxWidthPercent(94).Padding(7, 12).Radius(12).Background(k.AccentSoft).Children(func() {
-		ui.Text(c, text).FontSize(15).TextColor(k.Text).Selectable()
+		ui.Text(c, text).FontSize(layout.BubbleTextSize).FontWeight(500).TextColor(k.Text).Selectable()
 	})
 }
 
