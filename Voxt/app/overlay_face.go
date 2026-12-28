@@ -32,9 +32,23 @@ func ovLight(c *ui.Context) bool { return !c.Theme().Dark }
 const ovBadgeD = layout.RowH - 2
 
 // faceStyle gives e, the face, its radius and translucent fill, hairline and
-// shadow. Give it children.
+// shadow. Give it children. Reduce Transparency makes the same face opaque.
 func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
+	if c.Preferences().ReduceTransparency {
+		alpha = 1
+	}
 	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha)
+}
+
+// sessionCardTheme is the one appearance source shared by the transcription,
+// translation, Rewrite and Vocode cards. hideScrollbar is for cards that fade
+// overflowing content instead; the live recording preview keeps its scrollbar.
+func sessionCardTheme(palette string, dark, black, hideScrollbar bool) *ui.Theme {
+	theme := overlayThemeMode(palette, dark, black)
+	if hideScrollbar {
+		theme.Scrollbar = ui.Transparent
+	}
+	return theme
 }
 
 // The session overlay fills its window. The task panel sizes its window to the content.
