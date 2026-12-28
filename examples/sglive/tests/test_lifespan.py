@@ -377,6 +377,29 @@ def test_desktop_normal_shutdown_preserves_order(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("profile", [False, True])
+@pytest.mark.parametrize("headed", [False, True])
+def test_only_a_visible_browser_is_drawn_at_the_scale_of_its_screenshots(
+    monkeypatch: pytest.MonkeyPatch, headed: bool, profile: bool
+) -> None:
+    async def run() -> None:
+        order: list[str] = []
+        setup_gateway(monkeypatch, order)
+        stub_playwright(monkeypatch, order, headed=headed, profile=profile)
+        async with server.lifespan(server.app):
+            driver = await server.async_playwright().start()
+        launch = (
+            driver.chromium.launch_persistent_context
+            if profile
+            else driver.chromium.launch
+        )
+        launch.assert_awaited_once()
+        arguments = launch.await_args.kwargs["args"]
+        assert ("--force-device-scale-factor=1" in arguments) is headed
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("failing", [None, "stop", "context", "playwright"])
 def test_browser_normal_shutdown_order_and_cleanup_resilience(
     monkeypatch: pytest.MonkeyPatch, failing: str | None
