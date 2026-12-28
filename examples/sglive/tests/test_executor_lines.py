@@ -680,6 +680,39 @@ def test_a_highlight_cannot_override_the_requested_option(
     )
 
 
+@pytest.mark.parametrize("opening", ["click 156 150 Month", "click 40 24 Open"])
+def test_dropdown_close_keeps_enter_away_from_the_next_button(
+    monkeypatch: pytest.MonkeyPatch, opening: str
+) -> None:
+    """Tab closed the picker onto Pay, and Enter activated Pay."""
+    page_html = (
+        "<script>document.onkeyup=e=>{if(e.key==='Escape'&&!month.selectedIndex)month.remove()}</script>"
+        '<button style="position:absolute;left:10px;top:5px;width:80px;height:30px" onclick="month.showPicker()" onblur="if(!month.selectedIndex)month.remove()">Open</button>'
+        '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
+        "<option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>"
+        '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
+        "onclick=\"document.title+='Pay'\">Pay</button>"
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == ""
+        assert await page.locator("select").input_value() == "July"
+
+    run_script(
+        monkeypatch,
+        [
+            opening,
+            "select 156 150 July",
+            "key Enter",
+            "key Escape",
+            "key Enter",
+            "done",
+        ],
+        check,
+        page_html,
+    )
+
+
 @pytest.mark.parametrize(
     "option,selected",
     [("large.", "Large"), ("Large。", "Large"), ("Inc.", "Inc."), ("Inc", "Inc")],
@@ -1399,6 +1432,31 @@ def test_type_replaces_and_append_adds_at_the_end(
     run_script(monkeypatch, [lines, "done"], check, html)
 
 
+@pytest.mark.parametrize("field", ["<input type=number>", "<textarea></textarea>"])
+def test_type_replaces_text_when_the_page_handles_select_all(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """A page shortcut kept the old amount, so typing 3 into a field showing 15 entered 153."""
+    content = (
+        field
+        + """<script>
+    const amount = document.querySelector('input,textarea');
+    amount.value = '15';
+    amount.focus();
+    document.onkeydown = event => {
+      if (event.key === 'a' && (event.ctrlKey || event.metaKey)) event.preventDefault();
+    };
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.input_value("input,textarea") == "3"
+
+    run_script(monkeypatch, ["type 3", "done"], check, content)
+
+
 def test_number_field_keeps_both_minus_signs_on_tab(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1409,6 +1467,28 @@ def test_number_field_keeps_both_minus_signs_on_tab(
     html = """<input id=amount type=number step=any onchange="window.saved=this.valueAsNumber">
     <input><script>amount.focus()</script>"""
     run_script(monkeypatch, ["type −2\nappend e−3\nkey Tab\n", "done"], check, html)
+
+
+@pytest.mark.parametrize("command", ["type 12,50", "append ,50"])
+def test_number_field_rejects_a_comma_before_enter(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Chromium dropped the decimal comma and submitted 1250 instead of 12.50."""
+    content = """
+    <form onsubmit="event.preventDefault();window.submitted=amount.valueAsNumber">
+      <input id=amount type=number step=any value=12 oninput="window.edited=true">
+    </form>
+    <script>amount.focus()</script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate(
+            "[amount.valueAsNumber, window.edited, window.submitted]"
+        ) == [12, None, None]
+        assert "FAILED:" in texts[1] and "decimal point" in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nenter\n", "done"], check, content)
 
 
 @pytest.mark.parametrize(
@@ -1908,6 +1988,39 @@ def test_no_effect_click_on_a_focused_field_points_at_submitting(
 
     click = "click 156 25 Search box\n"
     run_script(monkeypatch, [click, click, "done"], check, form)
+
+
+@pytest.mark.parametrize(
+    "on_click,has_caret",
+    [
+        ("", True),
+        ("getSelection().collapse(document.querySelector('div').lastChild,1)", False),
+        ("if(++count%2===0)getSelection().removeAllRanges()", True),
+    ],
+    ids=["at click", "redirected", "intermittent selection loss"],
+)
+def test_unchanged_editor_click_reports_only_a_matching_caret(
+    monkeypatch: pytest.MonkeyPatch, on_click: str, has_caret: bool
+) -> None:
+    """A click placed the caret but the next step was told the click had no effect."""
+    content = (
+        '<div contenteditable style="outline:0"><b>Schedule</b><br>Other</div>'
+        f"<script>let count=0;onclick=()=>{{{on_click}}}</script>"
+    )
+    events: list[dict] = []
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate("document.activeElement.isContentEditable")
+        assert ("EDITOR FOCUSED" in texts[1]) is has_caret
+        assert ("NO EFFECT" in texts[1]) is not has_caret
+        assert len(runner.metrics) == 3
+        assert events[-1]["status"] == "stuck"
+
+    run_script(
+        monkeypatch, ["click 30 20 Schedule\n"] * 4, check, content, events=events
+    )
 
 
 CLICKED_CONTROLS = """<style>body > * {position:absolute; left:0; margin:0; width:400px; height:40px; outline:0}</style>
@@ -3547,6 +3660,126 @@ def test_look_again_before_a_second_type_in_the_same_reply(
     run_script(monkeypatch, replies, check, FIELDS)
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected_second"),
+    [
+        (
+            "type Wednesday",
+            "type Friday is the release day, so please send the notes by Thursday.",
+            "Friday is the release day, so please send the notes by Thursday.",
+        ),
+        (
+            'type_json "Wednesday"',
+            'type_json "Friday is the release day, so please send the notes by Thursday."',
+            "Friday is the release day, so please send the notes by Thursday.",
+        ),
+        ("append Wednesday", "type Friday", "Friday"),
+        ('append_json "Wednesday"', 'type_json "Friday"', "Friday"),
+    ],
+)
+def test_look_again_before_a_streamed_or_post_append_type(
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str, expected_second: str
+) -> None:
+    """The first part of a streamed second type, or a type after append, must not overwrite the first field."""
+    replies = [
+        f"click 500 125 Find\n{first}\n{second}\n",
+        f"click 500 625 Replace\n{second}\n",
+        "done",
+    ]
+    texts: list[str] = []
+
+    async def deltas(self, client, image: str, text: str):
+        texts.append(text)
+        reply = replies[len(texts) - 1]
+        for start in range(0, len(reply), 8):
+            yield reply[start : start + 8]
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def run() -> None:
+        async with async_playwright() as playwright:
+            try:
+                browser = await playwright.chromium.launch()
+            except Exception as exc:
+                pytest.skip(f"no Chromium for Playwright: {exc}")
+            page = await browser.new_page(viewport=options.VIEWPORT)
+            await page.set_content(FIELDS)
+            runner = Executor(
+                "", "local", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+            )
+            runner.may_act.set()
+            try:
+                await asyncio.wait_for(runner.run("request"), timeout=30)
+                assert "Wednesday" in texts[1] and "Friday" not in texts[1]
+                values = await page.evaluate(READ_FIELDS)
+                assert values[0] == "Wednesday"
+                assert values[2] == expected_second
+            finally:
+                await browser.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("lines", "enable_notes"),
+    [
+        ("`type Wednesday`\ntype Friday", False),
+        ("`append Wednesday`\ntype Friday", False),
+        ("type Wednesday\nprogress Moving to Replace\ntype Friday", False),
+        ('type_json "Wednesday"\nnote Wednesday entered\ntype Friday', True),
+    ],
+    ids=[
+        "backtick_type",
+        "backtick_append",
+        "intervening_progress",
+        "intervening_note",
+    ],
+)
+def test_look_again_after_backtick_wrapped_or_non_focus_lines(
+    monkeypatch: pytest.MonkeyPatch, lines: str, enable_notes: bool
+) -> None:
+    """Backtick-wrapped typing and intervening progress or note lines must not bypass the consecutive-type guard."""
+    if enable_notes:
+        monkeypatch.setattr(executor_actions, "NOTES", True)
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert "Wednesday" in texts[1] and "Friday" not in texts[1]
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "Wednesday"
+        assert values[2] == "Friday"
+
+    replies = [
+        f"click 500 125 Find\n{lines}",
+        "click 500 625 Replace\ntype Friday",
+        "done",
+    ]
+    run_script(monkeypatch, replies, check, FIELDS)
+
+
+def test_focus_change_after_progress_still_allows_second_type_in_same_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A click after an intervening progress line still moves focus and lets the next type run."""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert len(texts) == 2
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "Wednesday"
+        assert values[2] == "Friday"
+
+    replies = [
+        "click 500 125 Find\ntype Wednesday\nprogress Moving to Replace\nclick 500 625 Replace\ntype Friday",
+        "done",
+    ]
+    run_script(monkeypatch, replies, check, FIELDS)
+
+
 def test_the_command_after_a_text_of_several_lines_still_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3948,6 +4181,7 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     other = Mock(size=(1280, 800), image_size=(1280, 800))
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
+    page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
     page.screenshot = AsyncMock(return_value=blank_jpeg())
@@ -3990,6 +4224,7 @@ def two_acts_on_a_mac(
     native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
+    page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Mail")
     page.act = AsyncMock(return_value=None)
     page.page_ready = AsyncMock(return_value=False)
@@ -4134,6 +4369,7 @@ def test_the_first_look_at_a_browser_lists_its_page(monkeypatch):
     native_observation_for(page)
     page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
     page.apps_on_other_screens.return_value = []
+    page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Test")
     page.act = AsyncMock()
     page.screenshot = AsyncMock(return_value=blank_jpeg())

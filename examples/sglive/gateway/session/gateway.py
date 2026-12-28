@@ -524,7 +524,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             blocked
             and event["type"] == "user_text"
             and isinstance(words := event.get("text"), str)
-            and is_stop(words)
+            and (
+                is_stop(words)
+                or (self.pending_caption and self.pending_caption[1] is event)
+            )
         ):
             return
         else:
@@ -773,9 +776,11 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         typed_stop: str | None = None,
     ) -> None:
         started = time.perf_counter()
+        speech_generation = self.speech_generation
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
+        final = self.utterance_final
         if reason == "superseded":
             pending = None
         else:
@@ -821,16 +826,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None
         self.last_action_t = None
-        # Mute and cancel any active front response before the first await so the old reply stops immediately
-        # and cannot cancel text injected by a newer task that begins while stop_loading() waits for the page.
-        cancel_front = False
-        if front is not None and self.hooks.cancel_on_stop:
-            if self.front_response_id is None:
-                self.cancel_pending = reason != "superseded"
-            else:
-                self.remember_cancelled_response(self.front_response_id)
-                self.cancel_pending = False
-            cancel_front = True
+        # Note (shichangs): Sophon sends its own cancellation, but late tool calls must stop before browser cleanup.
+        cancel_front = front is not None and self.hooks.cancel_on_stop
+        if (
+            front is not None
+            and self.front_response_id is not None
+            and (cancel_front or reason != "superseded")
+        ):
+            self.remember_cancelled_response(self.front_response_id)
+            self.cancel_pending = False
+        elif cancel_front:
+            self.cancel_pending = reason != "superseded"
+        else:
+            pass
         # A spoken stop is itself the pending request.
         interrupted = [
             task
@@ -847,7 +855,16 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        if typed_stop is not None:
+        # The button cancels routing but keeps a finished sentence, even if ASR beat the endpoint.
+        if (
+            reason == "button"
+            and final is not None
+            and final.is_set()
+            and self.pending_caption
+            and self.pending_caption[0] is pending
+        ):
+            await self.broadcast(self.pending_caption[1])
+        elif typed_stop is not None:
             # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
             await self.broadcast(
                 {"type": "user_text", "text": typed_stop, "partial": False}
@@ -882,8 +899,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 "interrupt_to_stop_ms",
                 (time.perf_counter() - (since or started)) * 1000,
             )
+
+        async def broadcast_stop(event: dict[str, object]) -> None:
+            # A new page may start speaking during cleanup, even after a reload.
+            if (
+                not DESKTOP
+                and reason in ("button", "disconnect")
+                and speech_generation != self.speech_generation
+            ):
+                event["new_speech"] = True
+            await self.broadcast(event)
+
         if stopped_dictation and not self.dictating:
-            await self.broadcast({"type": "dictation", "on": False})
+            await broadcast_stop({"type": "dictation", "on": False})
         if cancelled_call_id is not None and front is not None and self.front is front:
             outcome = (
                 "Task superseded by a new request."
@@ -910,11 +938,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             return
         else:
             pass
-        await self.broadcast(
-            {
-                "type": "stopped",
-                "reason": reason,
-                "gateway_ms": round((time.perf_counter() - started) * 1000, 2),
-                "summary": self.summary(),
-            }
-        )
+        event = {
+            "type": "stopped",
+            "reason": reason,
+            "gateway_ms": round((time.perf_counter() - started) * 1000, 2),
+            "summary": self.summary(),
+        }
+        await broadcast_stop(event)

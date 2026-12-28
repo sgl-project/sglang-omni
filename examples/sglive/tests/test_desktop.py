@@ -53,7 +53,7 @@ if sys.platform == "darwin":
     import AppKit
     import Quartz as Q
     from gateway.desktop import accessibility as ax
-    from gateway.desktop import macos, macos_input, page_answer
+    from gateway.desktop import macos, macos_input, macos_volume, page_answer
 elif sys.platform == "win32":
     from gateway.desktop import uia
     from gateway.desktop import windows as windows_desktop
@@ -170,6 +170,9 @@ class Desktop:
 
     def apps_on_other_screens(self) -> list[str]:
         return []
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
 
     async def title(self) -> str:
         return "Editor"
@@ -1093,6 +1096,9 @@ def test_a_step_waits_for_a_new_window_to_land_on_a_display(
 
         def apps_on_other_screens(self) -> list[str]:
             return []
+
+        def windows_on_screen(self, size: tuple[int, int]) -> str:
+            return ""
 
         async def title(self):
             return "Probe"
@@ -5162,6 +5168,9 @@ def test_macos_desktop_overlaps_capture_and_cancels_sibling_on_error(
             def apps_on_other_screens(self) -> list[str]:
                 return []
 
+            def windows_on_screen(self, size: tuple[int, int]) -> str:
+                return ""
+
             async def title(self) -> str:
                 return "TextEdit"
 
@@ -9190,6 +9199,75 @@ def test_multi_window_chromium_isolates_clicked_page_state(
 
 
 @DARWIN_ONLY
+@pytest.mark.parametrize(
+    "end_x, replacement, stale",
+    [
+        (380, "Test", []),
+        (900, "Test", ["next"]),
+        (380, "Test", ["page", "page"]),
+        (380, "Next", []),
+    ],
+)
+def test_chromium_drag_uses_the_control_seen_before_hover(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    end_x: int,
+    replacement: str,
+    stale: list[str],
+) -> None:
+    """A page recovered during a drag and a short drag clicked a new button at its start."""
+    page, target, log, shown = chromium_page
+    pending = deque(stale)
+
+    def read(element: str, name: str) -> str | list[str] | None:
+        if name == "AXTitle":
+            return {"next": "Next", "fresh": replacement}.get(element)
+        else:
+            return shown.attribute(element, name)
+
+    def hit(x: float, y: float) -> str | None:
+        if pending and "fresh" in shown.tree and (x, y) == (25, 30):
+            return pending.popleft()
+        else:
+            return shown.hit(x, y)
+
+    monkeypatch.setattr(ax, "attribute", read)
+    monkeypatch.setattr(ax, "hit", hit)
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        before = page.clicked[target.pid, target.window].pressed_at
+
+        def recover() -> None:
+            if (
+                shown.hangs
+                and "move" in log
+                and any(point != (25, 30) for point in shown.asked)
+            ):
+                shown.tree = dict(TWO_BUTTONS)
+                shown.tree["fresh"] = shown.tree.pop("next")
+                shown.hangs = False
+                shown.last = None
+            else:
+                pass
+
+        shown.on_sleep = recover
+        drag = {"action": "drag", "x": 250, "y": 300, "to_x": end_x, "to_y": 340}
+        if replacement == "Test":
+            with pytest.raises(PlaywrightError, match="target changed"):
+                await page.act(target, drag)
+            assert log == ["move"]
+            assert page.clicked[target.pid, target.window].pressed_at == before
+        else:
+            await page.act(target, drag)
+            assert "down" in log and "drag" in log and log[-1] == "up"
+
+    asyncio.run(run())
+
+
+@DARWIN_ONLY
 def test_drag_from_browser_chrome_into_hanging_web_page_is_blocked(
     chromium_page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -10651,6 +10729,7 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
         page, target, permission
     )
     monkeypatch.setattr(page, "title", AsyncMock(return_value="B2 fixture"))
+    monkeypatch.setattr(page, "windows_on_screen", lambda size: "")
     monkeypatch.setattr(page, "hit", lambda target, action: (2, ""))
 
     def attribute(element: int, attribute_name: str) -> str | int | None:
@@ -11234,6 +11313,115 @@ def test_safari_does_not_queue_a_click_on_a_hung_page(
     assert "down" not in events
     asyncio.run(page.act(target, action))
     assert events.count("down") == (2 if kind == "double_click" else 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+@pytest.mark.parametrize("percent", [-1, 0, 52, 100, 101])
+def test_macos_volume_checks_range_and_reads_back(
+    monkeypatch: pytest.MonkeyPatch, percent: int
+) -> None:
+    calls: list[tuple[str, float]] = []
+    library = Mock()
+    monkeypatch.setattr(macos_volume, "load_coreaudio", lambda: library)
+    monkeypatch.setattr(macos_volume, "default_output_device", lambda _lib: 71)
+    monkeypatch.setattr(macos_volume, "ensure_settable", lambda *_args: None)
+    monkeypatch.setattr(
+        macos_volume,
+        "write_scalar",
+        lambda _lib, _dev, _prop, value: calls.append(("write", value)),
+    )
+    monkeypatch.setattr(
+        macos_volume,
+        "read_scalar",
+        lambda _lib, _dev, _prop: (calls.append(("read", 0.53)) or 0.53),
+    )
+
+    if 0 <= percent <= 100:
+        assert macos_volume.set_volume(percent) == 53
+        assert calls == [("write", percent / 100), ("read", 0.53)]
+    else:
+        with pytest.raises(ValueError, match="between 0 and 100"):
+            macos_volume.set_volume(percent)
+        assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+@pytest.mark.parametrize(
+    "current, delta, target, expected_writes",
+    [
+        (40, 12, 52, [0.52]),
+        (95, 10, 100, [1.0]),
+        (100, 5, 100, []),
+        (0, -5, 0, []),
+    ],
+)
+def test_macos_relative_volume_clamps_and_skips_noop(
+    monkeypatch: pytest.MonkeyPatch,
+    current: int,
+    delta: int,
+    target: int,
+    expected_writes: list[float],
+) -> None:
+    writes: list[float] = []
+    reported = current / 100
+    library = Mock()
+    monkeypatch.setattr(macos_volume, "load_coreaudio", lambda: library)
+    monkeypatch.setattr(macos_volume, "default_output_device", lambda _lib: 71)
+    monkeypatch.setattr(macos_volume, "ensure_settable", lambda *_args: None)
+
+    def fake_write(_lib, _dev, _prop, value: float) -> None:
+        nonlocal reported
+        writes.append(value)
+        reported = value
+
+    monkeypatch.setattr(macos_volume, "write_scalar", fake_write)
+    monkeypatch.setattr(macos_volume, "read_scalar", lambda *_args: reported)
+    assert macos_volume.set_volume(delta, relative=True) == target
+    assert writes == expected_writes
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+@pytest.mark.parametrize(
+    "current, requested, expected_writes",
+    [
+        (False, True, [True]),
+        (True, True, []),
+        (True, False, [False]),
+    ],
+)
+def test_macos_mute_sets_explicit_state_and_reads_back(
+    monkeypatch: pytest.MonkeyPatch,
+    current: bool,
+    requested: bool,
+    expected_writes: list[bool],
+) -> None:
+    writes: list[bool] = []
+    reported = current
+    library = Mock()
+    monkeypatch.setattr(macos_volume, "load_coreaudio", lambda: library)
+    monkeypatch.setattr(macos_volume, "default_output_device", lambda _lib: 71)
+    monkeypatch.setattr(macos_volume, "ensure_settable", lambda *_args: None)
+
+    def fake_write(_lib, _dev, _prop, value: bool) -> None:
+        nonlocal reported
+        writes.append(value)
+        reported = value
+
+    monkeypatch.setattr(macos_volume, "write_mute", fake_write)
+    monkeypatch.setattr(macos_volume, "read_mute", lambda *_args: reported)
+    assert macos_volume.set_muted(requested) is requested
+    assert writes == expected_writes
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS audio output")
+def test_macos_volume_rejects_missing_property_device() -> None:
+    library = Mock(AudioObjectHasProperty=Mock(return_value=0))
+    prop = macos_volume.address(
+        macos_volume.K_AUDIO_HARDWARE_SERVICE_PROPERTY_VIRTUAL_MAIN_VOLUME,
+        macos_volume.K_AUDIO_OBJECT_PROPERTY_SCOPE_OUTPUT,
+    )
+    with pytest.raises(RuntimeError, match="does not expose volume"):
+        macos_volume.ensure_settable(library, 71, prop, "volume")
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

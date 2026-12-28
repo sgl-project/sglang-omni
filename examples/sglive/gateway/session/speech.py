@@ -697,7 +697,10 @@ class Speech:
                 )
             self.notify_speech_change()
 
-        if self.front:
+        front = self.front
+        if front is None:
+            return
+        else:
             await self.front_send(
                 {
                     "type": "input_audio_buffer.append",
@@ -705,6 +708,9 @@ class Speech:
                     "sglang": {"seq": self.front_seq},
                 }
             )
+        if self.front is front:
             self.front_seq += 1
             # A frame's t_ms is on the front session's timeline: only the audio it was sent counts.
             self.mic_ms += seconds * 1000
+        else:
+            pass

@@ -42,6 +42,7 @@ from gateway.desktop.macos_input import (
     type_characters,
     window_frames,
 )
+from gateway.desktop.macos_volume import set_muted, set_volume
 from gateway.desktop.observation import NativeCapture
 from gateway.desktop.page_answer import (
     PAGE_HANG_S,
@@ -51,6 +52,7 @@ from gateway.desktop.page_answer import (
 )
 from gateway.desktop.screen_stream import STREAM_FPS, ScreenStream
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
+from gateway.desktop.window_list import describe_windows
 from gateway.executor.actions import (
     DELETE,
     LEAVES,
@@ -707,6 +709,8 @@ class DesktopPage:
     permissions_valid = True
     pointer_bar: BarProcess | None = None
     last_display_id: int | None = None
+    # What the last foreground() read, so that the list of windows needs no read of its own.
+    last_look: tuple[Target, list[dict]] | None = None
     last_dispatch: float = 0.0
     action_generation: int = 0
     dispatching: bool = False
@@ -785,8 +789,9 @@ class DesktopPage:
                 self.building.add(pid)
         focused = ax.attribute(AX.AXUIElementCreateApplication(pid), "AXFocusedWindow")
         displays = active_displays()
+        windows = on_screen_windows()
         window_id, bounds = front_window(
-            on_screen_windows(),
+            windows,
             pid,
             ax.bounds(focused) if focused else None,
             displays.values(),
@@ -802,9 +807,22 @@ class DesktopPage:
             # after its display is unplugged; display 0 marks it so nothing captures or clicks the first display instead.
             display_id = 0
         self.last_display_id = display_id or self.last_display_id
-        return Target(
+        target = Target(
             pid, window_id, bounds, display_id, displays[selected], generation
         )
+        self.last_look = target, windows
+        return target
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        """The windows that the last foreground() saw, with places in coordinates from 0 to size."""
+        target, windows = self.last_look
+        regular = AppKit.NSApplicationActivationPolicyRegular
+        apps = {
+            app.processIdentifier(): app.localizedName()
+            for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications()
+            if app.activationPolicy() == regular
+        }
+        return describe_windows(windows, target.window, target.display, size, apps)
 
     def apps_on_other_screens(self) -> list[str]:
         """The other applications with a window on a display that the screenshot does not show, front to back."""
@@ -862,6 +880,25 @@ class DesktopPage:
         pid = front.processIdentifier() if front else 0
         if system_asks(pid, on_screen_windows(), bundle_id):
             raise PlaywrightError(SYSTEM_PROMPT_MESSAGE)
+
+    def set_system_volume(self, percent: int, *, relative: bool = False) -> int:
+        self.leave_system_prompts()
+        try:
+            return set_volume(percent, relative=relative)
+        except RuntimeError as error:
+            raise PlaywrightError(
+                "Could not set the default macOS output volume"
+            ) from error
+
+    def set_system_mute(self, muted: bool) -> bool:
+        self.leave_system_prompts()
+        try:
+            actual = set_muted(muted)
+        except RuntimeError as error:
+            raise PlaywrightError("Could not set macOS system mute") from error
+        if actual != muted:
+            raise PlaywrightError("macOS system mute did not reach the requested state")
+        return actual
 
     async def screenshot(
         self,
@@ -1827,7 +1864,21 @@ class DesktopPage:
             else:
                 pass
 
+        def drag_control(
+            element: AX.AXUIElementRef | None,
+        ) -> tuple[AX.AXUIElementRef, str, str] | None:
+            if element is None:
+                return None
+            else:
+                role, control = ax.control_around(element)
+            if role not in ax.SAME_ANYWHERE or not any(ax.web_pages(control)):
+                return None
+            else:
+                name = ax.explicit_label(control)
+                return (control, role, name) if name else None
+
         async def drag_is_ours() -> None:
+            """A page can answer after recovering but put a different control under the pointer."""
             page = None
             if is_chromium(target.pid):
                 page = self.clicked.setdefault(
@@ -1853,6 +1904,24 @@ class DesktopPage:
                     raise PlaywrightError(
                         "The page has not reacted since the last click, so nothing was pressed; wait, then look again"
                     )
+                elif drag_origin is not None:
+                    (hit,) = await self.settled_hits(target, (action,))
+                    # Chromium can return the cached button until the event loop runs.
+                    await asyncio.sleep(READ_STOP_S)
+                    check_input()
+                    for element in (hit[0] if hit else None, ax.hit(*start)):
+                        if element == drag_origin[0]:
+                            continue
+                        else:
+                            current = drag_control(element)
+                        if (
+                            current
+                            and current[0] != drag_origin[0]
+                            and current[1:] != drag_origin[1:]
+                        ):
+                            raise PlaywrightError("Drag target changed before dispatch")
+                        else:
+                            pass
                 else:
                     pass
             elif bundle_id(target.pid) == APP_IDS["safari"]:
@@ -2149,6 +2218,12 @@ class DesktopPage:
             elif kind == "drag":
                 start_x, start_y = target.point(action["x"], action["y"])
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
+                drag_origin = (
+                    drag_control(ax.hit(start_x, start_y))
+                    if is_chromium(target.pid)
+                    else None
+                )
+                check_input()
                 await drag(start_x, start_y, end_x, end_y, drag_is_ours)
                 return {"execution_method": "pointer"}
             elif kind == "scroll":

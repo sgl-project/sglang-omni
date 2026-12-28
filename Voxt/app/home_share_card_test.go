@@ -15,7 +15,7 @@ import (
 )
 
 // TestHomeInsightsSharesActivityEdges: the shared face fills the page column,
-// just like the activity and models cards, at every window width.
+// aligned with its header and the models card, at every window width.
 func TestHomeInsightsSharesActivityEdges(t *testing.T) {
 	a, tt := homeTester(t)
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
@@ -27,7 +27,12 @@ func TestHomeInsightsSharesActivityEdges(t *testing.T) {
 			t.Fatalf("width %d: the home insights card is missing", width)
 		}
 		left, right := share.X-insightsPad, share.X+share.W+insightsPad
-		for _, cardTitle := range []string{"Activity", "Models"} {
+		header, found := tt.Find("Activity")
+		if !found || absFloat(header.X-left) > 2 || header.Y >= share.Y {
+			t.Errorf("width %d: activity header %v must align with the share card at %.1f", width, header, left)
+		}
+		{
+			cardTitle := "Models"
 			title, ok := tt.Find(cardTitle)
 			if !ok {
 				t.Fatalf("width %d: no %s card", width, cardTitle)

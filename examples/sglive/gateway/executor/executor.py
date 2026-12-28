@@ -37,7 +37,7 @@ from gateway.executor.browser import (
     changed_line,
     page_change,
     released_on_cancel,
-    without_page_change,
+    repeat_key,
 )
 from gateway.executor.checks import (
     APPROVE_ALL,
@@ -79,6 +79,7 @@ from gateway.executor.screen import (
     WAITED_NOTE,
     ScreenSample,
     VisualChange,
+    classify_wait_change,
     comparable_previous,
     history_parts,
     looks_same,
@@ -345,7 +346,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
 
     def line_system_prompt(self) -> str:
         prompt = super().line_system_prompt()
-        if self.adaptive_wait_enabled() and not MACOS:
+        if not DESKTOP and STYLE == "line":
             return prompt.replace(
                 "\ndone ANSWER", f"\n{WAIT_INSTRUCTION}\ndone ANSWER", 1
             )
@@ -428,6 +429,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.retry_rows = ()
         history: list[str] = []
         screen_action_history_indices: list[int] = []
+        failures_since_change = 0
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
         idle_waits = 0
@@ -1054,11 +1056,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     and not change
                     else None
                 )
-                last_context = context
-                previous_shot = sample
                 # Note (Wilson Zheng): text that ticks out of view made every line differ, so a dead button was clicked ten times instead of three.
                 repeats = [
-                    without_page_change(history[index])
+                    repeat_key(history[index])
                     for index in screen_action_history_indices[-SMALL_CHANGE_REPEATS:]
                 ]
                 recent_screen_actions = repeats[-3:]
@@ -1106,10 +1106,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     recent_screen_actions = [rounds[-2]]
                 else:
                     pass
+                if (
+                    last_note.startswith("FAILED:")
+                    and previous_shot is not None
+                    and context == last_context
+                    and not change
+                    and classify_wait_change(previous_shot, sample, strong_only=True)
+                    is VisualChange.UNCHANGED
+                ):
+                    failures_since_change += 1
+                else:
+                    failures_since_change = 0
+                last_context = context
+                previous_shot = sample
                 repeated_failure = (
-                    len(recent_screen_actions) == 3
+                    failures_since_change >= 3
+                    and len(recent_screen_actions) == 3
                     and len(set(recent_screen_actions)) == 1
-                    and last_note.startswith("FAILED:")
                 )
                 if (
                     idle_scrolls_since is not None
@@ -1252,7 +1265,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if self.first_prefill or self.used_draft is not None:
                     self.used_draft = False
                 calls, results = [], []
-                typed_text, unfinished = "", False
+                typed_text, unfinished, last_typed = "", False, False
                 batch: list[tuple[int, int]] = []
                 communication_results = 0
                 last_screen_result = ""
@@ -1397,9 +1410,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 continue
                         elif (
                             action["action"] == "type"
-                            and "inserted" not in action
-                            and calls
-                            and calls[-1].startswith(("type ", "type_json "))
+                            and last_typed
                             and STYLE == "line"
                             and not DESKTOP
                         ):
@@ -1432,6 +1443,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     results.append(f"{line}   ok")
                                     if done["action"] not in ("wait", "note"):
                                         terminal_result_count = len(results)
+                                    last_typed = done["action"] in ("type", "append")
                                     last_screen_result = results[-1]
                                     last_screen_history_index = len(history) - 1
                                     screen_action_history_indices.append(
@@ -2620,10 +2632,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         started = time.perf_counter()
-                        if (
+                        last_typed = (
                             action["action"] in ("type", "append")
                             and status == "succeeded"
-                        ):
+                        )
+                        if last_typed:
                             typed_text = action["text"]
                         # A failed call ends the step too: the calls after it were planned on its success.
                         # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
@@ -2750,7 +2763,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     review = None
                 dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
-                if not calls:
+                if not calls or self.has_refused:
                     if self.stopped.is_set():
                         return None
                     elif self.lost_reply is not None:

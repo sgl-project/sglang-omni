@@ -199,6 +199,7 @@ func (a *app) loadSettingsForm() {
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
 	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.sidebar = appearance.Sidebar
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	a.histAccessUI.historyAccess = s.Privacy.HistoryAccess
@@ -332,23 +333,12 @@ func (a *app) settingsDialogSectionModel(state *settingsDialogViewState, id stri
 		a.lastSettings = id
 		section := a.featurePageModel(id)
 		choice := a.featureModelChoice(id)
-		section.KeyNotice = a.keyNotice(id)
 		state.Feature, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(id)
 	case "meetings":
 		a.lastSettings = "meetings"
 		section := a.meetingSettingsModel()
 		choice := meetingModelChoice(section)
-		section.Shortcut = i18n.T("Not set")
-		var keys []string
-		for _, row := range a.shortcutsSettingsModel().Rows {
-			if row.Feature == hotkey.Meeting && row.HasShortcut {
-				keys = append(keys, row.KeyText)
-			}
-		}
-		if len(keys) > 0 {
-			section.Shortcut = strings.Join(keys, "  ")
-		}
 		state.Meeting, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(labMeetingPart(&a.lab.ui))
 	case labTasks:
