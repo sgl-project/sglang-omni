@@ -870,13 +870,18 @@ class BrowserActions:
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         # note (Songyi Li): Chromium drops U+2212 in number fields, turning negative numbers positive.
-        if not DESKTOP and "−" in text:
+        if not DESKTOP and ("−" in text or "," in text):
             page, generation = self.page, self.may_act.generation
             number = await self.answered(
                 self.read_pressed("e=>[!!e?.matches('input[type=number]:read-write')]")
             )
             self.check_typing(page, generation)
-            if number == [True]:
+            if number == [True] and "," in text:
+                raise PlaywrightError(
+                    f"{NOT_TYPED}, a comma in a number field could change the amount. "
+                    "Use a decimal point and no thousands separators."
+                )
+            elif number == [True]:
                 text = text.replace("−", "-")
             else:
                 pass
@@ -1140,7 +1145,10 @@ class BrowserActions:
                 await page.keyboard.press("ControlOrMeta+a")
                 if focused is not None and not await self.answered(
                     focused.evaluate(
-                        "e=>e.isConnected&&e.ownerDocument.hasFocus()&&e.getRootNode().activeElement===e"
+                        "(e,replace)=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
+                        "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
+                        kind == "type",
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")

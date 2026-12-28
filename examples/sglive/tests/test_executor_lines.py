@@ -1399,6 +1399,31 @@ def test_type_replaces_and_append_adds_at_the_end(
     run_script(monkeypatch, [lines, "done"], check, html)
 
 
+@pytest.mark.parametrize("field", ["<input type=number>", "<textarea></textarea>"])
+def test_type_replaces_text_when_the_page_handles_select_all(
+    monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """A page shortcut kept the old amount, so typing 3 into a field showing 15 entered 153."""
+    content = (
+        field
+        + """<script>
+    const amount = document.querySelector('input,textarea');
+    amount.value = '15';
+    amount.focus();
+    document.onkeydown = event => {
+      if (event.key === 'a' && (event.ctrlKey || event.metaKey)) event.preventDefault();
+    };
+    </script>"""
+    )
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.input_value("input,textarea") == "3"
+
+    run_script(monkeypatch, ["type 3", "done"], check, content)
+
+
 def test_number_field_keeps_both_minus_signs_on_tab(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1409,6 +1434,28 @@ def test_number_field_keeps_both_minus_signs_on_tab(
     html = """<input id=amount type=number step=any onchange="window.saved=this.valueAsNumber">
     <input><script>amount.focus()</script>"""
     run_script(monkeypatch, ["type −2\nappend e−3\nkey Tab\n", "done"], check, html)
+
+
+@pytest.mark.parametrize("command", ["type 12,50", "append ,50"])
+def test_number_field_rejects_a_comma_before_enter(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Chromium dropped the decimal comma and submitted 1250 instead of 12.50."""
+    content = """
+    <form onsubmit="event.preventDefault();window.submitted=amount.valueAsNumber">
+      <input id=amount type=number step=any value=12 oninput="window.edited=true">
+    </form>
+    <script>amount.focus()</script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate(
+            "[amount.valueAsNumber, window.edited, window.submitted]"
+        ) == [12, None, None]
+        assert "FAILED:" in texts[1] and "decimal point" in texts[1]
+
+    run_script(monkeypatch, [f"{command}\nenter\n", "done"], check, content)
 
 
 @pytest.mark.parametrize(

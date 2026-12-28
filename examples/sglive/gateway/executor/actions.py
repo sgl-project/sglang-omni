@@ -372,7 +372,7 @@ def parse_action(line: str) -> dict:
 
 def extract_kimi_tool_lines(reply: str) -> list[str]:
     """Extract complete line commands wrapped in Kimi's native tool-call markup."""
-    visible = after_thinking(reply)
+    visible = ActionText().feed(after_thinking(reply))
     tools_start = visible.find(KIMI_TOOLS_OPEN)
     if tools_start < 0:
         return []

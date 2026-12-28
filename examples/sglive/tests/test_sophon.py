@@ -479,6 +479,38 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.gather(task, reply), 2)
         self.assertEqual(self.results()["c2"]["say"], "名字已经填好了。")
 
+    async def test_cancelled_response_cannot_finish_a_held_approval(self) -> None:
+        """A cancelled voice reply used to approve Send when the pause ended."""
+        prompt = asyncio.create_task(
+            self.gateway.ask_confirm({"action": "click", "label": "Send"})
+        )
+        self.addCleanup(prompt.cancel)
+        await asyncio.sleep(0)
+        await self.speak(chunks_of_silence=1)
+        approval = asyncio.create_task(
+            self.hooks.on_call(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "response_id": "old",
+                    "call_id": "approve",
+                    "name": "answer_confirmation",
+                    "arguments": {"approve": True},
+                }
+            )
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(approval.done())
+        await self.hooks.on_front_event(
+            {"type": "response.done", "response": {"id": "old", "status": "cancelled"}}
+        )
+        for _ in range(5):
+            await self.gateway.on_mic(bytes(4096))
+        await approval
+        self.assertFalse(prompt.done())
+        self.assertNotIn("approve", self.results())
+        self.gateway.pending_confirm.set_result(False)
+        self.assertFalse(await prompt)
+
     async def test_an_approval_in_a_pause_cannot_confirm_the_next_action(self) -> None:
         """A delayed yes to Send used to approve Delete after the page declined Send."""
         first = asyncio.create_task(
