@@ -341,9 +341,43 @@ def test_reasoner_memory_fraction_is_the_stage_budget(
     )
 
 
+@pytest.mark.parametrize("is_cpu", [False, True])
+@pytest.mark.parametrize(
+    "config_cls", [Cosmos3ReasonerPipelineConfig, Cosmos3UMMPipelineConfig]
+)
+@pytest.mark.parametrize(
+    "override, expected_without_cpu, expected_on_cpu",
+    [
+        (None, None, 262144),
+        (("reasoner.engine.max_total_tokens", "65536"), 65536, 65536),
+        (("reasoner.engine.max_total_tokens", "null"), None, None),
+    ],
+)
+def test_reasoner_kv_pool_is_capped_on_cpu_only(
+    monkeypatch, is_cpu, config_cls, override, expected_without_cpu, expected_on_cpu
+):
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: is_cpu)
+    config = config_cls(model_path="checkpoint")
+    if override is not None:
+        config = ConfigManager(config).merge_config([override])
+    else:
+        pass
+    reasoner_factory_keyword_arguments = resolve_stage_factory_args(
+        config.stage_named("reasoner"), config
+    )
+    reasoner_server_keyword_arguments = native_chat_server_kwargs(
+        "checkpoint", 0, reasoner_factory_keyword_arguments.get("server_args_overrides")
+    )
+    assert reasoner_server_keyword_arguments.get("max_total_tokens") == (
+        expected_on_cpu if is_cpu else expected_without_cpu
+    )
+
+
 def test_cpu_stage_starts_native_at_its_first_bind_group(monkeypatch):
     monkeypatch.setattr(current_platform, "device_type", "cpu")
     assert resolve_native_device_index("cpu", 1) == 0
+
 
 @pytest.mark.parametrize(
     "allowed_plugins, is_refused",
