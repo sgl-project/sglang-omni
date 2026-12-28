@@ -574,6 +574,29 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         #expect(session.lock.withLock { session.preferredIOBufferHistory.last } == MicRecorder.idleIOBufferDuration)
         recorder.release()
     }
+
+    @Test func a2dpPlaybackPrefersBuiltInMicOverHFP() {
+        #expect(MicRecorder.shouldPreferBuiltInOverHFP(
+            isOtherAudioPlaying: true,
+            outputPortTypes: ["BluetoothA2DPOutput"],
+            inputPortTypes: ["MicrophoneBuiltIn"]
+        ) == true)
+        #expect(MicRecorder.shouldPreferBuiltInOverHFP(
+            isOtherAudioPlaying: false,
+            outputPortTypes: ["BluetoothA2DPOutput"],
+            inputPortTypes: ["MicrophoneBuiltIn"]
+        ) == false)
+        #expect(MicRecorder.shouldPreferBuiltInOverHFP(
+            isOtherAudioPlaying: true,
+            outputPortTypes: ["BluetoothHFP"],
+            inputPortTypes: ["BluetoothHFP"]
+        ) == false)
+        #expect(MicRecorder.shouldPreferBuiltInOverHFP(
+            isOtherAudioPlaying: true,
+            outputPortTypes: ["Speaker"],
+            inputPortTypes: ["MicrophoneBuiltIn"]
+        ) == false)
+    }
 }
 
 private final class LockBox<T>: @unchecked Sendable {

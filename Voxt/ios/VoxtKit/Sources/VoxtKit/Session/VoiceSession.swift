@@ -3156,6 +3156,7 @@ public final class VoiceSession: ObservableObject {
             let override = settings.developer.transcribeSystemPromptOverride.trimmingCharacters(in: .whitespacesAndNewlines)
             request.feature = CoreFeature(
                 cleanup: f.cleanup,
+                basicCleanup: f.basicCleanup,
                 structure: f.structure,
                 prompt: f.prompt,
                 systemOverride: override.isEmpty ? nil : override,

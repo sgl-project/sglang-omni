@@ -4412,6 +4412,9 @@ public final class AppModel: ObservableObject {
         public var speechSkippedNote: String?
         public var termCount: Int
         public var snippetCount: Int
+        public var hasPersonalDictionaryNotes: Bool
+        public var hasSpeechContext: Bool
+        public var dictionarySummary: String
         public var totalKeysInFile: Int
         public var newKeysCount: Int
         public var existingKeysPreservedCount: Int
@@ -4551,6 +4554,27 @@ public final class AppModel: ObservableObject {
         let newKeys = fileKeys.filter { !hasKey($0.key) }.count
         let preservedKeys = fileKeys.count - newKeys
 
+        let termCount = library.dictionary.terms?.count ?? 0
+        let snippetCount = library.snippets?.count ?? 0
+        let hasPersonalDictionaryNotes = !(library.dictionary.notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasSpeechContext = !(library.dictionary.speechContext ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var summaryParts: [String] = []
+        if termCount > 0 {
+            summaryParts.append(termCount == 1 ? L("1 term") : L("%d terms", termCount))
+        }
+        if hasPersonalDictionaryNotes {
+            summaryParts.append(L("Personal dictionary"))
+        }
+        if hasSpeechContext {
+            summaryParts.append(L("Speech context"))
+        }
+        if snippetCount > 0 {
+            summaryParts.append(snippetCount == 1 ? L("1 snippet") : L("%d snippets", snippetCount))
+        }
+        let dictionarySummary: String = summaryParts.isEmpty
+            ? L("%@, %@", L("%d terms", 0), L("%d snippets", 0))
+            : summaryParts.joined(separator: ", ")
+
         return LibraryPreview(
             languageModelName: llmName,
             languageModelDetail: llmDetail,
@@ -4558,8 +4582,11 @@ public final class AppModel: ObservableObject {
             speechName: speechName,
             speechDetail: speechDetail,
             speechSkippedNote: speechSkipped,
-            termCount: library.dictionary.terms?.count ?? 0,
-            snippetCount: library.snippets?.count ?? 0,
+            termCount: termCount,
+            snippetCount: snippetCount,
+            hasPersonalDictionaryNotes: hasPersonalDictionaryNotes,
+            hasSpeechContext: hasSpeechContext,
+            dictionarySummary: dictionarySummary,
             totalKeysInFile: fileKeys.count,
             newKeysCount: newKeys,
             existingKeysPreservedCount: preservedKeys,

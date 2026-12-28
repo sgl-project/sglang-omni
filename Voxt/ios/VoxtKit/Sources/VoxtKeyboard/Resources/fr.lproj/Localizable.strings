@@ -31,7 +31,6 @@
 "Send" = "Envoyer";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Réglages → Général → Clavier → Claviers → Voxt";
 "Speak" = "Parler";
-"Tap to cancel" = "Touchez pour annuler";
 "Tap to finish" = "Touchez pour terminer";
 "Tap to speak" = "Touchez pour parler";
 "Tap to start and stop, or hold to speak and release to finish." = "Touchez pour démarrer et arrêter, ou maintenez pour parler puis relâchez.";
@@ -48,3 +47,5 @@
 "Tap to open Voxt to start voice" = "Toucher pour ouvrir Voxt et dicter";
 
 "Polishing…" = "Mise en forme…";
+"Finishing previous…" = "Finalisation de la précédente…";
+"Inserted raw text (polish failed)" = "Texte brut inséré (échec de la mise au point)";

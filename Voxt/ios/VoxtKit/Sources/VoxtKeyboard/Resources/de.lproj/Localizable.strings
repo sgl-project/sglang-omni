@@ -31,7 +31,6 @@
 "Send" = "Senden";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Einstellungen → Allgemein → Tastatur → Tastaturen → Voxt";
 "Speak" = "Sprechen";
-"Tap to cancel" = "Zum Abbrechen tippen";
 "Tap to finish" = "Zum Beenden tippen";
 "Tap to speak" = "Zum Sprechen tippen";
 "Tap to start and stop, or hold to speak and release to finish." = "Tippen zum Starten und Stoppen oder zum Sprechen gedrückt halten und loslassen.";
@@ -48,3 +47,5 @@
 "Tap to open Voxt to start voice" = "Tippen, um Voxt für Sprache zu öffnen";
 
 "Polishing…" = "Wird verfeinert…";
+"Finishing previous…" = "Vorherige wird fertiggestellt…";
+"Inserted raw text (polish failed)" = "Rohtext eingefügt (Überarbeitung fehlgeschlagen)";

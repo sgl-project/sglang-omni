@@ -227,13 +227,20 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
         // .mixWithOthers or calls setActive(true) as an interrupting session (which iOS rejects
         // with OSStatus 560557684 / AVAudioSessionErrorCodeCannotInterruptOthers).
         let base: AVAudioSession.CategoryOptions = [mixWithOthers ? .mixWithOthers : .duckOthers, .defaultToSpeaker]
-        var standard = base
-        #if compiler(>=6.2)
-        standard.insert(.allowBluetoothHFP)
-        #else
-        standard.insert(.allowBluetooth)
-        #endif
         let session = AVAudioSession.sharedInstance()
+        let preferBuiltIn = MicRecorder.shouldPreferBuiltInOverHFP(
+            isOtherAudioPlaying: session.isOtherAudioPlaying,
+            outputPortTypes: session.currentRoute.outputs.map(\.portType.rawValue),
+            inputPortTypes: session.currentRoute.inputs.map(\.portType.rawValue)
+        )
+        var standard = base
+        if !preferBuiltIn {
+            #if compiler(>=6.2)
+            standard.insert(.allowBluetoothHFP)
+            #else
+            standard.insert(.allowBluetooth)
+            #endif
+        }
         // Always use standard Bluetooth HFP (.allowBluetoothHFP) rather than iOS 26+
         // .bluetoothHighQualityRecording ("Studio-Quality" 48 kHz room capture):
         // Studio-Quality disables AirPods H2 onboard beamforming and captures unfiltered
@@ -244,11 +251,13 @@ private final class SystemAudioSessionDriver: AudioSessionDriver {
             DiagnosticsLog.shared.record(.audio, "audio.session.category", fields: [
                 "mixWithOthers": mixWithOthers ? "true" : "false",
                 "btHighQuality": "disabled(voiceProcessing)",
+                "btRoute": preferBuiltIn ? "builtInOverA2DP" : "allowHFP",
             ])
         } catch {
             DiagnosticsLog.shared.record(.audio, "audio.session.category", fields: [
                 "mixWithOthers": mixWithOthers ? "true" : "false",
                 "btHighQuality": "fallback",
+                "btRoute": preferBuiltIn ? "builtInOverA2DP" : "allowHFP",
                 "fallbackErr": error.localizedDescription,
             ])
             try session.setCategory(.playAndRecord, mode: .default, options: base)
@@ -486,6 +495,20 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
     public static let activeIOBufferDuration: TimeInterval = 0.023
     /// Coarse hardware I/O buffer used during background mic standby (~93 ms) to cut CPU wakeups ~4x.
     public static let idleIOBufferDuration: TimeInterval = 0.093
+
+    /// Prefers the built-in iPhone microphone when another app is actively playing audio over
+    /// Bluetooth A2DP (without an existing HFP link) so starting dictation does not trigger a
+    /// 2–3 s HFP renegotiation or degrade stereo playback.
+    public static func shouldPreferBuiltInOverHFP(
+        isOtherAudioPlaying: Bool,
+        outputPortTypes: [String],
+        inputPortTypes: [String]
+    ) -> Bool {
+        guard isOtherAudioPlaying else { return false }
+        let hasA2DPOutput = outputPortTypes.contains("BluetoothA2DPOutput")
+        let hasHFP = outputPortTypes.contains("BluetoothHFP") || inputPortTypes.contains("BluetoothHFP")
+        return hasA2DPOutput && !hasHFP
+    }
     /// Grace period after a recording starts during which an engine
     /// configuration change (such as a route switch right after start)
     /// re-arms the engine instead of interrupting the recording.

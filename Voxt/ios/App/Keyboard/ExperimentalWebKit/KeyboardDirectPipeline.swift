@@ -27,6 +27,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     private var speculativeDebounceTask: Task<Void, Never>?
     private var onPartial: (@MainActor (String) -> Void)?
     private var onRawSpeech: (@MainActor (String) -> Void)?
+    private var onPolishDegraded: (@MainActor (String) -> Void)?
     private var onInputDevice: (@MainActor (String?) -> Void)?
     private var onStarted: (@MainActor () -> Void)?
     private var onNoisyEnvironment: (@MainActor () -> Void)?
@@ -73,6 +74,13 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let startBatteryCharging: Bool
         let startResidentMB: Double?
         let onComplete: @MainActor (Result<String, Error>) -> Void
+    }
+
+    private final class StreamDeltaFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set(_ next: Bool) { lock.withLock { value = next } }
+        func get() -> Bool { lock.withLock { value } }
     }
 
     private final class PendingRawSlot: @unchecked Sendable {
@@ -248,6 +256,10 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
     func setRawSpeechHandler(_ handler: (@MainActor (String) -> Void)?) {
         onRawSpeech = handler
+    }
+
+    func setPolishDegradedHandler(_ handler: (@MainActor (String) -> Void)?) {
+        onPolishDegraded = handler
     }
 
     @discardableResult
@@ -597,6 +609,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 let rawSlot = self.pendingRawSlot
                 let rawHandler = self.onRawSpeech
                 let partialHandler = self.onPartial
+                let degradedHandler = self.onPolishDegraded
                 self.inFlight = Task.detached(priority: .userInitiated) {
                     await Self.runFinishPipeline(
                         pcm16: pcm16,
@@ -619,6 +632,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         pendingRawSlot: rawSlot,
                         onPartial: partialHandler,
                         onRawSpeech: rawHandler,
+                        onPolishDegraded: degradedHandler,
                         onComplete: onComplete
                     )
                 }
@@ -653,6 +667,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
             let batBefore = Self.currentBatterySample()
             let resBeforeMB = Self.currentResidentMB()
+            let degradedHandler = onPolishDegraded
             inFlight = Task.detached(priority: .userInitiated) {
                 let llmKey: String
                 if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLMKey.isEmpty || config.llmKeyOptional) {
@@ -751,6 +766,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 )
                 if translateFailed {
                     let message = warningText.isEmpty ? "Translation failed (\(res.status))" : warningText
+                    channelRef?.clearInKeyboardProcessing()
                     if !pcm16.isEmpty {
                         channelRef?.saveRetryableInKeyboardTake(
                             RetryableInKeyboardTake(
@@ -768,8 +784,23 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     }
                     return
                 }
+                let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
+                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
                 channelRef?.clearRetryableInKeyboardTake()
-                await MainActor.run { onComplete(.success(finalText)) }
+                channelRef?.clearInKeyboardProcessing()
+                if !finalText.isEmpty {
+                    channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
+                        text: finalText,
+                        documentID: nil,
+                        note: degradedNote
+                    ))
+                }
+                await MainActor.run {
+                    if transcribePolishDegraded {
+                        degradedHandler?(warningText)
+                    }
+                    onComplete(.success(finalText))
+                }
             }
             return true
         }
@@ -780,6 +811,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let rawSlot = pendingRawSlot
         let rawHandler = onRawSpeech
         let partialHandler = onPartial
+        let degradedHandler = onPolishDegraded
         inFlight = Task.detached(priority: .userInitiated) {
             await Self.runFinishPipeline(
                 pcm16: pcm16,
@@ -803,10 +835,23 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 pendingRawSlot: rawSlot,
                 onPartial: partialHandler,
                 onRawSpeech: rawHandler,
+                onPolishDegraded: degradedHandler,
                 onComplete: onComplete
             )
         }
         return true
+    }
+
+    nonisolated private static func beginExpiringActivity(reason: String) -> DispatchSemaphore {
+        let done = DispatchSemaphore(value: 0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
+            if expired {
+                done.signal()
+                return
+            }
+            _ = done.wait(timeout: .now() + 30)
+        }
+        return done
     }
 
     nonisolated private static func runFinishPipeline(
@@ -831,8 +876,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         pendingRawSlot: PendingRawSlot? = nil,
         onPartial: (@MainActor (String) -> Void)? = nil,
         onRawSpeech: (@MainActor (String) -> Void)? = nil,
+        onPolishDegraded: (@MainActor (String) -> Void)? = nil,
         onComplete: @escaping @MainActor (Result<String, Error>) -> Void
     ) async {
+        let activityDone = beginExpiringActivity(reason: "VoxtInKeyboardFinish")
+        defer { activityDone.signal() }
         let speechKey: String
         if !cachedSpeechKey.isEmpty || config.speechKeyOptional {
             speechKey = cachedSpeechKey
@@ -1178,6 +1226,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
             if translateFailed {
                 let message = warningText.isEmpty ? "Translation failed (\(llmStatus))" : warningText
+                channelRef?.clearInKeyboardProcessing()
                 if !pcm16.isEmpty {
                     channelRef?.saveRetryableInKeyboardTake(
                         RetryableInKeyboardTake(
@@ -1194,10 +1243,27 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     onComplete(.failure(PipelineError.httpStatus(502, message)))
                 }
             } else {
+                let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
+                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
                 channelRef?.clearRetryableInKeyboardTake()
-                await MainActor.run { onComplete(.success(cleaned)) }
+                channelRef?.clearInKeyboardProcessing()
+                // Persist before invoking onComplete so a deallocated VC never drops the answer.
+                if !cleaned.isEmpty {
+                    channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
+                        text: cleaned,
+                        documentID: nil,
+                        note: degradedNote
+                    ))
+                }
+                await MainActor.run {
+                    if transcribePolishDegraded {
+                        onPolishDegraded?(warningText)
+                    }
+                    onComplete(.success(cleaned))
+                }
             }
         } catch is CancellationError {
+            channelRef?.clearInKeyboardProcessing()
             activeStreamer?.cancel()
             activeSpeculative?.cancelAll()
             return
@@ -1205,6 +1271,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             if let pendingRawSlot, !pendingRawSlot.tryClaimCompletion() {
                 return
             }
+            channelRef?.clearInKeyboardProcessing()
             activeStreamer?.cancel()
             activeSpeculative?.cancelAll()
             let totalStopMs = Self.elapsedMs(since: stopAt)
@@ -2350,53 +2417,68 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             if useStream {
                 var first = req
                 first.timeoutInterval = 30
-                let (bytes, response) = try await ephemeralSession.bytes(for: first, delegate: metricsCollector)
-                let httpResp = response as? HTTPURLResponse
-                let status = httpResp?.statusCode ?? 0
-                let respCT = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-                if !(200..<300).contains(status) {
-                    var errData = Data()
+                let deltaFlag = StreamDeltaFlag()
+                let executeStreamAttempt: @Sendable (URLSession) async throws -> (text: String, streamed: Bool) = { session in
+                    let (bytes, response) = try await session.bytes(for: first, delegate: metricsCollector)
+                    let httpResp = response as? HTTPURLResponse
+                    let status = httpResp?.statusCode ?? 0
+                    let respCT = (httpResp?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+                    if !(200..<300).contains(status) {
+                        var errData = Data()
+                        for try await byte in bytes {
+                            errData.append(byte)
+                            if errData.count >= 4096 { break }
+                        }
+                        let msg = String(data: errData, encoding: .utf8) ?? ""
+                        if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
+                            throw PipelineError.emptyTranscript
+                        }
+                        throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
+                    }
+                    if respCT.contains("text/event-stream") {
+                        var parser = OpenAITranscriptionSSEParser()
+                        for try await line in bytes.lines {
+                            if let partial = try parser.feed(line: line), !partial.isEmpty {
+                                let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
+                                if !cleaned.isEmpty {
+                                    deltaFlag.set(true)
+                                    await onPartialDelta?(cleaned)
+                                }
+                            }
+                        }
+                        return (parser.finalText(), true)
+                    }
+                    var fullData = Data()
                     for try await byte in bytes {
-                        errData.append(byte)
-                        if errData.count >= 4096 { break }
+                        fullData.append(byte)
+                        if fullData.count >= 8 * 1024 * 1024 { break }
                     }
-                    let msg = String(data: errData, encoding: .utf8) ?? ""
-                    if (400..<500).contains(status) && matchesSilenceSubstrings(msg, plan: plan) {
-                        throw PipelineError.emptyTranscript
-                    }
-                    throw PipelineError.httpStatus(status, UniversalLLMExecutor.extractHTTPErrorDetail(from: msg))
-                }
-                if respCT.contains("text/event-stream") {
-                    var parser = OpenAITranscriptionSSEParser()
-                    for try await line in bytes.lines {
-                        if let partial = try parser.feed(line: line), !partial.isEmpty {
-                            let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
-                            if !cleaned.isEmpty {
-                                await onPartialDelta?(cleaned)
+                    let trimmed = String(data: fullData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if trimmed.hasPrefix("data:") || trimmed.hasPrefix("event:") {
+                        var parser = OpenAITranscriptionSSEParser()
+                        for line in trimmed.components(separatedBy: .newlines) {
+                            if let partial = try parser.feed(line: line), !partial.isEmpty {
+                                let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
+                                if !cleaned.isEmpty {
+                                    deltaFlag.set(true)
+                                    await onPartialDelta?(cleaned)
+                                }
                             }
                         }
+                        return (parser.finalText(), true)
                     }
-                    return (parser.finalText(), true)
+                    return (try decodeStandardReply(fullData), false)
                 }
-                var fullData = Data()
-                for try await byte in bytes {
-                    fullData.append(byte)
-                    if fullData.count >= 8 * 1024 * 1024 { break }
+                do {
+                    return try await executeStreamAttempt(ephemeralSession)
+                } catch let err as URLError where !deltaFlag.get() && isTransientSocketError(err) {
+                    let freshCfg = URLSessionConfiguration.ephemeral
+                    freshCfg.waitsForConnectivity = false
+                    freshCfg.timeoutIntervalForRequest = first.timeoutInterval
+                    let freshSession = URLSession(configuration: freshCfg)
+                    defer { freshSession.finishTasksAndInvalidate() }
+                    return try await executeStreamAttempt(freshSession)
                 }
-                let trimmed = String(data: fullData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if trimmed.hasPrefix("data:") || trimmed.hasPrefix("event:") {
-                    var parser = OpenAITranscriptionSSEParser()
-                    for line in trimmed.components(separatedBy: .newlines) {
-                        if let partial = try parser.feed(line: line), !partial.isEmpty {
-                            let cleaned = stripPostTagsIfNeeded(partial, model: model, planRegex: plan?.postStripRegex)
-                            if !cleaned.isEmpty {
-                                await onPartialDelta?(cleaned)
-                            }
-                        }
-                    }
-                    return (parser.finalText(), true)
-                }
-                return (try decodeStandardReply(fullData), false)
             }
 
             let uploadTimeout: TimeInterval = audio.count > 256_000 ? 15 : 8

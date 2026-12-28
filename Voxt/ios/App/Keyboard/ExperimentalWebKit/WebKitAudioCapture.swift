@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import UIKit
 import VoxtBridge
@@ -163,6 +164,8 @@ final class WebKitAudioCapture: NSObject {
 
     private var startRequestedAt: ContinuousClock.Instant?
     private var firstFrameDelayMs: Int = -1
+    private var startedCallbackFallbackTask: Task<Void, Never>?
+    private var didFireStartedCallback = false
 
     var currentCapturedPCM: Data {
         let remaining = stagingBuffer
@@ -219,6 +222,9 @@ final class WebKitAudioCapture: NSObject {
         firstFrameDelayMs = -1
         audioFrameWatchdog?.cancel()
         audioFrameWatchdog = nil
+        startedCallbackFallbackTask?.cancel()
+        startedCallbackFallbackTask = nil
+        didFireStartedCallback = false
         stopWatchdog?.cancel()
         stopWatchdog = nil
 
@@ -236,6 +242,9 @@ final class WebKitAudioCapture: NSObject {
         startupWatchdog = nil
         audioFrameWatchdog?.cancel()
         audioFrameWatchdog = nil
+        startedCallbackFallbackTask?.cancel()
+        startedCallbackFallbackTask = nil
+        didFireStartedCallback = false
         pendingStart = false
         self.onAudio = onAudio
         guard let webView, pageLoaded else {
@@ -276,6 +285,9 @@ final class WebKitAudioCapture: NSObject {
         startupWatchdog = nil
         audioFrameWatchdog?.cancel()
         audioFrameWatchdog = nil
+        startedCallbackFallbackTask?.cancel()
+        startedCallbackFallbackTask = nil
+        didFireStartedCallback = false
         stopWatchdog?.cancel()
         stopWatchdog = nil
         pendingStart = false
@@ -356,10 +368,16 @@ final class WebKitAudioCapture: NSObject {
 
     private func triggerJSStart() {
         pendingStart = false
+        let session = AVAudioSession.sharedInstance()
+        let preferBuiltIn = session.isOtherAudioPlaying
+            && session.currentRoute.outputs.contains { $0.portType == .bluetoothA2DP }
+            && !session.currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
+            && !session.currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
+        let flag = preferBuiltIn ? "true" : "false"
         // Return a primitive (0) rather than the async function's Promise object;
         // WKWebView.evaluateJavaScript throws WKErrorJavaScriptResultTypeIsUnsupported
         // if an expression evaluates to a Promise.
-        webView?.evaluateJavaScript("if (window.__voxtStart) { window.__voxtStart(); } 0;") { [weak self] _, error in
+        webView?.evaluateJavaScript("if (window.__voxtStart) { window.__voxtStart(\(flag)); } 0;") { [weak self] _, error in
             if let error {
                 Task { @MainActor in
                     self?.failCapture(error.localizedDescription)
@@ -415,6 +433,9 @@ final class WebKitAudioCapture: NSObject {
         startupWatchdog = nil
         audioFrameWatchdog?.cancel()
         audioFrameWatchdog = nil
+        startedCallbackFallbackTask?.cancel()
+        startedCallbackFallbackTask = nil
+        didFireStartedCallback = false
         stopWatchdog?.cancel()
         stopWatchdog = nil
         pendingStart = false
@@ -465,6 +486,9 @@ final class WebKitAudioCapture: NSObject {
     private func finishAudio(_ result: Result<CapturedAudio, Error>) {
         audioFrameWatchdog?.cancel()
         audioFrameWatchdog = nil
+        startedCallbackFallbackTask?.cancel()
+        startedCallbackFallbackTask = nil
+        didFireStartedCallback = false
         stopWatchdog?.cancel()
         stopWatchdog = nil
         capturing = false
@@ -497,7 +521,16 @@ final class WebKitAudioCapture: NSObject {
             let trackRate = (dict["trackRate"] as? Int) ?? Int((dict["trackRate"] as? Double) ?? 0)
             let ctxReused = (dict["ctxReused"] as? Bool) ?? false
             onInputDevice?(micLabel.isEmpty ? nil : micLabel)
-            onStarted?()
+            // Delay the ready signal until the first audio frame arrives (with a 1.0 s fallback
+            // for silent rooms) so Bluetooth SCO handshakes never tell the user to speak early.
+            didFireStartedCallback = false
+            startedCallbackFallbackTask?.cancel()
+            startedCallbackFallbackTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1000))
+                guard let self, !Task.isCancelled, self.capturing, !self.didFireStartedCallback else { return }
+                self.didFireStartedCallback = true
+                self.onStarted?()
+            }
             let devsSuffix = devs.isEmpty ? "" : " devs=\(devs)"
             let trSuffix = trackRate > 0 ? " trackRate=\(trackRate)" : ""
             onDiagnostic?("stage", "started_ms=\(firstFrameDelayMs) rate=\(rate)\(trSuffix) ctxReused=\(ctxReused) mic=\(micLabel.isEmpty ? "unknown" : micLabel) ec=\(ec) ns=\(ns)\(devsSuffix)")
@@ -509,6 +542,12 @@ final class WebKitAudioCapture: NSObject {
             audioFrameWatchdog?.cancel()
             audioFrameWatchdog = nil
             if let raw = dict["value"] as? Double {
+                if !didFireStartedCallback && raw > 0.005 {
+                    didFireStartedCallback = true
+                    startedCallbackFallbackTask?.cancel()
+                    startedCallbackFallbackTask = nil
+                    onStarted?()
+                }
                 onLevel?(Float(max(0, min(1, raw))))
             }
         case "chunk":
@@ -520,6 +559,12 @@ final class WebKitAudioCapture: NSObject {
                 receivedAudioFrames = true
                 audioFrameWatchdog?.cancel()
                 audioFrameWatchdog = nil
+                if !didFireStartedCallback && pcm.contains(where: { $0 != 0 }) {
+                    didFireStartedCallback = true
+                    startedCallbackFallbackTask?.cancel()
+                    startedCallbackFallbackTask = nil
+                    onStarted?()
+                }
                 appendToSpool(pcm)
                 onChunk?(pcm)
             }
@@ -686,7 +731,7 @@ final class WebKitAudioCapture: NSObject {
         return btoa(binary);
       }
 
-      window.__voxtStart = async function() {
+      window.__voxtStart = async function(preferBuiltIn) {
         // Reuse an already-running AudioContext within the same foreground keyboard session
         // (~50 ms consecutive startup), while strictly discarding any non-running or
         // iOS-'interrupted' context and closing idle contexts on viewWillDisappear.
@@ -733,13 +778,18 @@ final class WebKitAudioCapture: NSObject {
             autoGainControl: false
           };
 
-          // Prefer connected Bluetooth / AirPods / external microphones when already visible
-          // to WebKit so dictation does not fall back to the built-in iPhone mic.
+          // Prefer the built-in iPhone mic when A2DP audio is actively playing so we never
+          // force a 2-3 s Bluetooth HFP SCO renegotiation or degrade stereo playback.
           const preInputs = await listAudioInputs();
+          const builtInCandidate = preInputs.find(d => d.deviceId && isBuiltInMicLabel(d.label)) || null;
           const preExternal = pickExternalMic(preInputs);
-          const initialAudio = preExternal
-            ? Object.assign({}, baseAudioConstraints, { deviceId: { ideal: preExternal.deviceId } })
-            : baseAudioConstraints;
+          const initialAudio = preferBuiltIn
+            ? (builtInCandidate
+                ? Object.assign({}, baseAudioConstraints, { deviceId: { ideal: builtInCandidate.deviceId } })
+                : baseAudioConstraints)
+            : (preExternal
+                ? Object.assign({}, baseAudioConstraints, { deviceId: { ideal: preExternal.deviceId } })
+                : baseAudioConstraints);
 
           // Keep echoCancellation/noiseSuppression/autoGainControl FALSE in WKWebView:
           // enabling echoCancellation on iOS WebKit triggers a 2.0 s digital-zero mute,
@@ -749,13 +799,12 @@ final class WebKitAudioCapture: NSObject {
             video: false
           });
 
-          // Once permission is active, re-enumerate audio inputs: if WebKit still selected the
-          // built-in iPhone microphone while AirPods / an external headset is connected, switch
-          // explicitly to the external device.
+          // Once permission is active, re-enumerate audio inputs: unless preferBuiltIn is set,
+          // switch explicitly to an external headset if WebKit defaulted to the built-in mic.
           let postInputs = await listAudioInputs();
           let track = stream.getAudioTracks && stream.getAudioTracks()[0];
           let micLabel = (track && track.label) ? String(track.label) : '';
-          if (isBuiltInMicLabel(micLabel)) {
+          if (!preferBuiltIn && isBuiltInMicLabel(micLabel)) {
             const ext = pickExternalMic(postInputs);
             if (ext && ext.deviceId) {
               try {

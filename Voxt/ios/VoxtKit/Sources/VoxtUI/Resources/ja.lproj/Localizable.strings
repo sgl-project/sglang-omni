@@ -1262,3 +1262,4 @@
 "Recognizes as you speak for the lowest delay." = "話しながら認識し、停止後の遅延を最小にします。";
 "Streams text back after you stop speaking." = "録音後に送信し、文字を順次返します。";
 "Returns the full text once after you stop speaking." = "録音後に一括送信し、全文をまとめて返します。";
+"Personal dictionary" = "個人辞書";

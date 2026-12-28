@@ -1262,3 +1262,4 @@
 "Recognizes as you speak for the lowest delay." = "边说边识别，停录延迟最低。";
 "Streams text back after you stop speaking." = "说完上传，文字分段返回。";
 "Returns the full text once after you stop speaking." = "说完一次上传，返回完整结果。";
+"Personal dictionary" = "个人词典";

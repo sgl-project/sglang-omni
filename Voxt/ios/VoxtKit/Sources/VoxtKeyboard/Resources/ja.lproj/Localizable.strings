@@ -31,7 +31,6 @@
 "Send" = "送信";
 "Settings → General → Keyboard → Keyboards → Voxt" = "設定 → 一般 → キーボード → キーボード → Voxt";
 "Speak" = "話す";
-"Tap to cancel" = "タップしてキャンセル";
 "Tap to finish" = "タップして終了";
 "Tap to speak" = "タップして話す";
 "Tap to start and stop, or hold to speak and release to finish." = "タップで開始・終了、または長押しで話して離すと終了します。";
@@ -48,3 +47,5 @@
 "Tap to open Voxt to start voice" = "タップして Voxt を開き音声を開始";
 
 "Polishing…" = "整形中…";
+"Finishing previous…" = "前の音声を処理中…";
+"Inserted raw text (polish failed)" = "原文をそのまま挿入しました（整形に失敗）";

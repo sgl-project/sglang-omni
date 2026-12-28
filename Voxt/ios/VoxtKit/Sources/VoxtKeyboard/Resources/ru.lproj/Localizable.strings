@@ -31,7 +31,6 @@
 "Send" = "Отправить";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Настройки → Основные → Клавиатура → Клавиатуры → Voxt";
 "Speak" = "Говорить";
-"Tap to cancel" = "Нажмите для отмены";
 "Tap to finish" = "Нажмите, чтобы завершить";
 "Tap to speak" = "Нажмите, чтобы говорить";
 "Tap to start and stop, or hold to speak and release to finish." = "Нажмите для старта и стопа или удерживайте во время речи и отпустите для завершения.";
@@ -48,3 +47,5 @@
 "Tap to open Voxt to start voice" = "Нажмите, чтобы открыть Voxt для диктовки";
 
 "Polishing…" = "Обработка…";
+"Finishing previous…" = "Завершаем предыдущее…";
+"Inserted raw text (polish failed)" = "Вставлен исходный текст (сбой обработки)";

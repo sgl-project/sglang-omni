@@ -242,4 +242,44 @@ private final class InMemoryKeyStore: SyncCapableKeyStore, @unchecked Sendable {
         let preview = model.libraryPreview(for: incoming)
         #expect(preview.protectedEndpointCount == 2)
     }
+
+    @Test func previewCountsNotesAndSpeechContextAndRoundTripsBasicCleanupAndNotesOff() async throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let model = AppModel(
+            core: FakeCore(),
+            keys: InMemoryKeyStore(),
+            recorder: FakeRecorder(),
+            directory: dir,
+            saveDelay: .zero,
+            defaults: freshDefaults(),
+            microphoneAllowed: { true }
+        )
+        var incoming = Library()
+        incoming.transcribe = Library.FeatureSettings(
+            cleanup: true,
+            basicCleanup: false,
+            structure: true,
+            prompt: "keep verbatim"
+        )
+        incoming.dictionary = Library.Dictionary(
+            enabled: true,
+            speechContext: "SGLang, vLLM",
+            notes: "| vllm | VLLM |",
+            notesOff: true,
+            terms: []
+        )
+        let preview = model.libraryPreview(for: incoming)
+        #expect(preview.hasPersonalDictionaryNotes == true)
+        #expect(preview.hasSpeechContext == true)
+        #expect(!preview.dictionarySummary.contains("0 terms"))
+
+        _ = try model.applyLibrary(incoming)
+        #expect(model.settings.transcribe.basicCleanup == false)
+        #expect(model.settings.dictionary.notesOff == true)
+        let exported = model.settings.library
+        #expect(exported.transcribe.basicCleanup == false)
+        #expect(exported.dictionary.notesOff == true)
+    }
 }

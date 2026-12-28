@@ -31,7 +31,6 @@
 "Send" = "Send";
 "Settings → General → Keyboard → Keyboards → Voxt" = "Settings → General → Keyboard → Keyboards → Voxt";
 "Speak" = "Speak";
-"Tap to cancel" = "Tap to cancel";
 "Tap to finish" = "Tap to finish";
 "Tap to speak" = "Tap to speak";
 "Tap to start and stop, or hold to speak and release to finish." = "Tap to start and stop, or hold to speak and release to finish.";
@@ -48,3 +47,5 @@
 "Tap to open Voxt to start voice" = "Tap to open Voxt to start voice";
 
 "Polishing…" = "Polishing…";
+"Finishing previous…" = "Finishing previous…";
+"Inserted raw text (polish failed)" = "Inserted raw text (polish failed)";

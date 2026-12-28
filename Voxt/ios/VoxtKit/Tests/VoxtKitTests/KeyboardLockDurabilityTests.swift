@@ -20,12 +20,17 @@ private final class LockTestBackend: InKeyboardVoiceBackend {
     var levelHandler: (@MainActor (Float) -> Void)?
     var failureHandler: (@MainActor (String) -> Void)?
     var availabilityHandler: (@MainActor () -> Void)?
+    var polishDegradedHandler: (@MainActor (String) -> Void)?
     var capturedPCM = Data()
     var prependedPCM = Data()
     var prependedTranscript = ""
 
     func setAvailabilityChangeHandler(_ handler: (@MainActor () -> Void)?) {
         availabilityHandler = handler
+    }
+
+    func setPolishDegradedHandler(_ handler: (@MainActor (String) -> Void)?) {
+        polishDegradedHandler = handler
     }
 
     func snapshotCapturedPCM() -> Data { capturedPCM }
@@ -491,5 +496,107 @@ struct KeyboardLockDurabilityTests {
         #expect(model.status == .recording(1.0))
         #expect(model.levels.isEmpty)
         #expect(levelsEmissions == 0)
+    }
+
+    @Test func willResignActiveFlushesWithoutCancellingRecording() {
+        let dir = scratchDirectory()
+        let ch = DictationChannel(directory: dir, name: "test.lock.resign.\(UUID().uuidString)")
+        let backend = LockTestBackend()
+        backend.isAvailable = true
+        let model = KeyboardModel(channel: ch, input: FakeInput(), openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        model.press()
+        backend.capturedPCM = Data(repeating: 0x55, count: 20_000)
+
+        model.willResignActive()
+
+        #expect(backend.cancelCount == 0)
+        #expect(model.stage != nil)
+        #expect(ch.peekInterruptedInKeyboardRecording()?.pcm16.count == 20_000)
+    }
+
+    @Test func persistedInKeyboardProcessingShowsOnReopenAndRefreshPicksUpResult() {
+        let dir = scratchDirectory()
+        let name = "test.lock.inflight.\(UUID().uuidString)"
+        let ch = DictationChannel(directory: dir, name: name)
+        let state = InKeyboardProcessingState(
+            feature: .transcribe,
+            documentID: UUID().uuidString,
+            startedAt: Date(),
+            rawSpeech: ""
+        )
+        ch.saveInKeyboardProcessing(state)
+
+        let reopened = KeyboardModel(channel: ch, input: FakeInput(), openApp: { _ in })
+        reopened.appear()
+        #expect(reopened.status == .processing(translating: false))
+        #expect(reopened.waitingMessage == "Finishing previous…")
+
+        var statePostCount = 0
+        let obs = ch.observe(.state) { statePostCount += 1 }
+        defer { _ = obs }
+
+        ch.clearInKeyboardProcessing()
+        ch.savePendingInKeyboardResult(PendingInKeyboardResult(
+            text: "finished in background",
+            documentID: nil,
+            note: nil
+        ))
+        reopened.refresh()
+        #expect(reopened.recoveryText == "finished in background")
+        #expect(reopened.status == .ready)
+    }
+
+    @Test func routeAAppearPreservesPendingReturnCheckWhileProcessing() throws {
+        let dir = scratchDirectory()
+        let name = "test.lock.returncheck.\(UUID().uuidString)"
+        let ch = DictationChannel(directory: dir, name: name)
+        var s = DictationState(phase: .processing)
+        s.feature = .transcribe
+        s.command = 1
+        s.resultID = 0
+        s.aliveUntil = Date().addingTimeInterval(60)
+        try ch.publish(s)
+
+        let fieldA = FakeInput()
+        let docA = UUID()
+        fieldA.id = docA
+        let model = KeyboardModel(channel: ch, input: fieldA, openApp: { _ in })
+        model.appear()
+        model.press()
+        model.disappear()
+
+        let fieldB = FakeInput()
+        fieldB.id = UUID()
+        let modelB = KeyboardModel(channel: ch, input: fieldB, openApp: { _ in })
+        // Simulate returning to field B while Route A is still .processing, then result arrives.
+        modelB.appear()
+        var done = s
+        done.phase = .done
+        done.resultID = 1
+        done.result = "should not hijack field B"
+        done.aliveUntil = Date().addingTimeInterval(60)
+        try ch.publish(done)
+        modelB.refresh()
+        #expect(fieldB.typed.isEmpty)
+        #expect(modelB.recoveryText == "should not hijack field B")
+    }
+
+    @Test func polishFailureInsertsRawWithWarningAndUndo() {
+        let dir = scratchDirectory()
+        let ch = DictationChannel(directory: dir, name: "test.lock.polishfail.\(UUID().uuidString)")
+        let backend = LockTestBackend()
+        backend.isAvailable = true
+        let input = FakeInput()
+        input.id = UUID()
+        let model = KeyboardModel(channel: ch, input: input, openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        model.press()
+        model.finish()
+        backend.polishDegradedHandler?("LLM timeout")
+        backend.completeHandler?(.success("raw transcript text"))
+
+        #expect(input.typed == ["raw transcript text"])
+        #expect(model.caption == .warning("Inserted raw text (polish failed)", undo: true))
     }
 }

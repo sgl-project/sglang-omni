@@ -47,6 +47,7 @@ type Snippet struct {
 // Feature is a feature's settings (settings.Feature's on macOS).
 type Feature struct {
 	Cleanup            bool   `json:"cleanup"`
+	BasicCleanup       *bool  `json:"basicCleanup,omitempty"`
 	Structure          bool   `json:"structure,omitempty"`
 	Prompt             string `json:"prompt,omitempty"`
 	SystemOverride     string `json:"systemOverride,omitempty"`

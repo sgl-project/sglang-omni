@@ -299,7 +299,11 @@ func transcribe(ctx context.Context, backend chatter, openErr error, req Process
 		in.MainLanguage = speech
 	}
 	marked, said := snippet.Mark(text, list)
-	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, true, req.Feature.Structure, marked, len(said) > 0
+	basicCleanup := true
+	if req.Feature.BasicCleanup != nil {
+		basicCleanup = *req.Feature.BasicCleanup
+	}
+	in.Task, in.Cleanup, in.Structure, in.Text, in.Snippets = compose.Transcribe, basicCleanup, req.Feature.Structure, marked, len(said) > 0
 	in.OnDevice = local
 	build := compose.BuildParts
 	if local {

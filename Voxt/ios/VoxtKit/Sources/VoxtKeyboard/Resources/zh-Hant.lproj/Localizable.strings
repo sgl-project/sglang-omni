@@ -31,7 +31,6 @@
 "Send" = "傳送";
 "Settings → General → Keyboard → Keyboards → Voxt" = "設定 → 一般 → 鍵盤 → 鍵盤 → Voxt";
 "Speak" = "說話";
-"Tap to cancel" = "點一下取消";
 "Tap to finish" = "點一下結束";
 "Tap to speak" = "點一下開始說話";
 "Tap to start and stop, or hold to speak and release to finish." = "點一下開始與結束，或按住說話、放開結束。";
@@ -48,3 +47,5 @@
 "Tap to open Voxt to start voice" = "點此開啟 Voxt 啟用語音";
 
 "Polishing…" = "正在整理…";
+"Finishing previous…" = "正在完成上一則…";
+"Inserted raw text (polish failed)" = "已直接寫入原文（潤飾未完成）";

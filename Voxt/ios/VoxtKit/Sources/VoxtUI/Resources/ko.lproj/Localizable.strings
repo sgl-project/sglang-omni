@@ -1262,3 +1262,4 @@
 "Recognizes as you speak for the lowest delay." = "말하면서 인식해 종료 후 지연이 가장 짧습니다.";
 "Streams text back after you stop speaking." = "녹음 후 업로드해 텍스트를 순차 반환합니다.";
 "Returns the full text once after you stop speaking." = "녹음 후 한 번에 업로드해 전체 결과를 반환합니다.";
+"Personal dictionary" = "개인 사전";

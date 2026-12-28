@@ -207,6 +207,8 @@ public final class KeyboardModel: ObservableObject {
     private var inKeyboardProcessing = false
     /// True when the current in-keyboard transcription was triggered because the keyboard dismissed.
     private var inKeyboardStoppedByDismiss = false
+    /// True when `.transcribe` LLM polish failed and degraded to raw ASR text during the active run.
+    private var inKeyboardPolishDegraded = false
     /// Result completed while the keyboard was temporarily dismissed during in-keyboard processing.
     private var pendingInKeyboardResult: (text: String, documentID: UUID?, note: String?)?
     /// Persisted failed Route B take available for unified in-keyboard Retry across reloads.
@@ -317,6 +319,10 @@ public final class KeyboardModel: ObservableObject {
                 self.rawSpeech = text
             }
         }
+        inKeyboardBackend?.setPolishDegradedHandler { [weak self] _ in
+            guard let self else { return }
+            self.inKeyboardPolishDegraded = true
+        }
         inKeyboardBackend?.setPartialHandler { [weak self] partial in
             guard let self, self.usingInKeyboardBackend, self.stage != nil || self.inKeyboardProcessing else { return }
             let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -361,6 +367,12 @@ public final class KeyboardModel: ObservableObject {
                 note = pendingNote
             }
             show(.ready)
+        } else if let persisted = channel?.peekInKeyboardProcessing(now: now) {
+            waitingMessage = Self.K("Finishing previous…", language: language)
+            if !persisted.rawSpeech.isEmpty && rawSpeech != persisted.rawSpeech {
+                rawSpeech = persisted.rawSpeech
+            }
+            show(.processing(translating: persisted.feature == .translate))
         }
         if stage == nil && !inKeyboardProcessing && input.isReadyForInput {
             finishOrRescueInterruptedInKeyboardRecording(now: now)
@@ -373,6 +385,8 @@ public final class KeyboardModel: ObservableObject {
                     choice = state.feature
                     if startedAt == nil { startedAt = now }
                 }
+            } else if alive && state.phase == .processing && (recordingDocumentID == nil || recordingDocumentID != input.documentIdentifier) {
+                pendingReturnCheck = true
             } else if pendingReturnCheck && state.resultID > lastTyped && !state.result.isEmpty {
                 if !input.isReadyForInput {
                     // Wait for viewDidAppear / live textDocumentProxy before consuming.
@@ -397,7 +411,7 @@ public final class KeyboardModel: ObservableObject {
                 if !state.result.isEmpty {
                     try? channel?.acknowledge(state.resultID)
                 }
-            } else if input.isReadyForInput {
+            } else if input.isReadyForInput && !(alive && state.phase == .processing) {
                 pendingReturnCheck = false
             }
             if !alive || state.phase != .processing {
@@ -500,6 +514,32 @@ public final class KeyboardModel: ObservableObject {
         }
     }
 
+    /// Called on `NSExtensionHostWillResignActive` (e.g., taking a screenshot or pulling
+    /// down Control Center): durably flushes any active in-keyboard PCM prefix WITHOUT
+    /// cancelling the live recording or tearing down `stage`.
+    public func willResignActive() {
+        guard usingInKeyboardBackend, stage != nil, !inKeyboardProcessing else { return }
+        let capturedSoFar = inKeyboardBackend?.snapshotCapturedPCM() ?? Data()
+        if capturedSoFar.count >= DictationChannel.minimumRescuablePCMBytes {
+            let record = InterruptedInKeyboardRecording(
+                feature: choice,
+                documentID: recordingDocumentID?.uuidString,
+                startedAt: startedAt ?? Date(),
+                interruptedAt: Date(),
+                liveTranscript: liveTranscript
+            )
+            channel?.saveInterruptedInKeyboardRecording(record, pcm16: capturedSoFar)
+        }
+    }
+
+    /// Called on `NSExtensionHostDidBecomeActive` so the keyboard refreshes immediately
+    /// after temporary system overlays (screenshots, Control Center, notifications).
+    public func didBecomeActive() {
+        if onScreen {
+            refresh(checkLanguage: false)
+        }
+    }
+
     /// Releases any idle in-keyboard WebKit resources when iOS signals memory pressure.
     public func handleMemoryWarning() {
         channel?.appendKeyboardDiagnostic(event: "kb.lifecycle", detail: "memory_warning active=\(usingInKeyboardBackend)")
@@ -530,13 +570,16 @@ public final class KeyboardModel: ObservableObject {
             inKeyboardBackend?.cancel()
             channel.clearInterruptedInKeyboardRecording()
             channel.clearActiveInKeyboardSpool()
+            channel.clearInKeyboardProcessing()
             usingInKeyboardBackend = false
             inKeyboardProcessing = false
             inKeyboardStoppedByDismiss = false
+            inKeyboardPolishDegraded = false
             inKeyboardError = nil
             refresh()
             return
         }
+        inKeyboardPolishDegraded = false
         inKeyboardError = nil
         noisyEnvironmentNudge = false
         updateProbeTask?.cancel()
@@ -690,20 +733,30 @@ public final class KeyboardModel: ObservableObject {
         noisyEnvironmentNudge = false
         if usingInKeyboardBackend, let backend = inKeyboardBackend {
             inKeyboardProcessing = true
+            inKeyboardPolishDegraded = false
             rawSpeech = ""
             note = ""
             let selected = choice
+            channel?.saveInKeyboardProcessing(InKeyboardProcessingState(
+                feature: selected,
+                documentID: recordingDocumentID?.uuidString,
+                startedAt: Date(),
+                rawSpeech: ""
+            ))
             show(.processing(translating: selected == .translate))
             backend.finish(feature: selected) { [weak self] outcome in
                 guard let self, self.usingInKeyboardBackend else { return }
                 let wasStoppedByDismiss = self.inKeyboardStoppedByDismiss
                 let wasResumedAfterDismiss = self.sessionWasResumedAfterDismiss
+                let wasPolishDegraded = self.inKeyboardPolishDegraded
                 self.usingInKeyboardBackend = false
                 self.inKeyboardProcessing = false
                 self.inKeyboardStoppedByDismiss = false
+                self.inKeyboardPolishDegraded = false
                 self.sessionWasResumedAfterDismiss = false
                 self.rawSpeech = ""
                 self.liveTranscript = ""
+                self.channel?.clearInKeyboardProcessing()
                 self.channel?.clearInterruptedInKeyboardRecording()
                 self.channel?.clearActiveInKeyboardSpool()
                 if !self.onScreen {
@@ -713,7 +766,10 @@ public final class KeyboardModel: ObservableObject {
                 case .success(let text):
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let dismissNote = wasStoppedByDismiss ? Self.dismissStoppedNote(language: self.language) : ""
+                    let polishNote = wasPolishDegraded ? Self.K("Inserted raw text (polish failed)", language: self.language) : ""
+                    let effectiveNote = !polishNote.isEmpty ? polishNote : dismissNote
                     if trimmed.isEmpty {
+                        self.channel?.clearPendingInKeyboardResult()
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.empty")
                         self.inKeyboardError = "No speech was heard."
                         self.show(.failed("No speech was heard."))
@@ -722,24 +778,27 @@ public final class KeyboardModel: ObservableObject {
                             || (self.recordingDocumentID != nil && self.input.documentIdentifier == self.recordingDocumentID)
                         self.inKeyboardError = nil
                         if sameField {
+                            self.channel?.clearPendingInKeyboardResult()
                             self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.delivered", detail: "chars=\(trimmed.count)")
                             self.insert(trimmed, at: Field(self.input))
                         } else {
                             self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.recovery", detail: "chars=\(trimmed.count) reason=field_changed")
-                            let noteOpt = dismissNote.isEmpty ? nil : dismissNote
+                            let noteOpt = effectiveNote.isEmpty ? nil : effectiveNote
                             self.persistRecovery(trimmed, documentID: nil, note: noteOpt)
                         }
                         if wasResumedAfterDismiss || wasStoppedByDismiss {
                             self.showPausedWhileClosedPill = true
                         }
-                        if !dismissNote.isEmpty && !wasResumedAfterDismiss && !wasStoppedByDismiss {
+                        if !polishNote.isEmpty {
+                            self.note = polishNote
+                        } else if !dismissNote.isEmpty && !wasResumedAfterDismiss && !wasStoppedByDismiss {
                             self.note = dismissNote
                         }
                         self.show(.ready)
                     } else {
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.recovery", detail: "chars=\(trimmed.count)")
                         self.inKeyboardError = nil
-                        let noteOpt = dismissNote.isEmpty ? nil : dismissNote
+                        let noteOpt = effectiveNote.isEmpty ? nil : effectiveNote
                         self.persistRecovery(trimmed, documentID: self.recordingDocumentID?.uuidString, note: noteOpt)
                         self.show(.ready)
                     }
@@ -825,8 +884,15 @@ public final class KeyboardModel: ObservableObject {
             usingInKeyboardBackend = true
             inKeyboardProcessing = true
             inKeyboardStoppedByDismiss = false
+            inKeyboardPolishDegraded = false
             choice = take.feature
             recordingDocumentID = take.documentID.flatMap(UUID.init(uuidString:))
+            channel?.saveInKeyboardProcessing(InKeyboardProcessingState(
+                feature: take.feature,
+                documentID: take.documentID,
+                startedAt: Date(),
+                rawSpeech: take.liveTranscript
+            ))
             show(.processing(translating: take.feature == .translate))
             let started = backend.transcribeInterruptedPCM(
                 persisted.pcm16,
@@ -834,16 +900,21 @@ public final class KeyboardModel: ObservableObject {
                 liveTranscript: take.liveTranscript
             ) { [weak self] outcome in
                 guard let self, self.usingInKeyboardBackend else { return }
+                let wasPolishDegraded = self.inKeyboardPolishDegraded
                 self.usingInKeyboardBackend = false
                 self.inKeyboardProcessing = false
+                self.inKeyboardPolishDegraded = false
                 self.rawSpeech = ""
                 self.liveTranscript = ""
+                self.channel?.clearInKeyboardProcessing()
                 switch outcome {
                 case .success(let text):
                     self.channel?.clearRetryableInKeyboardTake()
                     self.retryableInKeyboardTake = nil
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let polishNote = wasPolishDegraded ? Self.K("Inserted raw text (polish failed)", language: self.language) : ""
                     if trimmed.isEmpty {
+                        self.channel?.clearPendingInKeyboardResult()
                         self.inKeyboardError = "No speech was heard."
                         self.show(.failed("No speech was heard."))
                     } else if self.onScreen && self.input.isReadyForInput {
@@ -851,14 +922,16 @@ public final class KeyboardModel: ObservableObject {
                         let sameField = take.documentID == nil
                             || self.input.documentIdentifier?.uuidString == take.documentID
                         if sameField {
+                            self.channel?.clearPendingInKeyboardResult()
                             self.insert(trimmed, at: Field(self.input))
                         } else {
-                            self.persistRecovery(trimmed, documentID: nil, note: nil)
+                            self.persistRecovery(trimmed, documentID: nil, note: polishNote.isEmpty ? nil : polishNote)
                         }
+                        if !polishNote.isEmpty { self.note = polishNote }
                         self.show(.ready)
                     } else {
                         self.inKeyboardError = nil
-                        self.persistRecovery(trimmed, documentID: take.documentID, note: nil)
+                        self.persistRecovery(trimmed, documentID: take.documentID, note: polishNote.isEmpty ? nil : polishNote)
                         self.show(.ready)
                     }
                 case .failure(let error):
@@ -1075,9 +1148,11 @@ public final class KeyboardModel: ObservableObject {
             inKeyboardBackend?.cancel()
             channel?.clearInterruptedInKeyboardRecording()
             channel?.clearActiveInKeyboardSpool()
+            channel?.clearInKeyboardProcessing()
             usingInKeyboardBackend = false
             inKeyboardProcessing = false
             inKeyboardStoppedByDismiss = false
+            inKeyboardPolishDegraded = false
             stage = nil
             liveTranscript = ""
             rawSpeech = ""
@@ -1329,6 +1404,7 @@ public final class KeyboardModel: ObservableObject {
             self.usingInKeyboardBackend = false
             self.inKeyboardProcessing = false
             self.inKeyboardStoppedByDismiss = false
+            self.channel?.clearInKeyboardProcessing()
             self.channel?.clearActiveInKeyboardSpool()
             if !self.onScreen {
                 self.inKeyboardBackend?.onKeyboardDismiss()
@@ -1793,6 +1869,24 @@ public final class KeyboardModel: ObservableObject {
             backend.teardown()
             inKeyboardDisabledUntilRefresh = false
         }
+        if stage == nil && !inKeyboardProcessing {
+            if recoveryText == nil, let pending = channel.peekPendingInKeyboardResult(now: now) {
+                recoveryText = pending.text
+                if let pendingNote = pending.note, !pendingNote.isEmpty {
+                    note = pendingNote
+                }
+            }
+            if let persisted = channel.peekInKeyboardProcessing(now: now) {
+                waitingMessage = Self.K("Finishing previous…", language: language)
+                if !persisted.rawSpeech.isEmpty && rawSpeech != persisted.rawSpeech {
+                    rawSpeech = persisted.rawSpeech
+                }
+                show(.processing(translating: persisted.feature == .translate))
+                return
+            } else if waitingMessage == Self.K("Finishing previous…", language: language) {
+                waitingMessage = ""
+            }
+        }
         let state = channel.state()
         let phase = state?.phase
         let phaseChanged = phase != lastPhase
@@ -1826,7 +1920,7 @@ public final class KeyboardModel: ObservableObject {
         }
         guard let state else {
             if retryableInKeyboardTake == nil, saved != nil { saved = nil }
-            show(inKeyboardBackend?.isAvailable == true ? .ready : .off)
+            show((inKeyboardBackend?.isAvailable == true || recoveryText != nil) ? .ready : .off)
             return
         }
         if state.resultID < lastTyped {
@@ -1835,6 +1929,25 @@ public final class KeyboardModel: ObservableObject {
         if state.resultID > lastTyped {
             if !state.result.isEmpty && !input.isReadyForInput {
                 // Defer consumption until textDocumentProxy is attached (e.g. viewDidAppear).
+            } else if !state.result.isEmpty && pendingReturnCheck {
+                pendingReturnCheck = false
+                let sameField = recordingDocumentID != nil && input.documentIdentifier == recordingDocumentID
+                lastTyped = state.resultID
+                if sameField {
+                    clearPersistedRecovery(acknowledgeHost: false)
+                    let field = Field(input)
+                    insert(state.result, at: field)
+                    try? channel.acknowledge(state.resultID)
+                    note = state.message
+                } else {
+                    persistRecovery(
+                        state.result,
+                        documentID: nil,
+                        note: state.message.isEmpty ? nil : state.message
+                    )
+                    try? channel.acknowledge(state.resultID)
+                }
+                recordingDocumentID = nil
             } else {
                 lastTyped = state.resultID
                 if !state.result.isEmpty {

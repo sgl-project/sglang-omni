@@ -76,6 +76,7 @@ public struct Snippet: Codable, Equatable, Hashable, Identifiable, Sendable {
 /// A feature's settings, as the core reads them.
 public struct CoreFeature: Codable, Equatable, Sendable {
     public var cleanup: Bool
+    public var basicCleanup: Bool?
     public var structure: Bool?
     public var prompt: String?
     public var systemOverride: String?
@@ -84,6 +85,7 @@ public struct CoreFeature: Codable, Equatable, Sendable {
 
     public init(
         cleanup: Bool,
+        basicCleanup: Bool? = nil,
         structure: Bool? = nil,
         prompt: String? = nil,
         systemOverride: String? = nil,
@@ -91,6 +93,7 @@ public struct CoreFeature: Codable, Equatable, Sendable {
         chineseSpacing: String? = nil
     ) {
         self.cleanup = cleanup
+        self.basicCleanup = basicCleanup
         self.structure = structure
         self.prompt = prompt
         self.systemOverride = systemOverride

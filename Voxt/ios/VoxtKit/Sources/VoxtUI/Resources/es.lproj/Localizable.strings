@@ -1262,3 +1262,4 @@
 "Recognizes as you speak for the lowest delay." = "Reconoce mientras hablas con la menor demora.";
 "Streams text back after you stop speaking." = "Sube al detener y devuelve el texto por partes.";
 "Returns the full text once after you stop speaking." = "Sube una vez al detener y devuelve el texto completo.";
+"Personal dictionary" = "Diccionario personal";

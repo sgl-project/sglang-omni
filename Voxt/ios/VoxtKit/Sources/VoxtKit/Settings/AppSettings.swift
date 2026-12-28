@@ -363,12 +363,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public struct FeatureSettings: Codable, Equatable, Sendable {
         public init(
             cleanup: Bool = true,
+            basicCleanup: Bool = true,
             structure: Bool = false,
             prompt: String = "",
             omitTrailingPeriod: Bool = false,
             chineseSpacing: ChineseSpacingMode = .latin
         ) {
             self.cleanup = cleanup
+            self.basicCleanup = basicCleanup
             self.structure = structure
             self.prompt = prompt
             self.omitTrailingPeriod = omitTrailingPeriod
@@ -376,18 +378,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
         }
 
         public var cleanup = true
+        /// Preserves macOS's built-in clean-up rules toggle across `.voxtlibrary` round-trips.
+        public var basicCleanup = true
         public var structure = false
         public var prompt = ""
         public var omitTrailingPeriod = false
         public var chineseSpacing: ChineseSpacingMode = .latin
 
         enum CodingKeys: String, CodingKey {
-            case cleanup, structure, prompt, omitTrailingPeriod, chineseSpacing
+            case cleanup, basicCleanup, structure, prompt, omitTrailingPeriod, chineseSpacing
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.cleanup = try c.decodeIfPresent(Bool.self, forKey: .cleanup) ?? true
+            self.basicCleanup = try c.decodeIfPresent(Bool.self, forKey: .basicCleanup) ?? true
             self.structure = try c.decodeIfPresent(Bool.self, forKey: .structure) ?? false
             self.prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? ""
             self.omitTrailingPeriod = try c.decodeIfPresent(Bool.self, forKey: .omitTrailingPeriod) ?? false
@@ -605,12 +610,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         public var speechContext = ""
         /// Markdown notes for the language model (never sent to ASR).
         public var notes = ""
+        /// Preserves macOS's `Dictionary.NotesOff` toggle across `.voxtlibrary` round-trips.
+        public var notesOff = false
         public var terms: [Term] = []
         /// Opt-in Advanced mode toggle (reveals multi-provider profiles, speech context, notes).
         public var advancedEnabled = false
 
         enum CodingKeys: String, CodingKey {
-            case enabled, speechContext, notes, terms, advancedEnabled
+            case enabled, speechContext, notes, notesOff, terms, advancedEnabled
         }
 
         public init(from decoder: Decoder) throws {
@@ -618,6 +625,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
             self.speechContext = try c.decodeIfPresent(String.self, forKey: .speechContext) ?? ""
             self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+            self.notesOff = try c.decodeIfPresent(Bool.self, forKey: .notesOff) ?? false
             self.terms = try c.decodeIfPresent([Term].self, forKey: .terms) ?? []
             self.advancedEnabled = try c.decodeIfPresent(Bool.self, forKey: .advancedEnabled) ?? false
         }

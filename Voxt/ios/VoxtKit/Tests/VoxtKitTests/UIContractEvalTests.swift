@@ -358,4 +358,15 @@ struct UIContractEvalTests {
         #expect(kbView.contains("\"keyboard.processing.streamPreview\""))
         #expect(!kbView.contains("model.useRawNow()"))
     }
+
+    @Test func processingCapsuleIsInertAntiCancelContract() throws {
+        let kbDir = Self.iosDirectoryURL().appendingPathComponent("VoxtKit/Sources/VoxtKeyboard")
+        let kbView = try String(contentsOf: kbDir.appendingPathComponent("KeyboardView.swift"), encoding: .utf8)
+        let start = try #require(kbView.range(of: "private func processingCapsule(")?.lowerBound)
+        let end = try #require(kbView.range(of: "private var offStage", range: start..<kbView.endIndex)?.lowerBound)
+        let capsuleBody = String(kbView[start..<end])
+        #expect(!capsuleBody.contains("model.cancelProcessing()"))
+        #expect(!kbView.contains("Text(K(\"Tap to cancel\"))"))
+        #expect(kbView.contains("processingCancelButton"))
+    }
 }

@@ -748,10 +748,8 @@ public struct KeyboardView: View {
                     .frame(minHeight: 26)
                     .accessibilityIdentifier("keyboard.processing.streamPreview")
             } else {
-                Text(K("Tap to cancel"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(theme.colors.textSecondary.color)
-                    .frame(minHeight: 26)
+                Color.clear
+                    .frame(height: 26)
             }
         }
         .padding(.horizontal, VoxtSpacing.sp4)
@@ -779,11 +777,9 @@ public struct KeyboardView: View {
             mode: .processing(label: label),
             width: width,
             height: 54,
-            accessibilityLabel: K("Tap to cancel")
-        ) {
-            VoxtHaptics.lightImpact()
-            model.cancelProcessing()
-        }
+            accessibilityLabel: label
+        ) {}
+        .allowsHitTesting(false)
     }
 
     private var offStage: some View {

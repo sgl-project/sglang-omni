@@ -1110,6 +1110,28 @@ public struct PendingAutoRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// Persisted in-flight in-keyboard (Route B) processing state so reopening the keyboard
+/// after a dismiss, screen lock, or extension reload immediately shows "Finishing previous…"
+/// until the pipeline finishes or persists a pending result.
+public struct InKeyboardProcessingState: Codable, Equatable, Sendable {
+    public var feature: DictationFeature
+    public var documentID: String?
+    public var startedAt: Date
+    public var rawSpeech: String
+
+    public init(
+        feature: DictationFeature,
+        documentID: String? = nil,
+        startedAt: Date = Date(),
+        rawSpeech: String = ""
+    ) {
+        self.feature = feature
+        self.documentID = documentID
+        self.startedAt = startedAt
+        self.rawSpeech = rawSpeech
+    }
+}
+
 /// Persisted result from an in-keyboard dictation that completed while the keyboard
 /// was dismissed, surviving keyboard extension reloads.
 public struct PendingInKeyboardResult: Codable, Equatable, Sendable {
@@ -1292,6 +1314,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let pendingHistoryURL: URL
     private let pendingHistoryAudioDir: URL
     private let pendingInKeyboardResultURL: URL
+    private let inKeyboardProcessingURL: URL
     private let retryableInKeyboardURL: URL
     private let retryableInKeyboardAudioURL: URL
     private let interruptedInKeyboardURL: URL
@@ -1325,6 +1348,7 @@ public final class DictationChannel: @unchecked Sendable {
         pendingHistoryURL = directory.appendingPathComponent("pending_history.json")
         pendingHistoryAudioDir = directory.appendingPathComponent("pending_history_audio", isDirectory: true)
         pendingInKeyboardResultURL = directory.appendingPathComponent("pending_in_keyboard_result.json")
+        inKeyboardProcessingURL = directory.appendingPathComponent("in_keyboard_processing.json")
         retryableInKeyboardURL = directory.appendingPathComponent("retryable_in_keyboard.json")
         retryableInKeyboardAudioURL = directory.appendingPathComponent("retryable_in_keyboard.pcm")
         interruptedInKeyboardURL = directory.appendingPathComponent("interrupted_in_keyboard.json")
@@ -1727,6 +1751,35 @@ public final class DictationChannel: @unchecked Sendable {
     /// keyboard extension process termination and auto-inserts/recovers on reopen.
     public func savePendingInKeyboardResult(_ result: PendingInKeyboardResult) {
         try? write(result, to: pendingInKeyboardResultURL)
+        post(.state)
+    }
+
+    /// Persists an active in-keyboard processing state so reopening the keyboard displays
+    /// "Finishing previous…" instead of appearing idle while waiting on ASR/LLM.
+    public func saveInKeyboardProcessing(_ state: InKeyboardProcessingState) {
+        try? write(state, to: inKeyboardProcessingURL)
+    }
+
+    /// Reads a persisted in-keyboard processing state, deleting it only when expired.
+    public func peekInKeyboardProcessing(maxAge: TimeInterval = 180, now: Date = Date()) -> InKeyboardProcessingState? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: inKeyboardProcessingURL),
+              let state = try? decoder.decode(InKeyboardProcessingState.self, from: data) else {
+            return nil
+        }
+        guard now.timeIntervalSince(state.startedAt) <= maxAge else {
+            try? FileManager.default.removeItem(at: inKeyboardProcessingURL)
+            return nil
+        }
+        return state
+    }
+
+    /// Clears any persisted in-keyboard processing state.
+    public func clearInKeyboardProcessing() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: inKeyboardProcessingURL)
     }
 
     /// Reads a persisted pending in-keyboard result WITHOUT deleting it while fresh.

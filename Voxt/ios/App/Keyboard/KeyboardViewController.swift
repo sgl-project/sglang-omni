@@ -67,14 +67,20 @@ final class KeyboardViewController: UIInputViewController {
         host.didMove(toParent: self)
         hostingController = host
 
-        // Screen lock (including Low Power Mode 30 s auto-lock) fires NSExtensionHostWillResignActive
-        // before/even if viewWillDisappear is delayed; immediately persist any active in-keyboard
-        // PCM audio synchronously on the main thread so speech is never lost to suspension races.
+        // Screen lock / transient overlays (screenshots, Control Center) fire
+        // NSExtensionHostWillResignActive before/without viewWillDisappear. Synchronously
+        // flush any active Route B PCM on WillResignActive without killing the recording,
+        // and pair with DidBecomeActive so the keyboard never stays stranded.
         let center = NotificationCenter.default
         hostLifecycleObservers = [
             center.addObserver(forName: .NSExtensionHostWillResignActive, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.model?.disappear()
+                    self?.model?.willResignActive()
+                }
+            },
+            center.addObserver(forName: .NSExtensionHostDidBecomeActive, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.model?.didBecomeActive()
                 }
             },
             center.addObserver(forName: .NSExtensionHostDidEnterBackground, object: nil, queue: .main) { [weak self] _ in
