@@ -3,6 +3,7 @@
 
 from collections.abc import Mapping
 
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig, AutoTokenizer, WhisperFeatureExtractor
@@ -13,6 +14,7 @@ from sglang_omni.models.hy_simulmt.request_builders import (
     HySimulMTResultAdapter,
 )
 from sglang_omni.models.hy_simulmt.sglang_model import HYV3SpeechForCausalLM
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
     AsrEngineBuilder,
@@ -20,6 +22,7 @@ from sglang_omni.scheduling.engine_factory import (
     SchedulerExtras,
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 
 class HySimulMTEngineBuilder(AsrEngineBuilder[HySimulMTRequestData]):
@@ -72,6 +75,30 @@ class HySimulMTEngineBuilder(AsrEngineBuilder[HySimulMTRequestData]):
             "sampling_backend": "pytorch",
             "dtype": dtype,
         }
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        """Cap the CPU KV pool, otherwise sized from host RAM, at a full context per running request."""
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                overrides["max_running_requests"] * self.context_length
+            )
+        else:
+            pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "Hy-SimulMT on CPU requires dtype=bfloat16 because SGLang's CPU attention and normalization kernels have no float32 path."
+            )
+        else:
+            super().validate_before_infrastructure(server_args)
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         self.request_builder.context_length = int(server_args.context_length)

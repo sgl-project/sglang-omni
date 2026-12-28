@@ -41,6 +41,35 @@ func (a *app) setReduceMotion(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.ReduceMotion = on })
 }
 
+// Hiding a link never disables a feature. Restore legacy disabled pages
+// only when explicitly switched back on in Appearance.
+func (a *app) setSidebarVisible(path string, show bool) {
+	if !sidebarOptional(path) {
+		return
+	}
+	id := path[1:]
+	enable := show && a.prefs.Features.IsHidden(id)
+	a.updateSettings(func(s *settings.Settings) {
+		without := func(ids []string) []string {
+			return slices.DeleteFunc(slices.Clone(ids), func(item string) bool { return item == id })
+		}
+		if enable {
+			if path == tasksPath {
+				s.Features.TasksOn = true
+			} else {
+				s.Features.Hidden = without(s.Features.Hidden)
+			}
+		}
+		s.Appearance.SidebarHidden = without(s.Appearance.SidebarHidden)
+		if !show {
+			s.Appearance.SidebarHidden = append(s.Appearance.SidebarHidden, id)
+		}
+	})
+	if enable && path == tasksPath {
+		a.openTasks()
+	}
+}
+
 func (a *app) setNotesOn(on bool)    { a.setFeatureOn(settings.HideNotes, on) }
 func (a *app) setMeetingsOn(on bool) { a.setFeatureOn(settings.HideMeetings, on) }
 

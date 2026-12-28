@@ -302,19 +302,25 @@ func TestTaskApprovalWhileCheckingPath(t *testing.T) {
 	}
 	frames(tt)
 	a.replyTask(item.id, "file", true)
-	if len(run.did) != 0 || !has(tt, "Checking the file location") {
+	if a.tasksAsking() != 0 || len(run.did) != 0 || !has(tt, "Checking the file location") {
 		t.Fatalf("pending approval: %v, %q", run.did, tt.Texts())
 	}
+	front := a.front
+	a.front = panelNotes
+	if !listensOnCard(t, a, item) {
+		t.Fatal("a file check kept the recording off the task card")
+	}
+	a.front = front
 	a.postQueue = nil
 	for _, f := range posted {
 		f()
 	}
 	frames(tt)
-	if !has(tt, "This file may run automatically") {
+	if a.tasksAsking() != 1 || !has(tt, "This file may run automatically") {
 		t.Fatalf("no warning: %q", tt.Texts())
 	}
 	click(t, tt, "Allow once")
-	if len(run.did) != 1 || run.did[0] != "allow file" {
+	if a.tasksAsking() != 0 || len(run.did) != 1 || run.did[0] != "allow file" {
 		t.Fatalf("approval: %v", run.did)
 	}
 }

@@ -110,6 +110,8 @@ class Routing:
     listen_ahead: ListenAhead | None
     speech: list[bytes]
     pending_audio: bytes
+    speech_caption: int | None = None
+    pending_caption: tuple[asyncio.Task, dict] | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -785,6 +787,7 @@ class Routing:
                 }
             )
         finally:
+            self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
             else:
@@ -914,9 +917,27 @@ class Routing:
             pass
         return {"action": "look" if verdict == "change" else verdict}
 
+    def transcript(self, text: str, partial: bool) -> dict:
+        event = {"type": "user_text", "text": text, "partial": partial}
+        # A stop heard on its own does not include the carried audio.
+        if (
+            not partial
+            and self.pending is asyncio.current_task()
+            and self.pending_text is None
+            and self.speech_caption is not None
+            and not is_stop(text)
+        ):
+            event["caption_id"] = self.speech_caption
+        return event
+
+    def clear_pending_caption(self) -> None:
+        if self.pending_caption and self.pending_caption[0] is asyncio.current_task():
+            self.pending_caption = None
+
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
-            await self.broadcast({"type": "user_text", "text": text, "partial": False})
+            self.clear_pending_caption()
+            await self.broadcast(self.transcript(text, False))
 
     async def route_utterance(
         self,
@@ -930,14 +951,19 @@ class Routing:
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
+        if DESKTOP and stopping and from_text:
+            await self.stop("voice", since, typed_stop=text)
+            return
         partial = not final.is_set() and not stopping
         progress = (
             self.held_progress
             if not stopping and question_id is None and REQUEST_ID.get() is None
             else None
         )
-        transcript = {"type": "user_text", "text": text, "partial": partial}
+        transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
+            if partial and not DESKTOP and self.pending is asyncio.current_task():
+                self.pending_caption = self.pending, self.transcript(text, False)
             await self.broadcast(transcript)
         else:
             pass
@@ -2108,6 +2134,27 @@ class Routing:
                     raise Unanswered(message)
                 elif outcome != "done":
                     raise PlaywrightError(message)
+            elif kind in ("set_system_volume", "adjust_system_volume"):
+                volume_percent = page.set_system_volume(
+                    action["percent"], relative=kind == "adjust_system_volume"
+                )
+                result["volume_percent"] = volume_percent
+                answer = (
+                    f"当前系统音量为 {volume_percent}%。"
+                    if CJK_CHARACTER.search(self.task_text or "")
+                    else f"System volume is {volume_percent}%."
+                )
+            elif kind == "set_system_mute":
+                muted = page.set_system_mute(action["state"] == "muted")
+                result["muted"] = muted
+                if CJK_CHARACTER.search(self.task_text or ""):
+                    answer = "系统已静音。" if muted else "已取消系统静音。"
+                else:
+                    answer = (
+                        "System audio is muted."
+                        if muted
+                        else "System audio is unmuted."
+                    )
             elif MACOS:
                 if self.executor.stopped.is_set() or not self.executor.may_act.is_set():
                     return
@@ -2178,27 +2225,6 @@ class Routing:
                     await press_shortcut(page, action["key"])
             elif kind == "open_app":
                 await page.open_app(action["name"])
-            elif kind in ("set_system_volume", "adjust_system_volume"):
-                volume_percent = page.set_system_volume(
-                    action["percent"], relative=kind == "adjust_system_volume"
-                )
-                result["volume_percent"] = volume_percent
-                answer = (
-                    f"当前系统音量为 {volume_percent}%。"
-                    if CJK_CHARACTER.search(self.task_text or "")
-                    else f"System volume is {volume_percent}%."
-                )
-            elif kind == "set_system_mute":
-                muted = page.set_system_mute(action["state"] == "muted")
-                result["muted"] = muted
-                if CJK_CHARACTER.search(self.task_text or ""):
-                    answer = "系统已静音。" if muted else "已取消系统静音。"
-                else:
-                    answer = (
-                        "System audio is muted."
-                        if muted
-                        else "System audio is unmuted."
-                    )
             elif kind == "switch_tab":
                 if not 1 <= action["index"] <= len(self.tabs.pages):
                     raise ValueError(

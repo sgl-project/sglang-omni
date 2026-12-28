@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -140,7 +141,11 @@ func TestGatewayEnds(t *testing.T) {
 	}
 	r = startGateway(t, Gateway{Program: fake.Program})
 	fake.Crash(t, fake.Runs(t)[1])
-	if err := r.Wait(); !errors.Is(err, ErrEnded) || !strings.Contains(err.Error(), "killed") {
+	how := "killed"
+	if runtime.GOOS == "windows" {
+		how = "exit status 1"
+	}
+	if err := r.Wait(); !errors.Is(err, ErrEnded) || !strings.Contains(err.Error(), how) {
 		t.Errorf("a crash: %v", err)
 	}
 }
@@ -268,6 +273,9 @@ func TestFindGateway(t *testing.T) {
 		t.Errorf("found %s", g.Program)
 	}
 	program := filepath.Join(resources, "sglive", "bin", "python3.12")
+	if runtime.GOOS == "windows" {
+		program = filepath.Join(resources, "sglive", "python.exe")
+	}
 	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -42,6 +42,10 @@ class ScreenSample:
     def gray_image(self) -> Image.Image:
         return Image.open(io.BytesIO(self.data)).convert("L")
 
+    @property
+    def comparison_image(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("RGB")
+
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
 
@@ -148,20 +152,38 @@ def reacted_to_send(
     return marks.histogram()[255] >= SEND_REACTION_PIXELS
 
 
-def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
+def changed_bounds(difference: Image.Image) -> tuple[int, int, int, int] | None:
+    changed = difference.point(lambda level: 255 if level >= CHANGED_LEVELS else 0)
+    if changed.histogram()[255] < CHANGED_PIXELS:
+        return None
+    return changed.getbbox()
+
+
+def small_change(
+    a: ScreenSample,
+    b: ScreenSample,
+    *,
+    pixels: bool = False,
+    grayscale_only: bool = False,
+) -> str:
     """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
     first, second = a.gray_image, b.gray_image
     if first.size != second.size:
         return ""
-    changed = ImageChops.difference(first, second).point(
-        lambda level: 255 if level >= CHANGED_LEVELS else 0
-    )
-    if changed.histogram()[255] < CHANGED_PIXELS:
+    bounds = changed_bounds(ImageChops.difference(first, second))
+    if bounds is None and not grayscale_only and not a.same_image(b):
+        red, green, blue = ImageChops.difference(
+            a.comparison_image, b.comparison_image
+        ).split()
+        bounds = changed_bounds(
+            ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        )
+    if bounds is None:
         return ""
-    left, top, right, bottom = changed.getbbox()
+    left, top, right, bottom = bounds
     if pixels:
         return f"{left} {top} to {right} {bottom}"
-    width, height = changed.size
+    width, height = first.size
     return (
         f"{left * 1000 // width} {top * 1000 // height} to "
         f"{right * 1000 // width} {bottom * 1000 // height}"
@@ -172,20 +194,19 @@ def rgb_mean_difference(difference: Image.Image) -> float:
     return sum(ImageStat.Stat(difference).mean) / 3
 
 
+def strong_rgb_change(before: ScreenSample, after: ScreenSample) -> bool:
+    difference = ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
+    return rgb_mean_difference(difference) >= STRONG_RGB_CHANGE
+
+
 def classify_wait_change(
     before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
 ) -> VisualChange:
     if before.same_image(after):
         return VisualChange.UNCHANGED
-    elif (
-        not looks_same(before, after)
-        or rgb_mean_difference(
-            ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
-        )
-        >= STRONG_RGB_CHANGE
-    ):
+    elif not looks_same(before, after) or strong_rgb_change(before, after):
         return VisualChange.STRONG
-    elif not strong_only and small_change(before, after):
+    elif not strong_only and small_change(before, after, grayscale_only=True):
         return VisualChange.WEAK
     else:
         return VisualChange.UNCHANGED
@@ -390,7 +411,9 @@ def no_effect(
     elif sample is not previous and (
         area := small_change(sample, previous, pixels=pixels)
     ):
-        if MOUSE_HOLD_LINE.match(history[-1].removeprefix("hold ")):
+        if strong_rgb_change(previous, sample):
+            return ""
+        elif MOUSE_HOLD_LINE.match(history[-1].removeprefix("hold ")):
             # Note (Jiaxin Deng): told that it may have had no effect, DeepSeek held a button again that had already worked.
             return (
                 f"SMALL CHANGE: the button was held for the full time and released, and the area from {area} changed. "
@@ -405,7 +428,7 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     else:
-        return "NO EFFECT: the screen did not change"
+        return NO_EFFECT_NOTE
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
@@ -413,6 +436,8 @@ def no_effect(
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
+EDITOR_NOTE = "EDITOR FOCUSED: the text cursor is at the clicked position."
+NO_EFFECT_NOTE = "NO EFFECT: the screen did not change"
 CONTROL_NOTES = {
     "field": FIELD_NOTE,
     "slider": "; that is a slider, now at {}",
