@@ -35,8 +35,7 @@ func (a *app) saveMeetingTranslate(on bool) {
 }
 
 // meetingSetModeID switches the meeting to the mode menu's pick, and keeps
-// it for the next one started by hand. Meeting's lines are translated again if they were
-// when it was last left.
+// it for the next one started by hand. Meeting's lines are translated as last chosen for it.
 func (a *app) meetingSetModeID(id string) {
 	a.meetOvUI.menu = meetingMenuNone
 	s, mode := a.meetSnap, meeting.Mode(id)
@@ -48,9 +47,10 @@ func (a *app) meetingSetModeID(id string) {
 		on := s.Translate != ""
 		a.meetTranslated = &on
 	}
-	// Captions start translated; Meeting's lines are again as they were, or
-	// as the captions before them.
-	translate := mode == meeting.ModeCaptions || s.Translate != ""
+	// Captions start translated, and Meeting's lines are as last chosen. The
+	// settings do not tell "off" from "never chosen": until meetTranslated is
+	// known, translated captions stay translated.
+	translate := mode == meeting.ModeCaptions || s.Translate != "" || a.meetingTranslates()
 	if mode == meeting.ModeMeeting && a.meetTranslated != nil {
 		translate = *a.meetTranslated
 	}
@@ -118,7 +118,9 @@ func (a *app) meetingSetTargetID(code string) {
 	if err := a.meetMgr.SetTranslate(s.ID, code, main); err != nil {
 		a.showNotice(sessionNotice{text: meetingStartProblem(err), action: actionMeeting})
 	} else if s.Mode == meeting.ModeMeeting {
-		a.saveMeetingTranslate(code != "")
+		on := code != ""
+		a.meetTranslated = &on
+		a.saveMeetingTranslate(on)
 	}
 	a.syncMeetingOverlay()
 }
