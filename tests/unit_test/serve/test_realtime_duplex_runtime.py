@@ -1240,6 +1240,58 @@ async def test_reader_releases_audio_frame_before_next_receive(
 
 
 @pytest.mark.asyncio
+async def test_sglive_reader_releases_screen_frame_before_microphone_input() -> None:
+    """An idle SGLive reader retained the encoded screenshot until the next mic packet."""
+
+    class ScreenFrame(str):
+        pass
+
+    image = b"\xff\xd8screen"
+    frame = ScreenFrame(
+        json.dumps(
+            {
+                "type": "sglang.input_image.append",
+                "event_id": "gw-1",
+                "image": base64.b64encode(image).decode(),
+                "sglang": {"t_ms": 0},
+            }
+        )
+    )
+    reference = weakref.ref(frame)
+    transport = GatedWebSocketTransport(set())
+    transport.incoming_messages.put_nowait({"type": "websocket.receive", "text": frame})
+    del frame
+    pcm = bytes(UNIT_BYTES)
+    microphone = json.dumps(
+        {
+            "type": "input_audio_buffer.append",
+            "event_id": "gw-2",
+            "audio": base64.b64encode(pcm).decode(),
+            "sglang": {"seq": 0},
+        }
+    )
+
+    async def receive() -> Message:
+        if transport.incoming_messages.empty():
+            assert reference() is None
+            transport.incoming_messages.put_nowait({"type": "websocket.disconnect"})
+            return {"type": "websocket.receive", "text": microphone}
+        else:
+            return await transport.receive()
+
+    websocket = WebSocket({"type": "websocket"}, receive=receive, send=transport.send)
+    await websocket.accept()
+    adapter = GatedAdapter([])
+    adapter.release.set()
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        assert await SharedRealtimeSession(websocket, runtime).read()
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        assert adapter.units[0].images == (image,)
+        assert adapter.units[0].pcm == pcm
+
+
+@pytest.mark.asyncio
 async def test_sender_releases_delivered_audio_before_next_output() -> None:
     """An idle sender retained delivered audio and the input that produced it."""
     async with open_runtime(
