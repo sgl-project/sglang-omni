@@ -11,6 +11,7 @@ from sglang_omni.models.miburi.batching import GestureBatch
 from sglang_omni.models.miburi.formats import MOTION, SMPLX_MOTION
 from sglang_omni.models.miburi.loading import GestureRuntime, load_gesture_runtime
 from sglang_omni.models.miburi.motion import ROOT_START_POSITION_M, smplx_frames
+from sglang_omni.models.personaplex.stages import prepare_session_process
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.sampling.seed import derive_sampling_seed, new_random_sampling_seed
@@ -234,6 +235,7 @@ def create_gesture_executor(
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
+    prepare_session_process()
     gesture = load_gesture_runtime(
         checkpoint=model_path,
         experiment=experiment,
