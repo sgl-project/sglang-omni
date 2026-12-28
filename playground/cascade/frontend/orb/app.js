@@ -3,6 +3,7 @@ import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./sess
 import { Camera, CameraControl } from "./camera.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { SMPLH_FLAME_MOTION, MotionView, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
+import { SMPLX_MOTION, SmplxMotionView, smplxMotionRenderer } from "./smplx_motion.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 import { Orb } from "./orb.js";
 import { Settings } from "./settings.js";
@@ -60,6 +61,7 @@ const mediaGate = new ReplyMediaGate({
     // note (ratish): A reply's first audio reaching the playback is the start of its voice, from which the avatar's frames are timed.
     if (message.type === "push") videoView.voiceStarted(message.responseId);
     if (message.type === "push") motionView.voiceStarted(message.responseId);
+    if (message.type === "push") smplxMotionView.voiceStarted(message.responseId);
     playbackNode.port.postMessage(message, transfer);
   },
   record: (event) => session.record("local", event),
@@ -69,6 +71,8 @@ const videoView = new VideoFrameView(ui.avatarView, { now: () => performance.now
 registerPluginRenderer(JPEG_FRAME, jpegFrameRenderer(videoView));
 const motionView = new MotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
 registerPluginRenderer(SMPLH_FLAME_MOTION, smplhFlameMotionRenderer(motionView));
+const smplxMotionView = new SmplxMotionView(ui.motionView, { now: () => performance.now(), onReplyShown: (responseId) => mediaGate.shown(responseId) });
+registerPluginRenderer(SMPLX_MOTION, smplxMotionRenderer(smplxMotionView));
 let playbackAnalyser = null;
 let playbackRate = 24000;
 let eventChain = Promise.resolve();
@@ -197,6 +201,7 @@ function render(now) {
   videoView.draw();
   if (!ui.avatarView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   motionView.draw();
+  smplxMotionView.draw();
   if (!ui.motionView.hidden && !ui.orb.hidden) ui.orb.hidden = true;
   if (ui.statusLine.textContent !== state.line) ui.statusLine.textContent = state.line;
   ui.caption.dataset.fade = String(!(session && session.responseOpen) && now - lastSpokeAt > CAPTION_FADE_MS);
@@ -428,6 +433,7 @@ function sessionListeners() {
       if (!open && status === "cancelled") {
         videoView.drop(id);
         motionView.drop(id);
+        smplxMotionView.drop(id);
       }
       renderTranscript();
     },
@@ -454,6 +460,7 @@ async function connect() {
   mediaGate.clear();
   videoView.reset();
   motionView.reset();
+  smplxMotionView.reset();
   ui.motionView.hidden = true;
   ui.avatarView.hidden = true;
   ui.orb.hidden = false;
@@ -666,6 +673,7 @@ settings.init().then(() => {
   // note (ratish): The 20 MB body loads with the page, since a download that began with a call's first motion took the tunnel the call's stream needs and held its motion back for seconds.
   const ports = (settings.capabilities && settings.capabilities.plugin_output_ports) || [];
   if (ports.some((port) => port.format === SMPLH_FLAME_MOTION)) motionView.loadBody();
+  if (ports.some((port) => port.format === SMPLX_MOTION)) smplxMotionView.loadBody();
 }).catch((error) => warn(`Settings: ${error.message}`));
 
 ui.traceBtn.addEventListener("click", () => {

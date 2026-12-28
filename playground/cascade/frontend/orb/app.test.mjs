@@ -7,6 +7,7 @@ import { CameraControl } from "../../../realtime/frontend/orb/camera.js";
 import { ReplyMediaGate } from "./reply_media_gate.js";
 import { DuplexSession, drawsPluginFormat, registerPluginRenderer } from "./session.js";
 import { MotionView, PLAYOUT_DELAY_MS, SMPLH_FLAME_MOTION, smplhFlameMotionRenderer } from "./smplh_flame_motion.js";
+import { SMPLX_MOTION, SmplxMotionView, smplxMotionRenderer } from "./smplx_motion.js";
 import { JPEG_FRAME, VideoFrameView, jpegFrameRenderer } from "./video_frame.js";
 
 const appSource = readFileSync(new URL("./app.js", import.meta.url), "utf8").replace(/^import .+;$/gm, "");
@@ -37,6 +38,9 @@ function createApp(sessionOptions, capabilities = null, pageConfig = {}) {
     PLAYOUT_DELAY_MS,
     SMPLH_FLAME_MOTION,
     smplhFlameMotionRenderer,
+    SMPLX_MOTION,
+    SmplxMotionView,
+    smplxMotionRenderer,
     window: { DEMO_WS_URL: "ws://localhost/v1/realtime", addEventListener() {}, ...pageConfig },
     location: { search: "" },
     URLSearchParams,
@@ -289,6 +293,32 @@ test("with the ELLSA 2 motion port, a reply's audio waits for its first motion f
   app.run("motionView.due()");
   assert.equal(pushes().length, 1);
   assert.equal(app.run('motionView.voiceStartedAtMs.get("resp_1")'), app.clock.ms);
+});
+
+test("with the StreamTalk smplx_motion port, the page requests the body, queues a reply's frames at the chunk's spacing and an interrupt drops them", async (t) => {
+  t.mock.method(console, "info", () => {});
+  const requested = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requested.push(url);
+    return { ok: false, text: async () => "no SMPL-X model" };
+  });
+  const motion = { modality: "motion", format: "smplx_motion", params: { fps: 30, follows_replies: true, reply_media_wait_ms: 3733 } };
+  const app = createApp({ instructions: "", outputModalities: ["audio"], extension: {}, turnDetection: null }, { plugin_output_ports: [motion] });
+  const { socket } = await firstSessionUpdate(app);
+  assert.deepEqual(requested, ["/api/smplx_body"]);
+  socket.receive({ type: "session.updated", session: { sglang: { granted: { input_audio_format: { rate: 16000 }, output_audio_format: { rate: 24000 }, plugin_output_ports: [motion] } } } });
+  socket.receive({ type: "response.created", response: { id: "resp_1" } });
+  const frames = Buffer.from(new Float32Array(15 * 271).buffer).toString("base64");
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplx_motion", t_start_ms: 0, duration_ms: 500, payload_b64: frames });
+  socket.receive({ type: "sglang.output_chunk", response_id: "resp_1", modality: "motion", format: "smplx_motion", t_start_ms: 500, duration_ms: 500, payload_b64: frames });
+  await app.settled();
+  const starts = app.run('smplxMotionView.queue.filter((entry) => entry.responseId === "resp_1").map((entry) => entry.startMs)');
+  assert.equal(starts.length, 30);
+  assert.ok(Math.abs(starts[29] - (500 + (14 * 500) / 15)) < 1e-9);
+  assert.equal(app.run("motionView.queue.length"), 0);
+  socket.receive({ type: "response.done", response: { id: "resp_1", status: "cancelled" } });
+  await app.settled();
+  assert.equal(app.run('smplxMotionView.queue.filter((entry) => entry.responseId === "resp_1").length'), 0);
 });
 
 // A call whose Session has a drawn port that follows replies, after the first audio of resp_1 arrived; pushes() lists the replies whose audio reached the playback.
