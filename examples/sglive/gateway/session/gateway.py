@@ -36,6 +36,7 @@ from gateway.session.options import (
     VISION_MODEL,
     VISION_URL,
 )
+from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
 from gateway.session.routing import Routing
@@ -518,6 +519,16 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.clients.discard(client)
                 self.without_frames.discard(client)
         # Note (Sh-Gao): queue the event for every browser before yielding so concurrent broadcasts keep the same order.
+        # Note (guoeho): The stop after this transcript can free the very queue that is blocking it.
+        if (
+            blocked
+            and event["type"] == "user_text"
+            and isinstance(words := event.get("text"), str)
+            and is_stop(words)
+        ):
+            return
+        else:
+            pass
         for writable in blocked:
             await writable.wait()
         if (
