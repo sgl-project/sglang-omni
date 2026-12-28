@@ -163,3 +163,4 @@ report	fix	symptom	level	check
 #6615	#6619	Rewrite attaches clipboard, selection, or window images automatically instead of only composer paste or drop	L	TestShortcutsDoNotAttachAutomaticImages
 #6640	#6641	The LLM settings list this Mac's servers before online services instead of the selected online-first order	L	TestLLMServicesOnlineBeforeThisMac
 #6685	#6685	Rewrite with live lines off and no saved recording width grows from 440 to 560 while a long answer arrives	L	TestRewriteBoxKeepsItsWidthWhileALongAnswerArrives
+#6521	#6744	With a Bluetooth headset as the output, a built-in or USB microphone starts late and gives silence first	L	testInputBesideABluetoothOutputStartsDirectly
