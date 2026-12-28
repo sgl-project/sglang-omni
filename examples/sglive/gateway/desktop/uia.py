@@ -210,14 +210,17 @@ def read(window: int) -> list[dict]:
                 )
                 state = TOGGLE_STATES.get(toggle, "") if isinstance(toggle, int) else ""
                 state += " [selected]" if selected is True else ""
-            elements.append(
-                {
-                    "role": role,
-                    "name": name,
-                    "state": state,
-                    "rect": (rect.left, rect.top, rect.right, rect.bottom),
-                }
-            )
+            control: dict[str, str | bool | tuple[int, int, int, int]] = {
+                "role": role,
+                "name": name,
+                "state": state,
+                "rect": (rect.left, rect.top, rect.right, rect.bottom),
+            }
+            if role == "tab" and selected is False:
+                control["inactive_tab"] = True
+            else:
+                pass
+            elements.append(control)
         if len(elements) == MAX_ELEMENTS:
             break
     return elements
