@@ -6,12 +6,16 @@ import math
 
 import AppKit
 import objc
-from gateway.bar.confirmation import PADDING_POINTS, ConfirmationContent
+from gateway.bar.colors import COLORS
+from gateway.bar.confirmation import ConfirmationContent
 from gateway.bar.state import (
     BOX_HEIGHT,
+    BOX_MIN_WIDTH,
     BOX_WIDTH,
     CAPTION_GAP,
+    CROSS_ROOM,
     GAP,
+    PADDING,
     SCREEN_MARGIN,
     BoxContent,
     BoxDrag,
@@ -24,11 +28,30 @@ from gateway.bar.state import (
     is_at_caption,
 )
 
+APPEARANCE = (
+    AppKit.NSAppearanceNameVibrantDark
+    if COLORS.is_dark
+    else AppKit.NSAppearanceNameVibrantLight
+)
 # NSCursorFrameResizePosition and NSCursorFrameResizeDirections of AppKit.
 RESIZE_TOP, RESIZE_LEFT, RESIZE_BOTTOM, RESIZE_RIGHT = 1, 2, 4, 8
 RESIZE_BOTH_WAYS = 3
-# From the close button to the edges of the box.
-CLOSE_MARGIN = 8
+# From the close button to the edges of the box, which puts it in the middle of the first line.
+CLOSE_MARGIN = 19
+
+
+def is_draggable(
+    content: AppKit.NSView, event: AppKit.NSEvent, inside: AppKit.NSView | None = None
+) -> bool:
+    """Whether the pointer is at an empty place or a text, and not at a button or at what moves a scroller."""
+    point = event.locationInWindow()
+    hit = content.hitTest_(point)
+    if hit is None or (inside is not None and not hit.isDescendantOf_(inside)):
+        return False
+    elif isinstance(hit, AppKit.NSScroller):
+        return hit.testPart_(point) != AppKit.NSScrollerKnob
+    else:
+        return not isinstance(hit, AppKit.NSButton)
 
 
 def box_origin(
@@ -78,7 +101,7 @@ class BoxPanel(AppKit.NSPanel):
         return False
 
     def performWindowDragWithEvent_(self, event: AppKit.NSEvent) -> None:
-        # The box stays with the capsule, and a free one is moved in resize.
+        # The box and the capsule are moved in resize.
         pass
 
     def sendEvent_(self, event: AppKit.NSEvent) -> None:
@@ -102,7 +125,7 @@ class TaskBox:
         background: AppKit.NSView,
         close_button: AppKit.NSButton,
         content: ConfirmationContent,
-        is_free: bool = False,
+        bar: AppKit.NSPanel | None = None,
     ) -> None:
         self.panel = BoxPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             ((0, 0), (BOX_WIDTH, BOX_HEIGHT)),
@@ -120,14 +143,16 @@ class TaskBox:
         self.panel.setOpaque_(False)
         self.panel.setBackgroundColor_(AppKit.NSColor.clearColor())
         self.panel.setHasShadow_(False)
-        self.panel.setAppearance_(
-            AppKit.NSAppearance.appearanceNamed_(AppKit.NSAppearanceNameVibrantDark)
-        )
+        self.panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(APPEARANCE))
         self.background = background
         self.close_button = close_button
         self.content = content
+        # Note (Jiaxin Deng): a box over the capsule goes where the bar goes, so a drag of it moves the bar.
+        self.bar = bar
+        # From the origin of the bar to the pointer that drags it.
+        self.grip: tuple[float, float] | None = None
         # A free box is beside the pointer of the agent until the user moves it, and has four free sides.
-        self.is_free = is_free
+        self.is_free = bar is None
         self.box_id = -1
         self.point: tuple[float, float] | None = None
         self.is_held = False
@@ -186,10 +211,6 @@ class TaskBox:
             frame = self.panel.frame()
             return frame.origin.x, frame.origin.y, frame.size.width, frame.size.height
 
-    def is_on_text(self, event: AppKit.NSEvent) -> bool:
-        hit = self.panel.contentView().hitTest_(event.locationInWindow())
-        return not isinstance(hit, (AppKit.NSButton, AppKit.NSScroller))
-
     def show_cursor(self) -> None:
         edges = self.edges()
         if edges is not None:
@@ -201,7 +222,7 @@ class TaskBox:
         self.has_edge_cursor = edges is not None
 
     def resize(self, event: AppKit.NSEvent) -> bool:
-        """Whether the event belongs to a drag of an edge. The next refresh shows the new size."""
+        """Whether the event belongs to a drag of an edge or of the whole box. The next refresh shows the result."""
         kind = event.type()
         pointer = AppKit.NSEvent.mouseLocation()
         if kind == AppKit.NSEventTypeLeftMouseDown:
@@ -213,10 +234,16 @@ class TaskBox:
                     min(self.size[1], self.room[1]),
                 )
                 self.room = self.screen[2:]
-            elif edges is None and self.is_free and self.is_on_text(event):
+            elif edges is None and (
+                not self.is_shown or not is_draggable(self.panel.contentView(), event)
+            ):
+                return False
+            elif edges is None and self.is_free:
                 edges = 0, 0
             elif edges is None:
-                return False
+                origin = self.bar.frame().origin
+                self.grip = pointer.x - origin.x, pointer.y - origin.y
+                return True
             else:
                 pass
             origin, size = self.placed
@@ -230,8 +257,16 @@ class TaskBox:
                     None if self.is_free else self.capsule[0] + self.capsule[2] / 2
                 ),
                 screen=self.screen,
-                minimum_width=BOX_WIDTH,
+                minimum_width=BOX_MIN_WIDTH,
             )
+            return True
+        elif self.grip is not None and kind == AppKit.NSEventTypeLeftMouseDragged:
+            self.bar.setFrameOrigin_(
+                (pointer.x - self.grip[0], pointer.y - self.grip[1])
+            )
+            return True
+        elif self.grip is not None and kind == AppKit.NSEventTypeLeftMouseUp:
+            self.grip = None
             return True
         elif self.drag is None:
             return False
@@ -246,11 +281,16 @@ class TaskBox:
         else:
             return False
 
+    def is_in_hand(self) -> bool:
+        return self.is_shown and (self.drag is not None or self.grip is not None)
+
     def follows(self, box_id: int, point: tuple[float, float]) -> bool:
         """Whether a free box goes to this point, which it does not while the user has it or is at it."""
-        if box_id != self.box_id:
+        if self.drag is not None:
+            return False
+        elif box_id != self.box_id:
             return True
-        elif self.is_held or self.drag is not None:
+        elif self.is_held:
             return False
         else:
             pointer = AppKit.NSEvent.mouseLocation()
@@ -270,9 +310,12 @@ class TaskBox:
         box_id: int = 0,
     ) -> None:
         """A free box goes to the point. Without one it stays where it is."""
-        if box_id != self.box_id:
+        if box_id != self.box_id and self.drag is not None:
+            # Another task takes nothing out of the hand of the user.
+            self.box_id, self.is_held = box_id, True
+        elif box_id != self.box_id:
             self.box_id, self.is_held = box_id, False
-            self.drag = self.moved = self.point = None
+            self.moved = self.point = None
         else:
             pass
         self.capsule, self.screen = capsule, screen
@@ -311,7 +354,7 @@ class TaskBox:
                 if is_new
                 else self.kept_character
             ),
-            corner_points=button.width + 2 * CLOSE_MARGIN if can_close else 0,
+            corner_points=CROSS_ROOM if can_close else 0,
         )
         if self.drag is None:
             self.kept_character = None
@@ -321,7 +364,7 @@ class TaskBox:
         title = self.content.guidance.frame().size
         # The name of the task ends before the cross.
         self.content.guidance.setFrameSize_(
-            (width - 2 * PADDING_POINTS - button.width, title.height)
+            (width - PADDING - CROSS_ROOM, title.height)
         )
         size = width, height
         if not self.is_free:
@@ -373,7 +416,7 @@ class TaskBox:
     def hide(self) -> None:
         if self.is_shown:
             self.is_shown = self.is_under = False
-            self.drag = None
+            self.drag = self.grip = None
             self.panel.orderOut_(None)
             self.show_cursor()
         else:

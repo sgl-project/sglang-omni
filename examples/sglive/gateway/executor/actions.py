@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
-from gateway.executor.options import DESKTOP, MACOS, NOTES
+from gateway.executor.options import CLIENT, DESKTOP, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import tool_parameters, validate_tool_call
@@ -205,7 +204,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
         arguments = rest.strip()
         if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
             return True
-        return (MACOS or not DESKTOP) and bool(HOLD_LINE.match(arguments))
+        return not CLIENT and bool(HOLD_LINE.match(arguments))
     else:
         return kind in LINE_COMMANDS
 
@@ -258,10 +257,14 @@ def parse_action(line: str) -> dict:
     else:
         pass
     if kind in ("click", "double") and rest.startswith("#"):
-        return {
-            "action": {"click": "click", "double": "double_click"}[kind],
-            "id": int(re.match(r"#(\d+)", rest).group(1)),
-        }
+        control = re.fullmatch(r"#(\d+)(?:[.。]|\s+.*)?", rest)
+        if control is None:
+            raise ValueError(f"invalid control number: {rest!r}")
+        else:
+            return {
+                "action": {"click": "click", "double": "double_click"}[kind],
+                "id": int(control[1]),
+            }
     elif kind in ("click", "double"):
         x, y, name = split_point(rest)
         return {
@@ -437,18 +440,33 @@ ANSWERS = re.compile(
     r"|^\W*(?:是的?\W*$|是的?[,，]|确认|確認|确定|確定|继续|繼續|同意)",
     re.I,
 )
+# The same on a window whose text may not all be readable, where an amount can be drawn.
+STEPS = re.compile(r"^\W*(?:next|done|finish|下一步|完成)\b", re.I)
 LOSSES = re.compile(
-    r"\b(?:delet|remov|eras|wip|transfer)\w*|\bare you sure\b|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
+    r"\b(?:delet|remov|eras|wip|transfer|reset)\w*|\bcancel (?:your|the|this)\b|\bare you sure\b"
+    r"|重置|取消(?:你的|您的|订阅|訂閱)|删除|刪除|移除|清除|清空|转让|轉讓|确定要|確定要",
     re.I,
 )
 CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
 
 
+def one_word(name: str) -> str:
+    """The name, but 支付 (Pay) for 支 付: Ant Design draws a space inside a button of two Chinese characters."""
+    return re.sub(r"^\s*([\u4e00-\u9fff])\s+([\u4e00-\u9fff])\s*$", r"\1\2", name)
+
+
+def is_generic(name: str) -> bool:
+    name = one_word(name)
+    return bool(not name or ANSWERS.match(name) or STEPS.match(name))
+
+
 def opens_only(name: str, shown: str) -> bool:
     """Whether a press the model marked is an ordinary one: nothing in its name acts, and the screen shows no cost or loss."""
-    return not (
-        SENDS.fullmatch(name)
-        or CHARGES.match(name)
+    name = one_word(name)
+    # Note (if212): the text shows the other buttons as they are drawn, such as 编 辑删 除 (Edit, Delete). A word joined by mistake only lets the mark count.
+    shown = re.sub(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])", "", shown)
+    return bool(LEAVES.search(name)) or not (
+        CHARGES.match(name)
         or (ANSWERS.match(name) and LOSSES.search(f"{name}\n{shown}"))
         # A longer name is a title, such as "Remove the old browser client #103".
         or (len(name.split()) <= 4 and (PLAN.match(name) or DELETE.match(name)))
@@ -460,7 +478,7 @@ def opens_only(name: str, shown: str) -> bool:
 
 def risky_control(name: str, *, content: bool = False) -> bool:
     """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
-    name = " ".join(name.split()).strip(" .!。！")
+    name = one_word(" ".join(name.split()).strip(" .!。！"))
     if re.fullmatch(r"transfer ownership", name, re.I):
         return False
     # Only the noun is harmless: "永久删除交易记录" still deletes for good.
@@ -489,7 +507,7 @@ def risky_control(name: str, *, content: bool = False) -> bool:
     return bool(
         TRANSACTION.search(name)
         or re.match(
-            r"^(?:uninstall|format|reformat|shut ?down|close window|卸载|关机|退出应用|解除安裝|關機|退出應用|結束應用)",
+            r"^(?:uninstall|format|reformat|shut ?down|卸载|关机|解除安裝|關機)",
             name,
             re.I,
         )
@@ -529,50 +547,19 @@ def shortcut_tokens(shortcut: str) -> list[str]:
 ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
 
 
-def is_line_delete_key(combo: str) -> bool:
-    """Whether combo is plain Command+Backspace, which deletes a line inside a macOS text field."""
-    modifiers, key = split_shortcut(combo)
-    return (
-        bool(modifiers)
-        and key == "backspace"
-        and set(modifiers) <= {"cmd", "command", "meta"}
-    )
-
-
-def is_backspace(combo: str) -> bool:
-    """Whether combo is Backspace alone, which outside a text field deletes what is selected, as Delete does."""
-    return split_shortcut(combo) == ([], "backspace")
+def is_deletion_key(combo: str) -> bool:
+    return bool({"delete", "backspace"} & set(shortcut_tokens(combo)))
 
 
 def is_risky_key(combo: str) -> bool:
-    """Whether a key shortcut deletes, closes, force-quits or submits with a modifier."""
-    tokens = shortcut_tokens(combo)
-    if not tokens:
-        return False
-    else:
-        modifiers = tokens[:-1]
-    token_set = set(tokens)
-    modifier_set = set(modifiers)
-    has_command = bool(modifier_set & {"cmd", "command", "meta"})
-    has_platform_command = has_command or (
-        sys.platform == "darwin" and "controlormeta" in modifier_set
+    """Whether a shortcut deletes for good: Shift+Delete on Windows, or past or out of the Trash in the Finder."""
+    # Note (Jiaxin Deng): Delete alone goes to the Trash, and an app asks itself before it closes with unsaved work.
+    tokens = set(shortcut_tokens(combo))
+    has_command = bool(tokens & {"cmd", "command", "meta", "controlormeta"})
+    return is_deletion_key(combo) and (
+        ("shift" in tokens and (has_command or "delete" in tokens))
+        or (has_command and bool(tokens & {"option", "alt"}))
     )
-    has_close_modifier = has_command or "controlormeta" in modifier_set
-    has_option = bool(modifier_set & {"option", "alt"})
-    if any("delete" in token for token in tokens):
-        return True
-    elif modifiers and bool(token_set & ENTER_KEYS):
-        return True
-    elif "alt" in modifier_set and "f4" in token_set:
-        return True
-    elif has_close_modifier and bool(token_set & {"w", "q"}):
-        return True
-    elif has_platform_command and "backspace" in token_set:
-        return True
-    elif has_platform_command and has_option and bool(token_set & {"esc", "escape"}):
-        return True
-    else:
-        return False
 
 
 # A host label or a path segment of a page where a button buys something, whatever the button says.
@@ -588,7 +575,7 @@ REFERENCE = re.compile(
 )
 # The whole label of a button that leaves a page.
 LEAVES = re.compile(
-    r"^\W*(?:(?:go )?back(?: to .*)?|cancel|close|返回.*|取消|关闭)\W*$",
+    r"^\W*(?:(?:go )?back(?: to .*)?|cancel|close|返\s*回.*|取\s*消|关\s*闭)\W*$",
     re.IGNORECASE,
 )
 # Keys that press the focused control, so Enter or Space on a focused Send button sends like a click.

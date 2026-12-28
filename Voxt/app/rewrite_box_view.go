@@ -190,7 +190,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 							if card.Replace {
 								label = i18n.T("Replace")
 							}
-							if voiceIconButton(context.Key("box-insert"), label, label, icons.LineInsert, true) {
+							if voiceIconButton(context.Key("box-insert"), label, label, icons.Import, true) {
 								actions.card.insertAnswer()
 							}
 						}

@@ -8,6 +8,7 @@ import os
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -31,6 +32,12 @@ class CoverageRecorder:
     def __init__(self, manifest_path: Path, manifest: CoverageManifest) -> None:
         self.manifest_path = manifest_path
         self.manifest = manifest
+        self.node_id: str | None = None
+        self.expected_phase: Literal["setup", "call", "teardown"] | None = None
+        self.parent_outcome: TestOutcome | None = None
+        self.has_failed_subtest = False
+        self.call_count = 0
+        self.teardown_count = 0
 
     def write_manifest(self) -> None:
         temporary_path = self.manifest_path.with_suffix(".json.partial")
@@ -44,41 +51,102 @@ class CoverageRecorder:
         self.write_manifest()
         yield
 
-    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        # note (onedaydayy): every run of a test reports its setup phase exactly once, whether it passes, skips or errors, so setup reports count runs without counting the call and teardown phases again.
-        if report.when == "setup":
-            counts = self.manifest["execution_count_by_node_id"]
-            counts[report.nodeid] = counts.get(report.nodeid, 0) + 1
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_runtest_setup(self, item: pytest.Item) -> Iterator[None]:
+        # note (onedaydayy): pytest.exit can interrupt setup itself before pytest logs any report.
+        self.node_id = item.nodeid
+        self.manifest["executions_by_node_id"].setdefault(item.nodeid, []).append(
+            "incomplete"
+        )
+        self.expected_phase = "setup"
+        self.parent_outcome = None
+        self.has_failed_subtest = False
+        self.call_count = 0
+        self.teardown_count = 0
+        yield
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_runtest_call(self, item: pytest.Item) -> Iterator[None]:
+        self.call_count += 1
+        if (
+            item.nodeid != self.node_id
+            or self.call_count != 1
+            or self.expected_phase is None
+            or self.teardown_count
+        ):
+            self.expected_phase = None
+            self.manifest["executions_by_node_id"].setdefault(item.nodeid, []).append(
+                "incomplete"
+            )
         else:
             pass
-        if report.outcome not in ("passed", "failed", "skipped"):
-            return None
+        result = yield
+        if result.excinfo and isinstance(result.excinfo[1], pytest.exit.Exception):
+            self.expected_phase = None
         else:
-            expected_failure = hasattr(report, "wasxfail")
-        outcome: TestOutcome
-        if report.when == "teardown":
-            if not report.failed:
-                return None
-            else:
-                outcome = "error"
-        elif report.when == "setup" and report.passed:
-            return None
-        elif report.when == "setup" and report.failed:
-            outcome = "error"
-        elif report.failed:
-            outcome = "failed"
-        elif report.skipped:
-            outcome = "xfailed" if expected_failure else "skipped"
-        else:
-            outcome = "xpassed" if expected_failure else "passed"
-        # note (onedaydayy): pytest 9 reports a failed unittest subTest and then the test's own passing call, so a recorded failure is never replaced.
-        if self.manifest["outcome_by_node_id"].get(report.nodeid) in (
-            "failed",
-            "error",
+            pass
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_runtest_teardown(self, item: pytest.Item) -> Iterator[None]:
+        self.teardown_count += 1
+        if (
+            item.nodeid != self.node_id
+            or self.teardown_count != 1
+            or (self.expected_phase is None and self.parent_outcome is not None)
         ):
-            return None
+            self.expected_phase = None
+            self.manifest["executions_by_node_id"].setdefault(item.nodeid, []).append(
+                "incomplete"
+            )
         else:
-            self.manifest["outcome_by_node_id"][report.nodeid] = outcome
+            pass
+        yield
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        executions = self.manifest["executions_by_node_id"].setdefault(
+            report.nodeid, []
+        )
+        if report.nodeid != self.node_id:
+            executions.append("incomplete")
+        elif self.expected_phase is None:
+            executions[-1] = "incomplete"
+        # note (onedaydayy): pytest and pytest-subtests wrap child results in TestReport subclasses, even if a plugin delays their delivery until after the call hook.
+        elif report.when == "call" and type(report) is not pytest.TestReport:
+            self.has_failed_subtest |= report.failed
+        elif report.when != self.expected_phase or report.outcome not in (
+            "passed",
+            "failed",
+            "skipped",
+        ):
+            self.expected_phase = None
+        elif report.when == "call" and self.call_count != 1:
+            self.expected_phase = None
+        elif report.when == "teardown" and self.teardown_count != 1:
+            self.expected_phase = None
+        elif report.when == "teardown":
+            assert self.parent_outcome is not None
+            if report.failed:
+                outcome = "error"
+            elif self.has_failed_subtest and self.parent_outcome != "error":
+                outcome = "failed"
+            else:
+                outcome = self.parent_outcome
+            executions[-1] = outcome
+            self.expected_phase = None
+        elif report.when == "setup" and report.passed:
+            self.expected_phase = "call"
+        else:
+            self.expected_phase = "teardown"
+            if report.failed:
+                self.parent_outcome = "error" if report.when == "setup" else "failed"
+            elif report.skipped:
+                self.parent_outcome = (
+                    "xfailed" if hasattr(report, "wasxfail") else "skipped"
+                )
+            else:
+                self.parent_outcome = (
+                    "xpassed" if hasattr(report, "wasxfail") else "passed"
+                )
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
@@ -136,8 +204,7 @@ def pytest_configure(config: pytest.Config) -> None:
             finished=False,
             exit_status=None,
             selected_node_ids=[],
-            execution_count_by_node_id={},
-            outcome_by_node_id={},
+            executions_by_node_id={},
         ),
     )
     # note (onedaydayy): an unfinished report exists from here on, so an attempt that dies before the test loop starts cannot leave an earlier attempt's report as the latest one.

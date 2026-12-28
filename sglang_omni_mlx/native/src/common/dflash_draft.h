@@ -131,9 +131,8 @@ public:
   // Greedy decoding with the draft: each round the target verifies the block
   // the draft proposed, cut to the tokens max_new_tokens still allows, and
   // commits the accepted tokens plus one more. Tokens go to commit until it
-  // reports the output complete. A positive prefill_step_tokens bounds prompt
-  // chunks, leaving the last token for the first logits; zero prefills the
-  // prompt in one pass.
+  // reports the output complete. A positive prefill_step_tokens bounds the
+  // prompt tokens of each pass; zero prefills the prompt in one.
   DraftStatistics Decode(const Qwen3Decoder &target,
                          const mlx::core::array &embeddings, int max_new_tokens,
                          int prefill_step_tokens,

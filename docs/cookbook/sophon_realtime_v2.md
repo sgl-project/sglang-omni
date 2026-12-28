@@ -29,6 +29,90 @@ sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --e
 
 `ws /v1/realtime` runs a native full-duplex session per connection. The client streams 16 kHz PCM16 in `input_audio_buffer.append` events without a turn detector of its own; the session decides when to speak and sends the reply as 24 kHz audio with its text. A picture sent with `sglang.input_image.append` is shown to the model with what the user says within 10 s. `POST /v1/chat/completions` serves the same pipeline turn by turn (see the thinker options below), and with `"modalities": ["text"]` it is a plain chat with the thinker, images included.
 
+### Intel XPU
+
+**Hardware.** Five 24 GB Intel Arc Pro B60 cards. The 27B thinker does not fit one card and runs tensor-parallel over four (its 4 KV heads allow 1, 2 or 4 ranks); the talker and the vocoder share the fifth. The session logic runs on the CPU.
+
+**Install.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md), add the `qwen-tts` package from its [Qwen3-TTS section](../other_platforms/installation_xpu.md#qwen3-tts-text-to-speech-single-xpu), and download the model (about 60 GB) with `hf download adventists-ai/Sophon-Realtime-v2-29B`.
+
+**oneCCL.** Decode graphs need a oneCCL that records the all-reduce in a graph. The 2022.1.1 that `torch==2.14.0+xpu` pins drops it, and the replies are then wrong. Install 2022.1.2 as in the [Nemotron Transcribe section](../other_platforms/installation_xpu.md#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel), or decode without graphs with `--thinker.engine.disable_cuda_graph true`.
+
+**Launch**
+
+```bash
+sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --enable-realtime \
+  --thinker.process thinker_engine --thinker.tp_size 4 --thinker.gpu "[0, 1, 2, 3]" \
+  --thinker.engine.mem_fraction_static 0.80 \
+  --thinker.engine.attention_backend intel_xpu --thinker.engine.linear_attn_backend intel_xpu \
+  --tts_engine.gpu 4 --tts_engine.gpu_memory_fraction 0.55 --tts_engine.engine.mem_fraction_static 0.45 \
+  --vocoder.gpu 4 --vocoder.gpu_memory_fraction 0.20 \
+  --duplex.thought_yield 2.0
+```
+
+| Setting | Why |
+|---|---|
+| `--thinker.process thinker_engine` | Required. A tensor-parallel stage cannot share a process with the preprocessing and decode stages. |
+| `attention_backend intel_xpu` | SYCL kernels for the 16 full-attention layers. The default is `triton`. |
+| `linear_attn_backend intel_xpu` | SYCL kernels for the 48 Gated DeltaNet layers. The default is `triton`. |
+| `--duplex.thought_yield 2.0` | A prefill takes longer here than on an H100. At the default 0.6 s the thought's prefill starts inside the first clause and holds it back by more than a second. |
+
+Decode graphs (`xpugraph`) are on by default. The server decodes every vocoder chunk width and runs one short turn before it reports ready, so the first conversation does not wait for kernels to be built.
+
+**Use.** Requests are the same as on CUDA. Over HTTP, for text and speech:
+
+```bash
+curl -s http://localhost:8000/v1/chat/completions -H "Content-Type: application/json" -d '{
+  "model": "sophon", "messages": [{"role": "user", "content": "What is the capital of France?"}],
+  "modalities": ["text", "audio"], "max_tokens": 80,
+  "stage_params": {"talker": {"voice": "chelsie", "language": "en"}}}'
+```
+
+For full duplex, open `ws://localhost:8000/v1/realtime`, send `session.update`, then keep sending 16 kHz PCM16 in `input_audio_buffer.append`, silence included: the session hears the end of a turn, and a barge-in, from that stream. Turn-taking and barge-in work as described under [How a session behaves](#how-a-session-behaves).
+
+**Performance.** Five B60 cards, torch 2.14.0+xpu, SGLang 1.0.0, oneCCL 2022.0.0 core, the launch above. Latency runs from the end of the user's speech to the first audio, in sessions of five turns.
+
+| Metric | Value |
+|---|---:|
+| Server start, warm-up included, three starts | 83-96 s, about 37 s of it for the vocoder chunk widths |
+| Memory in use, each thinker card and the talker card | 21.0 and 12.9 GiB |
+| First audio, one session, 25 replies on two servers | median 1.5 s, 1.2-2.1 s |
+| First audio, first turn after a start, two starts | 1.8 and 1.9 s |
+| Longest wait inside a reply, same replies | median 0.2 s, at most 0.9 s |
+| First audio, two sessions at once | 1.6-2.3 s; 4.9 s for a turn taken while the other session began a long reply |
+| Start of the user's voice to a stopped reply | 0.6 s |
+| Thinker decode, one request | 41 ms per token |
+| Thinker prefill, 92, 312, 862 and 3,412 tokens | 0.16, 0.37, 0.89 and 3.4 s |
+| Vocoder, one chunk of up to 0.64 s of speech | 0.02 s |
+| 80-token spoken reply through `/v1/chat/completions`, 23.8 s of speech | first audio after 0.4 s, RTF 0.37-0.38 |
+| Compute engine busy, thinker cards and talker card | 58% and 16% with one session, 71% and 21% with two |
+
+What each setting is worth, on otherwise the same launch, first audio in one session:
+
+| Change | Replies | Median | Range |
+|---|---:|---:|---:|
+| None | 25 | 1.5 s | 1.2-2.1 s |
+| `thought_yield` at its default 0.6 | 10 | 2.5 s | 1.3-3.4 s |
+| Both attention backends `triton`, `lead` 2.0 | 5 | 1.9 s | 1.5-2.0 s |
+| Decode graphs off, `lead` 2.0 | 5 | 2.6 s | 1.8-2.9 s |
+
+Raising `lead` to 2.0 on its own changed nothing measurable (10 replies, median 1.4 s), so the two rows that carry it compare fairly. At 3,412 tokens a prefill takes 4.8 s with both backends on `triton` and 3.2 s with only the attention on `intel_xpu`; at 92 tokens the Gated DeltaNet kernels bring it from 0.22 to 0.16 s.
+
+**Tested on XPU.** Seven greedy replies to English and Chinese text and speech are identical to those of a CPU server that matches the Transformers model, with either attention backend and with decode graphs on or off. Also tested: a picture question over HTTP, conversations of up to 12 turns, barge-in before and at several points of a reply, a dropped connection followed by a new session, and two sessions at once, one of them dropped in the middle of a reply. No session heard another's conversation, and no audio was repeated or came after a stop.
+
+**Not tested on XPU.** oneCCL 2022.1.2 with this model, client tools, more than two sessions, and other cards than the B60.
+
+**Limitations.** Every turn question, clause and thought prefills its whole context, because a prefix cache would need the state of the Gated DeltaNet layers as well as the KV. Most of a prefill is the all-reduce between the cards over PCIe (0.61 s of 0.89 s at 862 tokens), so long instructions and histories delay a reply. With two sessions, one can wait for the other's prefill.
+
+**Troubleshooting**
+
+| Symptom | Cause |
+|---|---|
+| One correct token, then nonsense; `ext_oneapi_get_graph() can only be called on recording queues` in the log | The oneCCL in use drops the all-reduce from the graph. See oneCCL above. |
+| `cannot be shared with` at launch | `--thinker.process` is missing. |
+| `EADDRINUSE` from a thinker rank at launch | Another server took the rendezvous port at the same moment. Start again. |
+| First audio after 2.5 to 3.5 s in most turns | `--duplex.thought_yield` is at its default. |
+| Speech stops while the health check passes | Another process on the talker's card pushed its memory out. Give the card to this server alone. |
+
 ## How a session behaves
 
 - **Taking the turn.** A 20 ms energy detector finds the user's speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.8, 0.7, 0.55, 0.4, 0.3 or 0.2 at that point; 1.4 s of silence releases it whatever the model says. The reply is already being prepared from the first pause, so it starts at once. On the thinker, the turn question goes first, the reply's first clause second and the thought last: the thought's prefill waits at most `thought_yield` seconds while the others are waiting or running, so the reply speaks before the thought is read.

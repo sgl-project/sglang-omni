@@ -1,0 +1,7 @@
+{
+  "name": "dev.voxt.chrome_bridge",
+  "description": "Read approved pages in a dedicated Chrome tab for Voxt",
+  "path": "HOST_PATH",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://EXTENSION_ID/"]
+}

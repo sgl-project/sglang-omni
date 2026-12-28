@@ -252,8 +252,7 @@ func TestRemoteSpeechPage(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
 	a.navigate(modelsPath)
-	clickControl(t, tt, "Online speech services")
-	if !has(tt, "Online speech services") || hasExact(tt, "Set up") || !has(tt, "OpenAI Transcribe") {
+	if !has(tt, "Online services") || hasExact(tt, "Set up") || !has(tt, "OpenAI Transcribe") {
 		t.Fatal("no speech services in Settings › Models, or a Set up group with none set up")
 	}
 	// A service that takes no key from a server on this Mac says so.
@@ -340,7 +339,7 @@ func TestMuseSpeechSetup(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	tt.SetSize(windowWidth, 2400)
 	a.navigate(modelsPath)
-	clickControl(t, tt, "Online speech services")
+	scrollSettingsToText(tt, "Meta Muse Voice")
 	click(t, tt, "Meta Muse Voice")
 	frames(tt)
 	d := &a.provDlg

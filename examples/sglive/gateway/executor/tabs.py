@@ -45,6 +45,7 @@ class Tabs:
     pages: list[Page]
     index: int = 0
     generation: int = field(default=0, init=False)
+    main_frame_revision: int = field(default=0, init=False)
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)
     # Windows that have not loaded yet, so they cannot be shown.
@@ -69,6 +70,10 @@ class Tabs:
     @property
     def page(self) -> Page:
         return self.pages[self.index]
+
+    @property
+    def typing_target(self) -> tuple[int, int]:
+        return self.generation, self.main_frame_revision
 
     def select(self, index: int) -> None:
         previous = self.page
@@ -168,6 +173,8 @@ class Tabs:
 
     def navigated(self, frame: Frame) -> None:
         """Only a committed navigation replaces the form result that a reload would send again."""
+        if self.pages and frame is self.page.main_frame:
+            self.main_frame_revision += 1
         request = self.navigations.get(frame)
         if request is None or urldefrag(request.url).url != urldefrag(frame.url).url:
             return
@@ -265,7 +272,10 @@ class Tabs:
             # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
             self.openers.setdefault(page, front)
             self.pages.append(page)
-            front = page
+            if page.is_closed():
+                continue
+            else:
+                front = page
         while front in self.openers and front.is_closed():
             front = self.openers[front]
         self.pages = [

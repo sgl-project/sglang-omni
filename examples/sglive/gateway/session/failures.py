@@ -11,8 +11,11 @@ from urllib.parse import urlsplit
 
 import anthropic
 import httpx
+from gateway.bar.state import describe, one_line
 from gateway.child_process import is_credential
 from gateway.executor.checks import Unanswered
+from gateway.executor.model import BrokenReply, FilteredReply
+from gateway.executor.requests import LOG_PREFIX
 from gateway.session.options import ASR_URL
 from playwright.async_api import Error as PlaywrightError
 
@@ -21,16 +24,56 @@ UNKNOWN_KEY = re.compile(r"unknown (key|macos (shortcut|keys))", re.IGNORECASE)
 # The words of the desktop backends when the user took a permission away, and for a dialog that only the user may answer.
 LOST_PERMISSION = re.compile(r"lost desktop control permission", re.IGNORECASE)
 SYSTEM_DIALOG = re.compile(r"(macos|windows) is asking you", re.IGNORECASE)
-# Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
-LOG_PREFIX = "SGLive could not do a request: "
 SHORTEST_SECRET = 8
 # The type or code of an error is one word, such as "invalid_request_error".
 ERROR_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,59}")
+LONGEST_ACTION = 40
+# Why the executor ended a task, and what the user can do about it.
+ENDINGS = {
+    "no_command": (
+        "模型连着几次都没有给出能执行的操作。",
+        "The model gave no usable step several times.",
+        "请再说一遍，或换一个模型。",
+        "Say it again, or choose another model.",
+    ),
+    "refused": (
+        "模型拒绝做这件事。",
+        "The model refused to do this.",
+        "请换一种说法，或换一个模型。",
+        "Say it in another way, or choose another model.",
+    ),
+    "gave_up": (
+        "模型认为这一步做不下去，没有说明原因。",
+        "The model gave up and did not say why.",
+        "请说得具体一点，或一次只说一件事。",
+        "Say it in more detail, or one thing at a time.",
+    ),
+    "no_effect": (
+        "同一个操作重复了几次，画面没有明显变化。",
+        "The same action was repeated and the screen hardly changed.",
+        "请看一下画面，自己做这一步，或换一种说法。",
+        "Look at the screen, then do this step yourself or say it in another way.",
+    ),
+    "page_silent": (
+        "要打开的页面一直没有响应。",
+        "The page to open does not answer.",
+        "请检查网络，或稍后再试。",
+        "Check the network, or try again later.",
+    ),
+    "action_limit": (
+        "一次任务能做的步数用完了。",
+        "The task used all the steps it may take.",
+        "请看一下画面，再说剩下要做什么。",
+        "Look at the screen, then say what is left to do.",
+    ),
+}
 
 
 def error_code(error: Exception) -> str:
     """What failed, for a client that shows its own words instead of the message."""
-    if isinstance(error, (httpx.HTTPError, anthropic.APIError)):
+    if isinstance(
+        error, (httpx.HTTPError, anthropic.APIError, BrokenReply, FilteredReply)
+    ):
         return "model"
     elif isinstance(error, PlaywrightError) and not UNKNOWN_KEY.search(str(error)):
         return "screen"
@@ -74,6 +117,16 @@ def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> s
             "连不上模型，请检查网络，或到 Voxt 的“设置 › SGLive”检查。",
             "No connection to the model. Check the network, or SGLive in Voxt.",
         )
+    elif isinstance(error, BrokenReply):
+        sentences = (
+            "模型的回答几次都中途出错，请稍后再试，或换一个模型。",
+            "The model's replies kept breaking off. Try later or choose another.",
+        )
+    elif isinstance(error, FilteredReply):
+        sentences = (
+            "模型服务的内容过滤拦下了这一步，请换一种说法。",
+            "The model service filtered this step. Say it in another way.",
+        )
     elif isinstance(error, Unanswered):
         sentences = (
             "App 没有及时回应，可能已经完成，请先看一下屏幕，再决定是否重试。",
@@ -100,6 +153,33 @@ def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> s
             "That did not work. Try again. The reason is under Logs in Voxt.",
         )
     return sentences[0] if chinese else sentences[1]
+
+
+def stopped_at(steps: list[dict[str, object]], may_repeat: bool, chinese: bool) -> str:
+    """How far a task got before it ended, and whether saying it again can do something twice."""
+    if not steps:
+        return (
+            "还没有做成任何一步就停下了。"
+            if chinese
+            else "Stopped before any step was done."
+        )
+    else:
+        action = one_line(describe(steps[-1], chinese), LONGEST_ACTION)
+    if chinese:
+        place = f"做了 {len(steps)} 步后停下，最后一步：{action}。"
+        warning = "有的操作可能已经生效，先看清楚再重做。"
+    else:
+        count = "1 step" if len(steps) == 1 else f"{len(steps)} steps"
+        place = f"Stopped after {count}, the last one: {action}."
+        warning = (
+            " Some actions may have taken effect, so check before you repeat them."
+        )
+    return place + (warning if may_repeat else "")
+
+
+def ending_sentence(reason: str, chinese: bool) -> str:
+    why_chinese, why, advice_chinese, advice = ENDINGS[reason]
+    return why_chinese + advice_chinese if chinese else f"{why} {advice}"
 
 
 def paused_task_instruction(chinese: bool) -> str:
