@@ -330,11 +330,11 @@ func appEnhancementFacts(translator *i18n.Translator, detail appEnhancementGroup
 	facts := []appEnhancementFact{{translator.T("Instruction"), appEnhancementQuoted(translator, detail.Prompt)}, {translator.T("Use for"), detail.Use}}
 	switch detail.TranscribeCleanup {
 	case "default":
-		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Same as Transcribe")})
+		facts = append(facts, appEnhancementFact{translator.T("LLM polish"), translator.T("Same as Transcribe")})
 	case "on":
-		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Always")})
+		facts = append(facts, appEnhancementFact{translator.T("LLM polish"), translator.T("Always")})
 	case "off":
-		facts = append(facts, appEnhancementFact{translator.T("AI polish"), translator.T("Never")})
+		facts = append(facts, appEnhancementFact{translator.T("LLM polish"), translator.T("Never")})
 	}
 	rule := translator.T("On")
 	if !detail.Enabled {
