@@ -43,6 +43,8 @@ Continue when this returns JSON containing `"native_full_duplex":true` and `"nat
 python playground/realtime/app.py --api-base http://127.0.0.1:8000 --port 8080
 ```
 
+For Intel GPUs, follow the [Moshi XPU recipe](../other_platforms/installation_xpu.md#moshi-full-duplex-speech-to-speech-single-xpu).
+
 See [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex) for session flags, concurrency settings, and the `/v1/realtime` protocol.
 
 ## Offline and HTTP serving

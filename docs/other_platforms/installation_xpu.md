@@ -1128,6 +1128,37 @@ ZE_AFFINITY_MASK=0 python examples/run_personaplex.py \
 
 The backbone's decode step and the Depformer replay XPU graphs, captured in about 4 s at startup. With the `kyutai/moshiko-pytorch-bf16` backbone a 10 s recording took 5.9 to 6.1 s, against 8.8 to 10.6 s with `--lm.engine.disable_cuda_graph true`, and a seeded reply transcribed the same either way.
 
+### Moshi (full-duplex speech-to-speech, single XPU)
+
+Follow the [Moshi prerequisites](../cookbook/moshi.md#prerequisites) to download `kyutai/moshiko-pytorch-bf16`; it needs no license or login. One 24 GB Intel Arc Pro B60 holds one live conversation.
+
+**Launch**
+
+```bash
+sgl-omni serve \
+  --model-path kyutai/moshiko-pytorch-bf16 \
+  --variant session \
+  --enable-realtime \
+  --port 8000 \
+  --lm.engine.mem_fraction_static 0.80
+```
+
+The default `mem_fraction_static` of 0.3 is below the model's weights on a 24 GB card. At 0.80 the KV cache covers the whole 8192-position context, about 10.9 minutes of conversation, and the three stages hold 21.3 GiB of the card. At 0.70 it holds 4437 positions, about 5.9 minutes.
+
+**Request**
+
+```bash
+curl -fS http://127.0.0.1:8000/v1/realtime/capabilities
+```
+
+**Expected result:** The response contains `"native_full_duplex":true` and `"native_unit_ms":80`. Talk to the model through the [realtime playground](../cookbook/moshi.md#live-full-duplex-serving), which works unchanged.
+
+Every stage of a live frame replays an XPU graph: Mimi encode, the backbone, the Depformer and Mimi decode. On one B60, with a microphone streaming 80 ms frames in real time, each reply frame arrived a median 70 ms after its input frame (p99 87 ms over 45 s), and conversations stayed live until they filled the context. That leaves about 10 ms per frame to spare, so keep other heavy work off the card and the host: beside CPU jobs that loaded every core, one conversation fell 6 s behind for a minute before it caught up. The first conversation after the server starts opens about 0.8 s behind while kernels compile, and catches up within about 6 s. With `--lm.engine.disable_cuda_graph true` the conversation falls behind the clock.
+
+Two conversations on one card do not keep up, with any stage placement, so leave `--max_sessions` at 1 and run one server per card.
+
+Offline requests take the same `--lm.engine.mem_fraction_static` flag with the [cookbook's commands](../cookbook/moshi.md#offline-and-http-serving). A 45 s recording took 26 s.
+
 ### MIBURI (speech-to-speech with body motion, single XPU)
 
 Follow the [MIBURI prerequisites](../cookbook/miburi.md#prerequisites) to accept the checkpoint licenses and download `m-hamza-mughal/miburi-release-checkpoints` and the `kyutai/moshiko-pytorch-bf16` speech backbone. MIBURI needs no XPU-specific configuration beyond the speech stage's memory budget, and its gesture frame captures an XPU graph on the stock defaults. Speech and gesture share one card, as on CUDA.
@@ -1836,8 +1867,8 @@ Health check for any of the above: `curl http://localhost:8000/v1/models`.
 > — those CUDA-only transfer backends are omitted; tensors move through the `shm` relay instead.
 
 > Support status: **Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Nemotron Transcribe, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization (Sortformer), Hy-SimulMT, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Zonos2, Zonos3, Voxtral TTS,
-> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
-> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, MiniCPM-o, PersonaPlex, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
+> Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, Qwen3-Omni, MiniMax Music 3, YuE2, MiniCPM-o, Ming-Omni, Ming-Omni-TTS, Ming-3.0-audio-tiny, Nemotron VoiceChat, PersonaPlex, Moshi, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Cosmos3 Nano and LLaDA2.0-Uni all serve end-to-end on Intel XPU**
+> (Qwen3-ASR, Whisper ASR, Fun-ASR-Nano, Nemotron 3.5 ASR, MOSS-Transcribe-Diarize, ARK-ASR-3B, Ming-3.0-ASR-Tiny, Cohere Transcribe 2 Nano, Nemotron 3 Diarization, Index-Echo S2TT, Index-Echo S2ST 2B, Index-Translate Omni 2B, Qwen3-TTS, Fun-CosyVoice3, Audar-TTS, Higgs Audio v3, Ming-3.0-TTS, FireRedTTS3, GPT-SoVITS, MOSS-TTS, Fish Audio S2-Pro, VoxCPM2, MiniCPM-o, PersonaPlex, Moshi, Sophon-Realtime, AuK/AuK-Flash, dots.tts, Voxtral TTS and YuE2 single-card;
 > Zonos2 and Zonos3 single-card with decode graphs; MiniMax Music 3, Ming-Omni-TTS, Ming-3.0-audio-tiny and Nemotron VoiceChat need two cards;
 > Cosmos3 Nano one card per stage, per its [cookbook](../cookbook/cosmos3_nano.md#intel-xpu);
 > LLaDA2.0-Uni across 3 cards, with the thinker tensor-parallel on two;
