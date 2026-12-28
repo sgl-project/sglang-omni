@@ -15,7 +15,7 @@ from huggingface_hub import try_to_load_from_cache
 from torchaudio.compliance import kaldi
 from transformers import WhisperFeatureExtractor
 
-from sglang_omni.models.fun_cosyvoice3 import reference_encoders, utils
+from sglang_omni.models.fun_cosyvoice3 import reference_encoders, sglang_model, utils
 from sglang_omni.models.fun_cosyvoice3.sglang_model import (
     EOS_ID,
     FILL_ID,
@@ -23,8 +23,13 @@ from sglang_omni.models.fun_cosyvoice3.sglang_model import (
     TASK_ID,
     TOTAL_VOCAB_SIZE,
     VOCAB_SIZE,
+    FunCosyVoice3SGLangModel,
 )
 from sglang_omni.models.fun_cosyvoice3.utils import build_llm_prompt_embeddings
+from sglang_omni.platforms.cpu import CPUOmniPlatform
+from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.platforms.interface import OmniPlatform
+from sglang_omni.platforms.rocm import ROCMOmniPlatform
 from sglang_omni.serve.openai_errors import generation_error_status_code
 
 
@@ -134,6 +139,7 @@ def test_cosyvoice3_reference_encoders_pin_onnx_providers(
     )
     monkeypatch.setitem(sys.modules, "onnxruntime", fake_onnxruntime)
     monkeypatch.setattr(utils.current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(utils.current_platform, "is_rocm", lambda: False)
 
     utils.SpeechTokenizerV3("speech_tokenizer_v3.onnx", device="cuda:0")
     utils.SpeechTokenizerV3("speech_tokenizer_v3.onnx", device="cpu")
@@ -148,6 +154,104 @@ def test_cosyvoice3_reference_encoders_pin_onnx_providers(
         ["CPUExecutionProvider"],
     ]
     assert session_configs == [{}, {}, {"session.intra_op.allow_spinning": "0"}]
+
+
+@pytest.mark.parametrize(
+    ("available_providers", "expected_providers"),
+    [
+        (["AzureExecutionProvider", "CPUExecutionProvider"], ["CPUExecutionProvider"]),
+        (
+            ["ROCMExecutionProvider", "CPUExecutionProvider"],
+            ["ROCMExecutionProvider", "CPUExecutionProvider"],
+        ),
+    ],
+)
+def test_cosyvoice3_speech_tokenizer_selects_rocm_compatible_onnx_providers(
+    monkeypatch: pytest.MonkeyPatch,
+    available_providers: list[str],
+    expected_providers: list[str],
+) -> None:
+    """ROCm uses the cuda device prefix without CUDAExecutionProvider, so providers follow available ROCm or CPU ORT providers."""
+    captured_providers: list[list[str | tuple[str, dict[str, str]]]] = []
+
+    class SessionOptions:
+        pass
+
+    def fake_session(
+        model_path: str,
+        sess_options: SessionOptions,
+        providers: list[str | tuple[str, dict[str, str]]],
+    ) -> None:
+        captured_providers.append(providers)
+
+    fake_onnxruntime = types.SimpleNamespace(
+        SessionOptions=SessionOptions,
+        GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL=99),
+        InferenceSession=fake_session,
+        get_available_providers=lambda: available_providers,
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_onnxruntime)
+    monkeypatch.setattr(utils, "current_platform", ROCMOmniPlatform())
+
+    utils.SpeechTokenizerV3("speech_tokenizer_v3.onnx", device="cuda:0")
+
+    assert captured_providers == [expected_providers]
+
+
+@pytest.mark.parametrize(
+    ("platform", "uses_float32_mm"),
+    [
+        (CUDAOmniPlatform(), True),
+        (ROCMOmniPlatform(), True),
+        (CPUOmniPlatform(), False),
+    ],
+)
+def test_cosyvoice3_speech_head_requests_float32_mm_on_cuda_and_rocm(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: OmniPlatform,
+    uses_float32_mm: bool,
+) -> None:
+    """Both CUDA and ROCm precompile repetition penalties for float32 logits, so both write float32 logits via torch.mm."""
+    recorded_out_dtypes: list[torch.dtype | None] = []
+
+    def recording_mm(
+        hidden_states: torch.Tensor,
+        decoder_weight: torch.Tensor,
+        *,
+        out_dtype: torch.dtype | None = None,
+    ) -> torch.Tensor:
+        recorded_out_dtypes.append(out_dtype)
+        target_dtype = hidden_states.dtype if out_dtype is None else out_dtype
+        return (hidden_states.float() @ decoder_weight.float()).to(target_dtype)
+
+    monkeypatch.setattr(sglang_model, "current_platform", platform)
+    monkeypatch.setattr(torch, "mm", recording_mm)
+    model = object.__new__(FunCosyVoice3SGLangModel)
+    torch.nn.Module.__init__(model)
+    decoder_hidden_states = torch.ones((2, 4), dtype=torch.bfloat16)
+    model.speech_embedding = torch.nn.Embedding(8, 4, dtype=torch.bfloat16)
+    model.llm_decoder = torch.nn.Linear(4, 8, bias=False, dtype=torch.bfloat16)
+    model.model = (
+        lambda input_ids, positions, forward_batch, input_embeds, pp_proxy_tensors: (
+            decoder_hidden_states
+        )
+    )
+    model.capture_aux_hidden_states = False
+    forward_batch = types.SimpleNamespace(
+        forward_mode=types.SimpleNamespace(
+            is_decode=lambda: True, is_extend=lambda: False
+        )
+    )
+    token_ids = torch.zeros(2, dtype=torch.long)
+
+    output = model(token_ids, token_ids, forward_batch)
+
+    if uses_float32_mm:
+        assert recorded_out_dtypes == [torch.float32]
+        assert output.next_token_logits.dtype == torch.float32
+    else:
+        assert recorded_out_dtypes == []
+        assert output.next_token_logits.dtype == torch.bfloat16
 
 
 @pytest.mark.parametrize("samples", [720, 64039, 480000])

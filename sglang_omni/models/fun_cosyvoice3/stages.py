@@ -76,6 +76,7 @@ from sglang_omni.models.fun_cosyvoice3.packed_dit import (
     DIT_INDUCTOR_OPTIONS,
     FA3_DTYPES,
     PackedDiT,
+    chunk_causal_mask,
     euler_step_times,
     gather_rows,
     pack_rows,
@@ -1417,9 +1418,13 @@ def patch_chunk_mask() -> None:
         else:
             pass
         if static_chunk_size > 0:
-            chunk = subsequent_chunk_mask(
-                xs.size(1), static_chunk_size, num_decoding_left_chunks, xs.device
-            )
+            if num_decoding_left_chunks < 0:
+                # note (WEIXILIN0307): integer floor division avoids PyTorch 2.10 Inductor's float-truncation infinity overflow on dynamic shapes.
+                chunk = chunk_causal_mask(xs.size(1), static_chunk_size, xs.device)
+            else:
+                chunk = subsequent_chunk_mask(
+                    xs.size(1), static_chunk_size, num_decoding_left_chunks, xs.device
+                )
             masks = masks & chunk.unsqueeze(0)
         else:
             pass
