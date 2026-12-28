@@ -93,6 +93,10 @@ func (a *app) overlayModeNow() overlayMode {
 		return ovHidden
 	case card && a.answer.inserting:
 		return ovHidden
+	case live && !a.answer.open && !a.box.open && !a.writingAnswer() && usesRecordingPreview(snapshot):
+		// Translate and Rewrite write over the transcription preview. Do not
+		// close it for a working capsule or a streaming card too early.
+		return ovRecording
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
 	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering && snapshot.Pasting || a.taskVoiceOnCard()):
@@ -288,6 +292,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Palette = a.prefs.Appearance.Palette
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
+	model.BlackFace = a.prefs.Appearance.Theme == settings.ThemeBlack
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.voiceOpensDown(a.ov.area)

@@ -16,6 +16,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from gateway.session.progress import TaskProgress
+from gateway.supervised import SupervisedServer
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 
@@ -211,16 +212,26 @@ def test_native_mic_reports_browser_state_and_end_closes_client(
     asyncio.run(run())
 
 
-def test_muting_discards_partial_voice_without_canceling_active_task(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("finished", [False, True])
+def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
+    monkeypatch: pytest.MonkeyPatch, finished: bool
 ) -> None:
     patch_all(monkeypatch, "session", "DESKTOP", True)
 
     async def run() -> None:
         gateway = Gateway()
-        gateway.broadcast = AsyncMock()
+        panel = bar.Bar()
+        panel.apply({"type": "session_state", "connected": True})
+        panel.apply({"type": "task", "route": "press_key", "text": "Press Enter"})
+        panel.apply({"type": "speech_started"})
+        panel.apply({"type": "user_text", "text": "how far", "partial": True})
+        gateway.broadcast = AsyncMock(side_effect=panel.apply)
         final = asyncio.Event()
-        pending = asyncio.create_task(final.wait())
+        if finished:
+            final.set()
+        else:
+            pass
+        pending = asyncio.create_task(asyncio.Event().wait())
         active = asyncio.create_task(asyncio.Event().wait())
         gateway.speech = [b"partial"]
         gateway.carried = b"previous utterance"
@@ -233,20 +244,23 @@ def test_muting_discards_partial_voice_without_canceling_active_task(
         gateway.executor = Mock(may_act=asyncio.Event())
         try:
             await gateway.receive_mic_state({"active": False, "pending": False})
-            assert pending.cancelled()
+            assert pending.cancelled() == (not finished)
+            assert gateway.pending is (pending if finished else None)
+            assert panel.view().command == "Press Enter"
+            assert panel.view().brief == ("how far" if finished else "Thinking")
+            assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
-            assert (
-                gateway.pending is None and not gateway.speech and not gateway.preroll
-            )
+            assert not gateway.speech and not gateway.preroll
             assert gateway.carried == gateway.pending_audio == b""
             assert gateway.carried_bytes == 0
-            assert gateway.executor.may_act.is_set()
-            assert {"type": "speech_stopped"} in [
-                call.args[0] for call in gateway.broadcast.await_args_list
+            assert gateway.executor.may_act.is_set() == (not finished)
+            assert "speech_stopped" in [
+                call.args[0]["type"] for call in gateway.broadcast.await_args_list
             ]
         finally:
+            pending.cancel()
             active.cancel()
-            await asyncio.gather(active, return_exceptions=True)
+            await asyncio.gather(pending, active, return_exceptions=True)
             await gateway.http.aclose()
 
     asyncio.run(run())
@@ -341,6 +355,65 @@ def test_child_exit_restores_web_controls(monkeypatch: pytest.MonkeyPatch) -> No
             failed_bar.close.assert_called_once()
         finally:
             await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_the_stop_shortcut_reaches_the_monitor_and_the_bar() -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.set_stop_keys("F6")
+        monitor = SimpleNamespace(escape_stops=True)
+        gateway.tabs = Mock(page=SimpleNamespace(monitor=monitor))
+        gateway.bar = Mock()
+        view = bar.Bar()
+        for keys in ("F6", ""):
+            gateway.set_stop_keys(keys)
+            assert monitor.escape_stops is (keys == "")
+            event = gateway.bar.send.call_args.args[0]
+            assert view.apply(event).stop_keys == keys
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "work", ["", "pending", "dictating", "question", "confirmation", "task"]
+)
+def test_one_shortcut_stops_what_runs_or_sets_the_microphone(
+    monkeypatch: pytest.MonkeyPatch, work: str
+) -> None:
+    """The microphone stays as it is when the shortcut stops something."""
+
+    async def run() -> None:
+        gateway = Gateway()
+        waits = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(gateway, "on_input", Mock())
+        if work == "pending":
+            gateway.pending = "open notes"
+        elif work == "dictating":
+            gateway.dictating = True
+        elif work == "question":
+            gateway.pending_question = waits
+        elif work == "confirmation":
+            gateway.pending_confirm = waits
+        elif work == "task":
+            gateway.task = waits
+        else:
+            gateway.task = asyncio.get_running_loop().create_future()
+            gateway.task.set_result(None)
+        server = SimpleNamespace(
+            gateway=gateway, commands=asyncio.Queue(), report_mic=Mock()
+        )
+        SupervisedServer.stop_or_set_mic(server, True)
+        if work:
+            gateway.on_input.assert_called_once_with(True)
+            server.report_mic.assert_called_once_with(False)
+            assert server.commands.empty()
+        else:
+            gateway.on_input.assert_not_called()
+            assert server.commands.get_nowait().mic is True
+        await gateway.http.aclose()
 
     asyncio.run(run())
 
@@ -693,18 +766,18 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         lambda command: events.append(f"command:{command}"),
     )
     try:
-        field = bar_macos.AppKit.NSTextField.alloc().initWithFrame_(
-            ((0.0, 0.0), (300.0, 24.0))
-        )
         controls = bar_macos.BarControls.alloc().init()
         controls.cancel_editing = lambda: events.append("cancel_editing")
-        field.setDelegate_(controls)
-        panel.contentView().addSubview_(field)
+        controls.finish_editing = lambda: events.append("finish_editing")
+        font = bar_macos.AppKit.NSFont.systemFontOfSize_(14)
+        ink = bar_macos.AppKit.NSColor.blackColor()
+        text_input = bar_macos.TextInput(font, ink, controls, lambda: None)
+        editor = text_input.view
+        text_input.open("")
+        panel.contentView().addSubview_(text_input.scroll_view)
         panel.editing = True
         panel.makeKeyWindow()
-        panel.makeFirstResponder_(field)
-        editor = field.currentEditor()
-        assert editor is not None
+        assert panel.makeFirstResponder_(editor)
 
         editor.doCommandBySelector_("cancelOperation:")
         assert events == ["command:stop", "cancel_editing"]
@@ -713,10 +786,7 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
         assert events == ["command:stop", "cancel_editing"]
 
         assert (
-            controls.control_textView_doCommandBySelector_(
-                field, editor, b"cancelOperation:"
-            )
-            is True
+            controls.textView_doCommandBySelector_(editor, b"cancelOperation:") is True
         )
         assert events == [
             "command:stop",
@@ -724,6 +794,15 @@ def test_escape_in_macos_input_field_cancels_editing_and_sends_stop(
             "command:stop",
             "cancel_editing",
         ]
+
+        controls.escape_stops = False
+        editor.doCommandBySelector_("cancelOperation:")
+        assert events[4:] == ["cancel_editing"]
+
+        # Return sends the text and adds no line to it.
+        editor.doCommandBySelector_("insertNewline:")
+        assert events[5:] == ["finish_editing"]
+        assert editor.string() == ""
     finally:
         panel.close()
 

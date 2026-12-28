@@ -165,19 +165,6 @@ type sessionCardProjectionInput struct {
 	Reveal string
 }
 
-func sessionCardAttachment(input sessionCardProjectionInput) (string, int) {
-	if input.Answer.open {
-		return input.Answer.attach, len(input.Answer.ui.thumbs)
-	}
-	if input.Writing {
-		if input.Snapshot.ID == input.BoxSessionID && input.Snapshot.ImageHint == "box" {
-			return "box", input.BoxThumbnailCount
-		}
-		return input.Snapshot.ImageHint, 0
-	}
-	return "", 0
-}
-
 func buildSessionCardViewState(translator *i18n.Translator, input sessionCardProjectionInput) sessionCardViewState {
 	snapshot, card := input.Snapshot, input.Answer
 	if input.HideLiveText {
@@ -567,6 +554,16 @@ func cmpOr(first, second string) string {
 		return first
 	}
 	return second
+}
+
+// usesRecordingPreview says Translate or Rewrite keeps its transcription
+// preview until the answer card opens. Selection is read after the shortcut,
+// so the geometry must not depend on whether it has arrived yet.
+func usesRecordingPreview(s session.Snapshot) bool {
+	if s.Try || (s.Kind != store.KindTranslate && s.Kind != store.KindRewrite) {
+		return false
+	}
+	return s.State.Live()
 }
 
 func (a *app) writingAnswer() bool {

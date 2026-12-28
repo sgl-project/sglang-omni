@@ -8,7 +8,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
@@ -86,44 +85,6 @@ type sessionOverlayViewState struct {
 	Menu        *sessionMenuViewState   `json:"menu,omitempty"`
 }
 
-type sessionPillViewState struct {
-	Kind         string `json:"kind"`
-	Title        string `json:"title"`
-	WorkingLabel string `json:"working_label"`
-	WaitingLabel string `json:"waiting_label,omitempty"`
-	SceneText    string `json:"scene_text,omitempty"`
-	SceneLabel   string `json:"scene_label,omitempty"`
-	// Quote is the selection the recording goes over, on one line, or
-	// "Selected text" when its text was not read; empty without one.
-	Quote string `json:"quote,omitempty"`
-	// TabHint is "Tab to switch mode" while the user is learning it
-	// (tabHints); LangText Translate's "→ English"; CanSwitch: the
-	// recording may change: the mode's icon switches the mode, the
-	// language opens its menu.
-	TabHint   string `json:"tab_hint,omitempty"`
-	LangText  string `json:"lang_text,omitempty"`
-	CanSwitch bool   `json:"can_switch,omitempty"`
-	Session   int    `json:"session,omitempty"` // its number, in SceneText too
-	LiveText  string `json:"live_text,omitempty"`
-	// LockedText is the live text as the recording ended, which stays in
-	// place while the session works on it (Overlay.LiveLines).
-	LockedText    string                `json:"locked_text,omitempty"`
-	Frame         settings.CardFrame    `json:"frame,omitzero"` // the size the user dragged the lines to
-	ElapsedText   string                `json:"elapsed_text"`
-	ThinkingLabel string                `json:"thinking_label,omitempty"`
-	Levels        [session.Bars]float64 `json:"levels"`
-	LiveHint      bool                  `json:"live_hint,omitempty"`
-	LivePreview   bool                  `json:"live_preview,omitempty"` // LiveText is livePreview's: drawn dim
-	Heard         bool                  `json:"heard"`
-	Starting      bool                  `json:"starting"`
-	Waiting       string                `json:"waiting"`
-	CanThink      bool                  `json:"can_think"`
-	// Slow: the work has run pillSlowAfter, so × shows.
-	Slow bool `json:"slow,omitempty"`
-	// CancelTip is the × button's tooltip, with the cancel shortcut.
-	CancelTip string `json:"cancel_tip,omitempty"`
-}
-
 const (
 	sessionNoticeError   = "error"
 	sessionNoticeWarning = "warning"
@@ -194,10 +155,15 @@ func buildSessionOverlayViewState(translator *i18n.Translator, input sessionOver
 }
 
 func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlayProjectionInput, now time.Time) sessionPillViewState {
+	selected := usesRecordingPreview(input.Snapshot)
 	snapshot := pillSessionFor(input.Snapshot, input.HideLiveText, input.PillNoteID, input.PillNoteText)
+	title := uitext.KindTitleFor(translator, snapshot.Kind)
+	if input.Mode == ovRecording && selected && snapshot.State != session.Reading && snapshot.State != session.Recording {
+		title = pillWorkingWord(translator, snapshot)
+	}
 	state := sessionPillViewState{
 		Kind:          string(snapshot.Kind),
-		Title:         uitext.KindTitleFor(translator, snapshot.Kind),
+		Title:         title,
 		WorkingLabel:  pillWorkingWord(translator, snapshot),
 		WaitingLabel:  uitext.WaitTextFor(translator, snapshot),
 		SceneText:     sessionMarked(input.SessionNumber, uitext.SceneShort(snapshot)),
@@ -214,6 +180,7 @@ func buildSessionPillViewState(translator *i18n.Translator, input sessionOverlay
 		CancelTip:     input.CancelTip,
 		CanSwitch:     snapshot.Switchable && snapshot.State == session.Recording,
 		CanThink:      input.CanThink,
+		CanSkip:       snapshot.State == session.Composing && snapshot.CanSkip,
 	}
 	state.LiveText, state.LiveHint = pillLineFor(translator, snapshot, now)
 	noted := input.PillNoteText != "" && input.PillNoteID == snapshot.ID && snapshot.State == session.Recording
@@ -511,8 +478,9 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 	}
 	input := sessionOverlayProjectionInput{
 		Snapshot: a.sess, Mode: mode,
-		HideLiveText: a.prefs.Overlay.HideLiveText, ShowTime: a.prefs.Overlay.ShowTime,
-		PillNoteID: a.pillNote.id, PillNoteText: a.pillNote.text, Notice: a.notice, SessionNumber: a.sessionNumber(),
+		HideLiveText: a.prefs.Overlay.HideLiveText || mode == ovRecording && usesRecordingPreview(a.sess) && !a.prefs.Overlay.LiveLines,
+		ShowTime:     a.prefs.Overlay.ShowTime,
+		PillNoteID:   a.pillNote.id, PillNoteText: a.pillNote.text, Notice: a.notice, SessionNumber: a.sessionNumber(),
 	}
 	a.pillExtras(&input)
 	if input.Mode == ovRecording || input.Mode == ovWorking {

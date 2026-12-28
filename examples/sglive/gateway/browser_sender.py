@@ -14,7 +14,7 @@ EVENT_HIGH_WATER = 128
 class BrowserSender:
     def __init__(self, socket: WebSocket) -> None:
         self.socket = socket
-        self.events: deque[str] = deque()
+        self.events: deque[tuple[int | None, str]] = deque()
         self.preview: str | None = None
         self.writer: asyncio.Task[None] | None = None
         self.closed = False
@@ -25,7 +25,9 @@ class BrowserSender:
         """Return whether a fresh preview can start without waiting for a write."""
         return not self.closed and (self.writer is None or self.writer.done())
 
-    def enqueue(self, kind: str, text: str) -> asyncio.Event | None:
+    def enqueue(
+        self, kind: str, text: str, speech_id: int | None = None
+    ) -> asyncio.Event | None:
         if self.closed:
             return None
         elif kind == "frame":
@@ -33,24 +35,32 @@ class BrowserSender:
         else:
             if kind == "stopped":
                 self.preview = None
+            elif kind == "tts_stop" and speech_id is not None and self.events:
+                # Note (guoeho): a slow browser should not play the rest of a cancelled reply before receiving its stop.
+                self.events = deque(
+                    item for item in self.events if item[0] != speech_id
+                )
             else:
                 pass
-            self.events.append(text)
+            self.events.append((speech_id if kind == "tts_audio" else None, text))
         if self.writer is None or self.writer.done():
             self.writer = asyncio.create_task(self.run())
         else:
             pass
-        if kind != "frame" and len(self.events) >= EVENT_HIGH_WATER:
+        if kind == "frame":
+            return None
+        elif len(self.events) >= EVENT_HIGH_WATER:
             self.writable.clear()
             return self.writable
         else:
+            self.writable.set()
             return None
 
     async def run(self) -> None:
         try:
             while self.events or self.preview is not None:
                 if self.events:
-                    text = self.events.popleft()
+                    _, text = self.events.popleft()
                     if len(self.events) < EVENT_HIGH_WATER:
                         self.writable.set()
                     else:

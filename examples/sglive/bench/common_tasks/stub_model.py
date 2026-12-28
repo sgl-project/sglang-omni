@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count, pairwise
 
-from common_tasks.core import Task, open_task, select_tasks
+from common_tasks.core import Task, action_text, open_task, select_tasks
 from playwright.async_api import Browser, async_playwright
 
 ROUTE_S, STEP_S = 0.05, 0.1
@@ -33,6 +33,7 @@ class ModelServer(ThreadingHTTPServer):
         self.routed: list[str] = []
         # The words of every step by its number, which the gateway is given as the step's prompt tokens.
         self.stepped: dict[int, str] = {}
+        self.step_prompts: list[str] = []
         self.numbers = count(1)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -45,6 +46,10 @@ class ModelServer(ThreadingHTTPServer):
             line, _, feedback = entry.partition("   ")
             if line in ("none", "wait") or line.startswith("SKIPPED"):
                 continue
+            elif entry.startswith("User clarification: "):
+                clarification = json.loads(entry.removeprefix("User clarification: "))
+                done.append(f"question {clarification['question']}")
+                held = None
             elif feedback.startswith("HELD ONCE:"):
                 held = line
             else:
@@ -107,6 +112,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply("application/json", json.dumps({"choices": [message]}).encode())
             return
         text = content[-1]["text"]
+        self.server.step_prompts.append(text)
         words = text.split('The user now says: "')[1].split('"\n')[0]
         number = next(self.server.numbers)
         self.server.stepped[number] = words
@@ -149,11 +155,9 @@ async def solve(browser: Browser, task: Task) -> Solution:
     async with open_task(browser, task) as env:
         env.before_action = note_time
         await script(env)
+    # The model's word for this action is double.
     lines = [
-        " ".join(str(value) for value in action.values() if value != "")
-        # The model's word for this action is double.
-        .replace("double_click", "double")
-        for action in env.actions
+        action_text(action).replace("double_click", "double") for action in env.actions
     ]
     waits_s = [after - before for before, after in pairwise(moments)]
     return Solution(lines, waits_s, env.answer)
@@ -184,17 +188,25 @@ def serve_solutions(tasks: list[Task]) -> ModelServer:
     for task, solution in zip(tasks, asyncio.run(solve_all(tasks))):
         end = f"done {solution.answer or 'ok'}"
         first, *later = task.utterances
-        cut = len(solution.lines)
+        lines = (
+            [
+                "question Please clarify the missing detail.",
+                *solution.lines,
+            ]
+            if hasattr(task, "clarification_reply")
+            else solution.lines
+        )
+        cut = len(lines)
         if later:
             (then,) = later
             is_follow_up = then.after_actions is None
             cut = cut // 2 if is_follow_up else then.after_actions
-            replies[then.text] = [*solution.lines[cut:], end]
+            replies[then.text] = [*lines[cut:], end]
             # The user interrupts, so the first request is still busy when the correction comes.
             last = end if is_follow_up else "wait"
-            replies[first.text] = [*solution.lines[:cut], last]
+            replies[first.text] = [*lines[:cut], last]
         else:
-            replies[first.text] = [*solution.lines, end]
+            replies[first.text] = [*lines, end]
         if "timing" in task.tags:
             for place, wait_s in enumerate(solution.waits_s):
                 pauses[first.text, place] = wait_s

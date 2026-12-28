@@ -5,6 +5,7 @@ import contextlib
 import io
 from array import array
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -16,7 +17,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import judge_by, patch_all, patched
+from patching import FakeObservation, judge_by, patch_all, patched
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -62,6 +63,8 @@ class Desktop:
 
     def __init__(self) -> None:
         self.window, self.injected = 1, []
+        self.dispatch_timing = {}
+        self.screen_stream = SimpleNamespace(generation=0)
 
     def leave_system_prompts(self) -> None:
         pass
@@ -74,6 +77,9 @@ class Desktop:
 
     def apps_on_other_screens(self) -> list[str]:
         return []
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
 
     async def title(self) -> str:
         return "Editor"
@@ -92,6 +98,15 @@ class Desktop:
     async def elements(self, target: Target | None = None) -> list:
         return []
 
+    async def stop_capture(self, generation=None) -> None:
+        pass
+
+    def dispatched(self) -> None:
+        pass
+
+    def observation(self, target: Target, permission: int, is_current) -> Mock:
+        return FakeObservation(self, target, permission)
+
     def hit(self, target: Target, action: dict) -> None:
         return None
 
@@ -109,6 +124,9 @@ class Desktop:
 
     async def act(self, target: Target, action: dict, control=None, **kwargs) -> None:
         self.injected.append((target.window, action["action"]))
+
+    async def surrounding_text(self, action: dict) -> None:
+        return None
 
 
 def scripted(line: str, gate: asyncio.Event | None = None, started: list | None = None):
@@ -485,7 +503,7 @@ def test_a_window_switch_while_confirming_cancels_the_click(
                 desktop.window = 2  # a dialog took the front while the user answered
             return True
 
-        agent = scripted("click 500 500 Send")(
+        agent = scripted("ask click 500 500 Send")(
             "", "fake", Tabs([desktop]), AsyncMock(), yes
         )
         agent.may_act.set()
@@ -521,5 +539,42 @@ def test_an_old_release_does_not_end_a_newer_hold() -> None:
         g.release()
         assert g.executor.may_act.is_set()
         await g.http.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_a_buffered_microphone_packet_cannot_replace_a_typed_desktop_stop(
+    blocked: bool,
+) -> None:
+    """The desktop kept working when a sound followed a typed stop in the same turn."""
+
+    async def scenario() -> None:
+        g = gateway(Desktop(), AsyncMock(return_value=""))
+        release = asyncio.Event()
+        events = []
+
+        async def deliver(event: dict) -> None:
+            events.append(event["type"])
+            if blocked and event["type"] == "user_text":
+                await release.wait()
+
+        g.broadcast = deliver
+        async with g.http:
+            active = g.task = asyncio.create_task(asyncio.Event().wait())
+            g.start_text("Stop now!", 0)
+            command = g.pending
+            assert command is not None
+            try:
+                with patch.object(g, "start_connecting"):
+                    await g.on_mic(LOUD)
+                await asyncio.wait([active], timeout=1)
+                assert active.cancelled()
+                assert g.speech == [LOUD]
+            finally:
+                release.set()
+                active.cancel()
+                await asyncio.gather(active, command, return_exceptions=True)
+            assert events == ["user_text", "speech_started", "stopped"]
 
     asyncio.run(scenario())

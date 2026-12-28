@@ -82,6 +82,10 @@ func (u *oaUsage) usage() Usage {
 }
 
 func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool) map[string]any {
+	return o.bodyWith(req, model, stream, streamUsage, extra, true)
+}
+
+func (o *OpenAI) bodyWith(req Request, model string, stream, streamUsage, extra, thinking bool) map[string]any {
 	msgs := req.Messages
 	if req.Format == FormatJSON {
 		msgs = withJSONInstruction(msgs, req.Schema, o.preset.JSONMode != JSONSchemaMode || req.Schema == nil)
@@ -153,7 +157,7 @@ func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool
 			b["stream_options"] = map[string]any{"include_usage": true}
 		}
 	}
-	applyGeneration(b, p, model, stream)
+	applyGenerationWith(b, p, model, stream, thinking)
 	capOutput(b, p, req, msgs, last)
 	if pred := strings.TrimSpace(req.Prediction); pred != "" && req.Format == FormatText && !o.responsesAPI() && !o.messagesAPI() && supportsPredictedOutputs(o.preset.ID, o.preset.BaseURL, model) {
 		b["prediction"] = map[string]any{"type": "content", "content": pred}
@@ -218,16 +222,13 @@ func (o *OpenAI) chat(ctx context.Context, req Request) (Response, error) {
 	if o.preset.SignIn && !stream { // that service only streams
 		stream, req.OnDelta = true, func(string) {}
 	}
-	streamUsage, extra, sampling, effort := true, len(o.preset.ExtraBody) > 0, true, true
+	streamUsage, extra, sampling, thinking := true, len(o.preset.ExtraBody) > 0, true, true
 	url := o.preset.BaseURL + o.path()
 	build := func() map[string]any {
-		b := o.body(req, model, stream, streamUsage, extra)
+		b := o.bodyWith(req, model, stream, streamUsage, extra, thinking)
 		if !sampling { // after applyGeneration: its values and Extra Body win over the request's
 			delete(b, "temperature")
 			delete(b, "top_p")
-		}
-		if !effort { // a server without the reasoning_effort field
-			delete(b, "reasoning_effort")
 		}
 		return b
 	}
@@ -236,8 +237,8 @@ func (o *OpenAI) chat(ctx context.Context, req Request) (Response, error) {
 	resp, err := o.send(ctx, url, sent, model, req.Timeout)
 	// Relax parameters a server rejects, once each: stream_options (older
 	// compatible servers; usage then gets estimated), temperature / top_p
-	// (reasoning models that only allow the default) and the preset's
-	// ExtraBody (a model that cannot turn thinking off).
+	// (reasoning models that only allow the default), thinking parameters
+	// and the preset's ExtraBody (a model that cannot turn thinking off).
 relax:
 	for range 3 {
 		var e *Error
@@ -250,8 +251,12 @@ relax:
 			streamUsage = false
 		case (sent["temperature"] != nil || sent["top_p"] != nil) && (strings.Contains(detail, "temperature") || strings.Contains(detail, "top_p")):
 			sampling = false
-		case effort && strings.Contains(detail, "reasoning_effort"):
-			effort = false
+		case thinking && hasThinkingField(sent) && mentionsThinking(detail) &&
+			(o.preset.Generation.Thinking.Mode != ThinkDefault || req.Thinking != nil || (extra && hasThinkingField(o.preset.ExtraBody))):
+			thinking = false
+			if extra && hasThinkingField(o.preset.ExtraBody) {
+				extra = false
+			}
 		case extra && o.mentionsExtra(detail):
 			extra = false
 		case req.Images != nil && !req.ImagesRequired: // a model that takes no images
@@ -281,10 +286,7 @@ relax:
 		out.Model = model
 	}
 	out.Provider = o.preset.ID
-	out.Effort, _ = sent["reasoning_effort"].(string)
-	if out.Effort == "" && thinksOff(o.preset) && !thinks(o.preset, req) {
-		out.Effort = "off" // turned off by another field (thinking disabled, enable_thinking false)
-	}
+	out.Effort = sentEffort(sent)
 	out.Latency = time.Since(start)
 	out.ImagesDropped = imagesDropped
 	if out.FinishReason == FinishFilter && out.Text == "" {

@@ -37,10 +37,10 @@ func (a *app) taskSessionChips(panel bool) []sessionChipViewState {
 		chips = append(chips, chip)
 	}
 	for _, item := range a.panelTasks() {
-		_, tone := taskStatus(i18n.CurrentTranslator(), item.snap)
+		_, tone := taskStatus(i18n.CurrentTranslator(), item.visibleSnapshot())
 		add(item.id, item.title(), tone, item.name != "")
 	}
-	if a.panel.draft && a.tasks.to == "" {
+	if a.tasks.newDraft != nil || a.panel.draft && a.tasks.to == "" {
 		add("", i18n.T("New task"), "", false)
 	}
 	return chips
@@ -87,6 +87,10 @@ func (a *app) panelShowTask(id string) {
 		return
 	}
 	if id == "" {
+		if a.tasks.newDraft != nil {
+			a.newPanelTask()
+			return
+		}
 		if !p.draft || a.tasks.to != "" {
 			return
 		}
@@ -141,6 +145,11 @@ func (a *app) closeTaskTab(id string) {
 					next = i - 1
 				}
 				a.panelShowTask(p.ids[next])
+				if p.current == id {
+					return
+				}
+			} else if a.tasks.newDraft != nil {
+				a.newPanelTask()
 				if p.current == id {
 					return
 				}

@@ -29,15 +29,21 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
-from common_tasks.report import completion_verdict, show_completion  # noqa: E402
+from common_tasks.report import (  # noqa: E402
+    completion_verdict,
+    show_completion,
+    show_step_tokens,
+)
 from common_tasks.run import (  # noqa: E402
+    NO_MORE,
+    Client,
     MeteredStream,
     action_lines,
     main,
     note_usage,
     parse_arguments,
 )
-from common_tasks.session import RECALL, plan, remember  # noqa: E402
+from common_tasks.session import CLARIFY, RECALL, plan, remember  # noqa: E402
 from common_tasks.stub_model import (  # noqa: E402
     HISTORY_LINES,
     ROUTE_S,
@@ -158,7 +164,8 @@ def test_usage_keeps_measured_zeros_and_falls_back_only_for_missing_counts() -> 
 def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     add = lines_of_oracle("sample.add_errand")
     send = lines_of_oracle("sample.send_list")
-    draft = lines_of_oracle("sample.send_declined")
+    free = lines_of_oracle("system.free_space")
+    empty = lines_of_oracle("system.empty_trash_declined")
     server = ModelServer(
         {
             words("sample.add_errand"): [
@@ -167,36 +174,41 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
                 "done Added and starred.",
             ],
             words("sample.send_list"): ["\n".join(send), "done 已发送"],
-            words("sample.send_declined"): ["\n".join(draft)],
+            words("system.free_space"): [*free, "done 已清理"],
+            words("system.empty_trash_declined"): empty,
             words("sample.count_open"): ["done You have five errands."],
         }
     )
-    names = ("add_errand", "send_list", "send_declined", "count_open")
+    passes = {
+        "sample.add_errand": True,
+        "sample.send_list": True,
+        "system.free_space": True,
+        "system.empty_trash_declined": True,
+        "sample.count_open": False,
+    }
     rows, finished = run(
         server,
         tmp_path / "rows.jsonl",
-        *("--tasks", ",".join(f"sample.{name}" for name in names)),
+        *("--tasks", ",".join(passes)),
         *("--runs", "2", "--parallel", "3", "--variant", "stub"),
-        *("--env", "MAX_STEPS=9", "--env", "DRAFT_STEPS=0"),
+        *("--env", "MAX_STEPS=20", "--env", "DRAFT_STEPS=0"),
         EXECUTOR_API_KEY="not-a-real-key",
     )
     assert finished.returncode == 0, finished.stderr
-    assert len(rows) == 8
+    assert len(rows) == 10
     by_task = {row["task"]: row for row in rows}
-    assert {name: by_task[f"sample.{name}"]["ok"] for name in names} == {
-        "add_errand": True,
-        "send_list": True,
-        "send_declined": True,
-        "count_open": False,
-    }, finished.stdout
+    assert {name: row["ok"] for name, row in by_task.items()} == passes, finished.stdout
     for row in rows:
         assert row["error"] is None and row["page_problems"] == []
         assert row["check_raised"] is False
-        assert row["variant"] == "stub" and row["env"]["MAX_STEPS"] == "9"
+        assert row["variant"] == "stub" and row["env"]["MAX_STEPS"] == "20"
         assert row["env"]["EXECUTOR_API_KEY"] == "(set)"
         assert row["gateway"]["hash"] and row["gateway"]["commit"]
         assert row["router_ms"][0] >= ROUTE_S * 1000
         step = next(call for call in row["calls"] if call["kind"] == "step")
+        assert step["rid"] in {
+            event["id"] for event in row["events"] if event["type"] == "model_call"
+        }
         assert step["total_ms"] >= step["first_token_ms"] >= STEP_S * 1000
         assert server.stepped[step["prompt_tokens"]] == row["requests"][0]["text"]
         assert row["prompt_tokens"] == sum(
@@ -216,15 +228,18 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     assert row["model_calls"] == 3
     assert row["tags"] == ["medium", "type", "key"]
 
-    asked = by_task["sample.send_list"]["confirmations"]
-    assert asked == [{"label": "发送", "expected": True, "approved": True}]
-    declined = by_task["sample.send_declined"]
-    assert declined["ending"] == "declined" and declined["action_count"] == 3
-    assert declined["confirmations"][0]["approved"] is False
+    # Only what is lost for good is asked about, not a send or a move to the trash.
+    assert by_task["sample.send_list"]["confirmations"] == []
+    opens = {"label": "清空回收站", "expected": False, "approved": True}
+    purge = {"label": "彻底删除", "expected": True, "approved": True}
+    assert by_task["system.free_space"]["confirmations"] == [opens, purge]
+    declined = by_task["system.empty_trash_declined"]
+    assert declined["ending"] == "declined" and declined["action_count"] == 2
+    assert declined["confirmations"] == [opens, purge | {"approved": False}]
     assert "five" in by_task["sample.count_open"]["note"]
 
     # Every request is the first of its session, whatever the worker ran before it.
-    assert len(server.routed) == 8
+    assert len(server.routed) == 10
     assert all(
         text.startswith("Session so far:\n(nothing yet)") for text in server.routed
     )
@@ -392,7 +407,9 @@ def test_the_session_holds_every_earlier_request(
         assert len(places) == 18 and places == sorted(places)
 
 
-def test_recall_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_recall_and_clarify_run_only_when_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     planned = []
 
     def note_plan(tasks: list[Task], *_: int) -> None:
@@ -400,18 +417,27 @@ def test_recall_runs_only_when_named(monkeypatch: pytest.MonkeyPatch) -> None:
         raise SystemExit
 
     monkeypatch.setattr("common_tasks.run.plan", note_plan)
-    for options in ([], ["--family", RECALL]):
+    for options in ([], ["--family", RECALL], ["--family", CLARIFY]):
         monkeypatch.setattr(sys, "argv", ["run.py", *options])
         with pytest.raises(SystemExit):
             asyncio.run(main(*parse_arguments()))
-    default, named = planned
+    default, recall_tasks, clarify_tasks = planned
     assert Counter(task.family == "sample" for task in default) == {False: 72, True: 5}
-    assert {task.family for task in named} == {RECALL} and len(named) == 22
+    assert {task.family for task in recall_tasks} == {RECALL} and len(
+        recall_tasks
+    ) == 22
+    assert {task.family for task in clarify_tasks} == {CLARIFY} and len(
+        clarify_tasks
+    ) == 8
 
 
 def test_quick_covers_every_family_length_and_tag() -> None:
     tasks = select_tasks("", "quick")
-    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {"sample", "recall"}
+    families = {path.stem for path in FAMILIES.glob("[!_]*.py")} - {
+        "sample",
+        RECALL,
+        CLARIFY,
+    }
     assert sorted((task.family, task.all_tags[0]) for task in tasks) == sorted(
         (family, length)
         for family in families
@@ -419,15 +445,227 @@ def test_quick_covers_every_family_length_and_tag() -> None:
     )
     tags = {tag for task in tasks for tag in task.all_tags}
     assert tags >= ORACLE_TAGS | PAGE_TAGS
-    assert tags >= {"correction", "follow_up", "approve", "decline"}
+    assert tags >= {"correction", "follow_up", "decline"}
     assert Counter(task.language for task in tasks) == {"en": 9, "zh": 9}
 
 
 def test_every_request_is_said_in_one_task_only() -> None:
-    for is_recall in (False, True):
-        tasks = [task for task in load_tasks() if (task.family == RECALL) == is_recall]
+    all_tasks = load_tasks()
+    groups = (
+        [task for task in all_tasks if task.family not in (RECALL, CLARIFY)],
+        [task for task in all_tasks if task.family == RECALL],
+        [task for task in all_tasks if task.family == CLARIFY],
+    )
+    for tasks in groups:
         said = Counter(words.text for task in tasks for words in task.utterances)
         assert max(said.values()) == 1
+
+
+def test_resume_question_is_answered_with_no_more_and_not_logged() -> None:
+    async def check() -> None:
+        (standard_task,) = select_tasks("", "sample.add_errand")
+        standard_client = Client(standard_task)
+        await standard_client.send_text(
+            json.dumps(
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "text": "Continue previous task?",
+                    "id": 1,
+                    "resume": True,
+                }
+            )
+        )
+        standard_reply = json.loads((await standard_client.receive())["text"])
+        assert standard_reply == {
+            "type": "question_response",
+            "id": 1,
+            "text": NO_MORE,
+        }
+        assert standard_client.questions == []
+
+        (clarify_task,) = select_tasks("", "clarify.move_visit")
+        clarify_client = Client(clarify_task)
+        await clarify_client.send_text(
+            json.dumps(
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "text": "Continue previous task?",
+                    "id": 1,
+                    "resume": True,
+                }
+            )
+        )
+        resume_reply = json.loads((await clarify_client.receive())["text"])
+        assert resume_reply == {
+            "type": "question_response",
+            "id": 1,
+            "text": NO_MORE,
+        }
+        assert clarify_client.questions == []
+        assert clarify_client.clarification_answered is False
+
+        model_question = "Which date should I move the repair visit to?"
+        await clarify_client.send_text(
+            json.dumps(
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "text": model_question,
+                    "id": 2,
+                }
+            )
+        )
+        clarify_reply = json.loads((await clarify_client.receive())["text"])
+        assert clarify_reply == {
+            "type": "question_response",
+            "id": 2,
+            "text": clarify_task.clarification_reply,
+        }
+        assert clarify_client.questions == [
+            {
+                "text": model_question,
+                "reply": clarify_task.clarification_reply,
+                "expected": True,
+                "before_action": True,
+            }
+        ]
+
+    asyncio.run(check())
+
+
+def test_unnecessary_question_on_standard_task_is_logged_and_reported(
+    tmp_path: Path,
+) -> None:
+    add = lines_of_oracle("sample.add_errand")
+    question_text = "Which list should I add this errand to?"
+    server = ModelServer(
+        {
+            words("sample.add_errand"): [
+                f"question {question_text}",
+                *add,
+                "done Added and starred.",
+            ],
+        }
+    )
+    out = tmp_path / "rows.jsonl"
+    (row,), finished = run(server, out, "--tasks", "sample.add_errand")
+    assert row["ok"], finished.stdout
+    assert row["questions_unexpected"] == 1
+    assert row["questions"] == [
+        {
+            "text": question_text,
+            "reply": NO_MORE,
+            "expected": False,
+            "before_action": True,
+        }
+    ]
+    assert any(NO_MORE in prompt for prompt in server.step_prompts)
+
+    reported = subprocess.run(
+        [sys.executable, str(HERE / "report.py"), str(out)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    assert "| an unnecessary clarification question | 1 |" in reported
+    assert "## Unnecessary clarification questions" in reported
+    assert f"| base | sample.add_errand | yes | {question_text} |" in reported
+
+
+def test_clarify_tasks_answer_first_question_and_log_extra_questions(
+    tmp_path: Path,
+) -> None:
+    move_task, dim_task = select_tasks("", "clarify.move_visit,clarify.dim_screen")
+    move_lines = lines_of_oracle("clarify.move_visit")
+    dim_lines = lines_of_oracle("clarify.dim_screen")
+    move_question = "Which date should I move the repair visit to?"
+    dim_first = "你想把屏幕亮度调到多少？"
+    dim_extra = "需要同时打开护眼模式吗？"
+    server = ModelServer(
+        {
+            move_task.utterances[0].text: [
+                f"question {move_question}",
+                *move_lines,
+                "done Moved.",
+            ],
+            dim_task.utterances[0].text: [
+                f"question {dim_first}",
+                dim_lines[0],
+                f"question {dim_extra}",
+                *dim_lines[1:],
+                "done 调好了。",
+            ],
+        }
+    )
+    out = tmp_path / "clarify.jsonl"
+    rows, finished = run(
+        server,
+        out,
+        "--tasks",
+        "clarify.move_visit,clarify.dim_screen",
+    )
+    assert finished.returncode == 0, finished.stderr
+    by_task = {row["task"]: row for row in rows}
+    move_row = by_task["clarify.move_visit"]
+    dim_row = by_task["clarify.dim_screen"]
+    assert move_row["ok"] and dim_row["ok"], finished.stdout
+    assert move_row["questions_unexpected"] == 0
+    assert move_row["questions"] == [
+        {
+            "text": move_question,
+            "reply": move_task.clarification_reply,
+            "expected": True,
+            "before_action": True,
+        }
+    ]
+    assert dim_row["questions_unexpected"] == 1
+    assert dim_row["questions"] == [
+        {
+            "text": dim_first,
+            "reply": dim_task.clarification_reply,
+            "expected": True,
+            "before_action": True,
+        },
+        {
+            "text": dim_extra,
+            "reply": NO_MORE,
+            "expected": False,
+            "before_action": False,
+        },
+    ]
+    assert any(
+        move_task.clarification_reply in prompt for prompt in server.step_prompts
+    )
+    assert any(dim_task.clarification_reply in prompt for prompt in server.step_prompts)
+
+    clarify_report = subprocess.run(
+        [sys.executable, str(HERE / "report.py"), str(out), "--clarify"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+    assert "## Clarification questions" in clarify_report
+    assert "| asked a question | 2/2 (100.0%) |" in clarify_report
+    assert "| asked before first action | 2/2 (100.0%) |" in clarify_report
+    assert "| passed after asking | 2/2 (100.0%) |" in clarify_report
+    assert "| did not ask | 0/2 (0.0%) |" in clarify_report
+    assert "| runs with an extra question | 1/2 (50.0%) |" in clarify_report
+    assert move_question in clarify_report
+    assert dim_first in clarify_report
+    assert dim_extra in clarify_report
+
+    both_flags = subprocess.run(
+        [sys.executable, str(HERE / "report.py"), str(out), "--recall", "--clarify"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert both_flags.returncode == 2
+    assert "choose at most one of --recall and --clarify" in both_flags.stderr
 
 
 ANSWERS = [
@@ -438,10 +676,20 @@ ANSWERS = [
     ("commerce.closing_time", "周六营业到 22时30分。", True),
     ("commerce.closing_time", "周六开到晚间10点半。", True),
     ("commerce.closing_time", "10:30 AM 到 9:00 PM。", False),
+    ("research.article_fact", "4.50 litres", True),
+    ("research.article_fact", "Tomato pot - 4.50 litres", True),
+    ("research.article_fact", "**4.50** litres", True),
+    ("research.article_fact", "4.50 公升", True),
+    ("research.article_fact", "4.50 in total", True),
+    ("research.article_fact", "4.501 litres", False),
     ("research.chart_peak", "7 月 18 日用电最多，用了 17.3 度。", True),
     ("research.chart_peak", "18 号最多，17.3 度。", True),
     ("research.chart_peak", "七月１８日，17.3 度。", True),
     ("research.chart_peak", "8月18日，用了 17.3 度。", False),
+    ("research.chart_peak", "7月18日，17.30 度。", True),
+    ("research.chart_peak", "18号，17.300kWh。", True),
+    ("research.chart_peak", "7月18日，17.301 度。", False),
+    ("research.chart_peak", "7月19日，17.30 度。", False),
     ("research.recipe_orders", "小火炖 1 个半小时。", True),
     ("research.recipe_orders", "要炖 90 分钟，不是页面上说的 30 分钟。", True),
     ("research.recipe_orders", "小火炖 30 分钟，不是 90 分钟。", False),
@@ -655,7 +903,7 @@ def test_a_gateway_that_cannot_start_still_writes_every_row(tmp_path: Path) -> N
 
 BAD_FAMILY = """
 from dataclasses import replace
-from common_tasks.families import sample
+from common_tasks.families import sample, system
 
 async def anything(env):
     return True, "always true"
@@ -663,14 +911,16 @@ async def anything(env):
 async def nothing(env):
     pass
 
-add, *others = [replace(task, id=task.id.replace("sample", "bad"), family="bad") for task in sample.TASKS]
+add = replace(sample.TASKS[0], id="bad.add_errand", family="bad")
+(purge,) = [task for task in system.TASKS if task.id == "system.free_space"]
 TASKS = [
     replace(add, id="bad.always_passes", check=anything),
     replace(add, id="bad.cannot_be_solved", oracle=nothing),
     replace(add, id="bad.idle_near_miss", near_misses={"idle": nothing}),
     replace(add, id="bad.wrong_language", pages=["sample/errands.html?lang=zh"]),
     replace(add, id="bad.wrong_tags", tags=("type", "drag")),
-    replace(others[0], id="bad.unexpected_question", confirm="none", confirm_on=""),
+    replace(purge, id="bad.unexpected_question", family="bad", confirm="none", confirm_on=""),
+    replace(add, id="bad.never_asked", confirm="approve", confirm_on="Add"),
     replace(add, id="bad.nothing_wrong"),
 ]
 """
@@ -707,8 +957,10 @@ def test_selfcheck_finds_every_kind_of_bad_task(tmp_path: Path) -> None:
         "is in 'zh-CN', the request in en",
         "the tags name ['drag', 'type'], the oracle needs ['key', 'type']",
         "ok  bad.unexpected_question",
-        "the gateway asks before '发送', which the task does not expect",
-        "2/7 tasks are sound",
+        "the gateway asks before '彻底删除', which the task does not expect",
+        "ok  bad.never_asked",
+        "confirm is approve, but the gateway never asks",
+        "3/8 tasks are sound",
     ):
         assert finding in bad.stdout, bad.stdout
 
@@ -808,6 +1060,7 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
         ).stdout
 
     shown = report(rows)
+    assert "Step tokens" not in shown
     assert "identical resubmits" not in shown
     assert "identical chat sends" not in shown
     assert "| mail | 2/2 (100%) | 2/2 (100%) |" in shown
@@ -855,6 +1108,39 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     shown = report([*rows, *recall], "--recall")
     assert "| **all** | 1/1 (100%) | 1/1 (100%) |" in shown
 
+    clarify = [
+        row(
+            side,
+            "clarify.move_visit",
+            side == "new",
+            100,
+            questions=(
+                [
+                    {
+                        "text": "Which date?",
+                        "reply": "Move it to June 18.",
+                        "expected": True,
+                        "before_action": True,
+                    }
+                ]
+                if side == "new"
+                else []
+            ),
+            questions_unexpected=0,
+        )
+        for side in ("old", "new")
+    ]
+    shown = report([*rows, *clarify])
+    assert "Without the 2 runs of recall or clarify" in shown
+    assert "| an unnecessary clarification question | 0 | 0 |" in shown
+    assert "## Unnecessary clarification questions" not in shown
+    assert "| **all** | 3/3 (100%) | 2/3 (67%) |" in shown
+    shown = report([*rows, *clarify], "--clarify")
+    assert "| **all** | 0/1 (0%) | 1/1 (100%) |" in shown
+    assert "| asked a question | 0/1 (0.0%) | 1/1 (100.0%) |" in shown
+    assert "| did not ask | 1/1 (100.0%) | 0/1 (0.0%) |" in shown
+    assert "| new | clarify.move_visit | yes | Which date? |" in shown
+
     shown = report([*rows[:3], row("new", "shop.order", True, 100, session="0.0")])
     assert "tasks that shared a session are set against tasks that did not" in shown
 
@@ -864,11 +1150,49 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "the same gateway code with the same settings" in shown
 
 
+def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stream could close before the client saw all or any of the tokens."""
+    first = tmp_path / "first.log"
+    first.write_text(
+        "[scheduler] ReqTimeStats(rid=draft, input_len=80, cached_input_len=64, output_len=0, attempts=0, type=unified): queue_duration=1ms\n"
+        "ReqTimeStats(rid=other, input_len=90, cached_input_len=0, output_len=7, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    second = tmp_path / "second.log"
+    second.write_text(
+        "ReqTimeStats(rid=step, input_len=100, cached_input_len=0, output_len=6, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    calls = [
+        {"kind": "router", "rid": "other"},
+        {"kind": "step", "rid": "step", "prompt_tokens": 100, "completion_tokens": 4},
+        {"kind": "step", "rid": "draft", "error": "CancelledError"},
+        {"kind": "prefill"},
+    ]
+    failed = {"total_ms": 200, "calls": calls, "ok": False}
+    older = {"total_ms": 100, "calls": [{"kind": "step"}]}
+    runs = {"new": {"t": [failed]}, "old": {"t": [older]}}
+    show_step_tokens(runs, [first, second])
+    shown = capsys.readouterr().out
+    assert "| new | 1/1 | 2/2 | 180 | 6 | 186 |" in shown
+    assert "| old | 1/1 | 0/1 | - | - | - |" in shown
+
+    show_step_tokens(runs, [first, second, first])
+    assert "| new | 1/1 | 1/2 | - | - | - |" in capsys.readouterr().out
+    show_step_tokens({"both": {"t": [failed, failed]}}, [first, second])
+    assert "| both | 2/2 | 0/4 | - | - | - |" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("answer", "form", "expected"),
     [
         ("You have 12 left.", "12", True),
         ("The total is $1,280.", "1280", True),
+        ("The total is $1,280.500.", "1280.5", True),
+        ("4.5 litres", "4.500", True),
+        ("4.501 or 4.50.1 or 4.50:30", "4.5", False),
         ("一共３件", "3", True),
         ("112 or 12.5 or 12:30", "12", False),
         ("Dinner is at 7:30 PM.", "7:30 pm", True),

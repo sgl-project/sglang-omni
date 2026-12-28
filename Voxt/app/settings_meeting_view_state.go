@@ -13,7 +13,7 @@ import (
 )
 
 type settingsMeetingViewState struct {
-	Shortcut                     string                      `json:"shortcut,omitempty"` // its keys, changed in Settings › Shortcuts
+	Shortcuts                    featureShortcutsViewState   `json:"shortcuts"`
 	DetectMeetings               bool                        `json:"detect_meetings"`
 	AutoStart                    bool                        `json:"auto_start"`
 	OfferCaptions                bool                        `json:"offer_captions"`
