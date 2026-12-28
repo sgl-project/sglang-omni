@@ -19,6 +19,7 @@ Model services (one GPU box; ports are loopback only):
 
 ```bash
 WORK_DIR=/path/to/work bash scripts/serve_models.sh   # MiniCPM-o :28900, Qwen3-ASR :28902, Qwen3.8-27B :28903
+SGLIVE_DEVICE=xpu WORK_DIR=/path/to/work bash scripts/serve_models.sh   # the same services on six Intel XPUs
 ```
 
 The script runs with `HF_HUB_OFFLINE=1`, so download every model into `$WORK_DIR/hf` first, including the ASR draft
@@ -138,6 +139,40 @@ Each JSON line reports a wave and its individual sessions. Success requires a co
 Use `--collect-loads` on SGLang to poll `/v1/loads` with one sampler per wave, waiting 200 ms between polls. The `load` field reports successful samples, errors and the peak running and waiting request counts summed over workers per sample. Peaks can miss short bursts. Unsupported endpoints give null peaks instead of zero. Polls do not count as model POSTs.
 
 For an independent ABBA comparison, start a fresh dedicated model server on the same GPUs for each of four runs. Use identical model, priority, cache and concurrency settings. After each startup, run the same unmeasured warm-up with `--sessions 1 --modes off`. Then run the command above with `--rounds 1` and a single mode in turn, `off`, `speculate`, `speculate`, `off`. Repeat separately with `draft` in place of `speculate`. Keep the session order fixed and record startup and memory separately. Rotating modes with `--rounds` alone keeps the server warm and does not restart it.
+
+## Intel XPU
+
+Validated on Linux with 24 GB Intel Arc Pro B60 cards, `torch==2.14.0+xpu` and SGLang 1.0.0 for the models, and Playwright 1.66 for the gateway. The [XPU guide](../../docs/other_platforms/installation_xpu.md#sglive-voice-computer-use-six-xpus) explains each flag.
+
+1. Create the model environment at `$W/venv` as the [XPU guide](../../docs/other_platforms/installation_xpu.md) describes, with the repository at `$W/src/sglang-omni`, and download the models into `$W`:
+
+   ```bash
+   export W=/path/to/sglive HF_HOME=/path/to/sglive/hf
+   hf download Qwen/Qwen3.8-27B
+   hf download Qwen/Qwen3-ASR-1.7B
+   hf download openbmb/MiniCPM-o-4_5 --local-dir $W/models/MiniCPM-o-4_5
+   ```
+
+2. Start the services. Qwen3.8-27B takes cards 0-3, the MiniCPM-o thinker card 4, and its other stages and Qwen3-ASR card 5; `LLM_BASE_GPU`, `FRONT_GPU` and `SHARED_GPU` choose others. Logs are in `$W/logs`.
+
+   ```bash
+   SGLIVE_DEVICE=xpu WORK_DIR=$W bash $W/src/sglang-omni/examples/sglive/scripts/serve_models.sh
+   ```
+
+3. Start the gateway from this folder and open `http://127.0.0.1:8900`:
+
+   ```bash
+   python -m gateway --front-ws ws://127.0.0.1:28900/v1/realtime
+   ```
+
+### Voice of the front
+
+MiniCPM-o speaks in the voice of a reference recording. To choose one, load `gateway/front_voice.py` and name a PCM16 WAV of at most 30 s and 1 MiB. The model ships some in its `assets` folder. The recording goes to the front server only.
+
+```bash
+FRONT_VOICE=$W/models/MiniCPM-o-4_5/assets/nezha.wav python -m gateway \
+  --front-ws ws://127.0.0.1:28900/v1/realtime --front-hooks gateway.front_voice:VoiceFront
+```
 
 ## Sophon-Realtime v2 as the voice and the brain
 
