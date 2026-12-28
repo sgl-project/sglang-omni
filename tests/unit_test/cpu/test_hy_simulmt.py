@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+"""CPU engine contracts for Hy-SimulMT."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+from sglang.srt.layers.logits_processor import LogitsProcessor
+from sglang.srt.model_loader.utils import set_default_torch_dtype
+from sglang.srt.models import hunyuan_v3
+from sglang.srt.runtime_context import get_context
+from transformers import HYV3Config
+
+from sglang_omni.models.hy_simulmt import sglang_model
+from sglang_omni.models.hy_simulmt.sglang_model import HYV3SpeechForCausalLM
+
+
+def test_cpu_output_head_scores_tokens_with_the_checkpoint_weights(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CPU server answered 200 with unrelated tokens in many scripts instead of a translation."""
+    monkeypatch.setattr(
+        hunyuan_v3, "HYV3Model", lambda *args, **kwargs: torch.nn.Identity()
+    )
+    monkeypatch.setattr(
+        sglang_model, "HySimulMTAudioTower", lambda config: torch.nn.Identity()
+    )
+    monkeypatch.setattr(
+        hunyuan_v3, "LogitsProcessor", lambda config: torch.nn.Identity()
+    )
+    generator = torch.Generator().manual_seed(0)
+    head_weight = torch.randn(256, 64, generator=generator).bfloat16()
+    hidden_states = torch.randn(3, 64, generator=generator).bfloat16()
+    config = HYV3Config(vocab_size=256, hidden_size=64, num_experts=1)
+    config.enable_lm_head_fp32 = True
+
+    with (
+        get_context().parallel.override(tp_rank=0, tp_size=1, pp_group=None),
+        set_default_torch_dtype(torch.bfloat16),
+    ):
+        model = HYV3SpeechForCausalLM(config)
+        model.load_weights([("lm_head.weight", head_weight)])
+        model.lm_head.quant_method.process_weights_after_loading(model.lm_head)
+
+    logits_processor = SimpleNamespace(
+        use_fp32_lm_head=True, use_fp32_lm_head_output=False, rl_on_policy_target=None
+    )
+    logits = (
+        LogitsProcessor._compute_lm_head(  # noqa: leading-underscore  # upstream name
+            logits_processor, hidden_states, model.lm_head
+        )
+    )
+    torch.testing.assert_close(logits, hidden_states.float() @ head_weight.float().T)
