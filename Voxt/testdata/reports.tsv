@@ -159,6 +159,7 @@ report	fix	symptom	level	check
 #6605	#6606	Home insights card is narrower than the activity and models cards	L	TestHomeInsightsSharesActivityEdges
 #6605	#6606	Home insights card uses a blue-purple gradient and purple heatmap instead of the app palette	L	TestHomeInsightsUsesAppPalette
 #6605	#6606	Exported insights picture loses its gradient or changes size	L	TestInsightsExportMatchesGolden
+#6605	#6724	Home share-card content stays inset from the activity card edges	L	TestHomeInsightsVisibleCardSharesActivityEdges
 #6607	#6610	Voice Translate opens the recording preview without reserving its first line	L	TestRecordingPreviewGeometrySequence
 #6615	#6619	Rewrite attaches clipboard, selection, or window images automatically instead of only composer paste or drop	L	TestShortcutsDoNotAttachAutomaticImages
 #6640	#6641	The LLM settings list this Mac's servers before online services instead of the selected online-first order	L	TestLLMServicesOnlineBeforeThisMac
