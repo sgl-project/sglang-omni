@@ -195,8 +195,17 @@ def test_the_log_that_voxt_keeps_names_the_kind_and_nothing_of_the_reply(
         chunk({"refusal": "No secret."}) + reply(""),
         chunk({"refusal": "No secret."}) + reply("[CLICK] 200 500 Send"),
         chunk({"refusal": "No secret."}) + reply("", "length"),
+        chunk({"refusal": "No secret."}) + reply("key x\n"),
+        chunk({"content": "done Finished"}) + reply("", "refusal"),
     ],
-    ids=["finish reason", "delta", "delta with words", "delta cut off"],
+    ids=[
+        "finish reason",
+        "delta",
+        "delta with words",
+        "delta cut off",
+        "command after refusal",
+        "buffered answer",
+    ],
 )
 @pytest.mark.parametrize("before", [[], [""]], ids=["first", "after an empty reply"])
 def test_a_refusal_ends_the_task_and_is_not_asked_again(
@@ -216,6 +225,19 @@ def test_a_refusal_ends_the_task_and_is_not_asked_again(
     lines = [r.getMessage() for r in caplog.records]
     kept = [line for line in lines if line.startswith(requests.LOG_PREFIX)]
     assert "(refused)" in kept[-1] and "secret" not in "".join(kept)
+
+
+def test_refusal_after_a_key_stops_the_remaining_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal after one key still pressed the buffered key and started another step."""
+    stream = chunk({"content": "key a\nkey b"}) + reply("", "refusal")
+    ended, bodies, performed, events = run_task(monkeypatch, [stream, reply("done Ok")])
+    assert ended is None and len(bodies) == 1
+    assert performed == [{"action": "key", "key": "a"}]
+    assert [event["reason"] for event in events if event["type"] == "done"] == [
+        "refused"
+    ]
 
 
 def picture(body: dict) -> str:
