@@ -16,13 +16,13 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
+from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
 from gateway.session.front import valid_request_id
 from gateway.session.gateway import Gateway, ModelClient
-from gateway.session.options import ASR_URL, FRONT_WS, ROOT, TTS_BASE_URL, VOCABULARY
+from gateway.session.options import ASR_URL, FRONT_WS, ROOT, VOCABULARY
 from gateway.warmup import warm_up
 from playwright.async_api import async_playwright
 
@@ -33,7 +33,11 @@ if MACOS:
 elif CLIENT:
     pass
 elif DESKTOP and sys.platform == "win32":
-    from gateway.desktop.windows import DesktopPage, on_physical_input
+    from gateway.desktop.windows import (
+        DesktopPage,
+        on_physical_input,
+        system_is_chinese,
+    )
 elif DESKTOP:
     raise RuntimeError("--desktop requires macOS or Windows")
 # Comma-separated: one browser tab per URL.
@@ -42,7 +46,7 @@ START_URL = settings.start_url or (ROOT / "testpage" / "form.html").as_uri()
 STATUS_BAR = settings.status_bar
 HEADED = settings.headed
 BROWSER_PROFILE = settings.browser_profile
-NATIVE_CLIENT = MACOS and settings.native_client
+NATIVE_CLIENT = settings.native_client
 # What the bar's window is drawn with, on the platforms that have a bar. Desktop mode requires these; browser mode runs without them, and then without the bar.
 BAR_PACKAGES = {"darwin": ("AppKit", "Quartz"), "win32": ("tkinter",)}
 
@@ -100,15 +104,7 @@ async def cancel_task(task: asyncio.Task[None] | None) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    if NATIVE_CLIENT and TTS_BASE_URL:
-        raise RuntimeError(
-            "Native audio playback is unsupported; leave --tts-base-url unset with --native-client."
-        )
-    elif NATIVE_CLIENT and FRONT_WS:
-        raise RuntimeError(
-            "Native audio playback is unsupported; use --front-ws off with --native-client."
-        )
-    elif gateway.http.is_closed:
+    if gateway.http.is_closed:
         gateway.http = ModelClient()
         gateway.tts = gateway.build_tts()
     else:
@@ -120,6 +116,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     native_client: asyncio.Task[None] | None = None
     playwright = None
     context = None
+    native_page = None
     started = False
     try:
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
@@ -145,6 +142,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 page = DesktopPage(
                     monitor, gateway.bar.process.pid if gateway.bar else None
                 )
+                native_page = page
                 page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
             else:
@@ -152,15 +150,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 gateway.tabs = Tabs([page])
                 listeners = on_physical_input(notify)
                 page.monitor = listeners
+                page.pointer_bar = gateway.bar
             frames = (
                 asyncio.create_task(gateway.frame_loop())
                 if not NATIVE_CLIENT or FRONT_WS
                 else None
             )
             if NATIVE_CLIENT:
-                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow macOS.
-                system_language = Foundation.NSLocale.preferredLanguages()[0]
-                chinese = system_language.startswith("zh")
+                # note (Haoling Pu): a page chooses the language itself; without one, the texts follow the system.
+                if MACOS:
+                    system_language = Foundation.NSLocale.preferredLanguages()[0]
+                    chinese = system_language.startswith("zh")
+                else:
+                    chinese = system_is_chinese()
                 gateway.chinese = chinese
                 if gateway.bar:
                     gateway.bar.send(
@@ -192,13 +194,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     channel="chromium",
                     headless=not HEADED,
                     args=debug,
-                    viewport=VIEWPORT,
+                    **CONTEXT,
                 )
             else:
                 browser = await playwright.chromium.launch(
                     headless=not HEADED, args=debug
                 )
-                context = await browser.new_context(viewport=VIEWPORT)
+                context = await browser.new_context(**CONTEXT)
             # A browser with a profile opens with a blank tab.
             blank = list(context.pages)
             pages = []
@@ -245,6 +247,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             cleanup.callback(setattr, gateway, "ready_models", ())
             cleanup.callback(setattr, gateway, "loading_models", ())
             cleanup.push_async_callback(cancel_task, warming)
+            if native_page is not None:
+                cleanup.push_async_callback(native_page.stop_capture)
+            else:
+                pass
             for listener in reversed(listeners):
                 cleanup.callback(listener.stop)
 
@@ -331,8 +337,8 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.desktop_ending = False
             gateway.composing = False
             gateway.mic_active = gateway.mic_pending = False
-            gateway.native_controls_active = bool(MACOS and gateway.bar_is_available())
-            if MACOS and gateway.bar is not None and not gateway.native_controls_active:
+            gateway.native_controls_active = gateway.bar_is_available()
+            if gateway.bar is not None and not gateway.native_controls_active:
                 await gateway.close_bar()
             await gateway.broadcast(
                 {
@@ -365,6 +371,7 @@ async def client_socket(socket: WebSocket) -> None:
                     await gateway.stop("button", received)
                 elif (
                     event["type"] == "confirm"
+                    and type(event.get("id")) is int
                     and event.get("id") == gateway.confirmation_id
                     and gateway.pending_confirm
                     and not gateway.pending_confirm.done()

@@ -88,7 +88,12 @@ func TestOverlayModes(t *testing.T) {
 	// Not inserted: the answer card, until closed (Escape closes it).
 	snap(a, session.Snapshot{ID: "s3", State: session.Recording})
 	snap(a, session.Snapshot{ID: "s3", State: session.Done, Result: "Card text", Card: true, Delivery: deliver.ReasonNotEditable})
-	if a.ov.mode != ovAnswer || !a.answer.open || a.answer.text != "Card text" || a.ov.w != layout.AnswerW {
+	card := a.cachedCard()
+	wantW = layout.AnswerW
+	if width, ok := a.cardPreviewWidth(&card); ok {
+		wantW = width
+	}
+	if a.ov.mode != ovAnswer || !a.answer.open || a.answer.text != "Card text" || a.ov.w != wantW {
 		t.Fatalf("card %s %+v", a.ov.mode, a.answer)
 	}
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})
@@ -346,7 +351,7 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-live-text-zh", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-20 * time.Second), Levels: wave(),
 			Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完"}, nil, nil},
 		// Live text layout → Lines (FB5): wide from the first word, wrapped,
-		// then the newest ten lines.
+		// then the newest eight lines.
 		{"overlay-lines-start", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-1 * time.Second), Levels: wave()},
 			func() { a.prefs.Overlay.LiveLines = true }, nil}, // wide before any text
 		{"overlay-live-lines", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-47 * time.Second), Levels: wave(),

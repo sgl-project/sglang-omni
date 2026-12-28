@@ -112,7 +112,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 	}
 	local.fit.begin()
 	root.Children(func() {
-		face := voiceFace(context, ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) { local.fit.end(r.H, actions.fit) }).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), state.Radius, state.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetPlace))
+		face := voiceFace(context, ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) { local.fit.end(r, actions.fit) }).Fill().Padding(layout.CardPadTop-layout.Border, layout.CardPadX-layout.Border, layout.CardPadY-layout.Border).Gap(8), state.Radius, state.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetPlace))
 		paperFace(context, face, &local.face, "ask", state.FaceWidth, state.FaceHeight, false, local.resizing, state.Motion)
 		face.Children(func() {
 			// The header is the same in every turn: the mode
@@ -126,7 +126,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				if len(state.Sessions) != 0 {
 					cardTitle(context, "Voxt").SingleLine()
 				} else {
-					cardTitle(context, i18n.X("voice feature", "Ask")).SingleLine()
+					cardTitle(context, i18n.T("Rewrite")).SingleLine()
 				}
 				ui.Box(context).Grow(1).MinWidth(0)
 				// A failed send: Try again, as an icon, its reason in
@@ -190,7 +190,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 							if card.Replace {
 								label = i18n.T("Replace")
 							}
-							if voiceIconButton(context.Key("box-insert"), label, label, icons.LineInsert, true) {
+							if voiceIconButton(context.Key("box-insert"), label, label, icons.Import, true) {
 								actions.card.insertAnswer()
 							}
 						}
@@ -347,7 +347,7 @@ func applyBoxPaste(local *rewriteBoxLocalUI, state rewriteBoxViewState) {
 func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	key := "box-text-" + strconv.Itoa(index)
 	textArea := readingFont(ui.TextAreaBase(context.Key(key), text).
-		Label(i18n.T("More text for Ask")).
+		Label(i18n.T("More text for the rewrite")).
 		Placeholder(state.EditorPlaceholder).
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {

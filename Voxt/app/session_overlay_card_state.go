@@ -165,19 +165,6 @@ type sessionCardProjectionInput struct {
 	Reveal string
 }
 
-func sessionCardAttachment(input sessionCardProjectionInput) (string, int) {
-	if input.Answer.open {
-		return input.Answer.attach, len(input.Answer.ui.thumbs)
-	}
-	if input.Writing {
-		if input.Snapshot.ID == input.BoxSessionID && input.Snapshot.ImageHint == "box" {
-			return "box", input.BoxThumbnailCount
-		}
-		return input.Snapshot.ImageHint, 0
-	}
-	return "", 0
-}
-
 func buildSessionCardViewState(translator *i18n.Translator, input sessionCardProjectionInput) sessionCardViewState {
 	snapshot, card := input.Snapshot, input.Answer
 	if input.HideLiveText {
@@ -198,7 +185,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 			state.Live, state.LiveCount = buildSessionCardLiveTail(input, true)
 		} else if input.Empty {
 			// A session without a card: the session row and what to do next.
-			hint := translator.T("Nothing here yet. Start an Ask, Translate or Transcribe and it runs in this session.")
+			hint := translator.T("Nothing here yet. Start a Rewrite, Translate or Transcribe and it runs in this session.")
 			if !input.KeepsHistory {
 				hint += " " + translator.T("History is off, so sessions end when Voxt quits.")
 			}
@@ -318,7 +305,7 @@ func sessionCardTitleFor(translator *i18n.Translator, kind store.Kind, title str
 	case store.KindTranslate:
 		return translator.T("Translation")
 	case store.KindRewrite:
-		return translator.X("voice feature", "Ask") // the input card's title: one card from the shortcut to the answer
+		return translator.T("Rewrite") // the input card's title: one card from the shortcut to the answer
 	}
 	return translator.T("Transcription")
 }
@@ -567,6 +554,16 @@ func cmpOr(first, second string) string {
 		return first
 	}
 	return second
+}
+
+// usesRecordingPreview says Translate or Rewrite keeps its transcription
+// preview until the answer card opens. Selection is read after the shortcut,
+// so the geometry must not depend on whether it has arrived yet.
+func usesRecordingPreview(s session.Snapshot) bool {
+	if s.Try || (s.Kind != store.KindTranslate && s.Kind != store.KindRewrite) {
+		return false
+	}
+	return s.State.Live()
 }
 
 func (a *app) writingAnswer() bool {

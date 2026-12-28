@@ -7,11 +7,14 @@ import ctypes
 import io
 import os
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from ctypes import wintypes
+from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
 import comtypes
+from gateway.bar.state import BarProcess
 from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
@@ -25,6 +28,7 @@ from pynput import keyboard, mouse
 
 # Windows animates menus and window switches; a screenshot taken sooner shows the old state and the model repeats itself.
 SETTLE_S = 0.4
+HOLD_CHECK_S = 0.05
 # How long a cancelled paste keeps its text on the clipboard for a Control+V still in flight.
 PASTE_GRACE_S = 0.5
 VK_OEM_PLUS = 0xBB
@@ -107,6 +111,8 @@ kernel32.GlobalLock.restype, kernel32.GlobalLock.argtypes = ctypes.c_void_p, [
     wintypes.HGLOBAL
 ]
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype = ctypes.c_size_t
+kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.CloseHandle.restype = wintypes.BOOL
@@ -120,7 +126,14 @@ kernel32.QueryFullProcessImageNameW.argtypes = [
 ]
 kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
 kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+user32.OpenClipboard.restype = wintypes.BOOL
 user32.OpenClipboard.argtypes = [wintypes.HWND]
+user32.CloseClipboard.restype = wintypes.BOOL
+user32.CloseClipboard.argtypes = []
+user32.EmptyClipboard.restype = wintypes.BOOL
+user32.EmptyClipboard.argtypes = []
+user32.EnumClipboardFormats.restype = wintypes.UINT
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
 user32.GetClipboardData.restype, user32.GetClipboardData.argtypes = wintypes.HANDLE, [
     wintypes.UINT
 ]
@@ -224,7 +237,45 @@ APP_ALIASES = {
     "paint": "mspaint",
     "画图": "mspaint",
 }
+CF_TEXT = 1
+CF_SYLK = 4
+CF_DIF = 5
+CF_TIFF = 6
+CF_OEMTEXT = 7
+CF_DIB = 8
+CF_RIFF = 11
+CF_WAVE = 12
 UNICODE_TEXT = 13
+CF_HDROP = 15
+CF_LOCALE = 16
+CF_DIBV5 = 17
+CF_DSPTEXT = 0x0081
+REGISTERED_CLIPBOARD_FORMAT_FIRST = 0xC000
+REGISTERED_CLIPBOARD_FORMAT_LAST = 0xFFFF
+SAFE_HGLOBAL_CLIPBOARD_FORMATS = frozenset(
+    {
+        CF_TEXT,
+        CF_SYLK,
+        CF_DIF,
+        CF_TIFF,
+        CF_OEMTEXT,
+        CF_DIB,
+        CF_RIFF,
+        CF_WAVE,
+        UNICODE_TEXT,
+        CF_HDROP,
+        CF_LOCALE,
+        CF_DIBV5,
+        CF_DSPTEXT,
+    }
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClipboardSnapshot:
+    """Raw byte payloads for every backed-up Windows clipboard format."""
+
+    formats: tuple[tuple[int, bytes], ...]
 
 
 class PROCESSENTRY32W(ctypes.Structure):
@@ -264,6 +315,12 @@ def user_object_name(handle: int | None) -> str | None:
     ):
         return None
     return buffer.value
+
+
+def system_is_chinese() -> bool:
+    """Whether Windows shows its own texts to this user in Chinese."""
+    # The low ten bits of a language identifier are the language, and the others the region.
+    return kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x04
 
 
 def is_secure_desktop() -> bool:
@@ -631,34 +688,106 @@ def matching_windows(name: str) -> list[int]:
         comtypes.CoUninitialize()
 
 
+def read_clipboard_snapshot() -> ClipboardSnapshot | None:
+    seen_formats: set[int] = set()
+    saved_formats: list[tuple[int, bytes]] = []
+    current_format = 0
+    while True:
+        format_id = user32.EnumClipboardFormats(current_format)
+        if not format_id or format_id in seen_formats:
+            break
+        else:
+            seen_formats.add(format_id)
+            current_format = format_id
+        if format_id not in SAFE_HGLOBAL_CLIPBOARD_FORMATS and not (
+            REGISTERED_CLIPBOARD_FORMAT_FIRST
+            <= format_id
+            <= REGISTERED_CLIPBOARD_FORMAT_LAST
+        ):
+            # Non-HGLOBAL formats such as CF_ENHMETAFILE, CF_METAFILEPICT, and CF_BITMAP cannot be copied with GlobalLock; skip them so typing still works after copying from Office apps.
+            continue
+        else:
+            pass
+        handle = user32.GetClipboardData(format_id)
+        if not handle:
+            continue
+        else:
+            pass
+        byte_count = kernel32.GlobalSize(handle)
+        if byte_count == 0:
+            continue
+        else:
+            pass
+        locked = kernel32.GlobalLock(handle)
+        if not locked:
+            continue
+        else:
+            try:
+                saved_formats.append((format_id, ctypes.string_at(locked, byte_count)))
+            finally:
+                kernel32.GlobalUnlock(handle)
+    if saved_formats:
+        return ClipboardSnapshot(formats=tuple(saved_formats))
+    else:
+        return None
+
+
 def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
+    if not payload:
+        raise PlaywrightError("could not write empty clipboard payload")
+    else:
+        pass
     handle = kernel32.GlobalAlloc(0x0002, len(payload))
     if not handle:
         raise PlaywrightError("could not allocate clipboard memory")
+    else:
+        pass
     locked = kernel32.GlobalLock(handle)
     if not locked:
         kernel32.GlobalFree(handle)
         raise PlaywrightError("could not lock clipboard memory")
-    try:
-        ctypes.memmove(locked, payload, len(payload))
-    finally:
-        kernel32.GlobalUnlock(handle)
+    else:
+        try:
+            ctypes.memmove(locked, payload, len(payload))
+        finally:
+            kernel32.GlobalUnlock(handle)
     if not user32.SetClipboardData(format_id, handle):
         kernel32.GlobalFree(handle)
         raise PlaywrightError("could not write to the clipboard")
+    else:
+        pass
 
 
 def swap_clipboard(
-    text: str | None,
+    contents: str | ClipboardSnapshot | None,
     *,
     exclude_from_history: bool = False,
     expected_sequence: int | None = None,
-) -> str | None:
-    """Puts text on the clipboard (None empties it) and returns the text that was there."""
+) -> ClipboardSnapshot | None:
+    """Replace the clipboard with text or a snapshot (None empties it) and return the previous snapshot."""
+    entries_to_write: list[tuple[int, bytes]] = []
+    if isinstance(contents, ClipboardSnapshot):
+        entries_to_write.extend(contents.formats)
+    elif contents is not None:
+        entries_to_write.append(
+            (UNICODE_TEXT, contents.encode("utf-16-le") + b"\x00\x00")
+        )
+        if exclude_from_history:
+            for format_name in UNRECORDED_CLIPBOARD_FORMATS:
+                format_id = user32.RegisterClipboardFormatW(format_name)
+                if format_id:
+                    entries_to_write.append((format_id, DWORD_ZERO))
+                else:
+                    pass
+        else:
+            pass
+    else:
+        pass
     for _ in range(20):
         if user32.OpenClipboard(None):
             break
-        time.sleep(0.01)
+        else:
+            time.sleep(0.01)
     else:
         raise PlaywrightError("the clipboard is busy")
     try:
@@ -667,22 +796,42 @@ def swap_clipboard(
             and user32.GetClipboardSequenceNumber() != expected_sequence
         ):
             return None
-        previous = None
-        if handle := user32.GetClipboardData(UNICODE_TEXT):
-            locked = kernel32.GlobalLock(handle)
-            if locked:
-                try:
-                    previous = ctypes.wstring_at(locked)
-                finally:
-                    kernel32.GlobalUnlock(handle)
+        else:
+            pass
+        previous: ClipboardSnapshot | None = None
+        if expected_sequence is None:
+            previous = read_clipboard_snapshot()
+        else:
+            pass
         if not user32.EmptyClipboard():
             raise PlaywrightError("could not clear the clipboard")
-        if text is not None:
-            write_clipboard_bytes(UNICODE_TEXT, text.encode("utf-16-le") + b"\x00\x00")
-            if exclude_from_history:
-                for format_name in UNRECORDED_CLIPBOARD_FORMATS:
-                    if format_id := user32.RegisterClipboardFormatW(format_name):
-                        write_clipboard_bytes(format_id, DWORD_ZERO)
+        else:
+            pass
+        written_count = 0
+        try:
+            for format_id, payload in entries_to_write:
+                write_clipboard_bytes(format_id, payload)
+                written_count += 1
+        except PlaywrightError as write_error:
+            if previous is not None:
+                try:
+                    if not user32.EmptyClipboard():
+                        raise PlaywrightError(
+                            "could not clear the clipboard for recovery"
+                        )
+                    else:
+                        pass
+                    for saved_format_id, saved_payload in previous.formats:
+                        write_clipboard_bytes(saved_format_id, saved_payload)
+                except PlaywrightError as restore_error:
+                    raise PlaywrightError(
+                        "Could not write to the Windows clipboard and could not restore the original clipboard"
+                    ) from restore_error
+            elif written_count > 0:
+                user32.EmptyClipboard()
+            else:
+                pass
+            raise write_error
         return previous
     finally:
         user32.CloseClipboard()
@@ -703,17 +852,44 @@ class DesktopMouse:
         self.size = ImageGrab.grab().size
         self.guard = guard
         self.is_held = False
+        self.bar: BarProcess | None = None
 
     def check_guard(self) -> None:
         if self.guard is not None:
             self.guard()
+        else:
+            pass
 
-    def move(self, x: float, y: float) -> None:
-        self.check_guard()
-        self.controller.position = (
+    @asynccontextmanager
+    async def bar_out_of_the_way(self, crosses: bool = False) -> AsyncIterator[None]:
+        """Has a status bar under the pointer, or one that a drag may cross, pass input through to the window below."""
+        bar = self.bar
+        if bar is None or not (
+            crosses or process_at(*self.controller.position) == bar.window_process_id
+        ):
+            yield
+        else:
+            try:
+                pointer_id = await bar.lock_pointer()
+            except TimeoutError as exc:
+                raise PlaywrightError(
+                    "Desktop panel did not release pointer control"
+                ) from exc
+            try:
+                yield
+            finally:
+                bar.unlock_pointer(pointer_id)
+
+    def point(self, x: float, y: float) -> tuple[int, int]:
+        """The pixel of the screen at this point of the picture that the model sees."""
+        return (
             int(x / VIEWPORT["width"] * self.size[0]),
             int(y / VIEWPORT["height"] * self.size[1]),
         )
+
+    def move(self, x: float, y: float) -> None:
+        self.check_guard()
+        self.controller.position = self.point(x, y)
 
     def hold(self) -> None:
         self.is_held = True
@@ -725,6 +901,10 @@ class DesktopMouse:
 
     async def click(self, x: float, y: float) -> None:
         self.move(x, y)
+        async with self.bar_out_of_the_way():
+            await self.press()
+
+    async def press(self) -> None:
         # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one;
         # Slay the Spire left every skill card selected but unplayed. A hover and a held press make the click visible.
         await asyncio.sleep(HOVER_S)
@@ -738,10 +918,17 @@ class DesktopMouse:
 
     async def dblclick(self, x: float, y: float) -> None:
         self.move(x, y)
-        self.controller.click(mouse.Button.left, 2)
-        await asyncio.sleep(SETTLE_S)
+        async with self.bar_out_of_the_way():
+            self.controller.click(mouse.Button.left, 2)
+            await asyncio.sleep(SETTLE_S)
 
     async def drag(
+        self, start_x: float, start_y: float, end_x: float, end_y: float
+    ) -> None:
+        async with self.bar_out_of_the_way(crosses=True):
+            await self.drag_between(start_x, start_y, end_x, end_y)
+
+    async def drag_between(
         self, start_x: float, start_y: float, end_x: float, end_y: float
     ) -> None:
         self.move(start_x, start_y)
@@ -764,9 +951,12 @@ class DesktopMouse:
     async def wheel(self, dx: float, dy: float) -> None:
         self.check_guard()
         steps_x, steps_y = scroll_steps(dx), -scroll_steps(dy)
-        if steps_x or steps_y:
-            self.controller.scroll(steps_x, steps_y)
-        await asyncio.sleep(SETTLE_S)
+        async with self.bar_out_of_the_way():
+            if steps_x or steps_y:
+                self.controller.scroll(steps_x, steps_y)
+            else:
+                pass
+            await asyncio.sleep(SETTLE_S)
 
 
 def scroll_steps(delta_pixels: float) -> int:
@@ -777,6 +967,25 @@ def scroll_steps(delta_pixels: float) -> int:
     return steps if delta_pixels > 0 else -steps
 
 
+def resolve_key(name: str):
+    """Resolve one key name for hold or held-click dispatch on Windows."""
+    cleaned = name.strip()
+    if not cleaned and name == " ":
+        return keyboard.Key.space
+    lowered = cleaned.lower()
+    if lowered == "controlormeta":
+        return keyboard.Key.ctrl
+    if lowered == "option":
+        return keyboard.Key.alt
+    if lowered == "plus":
+        return "+"
+    if lowered in KEYS:
+        return KEYS[lowered]
+    if len(cleaned) == 1:
+        return lowered
+    raise PlaywrightError(f"unknown key {name!r}")
+
+
 class DesktopKeyboard:
     def __init__(self, guard: Callable[[], None] | None = None) -> None:
         self.controller = keyboard.Controller()
@@ -785,6 +994,42 @@ class DesktopKeyboard:
     def check_guard(self) -> None:
         if self.guard is not None:
             self.guard()
+
+    async def down(self, name: str) -> None:
+        self.check_guard()
+        self.controller.press(resolve_key(name))
+
+    async def up(self, name: str) -> None:
+        # Release without re-checking system prompts so a held key is never left stuck down.
+        self.controller.release(resolve_key(name))
+
+    async def hold(self, keys: list[str], milliseconds: int) -> None:
+        """Keep one or more keys held down for milliseconds, releasing them on stop, error, or focus change."""
+        if not keys:
+            raise PlaywrightError("no keys to hold")
+        resolved = [resolve_key(name) for name in keys]
+        self.check_guard()
+        before = user32.GetForegroundWindow() or 0
+        clock = asyncio.get_running_loop().time
+        pressed = []
+        try:
+            for key in resolved:
+                self.controller.press(key)
+                pressed.append(key)
+            deadline = clock() + milliseconds / 1000
+            while (remaining_s := deadline - clock()) > 0:
+                self.check_guard()
+                current = user32.GetForegroundWindow() or 0
+                if before and current and current != before:
+                    raise PlaywrightError("Foreground window changed during hold")
+                await asyncio.sleep(min(HOLD_CHECK_S, remaining_s))
+        finally:
+            for key in reversed(pressed):
+                try:
+                    self.controller.release(key)
+                except Exception:
+                    pass
+        await asyncio.sleep(0.12)
 
     async def press(self, combo: str) -> None:
         self.check_guard()
@@ -810,7 +1055,10 @@ class DesktopKeyboard:
                 pressed.append(key)
         finally:
             for key in reversed(pressed):
-                self.controller.release(key)
+                try:
+                    self.controller.release(key)
+                except Exception:
+                    pass
         # A lone arrow or letter key opens nothing, so a game is not held to the pace of window animations.
         await asyncio.sleep(
             0.12
@@ -860,6 +1108,8 @@ class DesktopKeyboard:
         # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
         owned_sequence = user32.GetClipboardSequenceNumber()
         clipboard_changed = False
+        paste_attempted = False
+        action_error: BaseException | None = None
         try:
             self.check_guard()
             after_window, after_runtime_id = await self.check_focus()
@@ -873,14 +1123,33 @@ class DesktopKeyboard:
                 clipboard_changed = True
                 raise PlaywrightError("Clipboard changed before paste")
             else:
+                paste_attempted = True
                 await self.press("control+v")
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as error:
+            action_error = error
             # The posted Control+V can still be queued in a busy app; restoring at once can paste the user's own clipboard.
             await asyncio.sleep(PASTE_GRACE_S)
             raise
+        except BaseException as error:
+            action_error = error
+            raise
         finally:
             if not clipboard_changed:
-                swap_clipboard(previous, expected_sequence=owned_sequence or None)
+                try:
+                    swap_clipboard(previous, expected_sequence=owned_sequence)
+                except PlaywrightError as restore_error:
+                    if paste_attempted:
+                        raise PlaywrightError(
+                            "Could not restore the Windows clipboard after paste; do not retry typing because the text may already have been pasted"
+                        ) from restore_error
+                    elif action_error is not None:
+                        raise PlaywrightError(
+                            f"{action_error}; also could not restore the Windows clipboard"
+                        ) from restore_error
+                    else:
+                        raise PlaywrightError(
+                            "Could not restore the Windows clipboard"
+                        ) from restore_error
             else:
                 pass
 
@@ -914,6 +1183,18 @@ class DesktopPage:
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
         self.monitor: InputListeners | None = None
+
+    @property
+    def pointer_bar(self) -> BarProcess | None:
+        return self.mouse.bar
+
+    @pointer_bar.setter
+    def pointer_bar(self, bar: BarProcess | None) -> None:
+        self.mouse.bar = bar
+        if self.monitor is not None:
+            self.monitor.bar = bar
+        else:
+            pass
 
     def leave_system_prompts(self) -> None:
         """UAC, SmartScreen and credential dialogs are for the user alone: no picture and no act while Windows asks."""
@@ -1187,6 +1468,8 @@ class DesktopPage:
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
 LLKHF_INJECTED = 0x10
+# Shift, Control, Alt and both Windows keys.
+MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
 # Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
 # (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
@@ -1201,6 +1484,15 @@ MOUSE_INTERRUPTS = (
     mouse.Listener.WM_MOUSEWHEEL,
     mouse.Listener.WM_MOUSEHWHEEL,
 )
+
+
+# These draw the candidates of the input methods of Windows, outside the program that the user types into.
+INPUT_METHOD_PROGRAMS = {
+    "textinputhost.exe",
+    "chsime.exe",
+    "chtime.exe",
+    "jpnime.exe",
+}
 
 
 def is_user_pointer(event) -> bool:
@@ -1227,14 +1519,22 @@ def process_at(x: int, y: int) -> int | None:
 
 
 class InputListeners(tuple):
-    """Started Windows input listeners that can exempt one client process during prompts."""
+    """Started Windows input listeners that exempt the status bar, and one client process during prompts."""
 
     client_process_id: int | None
+    bar: BarProcess | None
+    # False while the user has another shortcut for stopping.
+    escape_stops = True
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
-        instance.client_process_id = None
+        instance.client_process_id = instance.bar = None
         return instance
+
+    def exempt_process_ids(self) -> set[int]:
+        """The processes whose windows take input that is not a takeover."""
+        bar_process_id = self.bar.window_process_id if self.bar is not None else None
+        return {self.client_process_id, bar_process_id} - {None}
 
 
 def on_physical_input(callback) -> InputListeners:
@@ -1243,11 +1543,19 @@ def on_physical_input(callback) -> InputListeners:
     def key_filter(message: int, data) -> bool:
         if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
             is_escape = data.vkCode == 0x1B
-            if listeners.client_process_id is not None:
+            if is_escape and not listeners.escape_stops:
+                if not any(
+                    user32.GetAsyncKeyState(key) & 0x8000 for key in MODIFIER_KEY_CODES
+                ):
+                    return True
+                else:
+                    is_escape = False
+            else:
+                pass
+            if exempt := listeners.exempt_process_ids():
                 is_client = (
                     not is_escape
-                    and window_process_id(user32.GetForegroundWindow())
-                    == listeners.client_process_id
+                    and window_process_id(user32.GetForegroundWindow()) in exempt
                 )
                 callback(is_escape, is_client)
             else:
@@ -1258,9 +1566,13 @@ def on_physical_input(callback) -> InputListeners:
 
     def mouse_filter(message: int, data) -> bool:
         if message in MOUSE_INTERRUPTS and is_user_pointer(data):
-            if listeners.client_process_id is not None:
-                is_client = (
-                    process_at(data.pt.x, data.pt.y) == listeners.client_process_id
+            if exempt := listeners.exempt_process_ids():
+                process_id = process_at(data.pt.x, data.pt.y)
+                # A click on a candidate belongs to the text that the user is typing.
+                is_client = process_id in exempt or (
+                    window_process_id(user32.GetForegroundWindow()) in exempt
+                    and os.path.basename(process_executable(process_id) or "").lower()
+                    in INPUT_METHOD_PROGRAMS
                 )
                 callback(False, is_client)
             else:

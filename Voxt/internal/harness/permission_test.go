@@ -144,3 +144,35 @@ func TestRequestedBrowserOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestMailReadNeedsPluginAndMainCall(t *testing.T) {
+	const read = `{"app":"com.apple.mail","action":"read"}`
+	for _, tc := range []struct {
+		session, input, reason string
+		grant                  bool
+	}{
+		{"main", read, "voxt-mail-read", true},
+		{"main", read, "voxt-action", false},
+		{"child", read, "voxt-mail-read", false},
+		{"main", `{"app":"com.apple.mail","action":"invoke"}`, "voxt-mail-read", false},
+		{"main", `{"app":"com.apple.Safari","action":"read"}`, "voxt-mail-read", false},
+	} {
+		var out bytes.Buffer
+		p := &process{conn: newConn(&out)}
+		s := New(Config{Computer: true, ID: "main"})
+		s.snap.State = Working
+		s.used(tc.session, "one", "voxt_computer", tc.input, true)
+		params, err := json.Marshal(map[string]string{"sessionId": tc.session, "callId": "one", "toolName": "voxt_computer", "reason": tc.reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.askPermission(p, incoming{ID: json.RawMessage("1"), Params: params})
+		if tc.reason == "voxt-mail-read" && !tc.grant {
+			if len(s.snap.Asks) != 0 || !strings.Contains(out.String(), "rejected") {
+				t.Fatalf("accepted %+v", tc)
+			}
+		} else if len(s.snap.Asks) != 1 || s.snap.Asks[0].MailRead != tc.grant {
+			t.Fatalf("%+v: %+v", tc, s.snap.Asks)
+		}
+	}
+}

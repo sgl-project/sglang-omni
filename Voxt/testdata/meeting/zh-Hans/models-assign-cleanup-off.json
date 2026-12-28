@@ -16,7 +16,7 @@
             "installed": true,
             "size_text": "占用 2.5 GB",
             "status_text": "已安装",
-            "used": "用于转录、翻译、提问、会议",
+            "used": "用于转录、翻译、改写、会议",
             "family_text": "与 AudioSmith 共用",
             "actions": [
               {
@@ -362,8 +362,8 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "转录整理",
-          "label": "将模型应用到转录整理",
+          "title": "转录",
+          "label": "将模型应用到转录",
           "current": "当前：自动（现在用：Fixture language model）",
           "note": "整理已关闭，开启后才会使用此模型"
         },
@@ -375,8 +375,8 @@
         },
         {
           "key": "rewrite",
-          "title": "提问",
-          "label": "将模型应用到提问",
+          "title": "改写",
+          "label": "将模型应用到改写",
           "current": "当前：自动（现在用：Fixture language model）"
         },
         {
@@ -384,6 +384,14 @@
           "title": "会议",
           "label": "将模型应用到会议",
           "current": "当前：自动（现在用：Fixture language model）"
+        },
+        {
+          "key": "sglive",
+          "title": "SGLive",
+          "label": "将模型应用到SGLive",
+          "current": "当前：自动（现在用：Fixture language model）",
+          "note": "此模型不支持该功能",
+          "disabled": true
         }
       ],
       "checked": [

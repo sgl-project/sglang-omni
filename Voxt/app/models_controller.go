@@ -83,9 +83,9 @@ func (a *app) modelsChanged() {
 		speech = speech || m.Kind == models.ASR || m.Kind == models.Draft || m.Kind == models.VAD
 	}
 	if speech && omniWarmOnInstall && !a.meetingActive() && !a.sess.State.Live() {
-		// A first load compiles the GPU kernels (minutes with CUDA, Windows
-		// only): it starts when the download ends, but does not retire the
-		// model of a meeting or session going on.
+		// A first load compiles the GPU kernels (minutes with CUDA): it
+		// starts when the download ends, but does not retire the model of a
+		// meeting or session going on.
 		a.warmSpeech()
 	}
 	a.meetingSpeakersInstalled()
@@ -144,6 +144,12 @@ func chooseFeatureModel(prefs settings.Settings, installed []local.Model, kind l
 		ready = automaticSpeech(prefs, ready)
 	}
 	selected, ok := local.Choose(ready, want)
+	// A named speech model that is not installed is not stood in for by a
+	// remote speech service (local.Choose falls back to the first in the
+	// list): the audio would leave the computer. As in Services.ASR.
+	if _, remote := providers.LookupSpeech(selected.ID); kind == local.ASR && ok && want != "" && selected.ID != want && remote {
+		return local.Model{}, false
+	}
 	if kind != local.LLM || !ok || want == "" || selected.ID == want {
 		return selected, ok
 	}
@@ -330,10 +336,39 @@ func (a *app) assignmentStateInput() *modelAssignmentStateInput {
 		return nil
 	}
 	_, remote := a.setupOf(assign.kind, assign.id)
+	unready := map[string]string{}
+	for _, feature := range assignmentFeatures {
+		id := assignmentModelID(&a.prefs, assign.kind, feature)
+		unready[id] = a.unreadyModelText(assign.kind, id)
+	}
 	return &modelAssignmentStateInput{
 		Kind: assign.kind, ID: assign.id, Installed: a.installed(assign.kind), Settings: a.prefs,
-		Selected: assign.selected, Remote: remote,
+		Selected: assign.selected, Remote: remote, Unready: unready, SGLiveSupported: a.sgliveAssignmentSupported(assign.id),
 	}
+}
+
+// unreadyModelText is a model's name and what it lacks, for one that is
+// chosen but cannot be used now.
+func (a *app) unreadyModelText(kind local.Kind, id string) string {
+	translator := i18n.CurrentTranslator()
+	name := uitext.ModelNameFor(translator, id)
+	if _, ok := models.Lookup(id); ok && !a.modelStatus[id].Installed {
+		return uitext.JoinFor(translator, name, translator.T("Not downloaded"))
+	}
+	service := lookupService(kind, id)
+	if name != id || service.name == id {
+		return name
+	}
+	setup, configured := a.setupOf(kind, id)
+	missing := ""
+	if configured {
+		missing = a.setupMissing(kind, setup)
+	}
+	card := buildRemoteProviderCardState(translator, remoteServiceStateInput{Service: service, Setup: setup, Configured: configured, Missing: missing})
+	if configured && missing == "" {
+		return card.Name
+	}
+	return uitext.JoinFor(translator, card.Name, card.StatusText)
 }
 
 type speechContextState struct {

@@ -26,6 +26,7 @@ PAGE = """<input id=name placeholder=Name style="position:absolute;left:100px;to
 <button id=send style="position:absolute;left:100px;top:300px" onclick="document.title='sent'">Send</button>
 <form method=post onsubmit="event.preventDefault();document.title='submitted'">
 <input type=submit id=submit value=Submit style="position:absolute;left:100px;top:500px"></form>
+<button id=spaced style="position:absolute;left:100px;top:600px">发 送</button>
 <script>window.clicks=[];document.addEventListener('click',e=>window.clicks.push(e.target.id),true)</script>"""
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
@@ -614,32 +615,62 @@ def test_refused_draft_leaves_the_speculative_step_in_place(
 
 
 @pytest.mark.parametrize(
-    "target,line",
+    "target,line,pays",
     [
-        ("#send", "click {x} {y} Send"),
-        ("#send", "enter"),
-        ("#send", "key Enter"),
-        ("#submit", "click {x} {y} Submit"),
+        ("#send", "click {x} {y} Send", False),
+        ("#send", "enter", False),
+        ("#send", "key Enter", False),
+        ("#submit", "click {x} {y} Submit", False),
+        ("#send", "click {x} {y} Pay now", True),
+        ("#send", "key Enter", True),
+        ("#spaced", "click {x} {y} 发送", False),
     ],
 )
-def test_draft_never_performs_a_risky_action(target: str, line: str) -> None:
+def test_draft_never_performs_a_risky_action(
+    target: str, line: str, pays: bool
+) -> None:
     state: dict = {}
 
     async def check(session: Session) -> None:
         x, y = await session.grid(target)
         state["line"] = line.format(x=x, y=y)
+        if pays:
+            await session.page.locator(target).evaluate(
+                "button => button.textContent = 'Pay now'"
+            )
         await session.page.focus(target)
         await session.draft("send it")
+        assert await session.clicks() == []
         await session.say_final("send it")
         assert not any(event.get("from_draft") for event in session.of("action"))
-        assert [
-            entry for entry in await session.clicks() if entry in ("send", "submit")
-        ] == []
-        assert await session.page.title() == ""
-        # The executor's own step still asks, and the declined confirmation stops it.
-        assert len(session.asked) == 1 and session.of("declined")
+        if pays:
+            assert await session.clicks() == []
+            # The executor's own step still asks, and the declined confirmation stops it.
+            assert len(session.asked) == 1 and session.of("declined")
+        else:
+            assert not session.asked
 
     run(check, lambda text: state["line"])
+
+
+@pytest.mark.parametrize("line", ["click 156 375 July", "select 156 275 July"])
+def test_draft_cannot_act_through_an_open_dropdown(line: str) -> None:
+    """A drafted choice activated another control underneath the open month picker."""
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            "<style>select,button{position:absolute;left:100px;width:200px;height:40px}</style>"
+            '<select style="top:100px"><option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>'
+            '<select style="top:200px" onchange="document.title=value"><option>January<option>July</select>'
+            '<button style="top:280px" onclick="document.title=1">Archive</button>'
+        )
+        await session.page.locator("select").first.click()
+        await session.draft("choose July")
+        await session.say_final("choose July")
+        assert not any(event.get("from_draft") for event in session.of("action"))
+        assert await session.page.title() == ""
+
+    run(check, lambda text: line)
 
 
 def test_maxlength_only_enters_a_partial_code_once() -> None:
@@ -1063,9 +1094,13 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
     class StubTabs:
         page = StubPage()
         index = 0
+        dialogs = ()
 
         def follow(self) -> None:
             return None
+
+        def dialog_note(self) -> str:
+            return ""
 
         async def describe(self) -> str:
             return "1. Example"

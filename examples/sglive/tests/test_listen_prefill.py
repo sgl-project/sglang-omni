@@ -17,7 +17,7 @@ from gateway.session import options, routing, speech
 from gateway.session.gateway import Gateway
 from gateway.session.listen_ahead import AsrPartials, ListenAhead
 from gateway.session.memory import EventKind
-from patching import judge_by, patched
+from patching import judge_by, patched, unfocused_page
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -55,7 +55,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.patch("executor", "DRAFT_STEPS", False)
         self.gateway = Gateway()
         await self.gateway.http.aclose()
-        self.page = AsyncMock()
+        self.page = unfocused_page()
         self.page.screenshot.return_value = jpeg(100)
         # Nothing focused: no label, no form, not disabled.
         self.page.evaluate.return_value = ["", False, False]
@@ -68,6 +68,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.gateway.http.aclose)
         self.addAsyncCleanup(self.gateway.stop, "shutdown")
         self.heard = "fill the name"
+        self.route = {"action": "look"}
         self.replies = iter(["type hello", "done ok"])
         self.status = 200
         self.load = 0
@@ -89,7 +90,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
 
     async def route_request(self, *args: object, **options: object) -> dict:
         await self.route_gate.wait()
-        return {"action": "look"}
+        return self.route
 
     async def respond(self, request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/audio/transcriptions"):
@@ -214,17 +215,31 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
             ["ok"],
         )
 
-    async def test_head_carries_the_session_and_follows_it(self) -> None:
+    async def test_head_carries_a_stopped_request_and_follows_it(self) -> None:
         memory = self.gateway.memory
         memory.record(EventKind.INSTRUCTION, "open the form")
+        memory.record(EventKind.INTERRUPTION, "voice")
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: "end 1" in self.log)
-        # An action that was already running when the user spoke lands during the speech.
-        memory.record(EventKind.ACTION, "click 1 2 name")
+        self.assertIn("open the form", text_of(self.warm[1]))
+        # A reply to a question that was still open lands during the speech.
+        memory.record(EventKind.QUESTION, "Which form?")
         await self.until(lambda: "end 3" in self.log)
-        self.assertIn("click 1 2 name", text_of(self.warm[2]))
+        self.assertIn("Which form?", text_of(self.warm[2]))
         await self.finish()
         self.assertTrue(text_of(self.steps[0]).startswith(text_of(self.warm[2])))
+        self.assertEqual(self.prefilled(), [True])
+
+    async def test_head_leaves_out_finished_requests(self) -> None:
+        """Most words need no earlier request, and the prefill is only of use to a step that starts the same way."""
+        self.gateway.memory.record(EventKind.INSTRUCTION, "open the form")
+        self.gateway.memory.record(EventKind.RESULT, "The form is open.")
+        self.route = {"action": "look", "alone": True}
+        await self.gateway.on_mic(LOUD)
+        await self.until(lambda: "end 1" in self.log)
+        self.assertNotIn("open the form", text_of(self.warm[0]))
+        await self.finish()
+        self.assertTrue(text_of(self.steps[0]).startswith(text_of(self.warm[0])))
         self.assertEqual(self.prefilled(), [True])
 
     async def test_step_text_is_unchanged(self) -> None:
@@ -509,12 +524,14 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         await self.silence(5)
         await self.until(lambda: self.gateway.executor is not held)
         await asyncio.wait_for(asyncio.shield(self.gateway.task), 5)
-        # The interruption is recorded after the last prefill, so only the text before it is shared.
         text = text_of(self.steps[1])
-        self.assertIn("(interrupted: superseded)", text)
+        self.assertIn('  (interrupted: superseded)\nThe user now says: "', text)
+        self.assertEqual(
+            self.gateway.memory.lines().count("  (interrupted: superseded)"), 1
+        )
         shared = text_of(self.warm[-2]).removesuffix('The user now says: "')
         self.assertTrue(text.startswith(shared))
-        self.assertEqual(self.prefilled(), [True])
+        self.assertEqual(self.prefilled(), [None])
         self.page.keyboard.type.assert_awaited_once_with("hello")
 
     async def test_off_while_dictating_confirming_or_asking(self) -> None:

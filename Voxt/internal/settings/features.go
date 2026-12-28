@@ -147,6 +147,18 @@ func (f Features) ShowsCard(kind string) bool {
 	return false
 }
 
+// SetShowsCard turns kind's card switch on or off.
+func (f *Features) SetShowsCard(kind string, on bool) {
+	switch kind {
+	case "transcribe":
+		f.Transcribe.ShowCard = on
+	case "translate":
+		f.Translate.ShowCard = on
+	case "rewrite":
+		f.Rewrite.ShowCard = on
+	}
+}
+
 // Feature is what every feature has: its shortcuts, the models it uses
 // (internal/local's Model.ID: a local model's, or LLM a remote one's,
 // Provider.ID; "" = the first one installed, the recommended one) and the
@@ -184,6 +196,27 @@ type Transcribe struct {
 	// Stop, so that what was said last can correct them; 0: only the text
 	// left (DefaultRecleanSentences, no page).
 	RecleanSentences int `json:"recleanSentences"`
+	// OmitTrailingPeriod deterministically strips one isolated trailing
+	// declarative period after transcription (preserving ellipses, questions,
+	// exclamations, abbreviations, and protected spans).
+	OmitTrailingPeriod bool `json:"omitTrailingPeriod,omitempty"`
+	// ChineseSpacing controls automatic half-width spaces between Han
+	// characters and ASCII letters/digits: "off" | "latin" | "latin_and_digits".
+	// Empty defaults to "latin" (EffectiveChineseSpacing).
+	ChineseSpacing string `json:"chineseSpacing,omitempty"`
+}
+
+// EffectiveChineseSpacing resolves Transcribe.ChineseSpacing, defaulting empty
+// or unrecognized values to "latin".
+func (t Transcribe) EffectiveChineseSpacing() string {
+	switch strings.ToLower(strings.TrimSpace(t.ChineseSpacing)) {
+	case "off":
+		return "off"
+	case "latin_and_digits":
+		return "latin_and_digits"
+	default:
+		return "latin"
+	}
 }
 
 // The Transcribe page's "Clean up" choices (Transcribe.CleanWhen).
@@ -317,7 +350,7 @@ func migrateSessionKeys(data []byte, f *Features) {
 // shortcutTaken reports whether a shortcut in f can match the same press
 // as keys, as hotkey.Check counts a clash.
 func shortcutTaken(f Features, keys string) bool {
-	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut}, f.Transcribe.Hotkeys...)
+	all := append([]Hotkey{f.PasteLast, f.Cancel, f.Note, f.Task, f.SGLive.Shortcut, f.SGLive.StopShortcut}, f.Transcribe.Hotkeys...)
 	all = append(append(all, f.Translate.Hotkeys...), f.Rewrite.Hotkeys...)
 	for _, h := range all {
 		if chordOverlaps(h.Keys, keys) {
