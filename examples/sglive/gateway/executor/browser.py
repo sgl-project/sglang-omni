@@ -1228,6 +1228,7 @@ class BrowserActions:
                 "||n.closest('[aria-disabled]')?.ariaDisabled.toLowerCase()==='true'),"
                 "e.matches(':is(:open)'),!!e.querySelector('option:focus')]"
             )
+
             async def dismiss_picker():
                 # Tab closes a native picker on macOS; focusing the select again
                 # keeps Enter from activating the control that follows it.

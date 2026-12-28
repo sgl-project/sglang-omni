@@ -691,7 +691,7 @@ def test_dropdown_close_keeps_enter_away_from_the_next_button(
         '<select id=month style="position:absolute;left:100px;top:100px;width:200px;height:40px">'
         "<option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>"
         '<button id=pay style="position:absolute;left:100px;top:280px;width:200px;height:40px" '
-        'onclick="document.title+=\'Pay\'">Pay</button>'
+        "onclick=\"document.title+='Pay'\">Pay</button>"
     )
 
     async def check(page, runner, answer, texts) -> None:
@@ -701,7 +701,14 @@ def test_dropdown_close_keeps_enter_away_from_the_next_button(
 
     run_script(
         monkeypatch,
-        [opening, "select 156 150 July", "key Enter", "key Escape", "key Enter", "done"],
+        [
+            opening,
+            "select 156 150 July",
+            "key Enter",
+            "key Escape",
+            "key Enter",
+            "done",
+        ],
         check,
         page_html,
     )
