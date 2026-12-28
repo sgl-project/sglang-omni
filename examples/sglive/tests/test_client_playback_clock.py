@@ -732,6 +732,17 @@ emitAt(9.1, { type: "ignored", text: "嗯" });
 emitAt(10.64, { type: "done", status: "completed", answer: "" });
 assert.equal(shown(), "任务完成 · 2 步 · 8.6 秒");
 
+// Listen-ahead performs the first action without an id. Feedback updates the second row in place.
+emitAt(20, { type: "user_text", text: "点击两盏灯" });
+emitAt(21, { type: "task", text: "点击两盏灯", route: "look" });
+emitAt(22, { type: "action", from_draft: true, step: -1, action: click, status: "succeeded" });
+emitAt(23, { type: "action_started", action_id: 1, action: click });
+emitAt(24, { type: "action", action_id: 1, action: click, status: "succeeded" });
+emitAt(25, { type: "action_feedback", action_id: 1, status: "no_effect" });
+emitAt(26, { type: "done", status: "completed", answer: "" });
+assert.equal(getElement("activity").children.length, 2);
+assert.equal(shown(), "任务完成 · 2 步 · 6.0 秒");
+
 // The next task counts from its own words, and an answer without an action has no steps to show.
 emitAt(60, { type: "user_text", text: "几点了", partial: false });
 emitAt(60.2, { type: "task", text: "几点了", route: "look" });

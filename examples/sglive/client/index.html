@@ -600,7 +600,7 @@ function startTask(e) {
   pendingAction = null;
 }
 function completedLabel() {
-  const steps = actionRows.size;
+  const steps = $("activity").children.length;
   // A page that connected in the middle of a task does not know when it was asked.
   const seconds = taskFrom && ((performance.now() - taskFrom) / 1000).toFixed(1);
   return () => [texts.taskDone, steps && texts.steps(steps), seconds && texts.seconds(seconds)].filter(Boolean).join(" · ");
