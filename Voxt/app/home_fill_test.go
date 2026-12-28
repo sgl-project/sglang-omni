@@ -1,53 +1,103 @@
 package main
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-// TestHomeActivityHeatmapFillsCard: the heatmap reaches the activity card's
-// right padding instead of stopping at its old fixed width.
+// TestHomeActivityHeatmapFillsCard: the heatmap keeps the compact cell size
+// the B layout started with, fills the activity card's content width with more
+// weeks as it grows, and keeps its right padding.
 func TestHomeActivityHeatmapFillsCard(t *testing.T) {
-	state := buildHomeViewState(i18n.NewTranslator("en"), homeFixtureInput())
-	tt := ui.NewTester(func(c *ui.Context) {
-		pageColumn(c).Children(func() { homeActivitySection(c, &state, nil) })
-	}, 816, 500)
-	frames(tt)
-	monday, ok := tt.Find("M")
-	if !ok {
-		t.Fatalf("no activity weekdays in %q", tt.Texts())
-	}
-	img := tt.Image()
-	y := int(monday.Y + monday.H/2)
-	inside := int(monday.X) - 2
-	if inside < 0 || inside >= img.Bounds().Dx() {
-		t.Fatalf("weekday at %v is outside the image", monday)
-	}
-	cardColor := img.RGBAAt(inside, y)
-	cardLeft, _ := homeShareCardRun(img, y, inside)
-	cardRight := -1
-	for x := img.Bounds().Dx() - 1; x > inside; x-- {
-		if img.RGBAAt(x, y) == cardColor {
-			cardRight = x + 1
-			break
+	a, tt := homeTester(t)
+	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
+	now := time.Now()
+	a.act.log.Add(now, activity.Result{})
+	a.act.gen++
+	translator := i18n.NewTranslator("en")
+	label := homeActivityDate(translator, now) + " " + homeActivityCount(translator, 1)
+	visible := -1
+	for _, width := range []int{windowMinWidth, 900, 1200, 1600, 1920} {
+		tt.SetSize(width, 1600)
+		frames(tt)
+		monday, ok := tt.Find("M")
+		if !ok {
+			t.Fatalf("width %d: no activity weekdays in %q", width, tt.Texts())
 		}
-	}
-	if cardRight < 0 {
-		t.Fatal("no activity card background at the window's right")
-	}
-	gridRight := cardRight
-	for x := cardRight - 1; x > inside; x-- {
-		if img.RGBAAt(x, y) != cardColor {
-			gridRight = x + 1
-			break
+		today, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("width %d: no labelled activity square %q in %q", width, label, tt.Texts())
 		}
-	}
-	padding := monday.X - cardLeft
-	if want := float32(cardRight) - padding; absFloat(float32(gridRight)-want) > 1 {
-		t.Errorf("heatmap right edge %.1f, card inner right edge %.1f (card %.1f…%.1f, padding %.1f)",
-			float32(gridRight), want, cardLeft, float32(cardRight), padding)
+		if absFloat(today.W-12) > 0.01 || absFloat(today.H-12) > 0.01 {
+			t.Errorf("width %d: activity cell %.2f×%.2f, want 12×12", width, today.W, today.H)
+		}
+		weeks := 0
+		for _, text := range tt.Texts() {
+			if strings.HasSuffix(text, " No activity") {
+				weeks++
+			}
+		}
+		t.Logf("width %d: cell %.2f×%.2f, %d empty-day labels", width, today.W, today.H, weeks)
+		if visible >= 0 && weeks < visible {
+			t.Errorf("width %d: the heatmap shows fewer empty days than at the previous width (%d, was %d)", width, weeks, visible)
+		}
+		visible = weeks
+
+		img := tt.Image()
+		y := int(monday.Y + monday.H/2)
+		inside := int(monday.X) - 2
+		if inside < 0 || inside >= img.Bounds().Dx() {
+			t.Fatalf("width %d: weekday at %v is outside the image", width, monday)
+		}
+		cardColor := img.RGBAAt(inside, y)
+		cardLeft, _ := homeShareCardRun(img, y, inside)
+		cardRight := -1
+		for x := img.Bounds().Dx() - 1; x > inside; x-- {
+			if img.RGBAAt(x, y) == cardColor {
+				cardRight = x + 1
+				break
+			}
+		}
+		if cardRight < 0 {
+			t.Fatalf("width %d: no activity card background at the window's right", width)
+		}
+		gridRight := cardRight
+		for x := cardRight - 1; x > inside; x-- {
+			if img.RGBAAt(x, y) != cardColor {
+				gridRight = x + 1
+				break
+			}
+		}
+		padding := monday.X - cardLeft
+		if want := float32(cardRight) - padding; absFloat(float32(gridRight)-want) > 1 {
+			t.Errorf("width %d: heatmap right edge %.1f, card inner right edge %.1f (card %.1f…%.1f, padding %.1f)",
+				width, float32(gridRight), want, cardLeft, float32(cardRight), padding)
+		}
+
+		var months []ui.Rect
+		for _, name := range []string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"} {
+			r, ok := tt.Find(name)
+			if !ok {
+				continue
+			}
+			months = append(months, r)
+			textW, _ := ui.ShapeText(name, ui.Font{Size: px(ui.LightTheme(), fsMicro)}, 0).Size()
+			if r.X < 0 || r.X+textW > float32(cardRight)+1 {
+				t.Errorf("width %d: month %q is outside the card: origin %.1f, text width %.1f, card right %d", width, name, r.X, textW, cardRight)
+			}
+		}
+		for i, a := range months {
+			for _, b := range months[i+1:] {
+				if absFloat(a.Y-b.Y) < 1 && a.X < b.X+b.W && b.X < a.X+a.W {
+					t.Errorf("width %d: month labels overlap: %+v and %+v", width, a, b)
+				}
+			}
+		}
 	}
 }
 

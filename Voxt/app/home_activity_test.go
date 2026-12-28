@@ -196,8 +196,11 @@ func TestHomeActivityViewState(t *testing.T) {
 	log.Add(now.AddDate(0, -9, 0), activity.Result{}) // before this page
 	tr := i18n.NewTranslator("en")
 	state := buildHomeActivityViewState(tr, log, 0, now, homeUsage{}, "")
-	if len(state.Weeks) != homeActivityWeeks || !state.CanBack || state.CanForward || state.Levels != activity.Levels {
-		t.Fatalf("%d weeks, back %v forward %v", len(state.Weeks), state.CanBack, state.CanForward)
+	if len(state.Weeks) != homeActivityWeeks || state.CanForward || state.Levels != activity.Levels {
+		t.Fatalf("%d weeks, forward %v", len(state.Weeks), state.CanForward)
+	}
+	if !homeActivityCanBack(&state, len(state.Weeks)-22) {
+		t.Fatal("a 22-week view has no earlier page even though the log has one")
 	}
 	last := state.Weeks[len(state.Weeks)-1]
 	if friday := last[5]; friday.Level != 1 || friday.Future || friday.Date != "Nov 20, 2026" || friday.Count != "1 result" {
@@ -220,7 +223,7 @@ func TestHomeActivityViewState(t *testing.T) {
 		tip := day.Date + " " + day.Count
 		t.Fatalf("zh-Hans: %q %q", tip, zh.Weekdays)
 	}
-	older := buildHomeActivityViewState(tr, log, 1, now, homeUsage{}, "")
+	older := buildHomeActivityViewState(tr, log, 22, now, homeUsage{}, "")
 	if !older.CanForward || older.Weeks[len(older.Weeks)-1][5].Date != "Jun 19, 2026" {
 		t.Fatalf("a page back: forward %v, %q", older.CanForward, older.Weeks[len(older.Weeks)-1][5].Date)
 	}
@@ -269,12 +272,13 @@ func TestHomeActivityShows(t *testing.T) {
 	a.act.log.Add(time.Now().AddDate(-1, 0, 0), activity.Result{})
 	a.act.gen++
 	click(t, tt, "Earlier weeks")
-	if a.act.page != 1 {
-		t.Fatalf("page %d", a.act.page)
+	if a.act.weeksBack <= 0 {
+		t.Fatalf("page back by %d weeks", a.act.weeksBack)
 	}
+	weeksBack := a.act.weeksBack
 	click(t, tt, "Later weeks")
-	if a.act.page != 0 {
-		t.Fatalf("back to today: page %d", a.act.page)
+	if a.act.weeksBack != 0 {
+		t.Fatalf("back to today after %d weeks: %d weeks back", weeksBack, a.act.weeksBack)
 	}
 }
 

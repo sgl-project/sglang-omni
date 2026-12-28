@@ -138,7 +138,7 @@ func insightsHighlightsCard(c *ui.Context, face *insightsFaceViewState, inks ins
 					})
 				}
 				ui.Spacer(c)
-				insightsCalendar(c, face, inks, elapsed, 9, 3, 2.5, false)
+				insightsCalendar(c, face, inks, elapsed, activityCell, 3, 2.5, false)
 			})
 		})
 	})

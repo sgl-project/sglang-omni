@@ -8,9 +8,15 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-// homeActivityWeeks is how many weeks a calendar page shows: about five
-// months, so the days keep a readable size beside the numbers.
-const homeActivityWeeks = 22
+const (
+	// homeActivityWeeks is the data window a page of the log holds: as many
+	// weeks as the widest page-column card can show. The view shows its most
+	// recent weeks that fit the available width.
+	homeActivityWeeks = 44
+	// homeActivityMinWeeks keeps the calendar usable before the view has a
+	// measured width, and in a very narrow card.
+	homeActivityMinWeeks = 4
+)
 
 // homeActivityStatViewState is one of the numbers beside the calendar:
 // "12,345" and "characters".
@@ -51,10 +57,10 @@ type homeActivityViewState struct {
 	CanForward bool `json:"can_forward"`
 }
 
-// buildHomeActivityViewState lays out page (0: the weeks up to today) of
-// the log's calendar.
-func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, page int, now time.Time, usage homeUsage, period string) homeActivityViewState {
-	state := homeActivityViewState{CanForward: page > 0, Levels: activity.Levels, Stats: homeActivityStats(translator, log, now, usage, period)}
+// buildHomeActivityViewState lays out the data window weeksBack weeks before
+// today (0: the weeks up to today).
+func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, weeksBack int, now time.Time, usage homeUsage, period string) homeActivityViewState {
+	state := homeActivityViewState{CanForward: weeksBack > 0, Levels: activity.Levels, Stats: homeActivityStats(translator, log, now, usage, period)}
 	names := []rune("SMTWTFS")
 	if translator.Locale() == "zh-Hans" {
 		names = []rune("日一二三四五六")
@@ -63,7 +69,7 @@ func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, p
 		state.Weekdays[weekday] = string(name)
 	}
 	today := activity.DayKey(now)
-	end := now.AddDate(0, 0, -7*homeActivityWeeks*page)
+	end := now.AddDate(0, 0, -7*weeksBack)
 	weeks := activity.Weeks(end, homeActivityWeeks)
 	state.Weeks = make([][7]homeActivityDayViewState, len(weeks))
 	for week, days := range weeks {

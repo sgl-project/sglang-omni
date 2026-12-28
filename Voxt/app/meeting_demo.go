@@ -520,6 +520,6 @@ func (host *meetingDemoHost) applyShortcutPreset(preset string) {
 	host.record("applyShortcutPreset %s", preset)
 }
 
-func (host *meetingDemoHost) activityBack()    { host.record("activityBack") }
-func (host *meetingDemoHost) activityForward() { host.record("activityForward") }
-func (host *meetingDemoHost) openShare()       { host.record("openShare") }
+func (host *meetingDemoHost) activityBack(weeks int)    { host.record("activityBack") }
+func (host *meetingDemoHost) activityForward(weeks int) { host.record("activityForward") }
+func (host *meetingDemoHost) openShare()                { host.record("openShare") }
