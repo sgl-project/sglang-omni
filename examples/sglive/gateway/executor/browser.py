@@ -332,25 +332,22 @@ async def fill_time_field(
     """Sets a focused date or time field to text and reports whether the focus is in one. Typed keys go to its parts in the order the browser shows them, so 2026-03-05 became the year 60305 and 2:30 PM became 23:00."""
     if DESKTOP:
         return False
-    elif focused is None:
-        active_handle = await page.evaluate_handle("document.activeElement")
-        focused = active_handle.as_element()
-    else:
-        pass
+    owned_handle = None
     if focused is None:
-        return False
-    else:
-        kind = await focused.evaluate("e=>e.matches('input')?e.type:''")
-    if kind not in tuple(TIME_FIELD_FORMS):
-        return False
-    else:
+        owned_handle = await page.evaluate_handle("document.activeElement")
+        focused = owned_handle.as_element()
+    try:
+        if focused is None:
+            return False
+        kind = await focused.evaluate("e=>e.matches('input:read-write')?e.type:''")
+        if kind not in tuple(TIME_FIELD_FORMS):
+            return False
         value = time_field_value(kind, text, await page.evaluate(DATE_ORDER))
-    if value is None:
-        # As a failed step the model sees it and rewrites the line.
-        raise PlaywrightError(
-            f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
-        )
-    else:
+        if value is None:
+            # As a failed step the model sees it and rewrites the line.
+            raise PlaywrightError(
+                f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
+            )
         await focused.fill(value, timeout=5000)
         # The picker would stay over the controls below it.
         if await focused.evaluate(
@@ -360,6 +357,10 @@ async def fill_time_field(
         else:
             pass
         return True
+    finally:
+        if owned_handle is not None:
+            with suppress(PlaywrightError):
+                await owned_handle.dispose()
 
 
 async def press_shortcut(page: Page, shortcut: str) -> str | None:
@@ -1107,14 +1108,6 @@ class BrowserActions:
             else:
                 page = self.page
                 generation = self.may_act.generation
-                focused = await self.answered(self.innermost())
-                self.check_typing(page, generation)
-            if not DESKTOP and await fill_time_field(
-                self.page, action["text"], focused
-            ):
-                return
-            else:
-                pass
             focus = "text" if DESKTOP else await self.focused_kind()
             if focus != "text":
                 while (
@@ -1140,6 +1133,8 @@ class BrowserActions:
                 # Note (shichangs): a dialog may have moved focus from its opener to the editor during the wait.
                 focused = await self.answered(self.innermost())
                 self.check_typing(page, generation)
+                if await fill_time_field(page, action["text"], focused):
+                    return
                 await self.check_text_length(action["text"], append=kind == "append")
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")

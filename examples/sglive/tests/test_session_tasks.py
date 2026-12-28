@@ -1365,6 +1365,59 @@ def test_browser_types_into_a_date_field_after_a_click_on_its_picker(
 
 
 @pytest.mark.parametrize(
+    ("kind", "text", "value"),
+    [("date", "2026-03-05", "2026-03-05"), ("time", "2:30 PM", "14:30")],
+)
+def test_browser_fills_a_date_or_time_field_focused_after_a_click(
+    kind: str, text: str, value: str
+) -> None:
+    """A dialog that focuses a date or time field after the click still sets its value instead of typing raw keys."""
+
+    async def run() -> None:
+        content = (
+            '<button id=open onclick="setTimeout(()=>{dialog.hidden=false;field.focus()}, 150)">Open</button>'
+            f"<div id=dialog hidden><input id=field type={kind}></div>"
+        )
+        async with session(content) as (_, _, page):
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            runner.may_act.set()
+            box = await page.locator("#open").bounding_box()
+            width, height = runner.image_size
+            await runner.execute(
+                {
+                    "action": "click",
+                    "x": round((box["x"] + box["width"] / 2) / width * 1000),
+                    "y": round((box["y"] + box["height"] / 2) / height * 1000),
+                    "element": "Open",
+                }
+            )
+            await runner.execute({"action": "type", "text": text})
+            assert await page.input_value("#field") == value
+
+    asyncio.run(run())
+
+
+def test_browser_rejects_a_readonly_date_field_without_fill_timeout() -> None:
+    """A read-only date input must fail like a read-only text input instead of timing out in fill()."""
+
+    async def run() -> None:
+        content = '<input id=field type=date readonly value="2026-01-01">'
+        async with session(content) as (_, _, page):
+            await page.focus("#field")
+            assert not await executor_browser.fill_time_field(page, "2026-03-05")
+            runner = Executor("", "", Tabs([page]), silent, silent)
+            runner.may_act.set()
+            with pytest.raises(PlaywrightError, match=executor_browser.NOT_TYPED):
+                await asyncio.wait_for(
+                    runner.execute({"action": "type", "text": "2026-03-05"}),
+                    timeout=2.5,
+                )
+            assert await page.input_value("#field") == "2026-01-01"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     ("kind", "text", "order", "value"),
     [
         ("date", "2026-3-5", "month day", "2026-03-05"),
