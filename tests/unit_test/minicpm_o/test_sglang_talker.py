@@ -587,7 +587,7 @@ def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
         payload = talker_unit_payload(unit_index)
         chunk = TimedChunk("audio", 1000 * unit_index, 1000, unit_index, b"")
         unit = bridge.accept(
-            payload, SessionOperation("append", IDENTITY, ("talker",), chunk)
+            payload, SessionOperation("append", IDENTITY, ("talker",), chunks=(chunk,))
         )
         is_bypassed = bridge.prepare_unit(unit, payload)
         holds_history = IDENTITY.id in scheduler.tree_cache.session_records()

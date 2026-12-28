@@ -315,6 +315,62 @@ def test_partial_trace_fills_input_metadata_from_later_session_event() -> None:
     assert unit["media_duration_ms"] == 60
 
 
+def test_profiling_started_mid_batch_keeps_the_observed_members_stage_timing() -> None:
+    """A later input's stage start was attributed to the first input when profiling started mid-append."""
+    report = build_duplex_session_metrics(
+        [
+            session_event(
+                "session_stage_started",
+                20,
+                request_id="first",
+                input_seq=1,
+                stage="tts",
+            ),
+            stage_event("stage_complete", 30, request_id="first", stage="tts"),
+            session_event("session_unit_finished", 40, request_id="first", input_seq=0),
+            session_event(
+                "session_unit_finished", 41, request_id="second", input_seq=1
+            ),
+        ]
+    )
+    first, second = report["units"]
+    assert [(unit["request_id"], unit["input_seq"]) for unit in (first, second)] == [
+        ("first", 0),
+        ("second", 1),
+    ]
+    head, tail = first["stages"][0], second["stages"][0]
+    assert head["started_timestamp_ns"] is None
+    assert tail["started_timestamp_ns"] == 20
+    for stage in (head, tail):
+        assert stage["finished_timestamp_ns"] == 30
+        assert stage["dispatch_timestamp_ns"] is None
+        assert stage["timing_status"] == "incomplete"
+
+
+def test_partial_batch_trace_leaves_an_ambiguous_start_unattributed() -> None:
+    report = build_duplex_session_metrics(
+        [
+            session_event(
+                "session_stage_started",
+                20,
+                request_id="first",
+                input_seq=1,
+                stage="tts",
+            ),
+            stage_event("stage_complete", 30, request_id="first", stage="tts"),
+            session_event("session_unit_finished", 40, request_id="first", input_seq=0),
+            session_event(
+                "session_unit_finished", 41, request_id="second", input_seq=1
+            ),
+            session_event("session_unit_finished", 50, request_id="other", input_seq=1),
+        ]
+    )
+    first, other, second = report["units"]
+    assert (first["request_id"], first["input_seq"]) == ("first", 0)
+    assert first["stages"][0]["started_timestamp_ns"] is None
+    assert not other["stages"] and not second["stages"]
+
+
 def test_golden_unit_latency_metrics() -> None:
     report = build_duplex_session_metrics(
         [

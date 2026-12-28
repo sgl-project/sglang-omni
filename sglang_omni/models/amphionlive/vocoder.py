@@ -84,9 +84,9 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
             self.discard(identity)
         elif (
             operation.operation == "control"
-            and control_type(operation.chunk) == INTERRUPT
+            and control_type(operation.chunks[0]) == INTERRUPT
             and state is not None
-            and operation.chunk.turn in (None, state.reply_id)
+            and operation.chunks[0].turn in (None, state.reply_id)
         ):
             self.discard(identity)
         else:
@@ -103,7 +103,7 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
     def create_stream_state(self, request_id: str) -> ReplyAudio:
         operation = self.session_appends[request_id]
         identity = operation.session_identity
-        frame: ThinkerFramePayload = operation.chunk.payload
+        frame: ThinkerFramePayload = operation.chunks[0].payload
         if frame["reply_started"] or frame["previous_reply_finished"]:
             self.discard(identity)
         else:
@@ -171,7 +171,7 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
 
     def packet(self, request_id: str, pcm: bytes) -> OutgoingMessage:
         operation = self.session_appends[request_id]
-        chunk = operation.chunk
+        chunk = operation.chunks[0]
         frame = chunk.payload
         state: ReplyAudio = self.stream_states[request_id]
         index = frame["frame_index"]
@@ -257,7 +257,7 @@ class SpeechVocoder(DotsTTSStreamingVocoder):
         else:
             pass
         if (
-            not operation.chunk.eos
+            not operation.chunks[0].eos
             and state.reason is None
             and state.reply_id is not None
         ):

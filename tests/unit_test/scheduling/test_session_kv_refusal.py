@@ -295,7 +295,7 @@ def append_unit(
             "append",
             SessionIdentity(session_id),
             ("thinker",),
-            TimedChunk("text", 0, 0, 0, {}),
+            chunks=(TimedChunk("text", 0, 0, 0, {}),),
         ),
     )
     request = Req(

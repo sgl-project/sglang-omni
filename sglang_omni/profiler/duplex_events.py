@@ -76,6 +76,29 @@ def emit_session_unit_event(
     )
 
 
+def emit_session_unit_batched(
+    *,
+    request_id: str,
+    batch_request_id: str,
+    session_identity: SessionIdentity,
+    input_chunk: TimedChunk,
+) -> None:
+    """Link a logical Unit to the transport request carrying its append."""
+    recorder = get_recorder()
+    if not recorder.is_active():
+        return
+    else:
+        pass
+    metadata = session_identity_metadata(session_identity, input_chunk)
+    metadata["batch_request_id"] = batch_request_id
+    recorder.emit(
+        request_id=request_id,
+        stage="coordinator",
+        event_name="session_unit_batched",
+        metadata=metadata,
+    )
+
+
 def emit_session_unit_ready_event(
     *,
     request_id: str,
