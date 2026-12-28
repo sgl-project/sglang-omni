@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -335,6 +335,29 @@
                 ]
               }
             ]
+          },
+          {
+            "key": "model-asr.xasr",
+            "rows": [
+              {
+                "id": "asr.xasr",
+                "kind": "asr",
+                "name": "X-ASR Zipformer (int8, CPU)",
+                "default": false,
+                "installed": false,
+                "size_text": "173.6 MB download",
+                "status_text": "Not downloaded",
+                "languages": "Chinese and English · CPU only, no custom vocabulary",
+                "actions": [
+                  {
+                    "kind": "download",
+                    "model_id": "asr.xasr",
+                    "label": "Download",
+                    "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
+                  }
+                ]
+              }
+            ]
           }
         ],
         "llm": null,
@@ -399,6 +422,11 @@
                 "name": "OpenAI Transcribe",
                 "model": "gpt-4o-mini-transcribe",
                 "where": "Remote",
+                "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -414,6 +442,10 @@
                 "model": "stt-rt-v6",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -429,6 +461,9 @@
                 "model": "volc.seedasr.sauc.duration",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -458,6 +493,9 @@
                 "model": "fun-asr-realtime",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -557,6 +595,9 @@
                 "model": "gemini-3.5-transcribe-live",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -572,6 +613,10 @@
                 "model": "muse-voice-transcribe-1.0",
                 "where": "Remote",
                 "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -598,7 +643,7 @@
                 "id": "mistral",
                 "account": "asr.mistral",
                 "name": "Mistral",
-                "model": "voxtral-mini-latest",
+                "model": "voxtral-mini-transcribe-3-1",
                 "where": "Remote",
                 "configured": false,
                 "missing": "key",
@@ -643,54 +688,6 @@
         "kind": "llm",
         "groups": [
           {
-            "key": "remote-here",
-            "title": "On this Mac",
-            "caption": "Free, and the text stays on this Mac.",
-            "cards": [
-              {
-                "kind": "llm",
-                "id": "ollama",
-                "account": "llm.ollama",
-                "name": "Ollama",
-                "model": "qwen3",
-                "where": "",
-                "configured": false,
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "omlx",
-                "account": "llm.omlx",
-                "name": "oMLX",
-                "model": "Model not chosen",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "lmstudio",
-                "account": "llm.lmstudio",
-                "name": "LM Studio",
-                "model": "Model not chosen",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "Not set up",
-                "key_text": "…",
-                "key_status": "neutral"
-              }
-            ]
-          },
-          {
             "key": "remote-online",
             "title": "Online services",
             "cards": [
@@ -713,7 +710,7 @@
                 "id": "gemini",
                 "account": "llm.gemini",
                 "name": "Google Gemini",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.5-flash-lite",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -769,7 +766,7 @@
                 "id": "xai",
                 "account": "llm.xai",
                 "name": "xAI",
-                "model": "grok-4-1-fast-non-reasoning",
+                "model": "grok-4.3",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -881,7 +878,7 @@
                 "id": "groq",
                 "account": "llm.groq",
                 "name": "Groq",
-                "model": "llama-3.3-70b-versatile",
+                "model": "openai/gpt-oss-120b",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -923,7 +920,7 @@
                 "id": "together",
                 "account": "llm.together",
                 "name": "Together AI",
-                "model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+                "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -983,6 +980,54 @@
                 "where": "",
                 "configured": false,
                 "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              }
+            ]
+          },
+          {
+            "key": "remote-here",
+            "title": "On this Mac",
+            "caption": "Free, and the text stays on this Mac.",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "ollama",
+                "account": "llm.ollama",
+                "name": "Ollama",
+                "model": "qwen3",
+                "where": "",
+                "configured": false,
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "omlx",
+                "account": "llm.omlx",
+                "name": "oMLX",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "Not set up",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "lmstudio",
+                "account": "llm.lmstudio",
+                "name": "LM Studio",
+                "model": "Model not chosen",
+                "where": "",
+                "configured": false,
+                "missing": "model",
                 "status": "neutral",
                 "status_text": "Not set up",
                 "key_text": "…",

@@ -19,17 +19,14 @@ type meetingSettingsUI struct {
 	correction speechContextState
 }
 
-// meetingSettings is the Meetings section: how one starts and
-// its models. openShortcuts goes to Settings › Shortcuts, where its
-// shortcut is changed. The mode and the translation are chosen on the meeting's card.
+// meetingSettings is the Meetings section: its shortcut, how one starts and
+// its models. The mode and the translation are chosen on the meeting's card.
 func meetingSettings(c *ui.Context, state settingsMeetingViewState, choice modelChoiceViewState, actions interface {
 	featureActions
 	settingsMeetingActions
-}, local *meetingSettingsUI, openShortcuts func()) {
+}, local *meetingSettingsUI) {
+	featureShortcutRows(c, state.Shortcuts, actions)
 	settingGroup(c, "", func() {
-		if state.Shortcut != "" {
-			navRow(c, "mt-shortcut", i18n.T("Shortcut"), "", state.Shortcut, openShortcuts)
-		}
 		title := i18n.T("Hide from screen sharing")
 		settingRowNote(c, "mt-hide-share", title, i18n.T("Others don’t see the meeting card when you share your screen. Captions still show while you present"), func() {
 			if toggle(c.Key("mt-hide-sw"), &local.hide).Label(title).Changed() {
@@ -77,7 +74,7 @@ func meetingSettings(c *ui.Context, state settingsMeetingViewState, choice model
 		featureModelSelectRow(c, "mt-lang", i18n.T("Spoken language"), i18n.T("Spoken language"), &spoken, &state.Spoken, actions.setMeetingLanguage)
 		meetingSpeakers(c, state, actions)
 		service := choice.LLM.Value
-		featureModelSelectRow(c, "choice-llm", i18n.T("AI service"), choice.LLMLabel, &service, &choice.LLM, actions.setMeetingLLM)
+		featureModelSelectRow(c, "choice-llm", i18n.T("LLM service"), choice.LLMLabel, &service, &choice.LLM, actions.setMeetingLLM)
 	})
 }
 

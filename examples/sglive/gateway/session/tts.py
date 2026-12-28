@@ -31,7 +31,7 @@ CJK_CHARACTER = re.compile(r"[\u4e00-\u9fff]")
 ASCII_ALPHANUMERIC = string.ascii_letters + string.digits
 FAILURE_DONE_ANSWERS: frozenset[str] = frozenset(
     {
-        "The model wrote no command for this request.",
+        "The model gave no usable step. Say it again, or choose another model.",
         "The action limit was reached before the task was completed.",
         "The model stopped without completing the task.",
     }
@@ -250,9 +250,15 @@ class SpeechSynthesizer:
             )
             return state.speech_id if is_audible else None
 
-    async def speak(self, text: str, kind: SpeechKind) -> int | None:
+    async def speak(
+        self,
+        text: str,
+        kind: SpeechKind,
+        *,
+        confirmation: asyncio.Future[bool] | None = None,
+    ) -> int | None:
         text = text.strip()
-        if not text:
+        if not text or (confirmation is not None and confirmation.done()):
             return None
         else:
             self.speech_generation += 1
@@ -264,8 +270,10 @@ class SpeechSynthesizer:
                     record_interruption=False,
                     stop_queued_audio=True,
                 )
-                # A newer reply, barge-in or stop can arrive while we wait for the previous audio to stop.
-                if self.speech_generation != started_generation:
+                # Note (Zihao Wang): answering the prompt while the previous audio stops need not start a new reply.
+                if self.speech_generation != started_generation or (
+                    confirmation is not None and confirmation.done()
+                ):
                     return None
                 else:
                     self.next_speech_id += 1

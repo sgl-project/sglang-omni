@@ -12,12 +12,13 @@ import (
 )
 
 type settingsAppearanceLocalUI struct {
-	theme        int
-	scale        int
-	font         int
-	reduceMotion bool
-	notes        bool
-	meetings     bool
+	theme           int
+	scale           int
+	font            int
+	reduceMotion    bool
+	sidebar         []sidebarSetting
+	sidebarOpen     bool
+	featureControls bool
 
 	colorPalette    ui.Color // the picker's colour
 	colorPaletteOf  string   // the saved palette colorPalette was last set from
@@ -57,21 +58,74 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 	})
 }
 
-// sidebarSettings turns off the features that are pages of the sidebar.
-// Tasks and SGLive have switches of their own.
-func sidebarSettings(c *ui.Context, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
-	settingGroup(c, i18n.T("Features in the sidebar"), func() {
-		settingRow(c, "feature-notes", i18n.T("Notes"), i18n.T("Off turns the feature off: its page and its shortcut. Your notes are kept."), func() {
-			if toggle(c.Key("feature-notes-switch"), &local.notes).Label(i18n.T("Notes")).Changed() {
-				actions.setNotesOn(local.notes)
+func sidebarSettings(c *ui.Context, state settingsAppearanceViewState, actions settingsAppearanceActions, local *settingsAppearanceLocalUI) {
+	settingGroup(c, "", func() {
+		settingRow(c, "sidebar-features", i18n.T("Features in the sidebar"), "", func() {
+			label := i18n.T("Show all features")
+			for _, item := range local.sidebar {
+				if !item.Visible {
+					label = i18n.T("Show selected features")
+					break
+				}
 			}
-		})
-		settingRow(c, "feature-meetings", i18n.T("Meetings"), i18n.T("Off turns the feature off: its page, its shortcut and the offer to record a call. Your meetings are kept."), func() {
-			if toggle(c.Key("feature-meetings-switch"), &local.meetings).Label(i18n.T("Meetings")).Changed() {
-				actions.setMeetingsOn(local.meetings)
+			button := dropButton(c.Key("sidebar-picker"), icons.SidebarMinimalistic, label)
+			if button.Clicked() {
+				local.sidebarOpen = !local.sidebarOpen
+				local.featureControls = false
 			}
+			ui.Popover(c, button, &local.sidebarOpen, func() {
+				t := c.Theme()
+				ui.Column(c).MinWidth(px(t, 140)).Gap(px(t, sp2)).Padding(px(t, sp1)).Children(func() {
+					if local.featureControls {
+						if quietButton(c.Key("back-to-links"), icons.AltArrowLeft, i18n.T("Features in the sidebar")).Clicked() {
+							local.featureControls = false
+						}
+						featureSwitches(c, state.Features, actions)
+						return
+					}
+					for i := range local.sidebar {
+						item := &local.sidebar[i]
+						if checkbox(c.Key("feature-"+item.Path[1:]), &item.Visible, item.Title).Label(i18n.T("Show %s in sidebar", item.Title)).Changed() {
+							actions.setSidebarVisible(item.Path, item.Visible)
+						}
+					}
+					if quietButton(c.Key("feature-controls"), icons.Settings, i18n.T("Enable or disable features")).Clicked() {
+						local.featureControls = true
+					}
+				})
+			})
 		})
 	})
+}
+
+// These switches control the features themselves, independently of pinning links.
+func featureSwitches(c *ui.Context, features []settingsAppearanceFeatureViewState, actions settingsAppearanceActions) {
+	t := c.Theme()
+	for _, feature := range features {
+		// Voice tools can be unpinned, but have no feature-wide off switch.
+		switch feature.ID {
+		case "transcribe", "translate", "rewrite":
+			continue
+		}
+		on := feature.On
+		ui.Row(c.Key("power-" + feature.ID)).Gap(px(t, sp3)).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, feature.Title).Grow(1)
+			if toggle(c.Key("power-switch-"+feature.ID), &on).Label(i18n.T("Features in the sidebar") + ": " + feature.Title).Changed() {
+				switch feature.ID {
+				case "notes":
+					actions.setNotesOn(on)
+				case "meetings":
+					actions.setMeetingsOn(on)
+				case "tasks":
+					actions.setTasksFeatureOn(on)
+				case "sglive":
+					actions.setSGLiveOn(on)
+				default:
+					actions.setFeatureOn(feature.ID, on)
+				}
+			}
+		})
+	}
 }
 
 // fontRow chooses the reading font preset for content surfaces.

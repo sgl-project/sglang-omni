@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "模型",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "任务",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -111,7 +111,33 @@
       "shortcuts": {
         "prefix": "tl",
         "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
-        "hotkeys_installed": false
+        "hotkeys_installed": false,
+        "rows": [
+          {
+            "feature": "translate",
+            "index": 0,
+            "while_recording": false,
+            "title": "快捷键",
+            "icon": "translate",
+            "key_text": "右 ⌥ ⇧",
+            "trigger_text": "点按",
+            "trigger": 0,
+            "triggers": true,
+            "key": {
+              "id": "translate/0",
+              "label": "快捷键",
+              "text": "右 ⌥ ⇧"
+            },
+            "second": {
+              "id": "translate/0/second",
+              "label": "快捷键 1: 翻译",
+              "text": "右 ⌥ ⇧"
+            },
+            "has_shortcut": true,
+            "needs_accessibility": true,
+            "problems": null
+          }
+        ]
       },
       "models": {
         "prefix": "tl",
@@ -126,7 +152,7 @@
           },
           {
             "key": "tl-no-llm",
-            "text": "翻译需要 AI 服务",
+            "text": "翻译需要 LLM 服务",
             "note": "连接一个，这里和听写都能用",
             "warning": true,
             "action": "language",
@@ -135,7 +161,7 @@
         ],
         "after": null,
         "asr_label": "翻译使用的语音识别模型",
-        "llm_label": "翻译用的 AI 服务",
+        "llm_label": "翻译用的 LLM 服务",
         "asr": {
           "value": "自动",
           "options": [
@@ -361,7 +387,7 @@
         "disabled": true
       },
       "asr_label": "翻译使用的语音识别模型",
-      "llm_label": "翻译用的 AI 服务",
+      "llm_label": "翻译用的 LLM 服务",
       "problems": [
         {
           "key": "tl-asr-model",
@@ -388,21 +414,21 @@
         {
           "feature": "translate",
           "title": "翻译",
-          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+          "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "rewrite",
           "title": "改写",
-          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+          "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "meetings",
           "title": "会议",
-          "note": "需要语音识别模型。需要先设置一个 AI 服务"
+          "note": "需要语音识别模型。需要先设置一个 LLM 服务"
         },
         {
           "feature": "tasks",
-          "title": "任务",
+          "title": "Vocode",
           "note": "在 ~/Voxt Tasks 里工作"
         }
       ],

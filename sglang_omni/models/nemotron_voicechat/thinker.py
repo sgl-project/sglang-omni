@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import re
+
 import torch
+from sglang.srt.layers.quantization.w8a8_int8 import W8A8Int8Config
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
@@ -8,16 +11,27 @@ from sglang.srt.model_executor.model_runner import ModelRunner
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.nemotron_h import NemotronHForCausalLM
 from sglang.srt.runtime_context import get_schedule
+from sglang.srt.utils import use_intel_amx_backend
 from torch import nn
 
 from sglang_omni.models.nemotron_voicechat.fusion import AddFusion
 
 FUNCTION_HEAD_KEY = "stt_model.function_head.weight"
+INT8_WEIGHTS = re.compile(
+    r"\.(in_proj|out_proj|up_proj|down_proj|q_proj|k_proj|v_proj|o_proj)\.weight$"
+)
 BACKBONE_RENAMES_MAP = (
     ("stt_model.llm.", "backbone."),
     ("stt_model.embed_tokens.", "backbone.embeddings."),
     ("stt_model.lm_head.", "lm_head."),
 )
+
+
+def quantize_weight_int8(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Symmetric INT8 rows of a [output, input] weight, and the [output, 1] scale that restores them."""
+    weight = weight.float()
+    scale = weight.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
+    return (weight / scale).round().to(torch.int8), scale
 
 
 class NemotronVoiceChatForCausalLM(nn.Module):
@@ -32,6 +46,7 @@ class NemotronVoiceChatForCausalLM(nn.Module):
             quant_config=quant_config,
             prefix=add_prefix("function_head", prefix),
         )
+        self.quantizes_int8 = isinstance(quant_config, W8A8Int8Config)
         self.fusion = AddFusion(config.duplex)
         embedding = self.llm.get_input_embeddings().weight
         max_batch = get_schedule().max_running_requests
@@ -80,7 +95,12 @@ class NemotronVoiceChatForCausalLM(nn.Module):
             hidden = hidden[last]
         else:
             pass
-        logits = self.function_head.quant_method.apply(self.function_head, hidden)
+        if use_intel_amx_backend(self.function_head):
+            logits = torch.ops.sgl_kernel.weight_packed_linear(
+                hidden, self.function_head.weight, None, True
+            )
+        else:
+            logits = self.function_head.quant_method.apply(self.function_head, hidden)
         batch = logits.shape[0]
         # The function id is only sampled at greedy sampling
         self.function_ids[:batch] = logits.argmax(dim=-1)
@@ -96,7 +116,13 @@ class NemotronVoiceChatForCausalLM(nn.Module):
                 pass
             for source, target in BACKBONE_RENAMES_MAP:
                 if name.startswith(source):
-                    yield target + name[len(source) :], weight
+                    name = target + name[len(source) :]
+                    if self.quantizes_int8 and INT8_WEIGHTS.search(name):
+                        weight, scale = quantize_weight_int8(weight)
+                        yield name.removesuffix("weight") + "weight_scale", scale
+                    else:
+                        pass
+                    yield name, weight
                     break
                 else:
                     pass

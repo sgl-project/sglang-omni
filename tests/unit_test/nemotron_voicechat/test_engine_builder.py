@@ -26,6 +26,7 @@ def generation_defaults_on(
     sm_version: int | None,
     is_xpu: bool = False,
 ) -> dict:
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
     monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: is_xpu)
     monkeypatch.setattr(

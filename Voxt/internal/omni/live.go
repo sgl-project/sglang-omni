@@ -67,6 +67,7 @@ type live struct {
 	writeGate <-chan struct{}
 	tick      chan struct{} // new audio for the batch preview (cap 1), nil with a socket
 	pc        *pieces       // a long recording's pieces (pieces.go), nil when the model has none
+	paused    *pauseFinal   // the Final of the pause the user is in (pause_final.go), else nil
 	finished  bool
 	// note (chenye): lateCandidates is on only while an opted-in Qwen3-ASR Final runs.
 	lateCandidates bool
@@ -333,6 +334,9 @@ func (s *live) write() {
 			s.mu.Lock()
 			s.queued -= n
 			s.previewed += previewed
+			if s.cut != nil && s.cut.heard {
+				s.notePause(s.cut.silent)
+			}
 			if s.queued == 0 {
 				select {
 				case s.idle <- struct{}{}:

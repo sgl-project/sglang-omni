@@ -24,7 +24,7 @@ from gateway.router import route_request
 from gateway.session import options, routing
 from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
-from patching import patched, unfocused_page
+from patching import FakeObservation, patched, unfocused_page
 from PIL import Image
 from pydantic import JsonValue
 
@@ -162,9 +162,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         for desktop, macos, remote, platform, dictation, expected in (
             (True, False, False, "win32", False, True),
             (False, False, False, "win32", False, False),
-            (True, True, False, "darwin", False, False),
+            (True, True, False, "darwin", False, True),
             (True, False, True, "win32", False, False),
+            (True, True, True, "darwin", False, False),
             (True, False, False, "win32", True, False),
+            (True, True, False, "darwin", True, False),
         ):
 
             def respond(request: httpx.Request) -> httpx.Response:
@@ -274,7 +276,9 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(capture.await_count, len(frames))
                 self.assertEqual(decode.call_count, expected_decodes)
 
-    async def stream_actions(self, stream: str) -> list[dict[str, str | int]]:
+    async def stream_actions(
+        self, stream: str | AsyncIterator[bytes]
+    ) -> list[dict[str, str | int]]:
         agent = Executor(
             "https://example.org/v1",
             "test",
@@ -283,7 +287,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             AsyncMock(),
         )
         transport = httpx.MockTransport(
-            lambda request: httpx.Response(200, text=stream)
+            lambda request: httpx.Response(200, content=stream)
         )
         async with httpx.AsyncClient(transport=transport) as client:
             return [
@@ -292,6 +296,89 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     client, "test", "", "image"
                 )
             ]
+
+    async def line_actions(self, stream: str) -> AsyncIterator[dict[str, str | int]]:
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([AsyncMock()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream)
+        )
+        with patched("executor", "STYLE", "line"):
+            async with httpx.AsyncClient(transport=transport) as client:
+                async for action, _ in agent.ask_model(client, "test", [], "", b"jpeg"):
+                    yield action
+
+    async def test_token_limit_rejects_unterminated_actions(self) -> None:
+        """A truncated coordinate or option could still parse as an executable action."""
+        for line in ("click 500 5", "drag 20 30 40 5", "select 10 20 Sm"):
+            stream = event({"content": line}) + event({}, "length")
+            with self.subTest(line=line):
+                self.assertEqual(
+                    [action async for action in self.line_actions(stream)], []
+                )
+
+    async def test_token_limit_preserves_text_and_answers(self) -> None:
+        """Long text can continue with append and long answers keep their last fragment."""
+        for first, last, expected in (
+            ("type hel", "lo", [{"action": "type", "text": "hello"}]),
+            (
+                "append first\n",
+                "second",
+                [{"action": "append", "text": "first\nsecond"}],
+            ),
+            ("done par", "tial", [{"action": "done", "answer": "partial"}]),
+            ("done first\n", "second", [{"action": "done", "answer": "first\nsecond"}]),
+            ("type hello\n", "click 500 5", [{"action": "type", "text": "hello"}]),
+            ('type_json "hi"', "", [{"action": "type", "text": "hi"}]),
+            ("type hello\n", "enter", [{"action": "type", "text": "hello"}]),
+            (
+                "",
+                "click 10 20\nclick 500 5",
+                [{"action": "click", "x": 10, "y": 20, "element": ""}],
+            ),
+        ):
+            stream = event({"content": first}) + event({"content": last}, "length")
+            with self.subTest(first=first, last=last):
+                self.assertEqual(
+                    [action async for action in self.line_actions(stream)], expected
+                )
+
+    async def test_normal_stop_keeps_the_last_command(self) -> None:
+        stream = (
+            event({"reasoning_content": "thinking"})
+            + event({"content": "type hello\n"})
+            + event({"content": "enter"}, "stop")
+        )
+        timing = MagicMock()
+        with patch.object(executor_model, "MODEL_TIMING") as current:
+            current.get.return_value = timing
+            self.assertEqual(
+                [action async for action in self.line_actions(stream)],
+                [{"action": "type", "text": "hello"}, {"action": "enter"}],
+            )
+        self.assertEqual(timing.text_received.call_count, 2)
+
+    async def test_claude_token_limit_rejects_a_cut_click(self) -> None:
+        """Claude could execute a truncated click after reaching max_tokens."""
+        with patch.object(executor.anthropic, "AsyncAnthropic") as provider:
+            agent = Executor(
+                "", "claude-haiku", Tabs([AsyncMock()]), AsyncMock(), AsyncMock()
+            )
+        stream = (
+            provider.return_value.messages.stream.return_value.__aenter__.return_value
+        )
+        stream.text_stream.__aiter__.return_value = ["click 500 5"]
+        stream.get_final_message = AsyncMock(
+            return_value=MagicMock(stop_reason="max_tokens")
+        )
+        with patched("executor", "STYLE", "line"):
+            actions = agent.ask_model(AsyncMock(), "test", [], "", b"jpeg")
+            self.assertEqual([action async for action in actions], [])
 
     async def route(
         self,
@@ -1067,12 +1154,13 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(actions, [{"action": "key", "key": "ArrowRight"}])
 
     def test_key_enter_in_any_case_is_the_enter_action(self) -> None:
-        for key in ("Enter", "enter", "ENTER"):
+        for key in ("Enter", "enter", "ENTER", " Return ", "NumpadEnter"):
             with self.subTest(key=key):
                 self.assertEqual(tool_action("key", {"key": key}), {"action": "enter"})
-        self.assertEqual(
-            tool_action("key", {"key": "Escape"}), {"action": "key", "key": "Escape"}
-        )
+        for key in ("Escape", "Shift+Return"):
+            self.assertEqual(
+                tool_action("key", {"key": key}), {"action": "key", "key": key}
+            )
 
     async def test_unicode_separator_in_streamed_tool_arguments(self) -> None:
         """A paragraph separator in the text to type used to cut the JSON event short."""
@@ -1083,6 +1171,22 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         stream = event({"tool_calls": [call]}, "tool_calls").rstrip("\n")
         actions = await self.stream_actions(stream)
         self.assertEqual(actions, [{"action": "type", "text": text}])
+
+    async def test_the_first_choice_can_arrive_after_an_alternative(self) -> None:
+        """The executor lost a valid tool call when its choice came second in a chunk."""
+        choices = [
+            {
+                "index": index,
+                "delta": {
+                    "content": f"<function=key><parameter=key>{name}</parameter></function>"
+                },
+            }
+            for index, name in ((1, "Enter"), (0, "ArrowLeft"))
+        ]
+        stream = f"data: {json.dumps({'choices': choices})}\n\n"
+        self.assertEqual(
+            await self.stream_actions(stream), [{"action": "key", "key": "ArrowLeft"}]
+        )
 
     async def test_mixed_stream_dispatches_once(self) -> None:
         """The same key may be exposed both as content and as a native call."""
@@ -1103,6 +1207,40 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(stream=stream):
                 actions = await self.stream_actions(stream + event({}, "tool_calls"))
                 self.assertEqual(actions, [{"action": "enter"}])
+
+    async def test_return_ends_the_tool_batch_before_a_second_key(self) -> None:
+        """The next key could reach a different page after Return submitted a form."""
+        page = AsyncMock()
+        page.evaluate.return_value = ["", False, False]
+        page.frames = []
+        agent = Executor(
+            "https://example.org/v1", "test", Tabs([page]), AsyncMock(), AsyncMock()
+        )
+        agent.may_act.set()
+        calls = "".join(
+            f"<function=key><parameter=key>{name}</parameter></function>"
+            for name in ("Return", "ArrowLeft")
+        )
+        streams = iter(
+            [
+                event({"content": calls}, "stop"),
+                event({"content": "<function=ignore></function>"}, "stop"),
+            ]
+        )
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=next(streams))
+        )
+        with (
+            patched("executor", "STYLE", "tools"),
+            patched("executor", "DESKTOP", False),
+            patched("executor", "SETTLE_S", 0),
+            patch.object(agent, "screenshot", side_effect=[b"one", b"two"]),
+            patched("executor", "looks_same", return_value=False),
+        ):
+            async with httpx.AsyncClient(transport=transport) as client:
+                agent.http = client
+                await agent.run("Submit the form")
+        page.keyboard.press.assert_awaited_once_with("Enter")
 
     async def test_native_action_reports_final_usage(self) -> None:
         """A server can report token counts only after the last tool call."""
@@ -1153,6 +1291,69 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             [(1500, 1408)],
         )
 
+    async def test_tool_call_after_done_does_not_wait_for_http_close(self) -> None:
+        """A stalled connection delayed dispatch of a complete tool call."""
+        reading_tail = asyncio.Event()
+
+        async def stalled() -> AsyncIterator[bytes]:
+            call = {
+                "index": 0,
+                "id": "a",
+                "function": {"name": "key", "arguments": '{"key":"Enter"}'},
+            }
+            yield event({"tool_calls": [call]}).encode() + b"data: [DONE]\n\n"
+            reading_tail.set()
+            await asyncio.Event().wait()
+
+        actions = await self.stream_actions(stalled())
+        self.assertEqual(actions, [{"action": "enter"}])
+        self.assertFalse(reading_tail.is_set())
+
+    async def test_refusal_discards_pending_tools(self) -> None:
+        """A refusal could still submit a form through a buffered native call or an XML call."""
+        call = {
+            "index": 0,
+            "id": "a",
+            "function": {"name": "key", "arguments": '{"key":"Enter"}'},
+        }
+        xml = "<function=key><parameter=key>Enter</parameter></function>"
+        for stream in (
+            event({"tool_calls": [call]}) + event({"refusal": "No"}, "stop"),
+            event({"content": xml}, "refusal"),
+        ):
+            with self.subTest(stream=stream):
+                self.assertEqual(await self.stream_actions(stream), [])
+
+    async def assert_first_call_rejected(
+        self, stream: str, failure: type[ValueError]
+    ) -> None:
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, text=stream)
+        )
+        agent = Executor(
+            "https://example.org/v1",
+            "test",
+            Tabs([unfocused_page()]),
+            AsyncMock(),
+            AsyncMock(),
+        )
+        async with httpx.AsyncClient(transport=transport) as client:
+            with self.assertRaises(failure):
+                await anext(agent.ask_tools_model(client, "test", "", "image"))
+
+    async def test_rejected_xml_call_does_not_press_enter(self) -> None:
+        """The final chunk could submit a form even when the server marked the reply as filtered or incomplete."""
+        prefix = event({"content": "<function=key><parameter=key>Enter</parameter>"})
+        for finish_reason, failure in (
+            ("content_filter", executor_model.FilteredReply),
+            ("abort", executor_model.BrokenReply),
+            ("error", executor_model.BrokenReply),
+            ("length", executor_model.BrokenReply),
+        ):
+            with self.subTest(finish_reason=finish_reason):
+                stream = prefix + event({"content": "</function>"}, finish_reason)
+                await self.assert_first_call_rejected(stream, failure)
+
     async def test_incomplete_batch_emits_nothing(self) -> None:
         """Do not start a batch if a later call is incomplete or the stream is cut off."""
         complete = {
@@ -1177,19 +1378,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             event({"tool_calls": [partial]}) + "data: [DONE]\n\n",
         ):
             with self.subTest(tail=tail):
-                transport = httpx.MockTransport(
-                    lambda request: httpx.Response(200, text=first + tail)
-                )
-                agent = Executor(
-                    "https://example.org/v1",
-                    "test",
-                    Tabs([unfocused_page()]),
-                    AsyncMock(),
-                    AsyncMock(),
-                )
-                async with httpx.AsyncClient(transport=transport) as client:
-                    with self.assertRaises(ValueError):
-                        await anext(agent.ask_tools_model(client, "test", "", "image"))
+                await self.assert_first_call_rejected(first + tail, ValueError)
 
     async def test_ambiguous_stream_identifiers(self) -> None:
         """Each result must refer to exactly one call in a contiguous batch."""
@@ -2029,6 +2218,11 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
 
         target = FakeTarget()
         page = unfocused_page()
+        page.screen_stream = MagicMock(generation=0)
+        page.observation = lambda target, permission, current: FakeObservation(
+            page, target, permission
+        )
+        page.stop_capture = AsyncMock()
         page.foreground = MagicMock(return_value=target)
         page.page_ready = AsyncMock(return_value=False)
         page.focus = MagicMock(return_value=None)
@@ -2039,6 +2233,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot = AsyncMock(return_value=b"shot")
         page.title = AsyncMock(return_value="Google Chrome — New Tab")
         page.apps_on_other_screens = MagicMock(return_value=[])
+        page.windows_on_screen = MagicMock(return_value="")
         page.buttons_within = MagicMock(return_value=[])
         page.security_switch = MagicMock(return_value=None)
 

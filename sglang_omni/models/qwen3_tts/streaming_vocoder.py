@@ -1444,10 +1444,36 @@ class Qwen3TTSStreamingVocoderScheduler(
         super().stop()
         self.join_async_workers()
 
+    def warm_up_decode_widths(self) -> None:
+        """Decode every chunk width once. oneDNN builds the convolution kernels of a new width, about 2 s on Arc Pro B60, which would otherwise fall inside a reply. Its cache keeps the last 1024 primitives, so this follows the graph capture of an engine in the same process, which would evict them."""
+        widest_frames = max(
+            self.stream_stride,
+            self.default_initial_chunk_frames,
+            *self.followup_stride_ramp,
+            self.stream_followup_stride,
+        )
+        codec_state = Qwen3TTSIncrementalCodecState()
+        with torch.inference_mode():
+            for frames in range(1, widest_frames + 1):
+                codes = torch.zeros(
+                    (1, self.decoder.config.num_quantizers, frames),
+                    dtype=torch.long,
+                    device=self.device,
+                )
+                self.incremental_decoder.decode(codes, codec_state)
+
     def warm_up_serving_thread(self) -> None:
         # note (Hao Wang): Engine initialization changes Torch's thread-count guard after factory warmup.
         if QTTS_BACKEND == "cutedsl":
             warmup_cutedsl_fallbacks(self.decoder)
+        else:
+            pass
+        if (
+            self.device.type == "xpu"
+            and not self.async_decode
+            and self.incremental_decoder is not None
+        ):
+            self.warm_up_decode_widths()
         else:
             pass
 

@@ -35,11 +35,17 @@ ROW_TEXT = (
     f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
     f"({ROW}.innerText||''):'')"
 )
+# Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in).
+ONE_WORD = ".replace(/^\\s*([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])\\s*$/,'$1$2')"
 CONTROL_TEXT = (
     "[renderedText(c),c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
     f"c.labels?[...c.labels].map(renderedText).join(' '):'',{ROW_TEXT}].filter(Boolean)"
-    # Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in). A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
-    ".map(t=>c.matches('label')?t:String(t).replace(/^([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])$/,'$1$2')).join(' ')"
+    # A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
+    f".map(t=>c.matches('label')?t:String(t){ONE_WORD}).join(' ')"
+)
+ANCESTOR_JS = (
+    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.matches&&e.matches(s))return e;return null};"
 )
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
 # Open shadow roots and frames of the same origin are searched too; a frame counts from its own corner.
@@ -50,8 +56,7 @@ CONTROL_JS = (
     ".map(n=>n.textContent).join('');const own=e=>e.tagName+said(e);"
     "const slotText=e=>[...e.querySelectorAll('slot')].flatMap(s=>s.assignedNodes().length?s.assignedNodes({flatten:true}):[])"
     ".map(n=>n.innerText??n.textContent).join('');const renderedText=e=>(e.innerText||'')+slotText(e);"
-    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
-    "if(e.matches&&e.matches(s))return e;return null};"
+    f"{ANCESTOR_JS}"
     "const holds=(e,h)=>{for(let n=h;n;n=n.assignedSlot||n.parentElement)if(e===n)return true;return false};"
     # The row of a button in a shadow root can be outside it.
     "const rowOf=e=>{for(;e;e=e.getRootNode().host){const r=e.closest(ROWS);if(r)return r}return null};"
@@ -263,9 +268,15 @@ INNERMOST_JS = (
 )
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
+# Note (shichangs): Clicking a label activates its control, but clicking a link inside the label does not.
+BUTTON_LABEL_JS = (
+    "const buttonLabel=e=>{const label=up(e,'label,a[href],button,input,select,textarea,summary');"
+    f"return label?.control?.matches('{BUTTONS}')?label:null}};"
+)
 # Whether a press on an element presses a button, and not a link, a field, a tab, a radio button or a dropdown.
 PRESSES_BUTTON_JS = (
-    "e=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    f"(e,click)=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}if(click)e=buttonLabel(e)?.control||e;"
+    "for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
     "if(e.matches('button,a,input,select,textarea,[role=button]'))return e.matches('button:not([role]),[role=button],"
     "input[type=submit],input[type=button],input[type=image]')&&!e.matches('[aria-haspopup=true],[aria-haspopup=menu],"
     "[aria-haspopup=listbox]');return false}"
@@ -275,7 +286,7 @@ ROLES = "summary,[role=menuitem],[role=link],[role=tab],[role=switch],[role=opti
 # up() is closest() through shadow roots: from an icon component to the button around it. The label of a button component
 # is in the page and only shown in its slot.
 PRESSED_JS = (
-    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)if(e.matches(s))return e;return null};"
+    f"{ANCESTOR_JS}"
     # An icon button says what it does only to a screen reader: aria-label, aria-labelledby, title, alt, the svg's title.
     # A button inside the element has a name of its own.
     f"const own=(e,n)=>{{const b=n.closest('{BUTTONS},{ROLES}');return !b||b===e||!e.contains(b)}};"
@@ -287,7 +298,7 @@ PRESSED_JS = (
     "const shown=e=>[e.innerText,...[...e.querySelectorAll('slot')].filter(n=>own(e,n))"
     ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent)].map(s=>(s||'').trim()).filter(Boolean).join(' ');"
     "const t=e=>e?[...new Set([shown(e)||e.value,...said(e)]"
-    ".map(s=>String(s||'').trim()).filter(Boolean))].join(' '):'';"
+    f".map(s=>String(s||'').trim(){ONE_WORD}).filter(Boolean))].join(' '):'';"
     # A div made into a button by a script shows it by onclick, by taking the focus or by a pointer cursor. Its text
     # counts as a label only while it is as short as one; a field holds what the user typed. An icon inside inherits the
     # cursor, so the search goes on until something has a name.
@@ -296,6 +307,16 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
+# The button a press would hit and its icon. The icon is null if the content does not show it (drawn by the button's own
+# class, a slot or a shadow root), or if a second press could submit a form twice.
+READ_ICON_JS = (
+    f"e=>{{{PRESSED_JS}const button=up(e,'{BUTTONS}');"
+    "if(!button||button.matches('a:not([role=button],[onclick])'))return {};"
+    "const hidden=[button,...button.querySelectorAll('*')].some(n=>n.localName==='slot'||n.shadowRoot);"
+    "const submits=button.form&&button.type==='submit';"
+    "return {button,icon:button.firstElementChild&&!hidden&&!submits?button.innerHTML:null}}"
+)
+SAME_ICON_JS = "(now,first)=>!now.button||now.icon!==null&&now.button===first?.button&&now.icon===first.icon"
 # A label around its dropdown contains the text of every option too. Many pages have only plain text before the dropdown.
 OWN_NAMES_JS = (
     "e=>[(()=>{let n=e;while(n&&n!==document.body){if(!n.previousSibling)n=n.parentNode;"
@@ -314,11 +335,18 @@ PAGE_LINES_JS = (
 )
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
-    "point=>{const e=document.activeElement;if(!e?.contains(document.elementFromPoint(...point)))return null;"
+    "point=>{const e=document.activeElement,hit=document.elementFromPoint(...point);if(!e?.contains(hit))return null;"
     "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
     "if(e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])'))return ['field',''];"
+    "if(e.isContentEditable&&hit.isContentEditable&&document.hasFocus()&&e.hasAttribute('contenteditable')&&"
+    "getComputedStyle(hit).webkitUserModify!=='read-only'&&"
+    "hit.checkVisibility({opacityProperty:true,visibilityProperty:true})&&"
+    f"!hit.closest('{CONTROLS},summary,[role=link],[role=slider],[aria-readonly=true i],[aria-disabled=true i]')){{"
+    "const caret=document.caretPositionFromPoint?.(...point),selection=getSelection();"
+    "if(caret&&selection?.isCollapsed&&e.contains(caret.offsetNode)&&"
+    "selection.focusNode===caret.offsetNode&&selection.focusOffset===caret.offset)return ['editor','']}"
     "return null}"
 )
 
@@ -339,18 +367,44 @@ ON_AREA_JS = (
     "const area=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).find(n=>n&&big(n));"
     f"return !!area&&!up(e,'{BUTTONS},input,select,textarea,label')&&(area.contains(e)||!made(e))}})}}"
 )
-# Which of draw and hold the page needs. The names of buttons that show only a picture count as its words.
+# note (guoeho): :is() ignores unsupported selectors. A page can shadow CSS.supports.
+OPEN_SELECT_JS = (
+    "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
+    "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+# Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (
-    f"hold=>{{{BIG_JS}return [[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
+    f"([hold,clicked,selected])=>{{{BIG_JS}const e=({INNERMOST_JS})([]);"
+    f"const picker=e?.matches('iframe,frame')||({OPEN_SELECT_JS})(e);"
+    "const menu='select:enabled:not([multiple])',visible=s=>{if(s.size>1||s.closest('[inert],[aria-disabled=true i]')||"
+    "!s.checkVisibility?.({opacityProperty:true,visibilityProperty:true}))return false;"
+    "const r=s.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===s};"
+    "const field=document.activeElement;let count=0;"
+    "return [picker?'picker':(clicked&&field?.matches(menu)&&visible(field)&&"
+    "field.closest('dialog[open],[role=dialog],[role=alertdialog]')||selected&&"
+    "[...document.querySelectorAll(menu)].some(s=>visible(s)&&++count===2))&&'menu',"
+    "[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
     "RegExp(hold,'i').test(document.body?.innerText+' '+[...document.querySelectorAll('[aria-label],[title]')]"
     ".map(e=>(e.ariaLabel||'')+' '+e.title).join(' '))&&'hold']}"
 )
 
 
 # Note (Jiaxin Deng): no "never repeat it": deleting three mails with one toolbar button is three real presses.
-SUBMITS = "button:not([type=button]):not([type=reset]),input[type=submit]"
+SUBMITS = (
+    "button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]"
+)
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
+)
+# Note (Shichang Liao): Enter in a field uses the first associated submit button in tree order, even outside the form.
+PRESS_TARGET_JS = (
+    f"{PRESSED_JS}{BUTTON_LABEL_JS}const pressTarget=(e,enter,click)=>{{const submits='{SUBMITS}';"
+    "if(click)e=buttonLabel(e)?.control||e;"
+    f"const field=enter&&e?.matches('{TEXT_INPUTS}')&&!e.matches(submits);"
+    "const form=field||e?.matches(submits)?e.form:null;"
+    "const target=field&&form?[...form.getRootNode().querySelectorAll(submits)]"
+    f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
+    "return {target,form}};"
 )
 # The email addresses in the text fields next to a button: those in the smallest part of the page that has the button and a field.
 ADDRESSES_JS = (

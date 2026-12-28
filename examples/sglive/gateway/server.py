@@ -16,7 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, VIEWPORT
+from gateway.executor.options import CLIENT, CONTEXT, DESKTOP, MACOS
 from gateway.executor.tabs import Tabs
 from gateway.native_client import NativeDesktopClient
 from gateway.remote import MAX_APP_CHARACTERS, ClientScreen
@@ -116,6 +116,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     native_client: asyncio.Task[None] | None = None
     playwright = None
     context = None
+    native_page = None
     started = False
     try:
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
@@ -141,6 +142,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 page = DesktopPage(
                     monitor, gateway.bar.process.pid if gateway.bar else None
                 )
+                native_page = page
                 page.pointer_bar = gateway.bar
                 gateway.tabs = Tabs([page])
             else:
@@ -192,13 +194,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     channel="chromium",
                     headless=not HEADED,
                     args=debug,
-                    viewport=VIEWPORT,
+                    **CONTEXT,
                 )
             else:
                 browser = await playwright.chromium.launch(
                     headless=not HEADED, args=debug
                 )
-                context = await browser.new_context(viewport=VIEWPORT)
+                context = await browser.new_context(**CONTEXT)
             # A browser with a profile opens with a blank tab.
             blank = list(context.pages)
             pages = []
@@ -245,6 +247,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             cleanup.callback(setattr, gateway, "ready_models", ())
             cleanup.callback(setattr, gateway, "loading_models", ())
             cleanup.push_async_callback(cancel_task, warming)
+            if native_page is not None:
+                cleanup.push_async_callback(native_page.stop_capture)
+            else:
+                pass
             for listener in reversed(listeners):
                 cleanup.callback(listener.stop)
 
@@ -365,6 +371,7 @@ async def client_socket(socket: WebSocket) -> None:
                     await gateway.stop("button", received)
                 elif (
                     event["type"] == "confirm"
+                    and type(event.get("id")) is int
                     and event.get("id") == gateway.confirmation_id
                     and gateway.pending_confirm
                     and not gateway.pending_confirm.done()
