@@ -75,6 +75,7 @@ def line_executor(
     page = Mock()
     page.foreground.return_value = "window"
     page.elements = AsyncMock(return_value=[])
+    page.action_hits = AsyncMock(return_value=())
     page.title = AsyncMock(return_value="Test window")
     agent = Executor(
         "https://example.test/v1",

@@ -527,6 +527,14 @@ def test_kimi_tool_call_numbered_click_resolves_desktop_control(
         ),
         pytest.param(
             reply(
+                '<|open|>think<|sep|>For example:<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key x<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="example-in-unfinished-thought",
+        ),
+        pytest.param(
+            reply(
                 '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
                 '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
                 '<|open|>argument key="coordinate" type="array"<|sep|>[123'
