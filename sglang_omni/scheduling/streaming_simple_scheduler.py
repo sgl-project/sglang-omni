@@ -87,7 +87,9 @@ class StreamingSimpleScheduler:
         self.pending_done: set[str] = set()
         self.stream_payloads: dict[str, StagePayload] = {}
         self.aborted_request_ids: set[str] = set()
-        self.completed_non_streaming_request_ids: set[str] = set()
+        self.completed_non_streaming_request_ids: collections.OrderedDict[str, None] = (
+            collections.OrderedDict()
+        )
         self.state_lock = threading.RLock()
         self.abort_lock = threading.Lock()
 
@@ -279,22 +281,17 @@ class StreamingSimpleScheduler:
 
     def record_completed_non_streaming_request_id(self, request_id: str) -> None:
         with self.state_lock:
-            self.completed_non_streaming_request_ids.add(request_id)
-            if (
-                len(self.completed_non_streaming_request_ids)
-                <= COMPLETED_NON_STREAMING_REQUEST_ID_LIMIT
-            ):
-                return
+            completed_request_ids = self.completed_non_streaming_request_ids
+            completed_request_ids[request_id] = None
+            completed_request_ids.move_to_end(request_id)
+            if len(completed_request_ids) > COMPLETED_NON_STREAMING_REQUEST_ID_LIMIT:
+                while (
+                    len(completed_request_ids)
+                    > COMPLETED_NON_STREAMING_REQUEST_ID_RETAINED
+                ):
+                    completed_request_ids.popitem(last=False)
             else:
                 pass
-            excess = (
-                len(self.completed_non_streaming_request_ids)
-                - COMPLETED_NON_STREAMING_REQUEST_ID_RETAINED
-            )
-            for stale_request_id in list(self.completed_non_streaming_request_ids)[
-                :excess
-            ]:
-                self.completed_non_streaming_request_ids.discard(stale_request_id)
 
     def cleanup_aborted_request(self, request_id: str) -> None:
         if self.abort_callback is None:
@@ -618,7 +615,7 @@ class StreamingSimpleScheduler:
                 return
             else:
                 pass
-            self.completed_non_streaming_request_ids.discard(request_id)
+            self.completed_non_streaming_request_ids.pop(request_id, None)
             self.stream_payloads[request_id] = payload
             self.on_streaming_new_request(request_id, payload)
             if request_id in self.pending_done:

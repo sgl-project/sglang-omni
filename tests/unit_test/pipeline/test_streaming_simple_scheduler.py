@@ -7,6 +7,7 @@ import pytest
 
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling import streaming_simple_scheduler
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.scheduling.streaming_simple_scheduler import StreamingSimpleScheduler
 
@@ -212,6 +213,36 @@ def test_streaming_simple_scheduler_ignores_late_non_streaming_done() -> None:
 
     assert scheduler.outbox.get_nowait().type == "result"
     assert "req" not in scheduler.pending_done
+
+
+@pytest.mark.parametrize(
+    ("recent_request_id", "expired_request_id"), [("a", "b"), ("b", "a")]
+)
+def test_late_done_after_completion_history_rollover(
+    monkeypatch: pytest.MonkeyPatch, recent_request_id: str, expired_request_id: str
+) -> None:
+    """A late completion could end the next stream reusing a recently completed ID."""
+    monkeypatch.setattr(
+        streaming_simple_scheduler, "COMPLETED_NON_STREAMING_REQUEST_ID_LIMIT", 3
+    )
+    monkeypatch.setattr(
+        streaming_simple_scheduler, "COMPLETED_NON_STREAMING_REQUEST_ID_RETAINED", 2
+    )
+    scheduler = StreamingSchedulerUnderTest()
+    for request_id in ("a", "b", "c", recent_request_id, "d"):
+        scheduler.handle_new_request_batch(
+            [IncomingMessage(request_id, "new_request", make_payload(request_id))]
+        )
+        assert scheduler.outbox.get_nowait().request_id == request_id
+
+    for request_id in (recent_request_id, "d", expired_request_id):
+        scheduler.handle_stream_done(request_id)
+        scheduler.handle_streaming_new_request(
+            request_id, make_payload(request_id, stream=True)
+        )
+    assert [message.request_id for message in drain_results(scheduler)] == [
+        expired_request_id
+    ]
 
 
 def test_streaming_simple_scheduler_abort_clears_all_stream_state() -> None:
