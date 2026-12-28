@@ -297,7 +297,7 @@ func (v *taskAskViewState) describeComputer(translator *i18n.Translator, ask har
 	}
 	if ask.ComputerConsent != "voxt-action" {
 		v.Sentence = translator.T("Allow app access for this task session?")
-		v.Where = translator.T("The helper can view and control the app below until this session ends. Voxt will still ask before each action.")
+		v.Where = translator.T("The helper can view and control the app below until this session ends. Actions still need approval unless covered by a read grant.")
 		first, _, _ := strings.Cut(ask.ComputerConsent, "\n")
 		name := strings.TrimSuffix(strings.TrimPrefix(first, "Allow computer use to launch if needed, read, capture, and control "), "?")
 		v.Impact = translator.T("App to control: %s", plainText(name))
@@ -367,7 +367,7 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 			v.Confirm = translator.T("I’ve signed in")
 		}
 	} else if m := ask.Mail; m != nil {
-		v.Mail = &taskMailDraft{To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
+		v.Mail = &taskMailDraft{From: m.From, To: plainText(m.To), CC: plainText(m.CC), BCC: plainText(m.BCC), Subject: plainText(m.Subject), Body: plainText(m.Body)}
 		v.Sentence = translator.T("Send this email?")
 		v.Warning = ""
 		v.Impact = ""

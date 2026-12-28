@@ -147,6 +147,56 @@ def runner() -> CliRunner:
         return CliRunner(env=env)
 
 
+@pytest.mark.parametrize("is_yaml", [False, True], ids=["cli", "yaml"])
+@pytest.mark.parametrize("enable_metrics", [True, False], ids=["on", "off"])
+def test_legacy_metrics_stage_label_provenance(
+    runner: CliRunner, tmp_path: Path, is_yaml: bool, enable_metrics: bool
+) -> None:
+    """Resolve and explain must accept a legacy label and show when it was removed."""
+    path = tmp_path / "minicpm.yaml"
+    config = {
+        "config_cls": "MiniCPMOSpeechPipelineConfig",
+        "model_path": "openbmb/MiniCPM-o-4_5",
+    }
+    labels = {"stage": "old", "team": "audio"}
+    label_path = "thinker.engine.extra_metric_labels"
+    options = ["--config", str(path)]
+    if is_yaml:
+        engine = {"enable_metrics": enable_metrics, "extra_metric_labels": labels}
+        config["stages"] = {"thinker": {"engine": engine}}
+        source_name = "yaml file"
+    else:
+        options += ["--thinker.engine.enable_metrics", str(enable_metrics).lower()]
+        for name, value in labels.items():
+            options += [f"--{label_path}.{name}", value]
+        source_name = "cli dotted"
+    path.write_text(yaml.safe_dump(config))
+
+    def invoke(*command: str) -> str:
+        result = runner.invoke(config_app, [*command, *options])
+        assert result.exit_code == 0, output_of(result)
+        return result.stdout
+
+    expected = {"omni_stage": "thinker", "team": "audio"} if enable_metrics else labels
+    thinker = yaml.safe_load(invoke("resolve"))["stages"]["thinker"]
+    assert thinker["engine"]["extra_metric_labels"] == expected
+    explained = invoke("explain", label_path)
+    for name, value in expected.items():
+        assert f"{name!r}: {value!r}" in explained
+
+    legacy_path = f"stages.{label_path}.stage"
+    headline = f"{legacy_path} = {expected.get('stage')!r}"
+    history = invoke("explain", legacy_path)
+    assert headline in history
+    assert f"'old'  <- {source_name}" in history
+    assert ("(resolved to None)" in history) == enable_metrics
+    assert history.strip() in invoke("resolve", "--show", "provenance")
+    if is_yaml:
+        assert headline in invoke("explain")
+    else:
+        pass
+
+
 @pytest.fixture
 def base_config():
     """A shipped pipeline config, so the paths are ones users actually type."""

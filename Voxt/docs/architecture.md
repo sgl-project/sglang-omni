@@ -105,6 +105,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     its follow-ups
 │   ├── fileasr/          `Voxt transcribe` (docs/transcribe.md): the command sends a file's PCM to
 │   │                     the running app, which cuts it as a meeting does and recognises it
+│   │                     (--speakers: meeting.DiarizeFile, with speaker labels)
 │   ├── dictation/        System dictation (macOS's SFSpeechRecognizer over the helper) as a speech model
 │   ├── announce/         Voxt's announcements (Voxt 1.x's manifest and list; sends only the revision)
 │   ├── learn/            dictionary suggestions from what the user does with Voxt's text

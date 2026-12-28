@@ -415,7 +415,7 @@ The decode times are per request over both ways of each run.
 
 ### The draft at 8 bits (11-11, #3874)
 
-Voxt starts Qwen3-ASR's DFlash draft with `--draft-bits 8` and uses the native bf16 default for the MOSS draft (`internal/omni/process.go`). The target checks the draft's proposed tokens. The Qwen3-ASR comparison below used the Voxt 2.0.3 runtime (Apple M5 Max, 36 GB, macOS 27.0.1), with the targets and drafts at the catalogue's commits.
+Voxt starts the DFlash drafts of Qwen3-ASR and MOSS with `--draft-bits 8` (`internal/omni/process.go`). The target checks the draft's proposed tokens. The Qwen3-ASR comparison below used the Voxt 2.0.3 runtime (Apple M5 Max, 36 GB, macOS 27.0.1), with the targets and drafts at the catalogue's commits.
 
 - **Text, Voxt's eval set**: the 29 clips and one 192 s clip of all of them in a row, each without and with the eval dictionary as the prompt, 3 rounds, one server per precision: identical in 180 of 180 requests on 0.6B (4bit) and 180 of 180 on 1.7B (8bit).
 - **Text, 448 clips** (XXXXRT/qwen3-asr-test-corpus, 113 min, 11-09): identical in 448 of 448 on both models, with NAX on and off, on both runtimes measured then.

@@ -53,7 +53,7 @@ func TestModelsPage(t *testing.T) {
 	frames(tt)
 	texts := tt.Texts()
 	localModelTexts := texts
-	if online := slices.Index(texts, "Online speech services"); online >= 0 {
+	if online := slices.Index(texts, "Online services"); online >= 0 {
 		localModelTexts = texts[:online]
 	}
 	for _, model := range []string{"Qwen3-ASR 1.7B (8bit)", "Whisper Large v3 Turbo"} {
@@ -61,7 +61,7 @@ func TestModelsPage(t *testing.T) {
 			t.Errorf("no %s: %q", model, texts)
 		}
 	}
-	for _, s := range []string{"Qwen3-ASR 1.7B (8bit)", "Qwen3-ASR 0.6B (4bit)", "2.5 GB download"} {
+	for _, s := range []string{"LLM", "Qwen3-ASR 1.7B (8bit)", "Qwen3-ASR 0.6B (4bit)", "2.5 GB download"} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
 		}
@@ -103,7 +103,7 @@ func TestModelsPage(t *testing.T) {
 		t.Errorf("translate uses a retired model: %+v", m)
 	}
 	a.navigate("/settings/translate")
-	if !has(tt, "Translate needs an AI service") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
+	if !has(tt, "Translate needs an LLM service") || has(tt, "Automatic (now: Hy-MT2 1.8B (Q4_K_M))") {
 		t.Errorf("translate: %q", tt.Texts())
 	}
 
