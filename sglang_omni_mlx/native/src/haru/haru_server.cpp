@@ -31,11 +31,33 @@ int HandleCapabilities(mg_connection *connection, void *data) {
   return 200;
 }
 
+// The name the page header shows: the repository of a Hugging Face snapshot,
+// otherwise the directory's own name.
+std::string ModelName(const std::filesystem::path &model_directory) {
+  const std::filesystem::path directory =
+      std::filesystem::canonical(model_directory);
+  const std::string prefix = "models--";
+  const std::string repository =
+      directory.parent_path().parent_path().filename().string();
+  if (directory.parent_path().filename() == "snapshots" &&
+      repository.starts_with(prefix)) {
+    std::string name = repository.substr(prefix.size());
+    const size_t separator = name.find("--");
+    if (separator != std::string::npos) {
+      name.replace(separator, 2, "/");
+    } else {
+    }
+    return name;
+  } else {
+  }
+  return directory.filename().string();
+}
+
 std::string CapabilitiesJson(const std::filesystem::path &model_directory,
                              int input_sample_rate, int model_sample_rate) {
   nlohmann::json capabilities =
       haru::Capabilities(input_sample_rate, model_sample_rate);
-  capabilities["model"] = model_directory.filename().string();
+  capabilities["model"] = ModelName(model_directory);
   return capabilities.dump();
 }
 
