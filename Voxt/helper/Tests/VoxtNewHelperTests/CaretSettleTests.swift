@@ -235,6 +235,50 @@ final class CaretSettleTests: XCTestCase {
         XCTAssertFalse(TerminalFocus.isTerminalInput(classes: ["inputarea"], label: "Terminal input"))
     }
 
+    func testTerminalControlsAcrossHosts() {
+        func matches(_ attributes: [String: CFTypeRef], role: String = "AXTextArea", allowCopy: Bool = true) -> Bool {
+            TerminalFocus.recognizes(role: role, mode: "xterm", allowCopy: allowCopy, caretOnly: true) { attributes[$0] }
+        }
+        XCTAssertTrue(matches([kAXIdentifierAttribute: "terminal-view" as CFString]))
+        XCTAssertTrue(matches([kAXRoleDescriptionAttribute: "Terminal emulator" as CFString], role: "AXGroup"))
+        XCTAssertTrue(matches([kAXSubroleAttribute: "AXTerminal" as CFString], role: "AXScrollArea"))
+        XCTAssertTrue(matches(["AXDOMClassList": ["xterm-helper-textarea"] as CFArray], role: "AXTextField", allowCopy: false))
+        XCTAssertTrue(matches([kAXDescriptionAttribute: "终端输入" as CFString], role: "AXTextField", allowCopy: false))
+        XCTAssertFalse(matches([:]))
+        XCTAssertFalse(matches([kAXIdentifierAttribute: "terminal-search" as CFString], role: "AXTextField"))
+        XCTAssertFalse(matches([kAXIdentifierAttribute: "terminal-view" as CFString], role: "AXButton"))
+        XCTAssertFalse(matches([kAXSubroleAttribute: "AXSecureTextField" as CFString, kAXIdentifierAttribute: "terminal-input" as CFString]))
+        XCTAssertFalse(matches(["AXDOMClassList": ["inputarea"] as CFArray, kAXDescriptionAttribute: "Terminal input" as CFString]))
+    }
+
+    func testOutputRangeBehindCaret() throws {
+        var empty = CFRange(location: 5, length: 0)
+        var selected = CFRange(location: 41, length: 7)
+        let caret = try XCTUnwrap(AXValueCreate(.cfRange, &empty))
+        let output = try XCTUnwrap(AXValueCreate(.cfRange, &selected))
+        func matches(_ ranges: [AXValue], allowCopy: Bool = true, caretOnly: Bool = true) -> Bool {
+            TerminalFocus.recognizes(role: "AXTextArea", mode: "xterm", allowCopy: allowCopy, caretOnly: caretOnly) {
+                $0 == kAXSelectedTextRangesAttribute ? ranges as CFArray : nil
+            }
+        }
+        XCTAssertTrue(matches([caret, output]))
+        XCTAssertFalse(matches([caret]))
+        XCTAssertFalse(matches([output], allowCopy: false))
+        XCTAssertFalse(matches([output], caretOnly: false))
+    }
+
+    func testSecureFieldDoesNotFallThroughToCopy() async throws {
+        var p = SelectionParams()
+        p.terminalCopy = "xterm"
+        p.allowCopy = true
+        let f = Fake([SelectionReading(role: "AXTextField", selected: nil, range: nil, ranged: nil, marker: "",
+                                       editable: false, secure: true)])
+        let result = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld("not selected", fake: f))
+        XCTAssertNil(result.text)
+        XCTAssertNil(result.terminalOutput)
+        XCTAssertEqual(f.copies, 0)
+    }
+
     func testTerminalRechecksFocusInTheOriginalApp() throws {
         let pid = getpid()
         let element = AXUIElementCreateApplication(pid)
@@ -281,13 +325,17 @@ final class CaretSettleTests: XCTestCase {
         var p = SelectionParams()
         p.allowCopy = true
         p.terminalCopy = "app"
-        let selected = SelectionReading(role: "AXTextArea", selected: "word", range: CFRange(location: 2, length: 4),
-                                        ranged: nil, marker: nil, editable: true, terminalFocused: { true })
-        let f = Fake([selected])
-        let result = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld("other", fake: f))
-        XCTAssertEqual(result.text, "word")
-        XCTAssertEqual(result.via, SelectionVia.ax)
-        XCTAssertEqual(f.copies, 0)
+        for via in [SelectionVia.ax, SelectionVia.axRange, SelectionVia.axMarker] {
+            let selected = SelectionReading(role: "AXTextArea", selected: via == SelectionVia.ax ? "word" : nil,
+                                            range: CFRange(location: 2, length: 4), ranged: via == SelectionVia.axRange ? "word" : nil,
+                                            marker: via == SelectionVia.axMarker ? "word" : nil, editable: true, terminalFocused: { true })
+            let f = Fake([selected])
+            let result = try await TextIO.selection(p, world: f.world(), copyWorld: copyWorld("other", fake: f))
+            XCTAssertEqual(result.text, "word")
+            XCTAssertEqual(result.via, via)
+            XCTAssertEqual(result.terminalOutput, true)
+            XCTAssertEqual(f.copies, 0)
+        }
     }
 
     func testTerminalLostFocusAfterCopy() async throws {

@@ -55,7 +55,7 @@ type run struct {
 	// found (write). Both guarded by m.mu.
 	over           string
 	overSelection  bool
-	terminalOutput bool // Copy found output behind the terminal's input caret (guarded by m.mu).
+	terminalOutput bool // The terminal selection is read-only (guarded by m.mu).
 
 	ctx       context.Context // the session's: cancelled by Cancel and at the end
 	cancel    context.CancelFunc

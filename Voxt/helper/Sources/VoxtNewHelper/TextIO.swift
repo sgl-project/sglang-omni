@@ -148,8 +148,13 @@ final class TextIO: @unchecked Sendable {
     static func selection(_ p: SelectionParams, world: SelectionWorld, copyWorld: CopyWorld? = nil) async throws -> SelectionResult {
         let t0 = world.now()
         var steps: [String] = []
-        func done(_ text: String?, _ via: String) -> SelectionResult {
-            SelectionResult(text: text, via: via, ms: round1(world.now() - t0), steps: steps)
+        var terminalFocused: (@Sendable () async -> Bool)?
+        func done(_ text: String?, _ via: String, image: Data? = nil) -> SelectionResult {
+            var result = SelectionResult(text: text, image: image, via: via, ms: round1(world.now() - t0), steps: steps)
+            if terminalFocused != nil && result.text != nil {
+                result.terminalOutput = true
+            }
+            return result
         }
         // A web editor's block selection reads as one blank space from
         // every AX attribute (Lark docs in Chrome): not text, but a sign
@@ -162,10 +167,11 @@ final class TextIO: @unchecked Sendable {
         // in Electron): the text may be selected outside the field, where
         // only ⌘C reads it.
         var webCaret = false
-        var terminalFocused: (@Sendable () async -> Bool)?
         while true {
             if let r = await world.read() {
                 steps.append("focus=\(r.role ?? "?")")
+                if r.secure { return done(nil, SelectionVia.none) }
+                terminalFocused = r.terminalFocused
                 if let s = r.selected, !s.isEmpty {
                     if SelectionRead.hasText(s) { return done(s, SelectionVia.ax) }
                     blankAX = true
@@ -187,10 +193,7 @@ final class TextIO: @unchecked Sendable {
                                                       editable: r.editable, blankSelection: blankAX)
                 // Terminal output can be selected independently of the input
                 // caret. A fresh copy can include the last line break.
-                if let focused = r.terminalFocused {
-                    terminalFocused = focused
-                    break
-                }
+                if terminalFocused != nil { break }
                 // An empty reading on a non-editable element (a page's AX
                 // or a PDF view lags the ⌘A the same way, #3835) settles
                 // too — range empty or absent (fixture c23 reads an
@@ -232,18 +235,16 @@ final class TextIO: @unchecked Sendable {
             steps.append("a whole line")
             return done(nil, SelectionVia.none)
         }
-        var result = SelectionResult(text: copied.text, image: copied.image, via: copied.text != nil ? SelectionVia.copy : SelectionVia.none,
-                                     ms: round1(world.now() - t0), steps: steps)
-        if terminalFocused != nil && result.text != nil {
-            result.terminalOutput = true
-        }
-        return result
+        return done(copied.text, copied.text != nil ? SelectionVia.copy : SelectionVia.none, image: copied.image)
     }
 
     /// The focused element's facts for one selection reading; nil when
     /// nothing is focused.
     private func readSelectionOnce(pid: Int, params: SelectionParams) async -> SelectionReading? {
         guard let e = focusedElement(pid: pid_t(pid), skipOwn: true) else { return nil }
+        if params.terminalCopy != nil, string(e, kAXSubroleAttribute) == "AXSecureTextField" {
+            return SelectionReading(editable: false, secure: true)
+        }
         var r = SelectionReading(role: string(e, kAXRoleAttribute), selected: string(e, kAXSelectedTextAttribute),
                                  range: range(e), ranged: nil, marker: nil, editable: false)
         if let cr = r.range, cr.length > 0 {
@@ -271,8 +272,8 @@ final class TextIO: @unchecked Sendable {
         AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &settable)
         r.editable = settable.boolValue || inEditableRegion(e)
         if let mode = params.terminalCopy, params.pid == pid, pid > 0,
-           [r.selected, r.ranged, r.marker].allSatisfy({ $0?.isEmpty ?? true }),
-           let target = TerminalFocus(e, pid: pid, mode: mode, allowCopy: params.allowCopy == true, role: r.role) {
+           let target = TerminalFocus(e, pid: pid, mode: mode, allowCopy: params.allowCopy == true, role: r.role,
+                                      caretOnly: r.range?.length == 0 && r.marker == nil && r.selected?.isEmpty != false) {
             r.terminalFocused = {
                 let front = await onMain { NSWorkspace.shared.frontmostApplication?.processIdentifier }
                 return self.secureInputOwner() == nil && target.matches(front: front) { self.focusedElement(pid: $0) }
@@ -667,6 +668,7 @@ struct SelectionReading: Sendable {
     var ranged: String?
     var marker: String?
     var editable: Bool
+    var secure = false
     var terminalFocused: (@Sendable () async -> Bool)?
 }
 

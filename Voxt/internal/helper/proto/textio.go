@@ -39,9 +39,8 @@ type SelectionParams struct {
 	// BindTaskField asks the helper to remember the original field and selection for Insert.
 	BindTaskField bool `json:"bindTaskField,omitempty"`
 	AllowCopy     bool `json:"allowCopy,omitempty"`
-	// TerminalCopy lets Translate try a terminal selection hidden behind
-	// a caret. "app" requires AllowCopy; "xterm" requires a focused xterm
-	// control, even in editors where ordinary copy is not allowed.
+	// TerminalCopy asks Translate to check the focused control in any
+	// host ("xterm"). "app" also permits a dedicated terminal's text area.
 	TerminalCopy  string `json:"terminalCopy,omitempty"`
 	CopyTimeoutMS int    `json:"copyTimeoutMs,omitempty"`
 	// CaretSettleMS (default 600) and CaretPollMS (default 60): a
@@ -65,7 +64,7 @@ type SelectionParams struct {
 // is the JPEG from the image the copy fallback captured before restoring
 // the old clipboard, so a selected image is not an earlier copied one.
 type SelectionResult struct {
-	TerminalOutput bool     `json:"terminalOutput,omitempty"` // Copy found terminal output, not replaceable input.
+	TerminalOutput bool     `json:"terminalOutput,omitempty"` // Selected output is read-only, including direct AX reads.
 	TaskField      string   `json:"taskField,omitempty"`      // Opaque, valid only in this helper process.
 	Text           string   `json:"text,omitempty"`
 	Image          []byte   `json:"image,omitempty"`

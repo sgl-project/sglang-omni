@@ -124,6 +124,13 @@ func TestTranslateTerminalSelection(t *testing.T) {
 	}{
 		{"iTerm2", "com.googlecode.iterm2", "app", "build failed", false, false},
 		{"Terminal", "com.apple.Terminal", "app", "first line\nsecond line", false, false},
+		{"Ghostty", "com.mitchellh.ghostty", "app", "first line\n", false, false},
+		{"kitty", "net.kovidgoyal.kitty", "app", "build failed", false, false},
+		{"WezTerm", "com.github.wez.wezterm", "app", "build failed", false, false},
+		{"Alacritty", "org.alacritty", "app", "build failed", false, false},
+		{"Warp", "dev.warp.Warp-Stable", "app", "build failed", false, false},
+		{"unknown host", "example.unlisted", "xterm", "build failed", false, false},
+		{"no bundle ID", "", "xterm", "build failed", false, false},
 		{"Orca", "com.stablyai.orca", "xterm", "build failed", false, false},
 		{"VS Code terminal", vscode.BundleID, "xterm", "build failed", false, false},
 		{"VS Code editor", vscode.BundleID, "", "an unselected line", false, true},

@@ -107,15 +107,15 @@ func AllowCopy(bundleID string) bool {
 	return !strings.Contains(l, "vscode") && !strings.Contains(l, "vscodium")
 }
 
-// Terminal output can be selected independently of the input caret.
-// In an editor, only the focused xterm control can opt into this fallback.
+// Any host can expose a terminal control. The app hint also covers
+// dedicated terminals that expose just an ordinary text area.
 func terminalCopy(bundleID string) string {
 	switch bundleID {
 	case "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
 		"net.kovidgoyal.kitty", "com.github.wez.wezterm", "org.alacritty", "dev.warp.Warp-Stable":
 		return "app"
 	}
-	return "xterm"
+	return "xterm" // Check the focused control, independent of the host app.
 }
 
 // copiesLine are apps whose ⌘C copies the current line on an empty

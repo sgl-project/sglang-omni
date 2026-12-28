@@ -189,6 +189,7 @@ func (f *fake) textio(m proto.Message) {
 		case none:
 		case hasText(sel):
 			res.Text, res.Via = sel, proto.ViaAX
+			res.TerminalOutput = p.PID == front.PID && p.TerminalCopy != "" && p.TerminalCopy == f.opts["terminal"]
 		default:
 			allow := p.AllowCopy
 			if terminal := f.opts["terminal"]; terminal != "" {

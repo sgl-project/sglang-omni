@@ -126,13 +126,20 @@ func TestTranslateCopySelection(t *testing.T) {
 // An embedded terminal shares its app with editable fields. Only the
 // helper knows whether Copy read terminal output or an editable selection.
 func TestTranslateTerminalCopyOnly(t *testing.T) {
-	for name, status := range map[string]int{"success": 0, "retry": 500} {
+	for name, status := range map[string]int{"copy": 0, "accessibility": 0, "retry": 500} {
 		t.Run(name, func(t *testing.T) {
 			chat := &fakeChat{status: status, text: "构建失败"}
 			set, keys, tr := fileSetup(t, "unused", chat)
 			ev := script(t, hotkeyLine(0, "translate/0", proto.PhaseTrigger))
-			a := newSessionApp(t, helpertest.Opt("copy-selection", "build failed\n")+",terminal=xterm,"+ev, set, keys)
+			source := "copy-selection"
+			if name == "accessibility" {
+				source = "selection"
+			}
+			a := newSessionApp(t, helpertest.Opt(source, "build failed\n")+",terminal=xterm,"+ev, set, keys)
 			a.pump("the end", func() bool { return a.sess.State.Ended() })
+			if name == "accessibility" && a.sess.SelectionVia != proto.ViaAX {
+				t.Fatalf("selection via %q", a.sess.SelectionVia)
+			}
 			if status == 500 {
 				if a.sess.State != session.Failed || !a.answer.readOnly {
 					t.Fatalf("failed translation %+v", a.sess)

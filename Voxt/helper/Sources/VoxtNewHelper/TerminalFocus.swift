@@ -8,25 +8,45 @@ struct TerminalFocus: @unchecked Sendable {
     private let element: AXUIElement
     private let owner: pid_t
 
-    init?(_ element: AXUIElement, pid: Int, mode: String, allowCopy: Bool, role: String?) {
-        guard role == "AXTextArea" || role == "AXTextField" else { return nil }
+    init?(_ element: AXUIElement, pid: Int, mode: String, allowCopy: Bool, role: String?, caretOnly: Bool = false) {
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner > 0, owner == pid,
-              Browser.attribute(element, kAXSubroleAttribute) as? String != "AXSecureTextField" else { return nil }
-        switch mode {
-        case "app":
-            guard allowCopy, role == "AXTextArea" else { return nil }
-        case "xterm":
-            // A code editor and its terminal have the same process. Never
-            // treat an arbitrary editor caret as permission to copy a line.
-            let classes = Browser.attribute(element, "AXDOMClassList") as? [String] ?? []
-            let label = Browser.attribute(element, kAXDescriptionAttribute) as? String
-            guard Self.isTerminalInput(classes: classes, label: label) else { return nil }
-        default:
-            return nil
-        }
+              Self.recognizes(role: role, mode: mode, allowCopy: allowCopy, caretOnly: caretOnly,
+                              attribute: { Browser.attribute(element, $0) }) else { return nil }
         self.element = element
         self.owner = owner
+    }
+
+    /// Inspect the focused control, never the window title or the app's name.
+    /// Editors can host a terminal and a code view under the same PID.
+    static func recognizes(role: String?, mode: String, allowCopy: Bool, caretOnly: Bool,
+                           attribute: (String) -> CFTypeRef?) -> Bool {
+        guard mode == "xterm" || (mode == "app" && allowCopy) else { return false }
+        let text = role == "AXTextArea" || role == "AXTextField"
+        guard text || role == "AXGroup" || role == "AXScrollArea" || role == "AXTerminal" else { return false }
+        let subrole = attribute(kAXSubroleAttribute) as? String
+        guard subrole != "AXSecureTextField", subrole != "AXSearchField" else { return false }
+        if role == "AXTerminal" || subrole == "AXTerminal" { return true }
+        // Some native terminals expose just an ordinary text area.
+        if mode == "app" && role == "AXTextArea" { return true }
+        let classes = attribute("AXDOMClassList") as? [String] ?? []
+        if text && isTerminalInput(classes: classes, label: attribute(kAXDescriptionAttribute) as? String) { return true }
+        guard classes.isEmpty else { return false }
+        if let id = attribute(kAXIdentifierAttribute) as? String {
+            let key = id.lowercased().filter { $0 != "-" && $0 != "_" }
+            if ["terminalview", "terminaltextview", "terminalinput", "terminaloutput", "terminalemulator"].contains(key) { return true }
+        }
+        if let description = attribute(kAXRoleDescriptionAttribute) as? String,
+           ["terminal", "terminal emulator", "terminal view", "终端", "终端模拟器"].contains(description.lowercased()) { return true }
+        // A non-empty secondary range is also evidence of a selection behind
+        // the input caret. It is not a replacement range for the prompt.
+        guard text, allowCopy, caretOnly,
+              let ranges = attribute(kAXSelectedTextRangesAttribute) as? [CFTypeRef] else { return false }
+        return ranges.contains { value in
+            guard CFGetTypeID(value) == AXValueGetTypeID() else { return false }
+            var range = CFRange()
+            return AXValueGetValue(value as! AXValue, .cfRange, &range) && range.location >= 0 && range.length > 0
+        }
     }
 
     static func isTerminalInput(classes: [String], label: String?) -> Bool {
