@@ -113,7 +113,12 @@ func insightsRise(e ui.Element, progress float32) ui.Element {
 func insightsHighlightsCard(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration) {
 	ui.Column(c.Key("body")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Padding(22, inks.horizontalPad()).Gap(10).Children(func() {
 		insightsTitle(c, face.Title, inks).Margin(0, 0, 4, 0)
-		for row := 0; row < 2; row++ {
+		rows := 2
+		if inks.App {
+			// Home's activity card already shows these four totals.
+			rows = 0
+		}
+		for row := 0; row < rows; row++ {
 			ui.Row(c.Key("row-" + strconv.Itoa(row))).Gap(10).Children(func() {
 				for col := 0; col < 2; col++ {
 					i := row*2 + col
@@ -138,7 +143,11 @@ func insightsHighlightsCard(c *ui.Context, face *insightsFaceViewState, inks ins
 					})
 				}
 				ui.Spacer(c)
-				insightsCalendar(c, face, inks, elapsed, 9, 3, 2.5, false)
+				if !inks.App {
+					// Exports and the share deck keep the full card. Home
+					// already shows this calendar in its activity card.
+					insightsCalendar(c, face, inks, elapsed, 9, 3, 2.5, false)
+				}
 			})
 		})
 	})

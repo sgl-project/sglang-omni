@@ -14,6 +14,46 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
+// TestHomeShowsOneInsightsPresentation: Home's shared face leaves the
+// activity card's totals and calendar out, while keeping streaks and days.
+func TestHomeShowsOneInsightsPresentation(t *testing.T) {
+	face := homeShareCardTestFace()
+	tt := ui.NewTester(func(c *ui.Context) {
+		homeInsights(c, &homeViewState{Insights: &face, KeepHistory: true})
+	}, insightsCardW, insightsCardH)
+	frames(tt)
+	for _, duplicate := range []string{"Characters dictated", "Time saved", "Average speed", "Time spoken"} {
+		if tt.HasText(duplicate) {
+			t.Errorf("Home's shared face repeats the activity card's %q total", duplicate)
+		}
+	}
+	for _, streak := range []string{"Active days", "Current streak", "Longest streak"} {
+		if !tt.HasText(streak) {
+			t.Errorf("Home's shared face lost its unique %q stat: %q", streak, tt.Texts())
+		}
+	}
+	active, ok := tt.Find("Active days")
+	if !ok {
+		t.Fatalf("no Active days tile in %q", tt.Texts())
+	}
+	accent := rgbaOf(paletteTokensMode("", false, false).Accent)
+	calendar := image.Rect(insightsCardW-220, max(0, int(active.Y)-8), insightsCardW-20, min(insightsCardH, int(active.Y)+80))
+	if imageHasColorInRect(tt.Image(), accent, calendar) {
+		t.Error("Home's shared face still draws a second activity calendar")
+	}
+}
+
+func imageHasColorInRect(img *image.RGBA, want color.RGBA, area image.Rectangle) bool {
+	for y := area.Min.Y; y < area.Max.Y; y++ {
+		for x := area.Min.X; x < area.Max.X; x++ {
+			if img.RGBAAt(x, y) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestHomeInsightsSharesActivityEdges: the shared face fills the page column,
 // just like the activity and models cards, at every window width.
 func TestHomeInsightsSharesActivityEdges(t *testing.T) {
@@ -145,7 +185,7 @@ func homeShareCardTestFace() insightsFaceViewState {
 }
 
 // TestHomeInsightsUsesAppPalette: the default home face uses the window's
-// tokens in every appearance, including the activity card's green heatmap.
+// tokens in every appearance without repeating the activity card's heatmap.
 // The export has its own test below: it must not follow this palette.
 func TestHomeInsightsUsesAppPalette(t *testing.T) {
 	for _, theme := range []struct {
@@ -175,8 +215,8 @@ func TestHomeInsightsUsesAppPalette(t *testing.T) {
 			if got := img.RGBAAt(50, 90); !colorNear(got, rgbaOf(panel)) {
 				t.Errorf("dark=%v: tile %v, want app panel %v", dark, got, rgbaOf(panel))
 			}
-			if !imageHasColor(img, rgbaOf(k.Accent)) {
-				t.Errorf("dark=%v: the active heatmap square is not the app accent %v", dark, rgbaOf(k.Accent))
+			if imageHasColor(img, rgbaOf(k.Accent)) {
+				t.Errorf("dark=%v: Home repeats the activity card's app-accent heatmap", dark)
 			}
 			if dark && int(k.Bg.R)+int(k.Bg.G)+int(k.Bg.B) >= 180 {
 				t.Errorf("the dark app background %v is not dark", k.Bg)
