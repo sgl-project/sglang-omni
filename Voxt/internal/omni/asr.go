@@ -242,7 +242,7 @@ func (a *ASR) Diarize(ctx context.Context, req asr.FileRequest) (asr.Result, err
 			Speaker: seg.Speaker, Text: stripTags(seg.Text),
 		})
 	}
-	if stripTags(mossCut.ReplaceAllString(r.text, "")) == "" {
+	if res.Text == "" {
 		// Timestamps and speaker labels alone, up to the budget or until the
 		// server stops the loop: MOSS counts them over sound that is not
 		// speech (a notification chime in an otherwise silent track).
@@ -362,8 +362,9 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 				continue
 			}
 		}
-		req := finalRequest{pcm: chunkPCM, language: language, context: b.context,
-			maxTokens: t.tokenBudget(asr.Duration(chunkPCM, sampleRate)), layout: t.AudioLayout, known: start}
+		req := finalRequest{pcm: chunkPCM, language: language, context: a.contextFor(b.context, chunkPCM),
+			maxTokens: t.tokenBudget(asr.Duration(chunkPCM, sampleRate)), layout: t.AudioLayout, known: start,
+			preview: start.early, independentChunks: a.wantsPlainText()}
 		r, err := transcribeTimed(ctx, l, req, a.rt.cfg.StallTimeout, requestID)
 		if err != nil {
 			return "", "", err

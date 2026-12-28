@@ -362,8 +362,8 @@
       "rows": [
         {
           "key": "transcribe",
-          "title": "Transcribe clean-up",
-          "label": "Apply model to Transcribe clean-up",
+          "title": "Transcribe",
+          "label": "Apply model to Transcribe",
           "current": "Current: Automatic",
           "note": "This model does not support this feature.",
           "disabled": true

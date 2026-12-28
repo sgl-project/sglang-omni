@@ -14,7 +14,8 @@
 // (ASRAccurate "asr.accurate", ASRFast "asr.fast", VADSilero
 // "vad.silero", …); the Hugging Face repository and its pinned revision
 // are recorded beside them. Only Qwen3-ASR takes a context (the
-// dictionary's terms); MOSS gets its plain-text instruction as its prompt.
+// dictionary's terms); MOSS gets its plain-text instruction as its prompt
+// (past 30 s of audio its default one: contextFor).
 // The models other than Qwen3-ASR run on servers of their own
 // (Spec.Binary: whisper_server, parakeet_server, …), which take only the
 // common launch flags; Nemotron and MOSS have a realtime API, the others

@@ -126,7 +126,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `general.keepOnTop` | bool | `false` | `true` keeps the main window above other apps | Menu bar → Window → Keep on Top |
 | `general.closeToTray` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `general.launchAtLogin` | bool | `false` | General → Open Voxt at login |
-| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | Appearance → Features in the sidebar. A hidden feature’s shortcut is off |
+| `features.hidden` | array of strings | `[]` | `notes`, `meetings`; the ids of features that had a page of the sidebar until 12-2026 (`translate`, `rewrite`, `app-enhancement`) are ignored | Legacy disabled features also lose their shortcuts. Turning their links back on in Appearance restores them |
 
 ### Appearance (Settings → Appearance)
 
@@ -142,8 +142,10 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `appearance.rail` | bool | `false` | `true` shows the sidebar as icons only | The sidebar’s own button |
 | `appearance.railChosen` | bool | `false` | the user chose names and icons | The sidebar’s own button |
+| `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Settings → Appearance → Features in the sidebar (`notes`, `transcribe`, `translate`, `rewrite`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Shortcuts and saved data stay available. Pending approvals and an open SGLive bar temporarily restore their links. |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |
+| `appearance.homeStatsRange` | string | absent (last 30 days) | Character count for the last 7 days (`7d`), 30 days (empty), 90 days (`90d`) or all recorded days (`all`), including today. The calendar, other metrics and share cards keep their own ranges. | Home → Activity → click the period beside the count |
 | `appearance.homeHidden` | array of strings | absent | Suggestions closed on Home, for example `"meetings"` | Home: the × of a suggestion |
 
 ### Privacy (Settings → Privacy)
@@ -431,7 +433,7 @@ to Pat. The saved name stays in the meeting.
 | `appEnhancement.enabled` | bool | `true` | Use App enhancement |
 | `appEnhancement.browsers` | array of `{"bundleID": string, "name": string}` | `[]` | Browsers added to the built-in ones, whose tab address Voxt reads |
 
-### Speech models and AI services (Settings → Models)
+### Speech models and LLM services (Settings → Models)
 
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
@@ -442,7 +444,7 @@ to Pat. The saved name stays in the meeting.
 | `models.llmSwitch` | bool | `false` | Models → If one fails: on while more than one is in the list |
 | `models.llmSkip` | array of strings | absent | language model ids never switched to | Models → If one fails: the ones not in the list |
 | `models.llmOrder` | array of strings | `[]` | language model ids; models not in it follow in the page's order | Models → If one fails |
-| `providers.llm` | array of providers | `[]` | one entry per language model service | Models → AI services |
+| `providers.llm` | array of providers | `[]` | one entry per language model service | Models → LLM services |
 | `providers.asr` | array of providers | `[]` | one entry per speech service | Models → Online speech services |
 
 For [Meta Muse Voice](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Meta Muse Voice**, enter a Meta Model API key and keep the default address and model (`muse-voice-transcribe-1.0`). Click **Test connection**, then **Save**. Voxt streams live dictation and uploads saved recordings as WAV files. If dictionary hints are enabled, Voxt sends those terms to Meta with the audio. Muse ignores free-text recognition prompts.
@@ -540,7 +542,7 @@ These are only in the settings file: every setting taken out of the window is he
 | `privacy.sendClipboardImageWithSelection` | Send selected text and a copied picture together | `false` |
 | `privacy.historySelection` | Programs that read the history also get the text you selected | `false` |
 | `history.keepCount` | Most entries kept for each feature | `0` (no limit); `50`, `100`, `300`, `500`, `1000` |
-| `models.llmWait` | Longest wait for the AI service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
+| `models.llmWait` | Longest wait for the LLM service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |
 | `models.hidden` | Speech models left out of the menus | `[]`; speech model ids |
 | `models.faster` | Speed-up models switched by hand | `{}`; speech model id → `true` or `false` |
 | `audio.vad` | Skip silence | object: `off` (`false`) and the numbers above |

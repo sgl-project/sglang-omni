@@ -6,6 +6,8 @@ package main
 // sidebar's width.
 
 import (
+	"slices"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -102,6 +104,11 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 			if pageHiddenIn(input.Features, p.path) {
 				continue
 			}
+			// Keep approvals and the open SGLive bar reachable until they finish.
+			urgent := (p.path == tasksPath || p.path == sglivePath) && input.Badges[p.path] != ""
+			if !urgent && sidebarOptional(p.path) && slices.Contains(input.Appearance.SidebarHidden, p.path[1:]) {
+				continue
+			}
 			group.Pages = append(group.Pages, navPageViewState{
 				Path:     p.path,
 				Title:    pageTitleFor(translator, p.path),
@@ -110,7 +117,9 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 				Selected: !input.SettingsOpen && input.Current == p.path,
 			})
 		}
-		state.Groups = append(state.Groups, group)
+		if len(group.Pages) > 0 {
+			state.Groups = append(state.Groups, group)
+		}
 	}
 	return state
 }

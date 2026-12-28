@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "模型",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,8 +58,8 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "任务",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -182,13 +182,28 @@
           "on": true
         },
         {
+          "id": "transcribe",
+          "title": "转录",
+          "on": true
+        },
+        {
+          "id": "translate",
+          "title": "翻译",
+          "on": true
+        },
+        {
+          "id": "rewrite",
+          "title": "改写",
+          "on": true
+        },
+        {
           "id": "meetings",
           "title": "会议",
           "on": true
         },
         {
           "id": "tasks",
-          "title": "任务",
+          "title": "Vocode",
           "on": true
         },
         {

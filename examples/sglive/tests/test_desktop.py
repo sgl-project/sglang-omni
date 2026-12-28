@@ -1251,7 +1251,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
             "route_request",
             AsyncMock(
                 return_value=(
-                    {"action": "press_key", "key": "Alt+F4"}
+                    {"action": "press_key", "key": "Shift+Delete"}
                     if asks == "confirm_request"
                     else {"action": "look"}
                 )
@@ -1265,7 +1265,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
             server.client_socket(AsyncMock(receive=AsyncMock(side_effect=inbox.get)))
         )
         send(type="hello", pid=pid)
-        send(type="text", text="close the window")
+        send(type="text", text="delete the file for good")
         await asyncio.wait_for(asked.wait(), 1)
         if kind in ("KeyDown", "Escape"):
             key_filter(
@@ -9683,3 +9683,105 @@ def test_safari_does_not_queue_a_click_on_a_hung_page(
     assert "down" not in events
     asyncio.run(page.act(target, action))
     assert events.count("down") == (2 if kind == "double_click" else 1)
+
+
+def test_desktop_recaptures_when_focus_moves_during_elements(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop
+) -> None:
+    """Focus moving during elements() triggers one recapture so the model sees a fresh screenshot."""
+
+    def solid_png(color: tuple[int, int, int]) -> bytes:
+        buffer = io.BytesIO()
+        Image.new("RGB", (32, 32), color).save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    stale_shot = solid_png((255, 0, 0))
+    fresh_shot = solid_png((0, 0, 255))
+
+    class FocusShiftingDesktop(ButtonDesktop):
+        def __init__(self) -> None:
+            super().__init__()
+            self.editable = 1
+            self.typed: list[str] = []
+            self.screenshot_calls = 0
+
+        async def screenshot(self, *, target=None, **_) -> bytes:
+            self.screenshot_calls += 1
+            if self.screenshot_calls == 1:
+                return stale_shot
+            else:
+                return fresh_shot
+
+        async def elements(self, target) -> list[dict]:
+            self.editable = 2
+            return await super().elements(target)
+
+        async def act(self, target, action, control=None, **kwargs):
+            if action["action"] == "type":
+                self.typed.append(action["text"])
+            else:
+                pass
+            self.actions.append(action["action"])
+
+    page = FocusShiftingDesktop()
+    events: list[dict] = []
+    seen_pixels: list[tuple[int, int, int]] = []
+    shots_at_first_turn = 0
+    turns = 0
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def deltas(self, client, image, text):
+        nonlocal turns, shots_at_first_turn
+        turns += 1
+        if turns == 1:
+            shots_at_first_turn = page.screenshot_calls
+        else:
+            pass
+        raw = base64.b64decode(image.split(",", 1)[-1])
+        with Image.open(io.BytesIO(raw)) as img:
+            seen_pixels.append(img.convert("RGB").getpixel((0, 0)))
+        yield "type 12*34=\n" if turns == 1 else "done typed"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("type 12*34=")) == "typed"
+    assert shots_at_first_turn == 2
+    assert seen_pixels[0] == (0, 0, 255)
+    assert page.typed == ["12*34="]
+    assert not any(event.get("status") == "skipped" for event in events)
+
+
+def test_desktop_does_not_recapture_when_focus_is_stable(
+    monkeypatch: pytest.MonkeyPatch, desktop: Desktop
+) -> None:
+    """When focus does not change during elements(), capture runs only once."""
+
+    class CountingDesktop(ButtonDesktop):
+        def __init__(self) -> None:
+            super().__init__()
+            self.editable = 1
+            self.screenshot_calls = 0
+
+        async def screenshot(self, *, target=None, **_) -> bytes:
+            self.screenshot_calls += 1
+            return await super().screenshot(target=target)
+
+    page = CountingDesktop()
+    shots_at_first_turn = 0
+
+    async def emit(event: dict) -> None:
+        pass
+
+    async def deltas(self, client, image, text):
+        nonlocal shots_at_first_turn
+        shots_at_first_turn = page.screenshot_calls
+        yield "done ok"
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
+    runner.may_act.set()
+    assert asyncio.run(runner.run("check screen")) == "ok"
+    assert shots_at_first_turn == 1

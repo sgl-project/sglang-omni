@@ -121,6 +121,8 @@ NOT_TYPED = "nothing was typed"
 REACTION_S = 0.6
 # How long a number field stays read-only for a scroll when the page does not hear the wheel.
 WHEEL_WAIT_MS = 300
+# Note (Jiaxin Deng): macOS springs a page back after a scroll past its end, for about 0.3 s, and scrollY does not show it.
+EDGE_BOUNCE_S = 0.35 if sys.platform == "darwin" else 0
 # Whether the wheel would step the focused field: Chromium does that to a number field under the pointer and leaves the page where it is.
 TAKES_WHEEL_JS = "e=>e.matches('input[type=number]:hover:read-write')"
 # Makes it read-only, which the wheel leaves alone, and listens for the wheel in its window.
@@ -703,6 +705,19 @@ class BrowserActions:
 
     async def enter_text(self, text: str, inserted: bool = False) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
+        # note (Songyi Li): Chromium drops U+2212 in number fields, turning negative numbers positive.
+        if not DESKTOP and "−" in text:
+            page, generation = self.page, self.may_act.generation
+            number = await self.answered(
+                self.read_pressed("e=>[!!e?.matches('input[type=number]:read-write')]")
+            )
+            self.check_typing(page, generation)
+            if number == [True]:
+                text = text.replace("−", "-")
+            else:
+                pass
+        else:
+            pass
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
@@ -1114,6 +1129,10 @@ class BrowserActions:
                 self.page.mouse.move(*self.pixel(action))
             async with self.number_field_held():
                 await self.page.mouse.wheel(0, action["dy"])
+            if not DESKTOP:
+                await self.wait_for_frame()
+            else:
+                pass
         elif kind == "key":
             self.page_step = await press_shortcut(self.page, action["key"])
         elif kind == "hold":
@@ -1138,6 +1157,24 @@ class BrowserActions:
         else:
             raise ValueError(f"unknown action {kind}")
         self.acted_at_s = time.perf_counter()
+
+    async def wait_for_frame(self) -> None:
+        # Note (Jiaxin Deng): Chromium returns from a scroll before it draws the page there, and a screenshot taken then
+        # is shifted or blank. The second callback comes after a drawn frame.
+        try:
+            at_edge = await self.answered(
+                self.page.evaluate(
+                    "()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{"
+                    "const last=document.documentElement.scrollHeight-innerHeight;"
+                    "r(last>1&&(scrollY<=0||scrollY>=last-1))})))"
+                )
+            )
+        except PlaywrightError:
+            return
+        if at_edge:
+            await asyncio.sleep(EDGE_BOUNCE_S)
+        else:
+            pass
 
     async def hold(self, keys: list[str], ms: int) -> None:
         check_hold_time(ms)

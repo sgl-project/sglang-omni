@@ -17,7 +17,7 @@ from gateway import server
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.requests import start_turn
+from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
@@ -2178,3 +2178,58 @@ def test_a_typed_request_names_its_model_calls_after_its_id(
             )
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("body", "outcome"),
+    [
+        ("return", "returned"),
+        ("raise", "raised"),
+        ("cancel", "cancelled"),
+        ("leave", "cancelled"),
+    ],
+)
+def test_a_model_call_records_how_it_ended(body: str, outcome: str) -> None:
+    """Only a call that returned was answered, so only its times bound the server's work."""
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def call() -> None:
+        start_turn(emit, "turn-a")
+        async with model_call("asr"):
+            if body == "raise":
+                raise httpx.ConnectError("refused")
+            elif body == "cancel":
+                await asyncio.Event().wait()
+            else:
+                pass
+
+    async def actions() -> AsyncIterator[str]:
+        """A step streams its actions from inside its call."""
+        start_turn(emit, "turn-a")
+        async with model_call("step"):
+            yield "unreadable"
+            yield "click"
+
+    async def run() -> None:
+        if body == "leave":
+            # The gateway stops reading after an action it cannot use.
+            stream = actions()
+            await anext(stream)
+            await stream.aclose()
+            return
+        else:
+            pass
+        task = asyncio.create_task(call())
+        await asyncio.sleep(0)
+        if body == "cancel":
+            task.cancel()
+        else:
+            pass
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    [event] = events
+    assert event["outcome"] == outcome
