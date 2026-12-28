@@ -51,7 +51,7 @@ go tool mygo build -skip-dmg      # build/darwin-arm64/Voxt SGLive.app
 git checkout mygo.json
 ```
 
-Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and sends nothing before Got it (`TestTaskToldOther`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Lab → Experiments opens both in System Settings.
+Before Tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model, and sends nothing before Got it (`TestTaskToldOther`). The Screen Recording and Accessibility permissions belong to the app that started the gateway, or to Voxt with `--client-screen`. Voxt learns which only when a task connects, so the settings show no state. Lab → Experiments opens both in System Settings. With `--client-screen`, Voxt checks its Screen Recording permission before it sends the words of a task. If it is missing, macOS asks the user for it (only once), and the task ends before it starts, with a card that says where to allow it (`TestSGLiveNeedsScreenRecording`).
 
 Both apps use the same data folder, and only one of them runs at a time. Sign with a fixed identity to keep the permissions after a rebuild ([development.md](development.md)).
 
@@ -82,7 +82,7 @@ Voxt for Mac can contain the gateway with a Python of its own, in `Contents/Reso
 | Voxt crashes | The gateway's input ends, so it ends itself. |
 | An update replaced Voxt on the disk | Starts nothing until Voxt is reopened (`TestSGLiveNeedsTheSameVoxt`). |
 
-To end the process, Voxt closes its standard input, sends SIGTERM after 5 seconds, and SIGKILL 2 seconds later (`TestGatewayIsKilled`). A new bar waits for the end of the old process.
+To end the process, Voxt closes its standard input, sends SIGTERM after 5 seconds, and SIGKILL 2 seconds later (`TestGatewayIsKilled`). On Windows, which has no SIGTERM, it ends the process after the 5 seconds (`TestGatewayIsKilledAtOnce`). A new bar waits for the end of the old process.
 
 **The notices.** What Voxt has to say about SGLive shows in the one voice panel: in a card or in Rewrite if one is open, and never in place of a recording (`TestSGLiveInTheVoicePanel`). Settings → SGLive and the page keep it in sight.
 
@@ -108,9 +108,9 @@ To end the process, Voxt closes its standard input, sends SIGTERM after 5 second
 
 **Network.** SGLive reaches its model through the proxy of the Mac, not through one set in Voxt, and so do both checks of the model (`TestSGLiveModelIsCheckedOnItsOwnWay`). It never uses a proxy for Voxt's own address on 127.0.0.1.
 
-**Permissions.** The gateway needs Accessibility, Screen Recording and Input Monitoring, and its microphone program needs Microphone. Before each start, Voxt has the gateway read the first three (`--permissions`), because macOS can judge it apart from Voxt. Voxt gets what is missing one by one, in the order Microphone, Accessibility, Screen Recording, Input Monitoring: macOS asks, Voxt names that permission in a notice and in Settings → SGLive, and reads it again every 2 seconds. Input Monitoring is last because Voxt can have it with Accessibility. If one is not there after 5 minutes, nothing starts, and Voxt names it (`TestSGLiveNeedsPermissions`).
+**Permissions.** The gateway needs Accessibility, Screen Recording and Input Monitoring, and its microphone program needs Microphone. Before each start, Voxt has the gateway read the first three (`--permissions`), because macOS can judge it apart from Voxt. Voxt gets what is missing one by one, in the order Microphone, Accessibility, Screen Recording, Input Monitoring: macOS asks, Voxt names that permission in a notice and in Settings → SGLive, and reads it again every 2 seconds. Input Monitoring is last because Voxt can have it with Accessibility. If one is not there after 5 minutes, nothing starts, and Voxt names it (`TestSGLiveNeedsPermissions`). Windows has only the microphone to ask about (`TestSGLiveNeedsOnlyTheMicrophone`).
 
-**Held keys.** The gateway releases what it holds when its input ends or on SIGTERM. After a crash or SIGKILL it cannot, so Voxt's helper does it: it follows the gateway's events while the process lives (`screen.follow` in [helper-protocol.md](helper-protocol.md), `TestSGLiveNewHelper`). A key that you hold yourself stays down.
+**Held keys.** The gateway releases what it holds when its input ends or on SIGTERM. After a crash or SIGKILL it cannot, so Voxt's helper does it: it follows the gateway's events while the process lives (`screen.follow` in [helper-protocol.md](helper-protocol.md), `TestSGLiveNewHelper`). A key that you hold yourself stays down. The helper on Windows does not have `screen.follow` yet, and the log says so at each start.
 
 Not checked yet on a real Mac: the real gateway and its bar, the permission dialogs, the events of the real gateway in the helper's tap, and sleep.
 
@@ -157,7 +157,7 @@ While it is open, SGLive remembers the conversation, so asking the same thing ag
 
 `sglive/bin/python3.12 -I -B -m gateway --permissions` prints which of the three macOS permissions Voxt has, for example `{"accessibility": true, "screen_recording": false, "input_monitoring": false}`. It only reads them and opens no dialog.
 
-On Windows `--supervised` works with `--client-screen`, and with `--desktop` but not `--native-client`. Voxt does not contain the gateway there yet. Windows has no SIGTERM, and `TerminateProcess` is like SIGKILL, so Voxt closes standard input and waits. A stuck gateway lets go of the mouse button before it exits with code 4. The gateway does not watch the keys behind Voxt there, so a shortcut of Voxt stops the task.
+On Windows `--supervised` works with `--client-screen`, and with `--desktop` but not `--native-client`. Voxt for Windows starts the gateway from `sglive\python.exe` in its folder, if it is there, with the arguments it uses on the Mac. No release contains it yet, and a gateway that refuses `--native-client` ends before its bar opens. Windows has no SIGTERM, and `TerminateProcess` is like SIGKILL, so Voxt closes standard input and waits. A stuck gateway lets go of the mouse button before it exits with code 4. The gateway does not watch the keys behind Voxt there, so a shortcut of Voxt stops the task.
 
 The bar and the microphone are programs of their own. They get no key and no token, not even in their environment. `scripts/build-sglive.sh` compiles the microphone program, `gateway/sglive-native-mic`, so the user's Mac needs no compiler. It signs it with the entitlement `com.apple.security.device.audio-input` (`scripts/sglive/microphone.entitlements`), which `mygo` keeps. macOS asks for the microphone in the name of Voxt, with the `NSMicrophoneUsageDescription` of `mygo.json`.
 

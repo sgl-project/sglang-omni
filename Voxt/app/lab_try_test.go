@@ -193,7 +193,7 @@ func TestLabInstructionsList(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.Dictionary.Notes = "NOTES IN FULL" })
 	a.navigate("/settings/transcribe")
 	frames(tt)
-	if has(tt, "NOTES IN FULL") || !has(tt, "Sent to the AI in this order, every time. Open one to read or change it.") {
+	if has(tt, "NOTES IN FULL") || !has(tt, "Sent to the LLM in this order, every time. Open one to read or change it.") {
 		t.Fatalf("at first: %q", tt.Texts())
 	}
 	click(t, tt, "Show the full text")

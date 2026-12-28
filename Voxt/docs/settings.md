@@ -155,9 +155,9 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepHistory` | bool | `true` | History and storage → Keep a history |
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
-| `privacy.sendWindow` | bool | `false` | a screenshot of the window you speak into goes with the text to a language model that reads images; needs Screen Recording; a model that takes no images gets the text alone | In this file only (legacy; no Settings switch) |
-| `privacy.sendClipboardImage` | bool | `false` | Rewrite sends the image you copied (⌘C) with what you said; copied text and copied files that are not images are not sent; with text selected only the text goes, unless `sendClipboardImageWithSelection` is on | In this file only (legacy; no Settings switch) |
-| `privacy.sendClipboardImageWithSelection` | bool | `false` | off so an image you copied earlier cannot take over a text rewrite | In this file only: Settings → How it works lists it once changed, and puts it back |
+| `privacy.sendWindow` | bool | `false` | Deprecated and ignored. No feature captures or attaches a window screenshot automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. Rewrite never reads the clipboard automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImageWithSelection` | bool | `false` | Deprecated and ignored. A selection's image is not attached to a Rewrite automatically | No effect; kept for older settings documents |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
 
@@ -539,7 +539,6 @@ These are only in the settings file: every setting taken out of the window is he
 |---|---|---|
 | `general.copyResult` | Also copy the result to the clipboard | `false` |
 | `general.closeToTray` | Keep running when the window closes | `true` |
-| `privacy.sendClipboardImageWithSelection` | Send selected text and a copied picture together | `false` |
 | `privacy.historySelection` | Programs that read the history also get the text you selected | `false` |
 | `history.keepCount` | Most entries kept for each feature | `0` (no limit); `50`, `100`, `300`, `500`, `1000` |
 | `models.llmWait` | Longest wait for the LLM service | `""` (Automatic); `<n>m` for 1–60 minutes, `none` |

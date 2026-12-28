@@ -11,6 +11,7 @@ from typing import Awaitable
 
 from gateway.config import settings
 from gateway.executor.actions import (
+    AIMED,
     DELETE,
     LEAVES,
     PLAN,
@@ -38,9 +39,11 @@ from gateway.executor.page_scripts import (
     INNERMOST_JS,
     LAYOUT_JS,
     MARK_CLICKABLE_LABELS_JS,
+    OPEN_SELECT_JS,
     PRESS_TARGET_JS,
     PRESSED_JS,
     PRESSES_BUTTON_JS,
+    READ_ICON_JS,
     SNAP_JS,
     TEXT_INPUTS,
 )
@@ -72,6 +75,10 @@ CHINESE_ROLE = re.compile(
 
 
 APPROVE_ALL = settings.approve_all
+
+
+class DropdownOpen(PlaywrightError):
+    """A pointer action could reach the page under a native dropdown."""
 
 
 class NeedlessMark(PlaywrightError):
@@ -404,12 +411,20 @@ class PageChecks:
             return (
                 risky
                 or checkout
-                or not first_click.get("target")
-                or not action.get("target")
+                or bool(first_click.get("target")) != bool(action.get("target"))
                 or not same_target(first_click, action)
             )
         else:
             return risky or checkout
+
+    async def read_icon(self, action: dict) -> JSHandle | None:
+        """The button at a click and its icon, to tell whether a button without a name is still the same one."""
+        element = await self.innermost(*self.pixel(action))
+        if element is None:
+            return None
+        icon = await element.evaluate_handle(READ_ICON_JS)
+        self.handles.append(icon)
+        return icon
 
     async def presses_checkout(self, action: dict, activates: bool) -> bool:
         """Whether the action presses a button of a checkout page, or Enter in a field of one, also in a frame."""
@@ -589,6 +604,46 @@ class PageChecks:
             except PlaywrightError:
                 return []
 
+    async def open_dropdown_position(self) -> str:
+        """The open dropdown in model coordinates. A button can open it without giving it focus."""
+        position = await self.answered(
+            self.read_pressed(
+                f"e=>{{const field=({OPEN_SELECT_JS})(e);"
+                "if(!field)return [];if(window!==top)return [true];"
+                "const rect=field.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;"
+                "return field.getRootNode().elementFromPoint(x,y)===field?[true,x,y]:[true]}"
+            )
+        )
+        if not position or position[0] is not True:
+            return ""
+        elif len(position) == 1:
+            # note (guoeho): A frame reports coordinates relative to itself. The model sees the whole page.
+            return "X Y"
+        else:
+            _, x, y = position
+            if self.pixel_coordinates:
+                return f"{round(x)} {round(y)}"
+            else:
+                width, height = self.image_size
+                return f"{round(x * 1000 / width)} {round(y * 1000 / height)}"
+
+    async def dropdown_blocks(self, action: dict, *, can_remind: bool = False) -> bool:
+        """Chromium can dispatch a click or a selection to the page behind a native picker."""
+        if (
+            DESKTOP
+            or action["action"] not in AIMED
+            or not await self.open_dropdown_position()
+        ):
+            return False
+        elif action["action"] == "select" and await self.answered(
+            self.read_pressed("e=>[!!e?.closest('select:open')]", *self.pixel(action))
+        ) == [True]:
+            return False
+        elif can_remind:
+            raise DropdownOpen("A dropdown was open.")
+        else:
+            return True
+
     async def allowed(
         self,
         action: dict,
@@ -608,6 +663,10 @@ class PageChecks:
         if CLIENT:
             # Note (Jiaxin Deng): the client judges the risk, asks the user and checks the target.
             return True
+        if await self.dropdown_blocks(action, can_remind=can_remind):
+            return False
+        else:
+            pass
         hits = await self.page.action_hits(target, action) if MACOS else ()
         risky_hit = next(
             (entry for entry in hits if entry and risky_control(entry[1])), None
@@ -794,6 +853,10 @@ class PageChecks:
         else:
             pass
         try:
+            if sensitive and await self.dropdown_blocks(action, can_remind=can_remind):
+                return False
+            else:
+                pass
             if pressed is not None and not await self.answered(
                 pressed.evaluate("same=>same()")
             ):
@@ -1090,7 +1153,16 @@ class PageChecks:
             await self.may_act.wait()
 
     def pixel(self, action: dict) -> tuple[float, float]:
+        width, height = self.image_size
+        x, y = action["x"], action["y"]
+        # The grid includes its bottom-right corner. DOM coordinates stop before width and height.
+        edge = (
+            1000 in (x, y)
+            and not DESKTOP
+            and STYLE != "tick"
+            and not self.pixel_coordinates
+        )
         return (
-            action["x"] / 1000 * self.image_size[0],
-            action["y"] / 1000 * self.image_size[1],
+            width - 1 if edge and x == 1000 else x / 1000 * width,
+            height - 1 if edge and y == 1000 else y / 1000 * height,
         )

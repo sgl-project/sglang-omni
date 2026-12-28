@@ -94,7 +94,9 @@ def stub_desktop(
         "Foundation": Mock(
             NSLocale=Mock(preferredLanguages=Mock(return_value=["en-US"]))
         ),
-        "DesktopPage": maybe_fail(stage == "desktop_page", "page", Mock()),
+        "DesktopPage": maybe_fail(
+            stage == "desktop_page", "page", Mock(stop_capture=AsyncMock())
+        ),
         "InputMonitor": maybe_fail(stage == "input_monitor", "mon", listeners[0]),
         "on_physical_input": maybe_fail(stage == "physical_input", "hook", listeners),
     }

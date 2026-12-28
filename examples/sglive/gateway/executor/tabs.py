@@ -83,7 +83,7 @@ class Tabs:
 
     def watch(self, context: BrowserContext) -> None:
         for page in self.pages:
-            page.on("crash", self.crashed.add)
+            page.on("crash", lambda crashed: self.crashed.add(crashed))
             page.on("framenavigated", self.navigated)
         context.on("page", self.add)
         context.on("dialog", self.close_dialog)

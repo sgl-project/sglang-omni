@@ -28,6 +28,10 @@ from resolve_ci_labels import (
     suggest_shared_code_targets,
     suggest_stage_targets,
 )
+from sglive_voxt_auto_merge import BLOCKING_LABELS as AUTO_MERGE_BLOCKING_LABELS
+from sglive_voxt_auto_merge import (
+    is_allowed_scope_path as is_sglive_voxt_auto_merge_path,
+)
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
 COMMENT_HEADER = f"{COMMENT_MARKER}\n### CI label recommendations"
@@ -48,6 +52,10 @@ WORKFLOWS_POLICY_HINT = (
     "`merge_group`), confirm it is allowlisted in repository Actions Policies before "
     "merging. Note that `pull_request_target` workflows execute the default branch copy "
     "during pull request runs."
+)
+SGLIVE_VOXT_AUTO_MERGE_HINT = (
+    "This pull request touches only SGLive / Voxt / MLX paths and will auto-merge "
+    "once approved and required checks pass (add the `do-not-merge` or `hold` label to opt out)."
 )
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
@@ -438,6 +446,12 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     changes_workflows = any(
         path.startswith(WORKFLOWS_PATH_PREFIX) for path in changed_paths
     )
+    eligible_for_auto_merge = (
+        len(changed_files) == pull_request["changed_files"]
+        and bool(changed_paths)
+        and all(is_sglive_voxt_auto_merge_path(path) for path in changed_paths)
+        and not ({label.lower() for label in labels} & AUTO_MERGE_BLOCKING_LABELS)
+    )
     if body is None and not own_comments and not changes_workflows:
         return
     elif body is None:
@@ -446,6 +460,10 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         pass
     if changes_workflows:
         body += f"\n\n{WORKFLOWS_POLICY_HINT}"
+    else:
+        pass
+    if eligible_for_auto_merge:
+        body += f"\n\n{SGLIVE_VOXT_AUTO_MERGE_HINT}"
     else:
         pass
     if any(path.startswith(DOCS_PATH_PREFIX) for path in changed_paths) and not any(

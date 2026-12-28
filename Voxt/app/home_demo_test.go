@@ -13,6 +13,8 @@ func TestHomeDemoActionControls(t *testing.T) {
 		want    []string
 	}{
 		{name: "share stats", fixture: "en/home-normal", steps: historySteps("Share"), want: []string{"openInsightsShare"}},
+		{name: "recent copy", fixture: "en/home-recent", steps: historySteps("Copy: Transcribe in Slack, 2 minutes ago"), want: []string{`copyHistoryText "The design review moves to Thursday."`}},
+		{name: "recent open", fixture: "en/home-recent", steps: []historyDemoStep{{label: "The design review moves to Thursday.", click: true}}, want: []string{"navigate /history", "openHistoryDetail slack"}},
 		{name: "add shortcut", fixture: "en/home-shortcut-missing", steps: historySteps("Add a shortcut to start"), want: []string{"addHomeShortcut"}},
 		{name: "first step", fixture: "en/home-normal", steps: historySteps("Add names you use: Open Dictionary"), want: []string{"startHomeStep dictionary"}},
 		{name: "hide the suggestion", fixture: "en/home-next", steps: historySteps("Not now"), want: []string{"hideHomeNext meetings"}},
@@ -76,7 +78,7 @@ func TestHomeDemoUsage(t *testing.T) {
 			t.Errorf("no %q in %q", text, tester.Texts())
 		}
 	}
-	for _, text := range []string{"Recent results", "Try it", "By feature", "Last 30 days", "Looking back", "View activity details", "Show overview", "Earlier weeks"} {
+	for _, text := range []string{"Recent results", "Try it", "By feature", "Last 30 days", "Looking back", "View activity details", "Show overview", "Earlier weeks", "30 days", "Latency"} {
 		if tester.HasText(text) {
 			t.Errorf("removed Home section %q is still visible", text)
 		}

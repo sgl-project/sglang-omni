@@ -385,7 +385,7 @@ func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
 	checkDefault := func() {
 		t.Helper()
 		track, err := a.meetingTrackASR(context.Background(), meeting.SourceSystem)
-		if err != nil || track.StreamReq.LiveResult {
+		if err != nil || track.StreamReq.LiveResult || !track.StreamReq.NoPauseFinal {
 			t.Errorf("inactive speaker model changed stream finalization: %+v %v", track.StreamReq, err)
 		}
 	}

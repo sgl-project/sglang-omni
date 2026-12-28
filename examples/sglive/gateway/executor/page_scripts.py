@@ -298,6 +298,16 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
+# The button a press would hit and its icon. The icon is null if the content does not show it (drawn by the button's own
+# class, a slot or a shadow root), or if a second press could submit a form twice.
+READ_ICON_JS = (
+    f"e=>{{{PRESSED_JS}const button=up(e,'{BUTTONS}');"
+    "if(!button||button.matches('a:not([role=button],[onclick])'))return {};"
+    "const hidden=[button,...button.querySelectorAll('*')].some(n=>n.localName==='slot'||n.shadowRoot);"
+    "const submits=button.form&&button.type==='submit';"
+    "return {button,icon:button.firstElementChild&&!hidden&&!submits?button.innerHTML:null}}"
+)
+SAME_ICON_JS = "(now,first)=>!now.button||now.icon!==null&&now.button===first?.button&&now.icon===first.icon"
 # A label around its dropdown contains the text of every option too. Many pages have only plain text before the dropdown.
 OWN_NAMES_JS = (
     "e=>[(()=>{let n=e;while(n&&n!==document.body){if(!n.previousSibling)n=n.parentNode;"
@@ -341,9 +351,23 @@ ON_AREA_JS = (
     "const area=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).find(n=>n&&big(n));"
     f"return !!area&&!up(e,'{BUTTONS},input,select,textarea,label')&&(area.contains(e)||!made(e))}})}}"
 )
-# Which of draw and hold the page needs. The names of buttons that show only a picture count as its words.
+# note (guoeho): :is() ignores unsupported selectors. A page can shadow CSS.supports.
+OPEN_SELECT_JS = (
+    "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
+    "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+# Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (
-    f"hold=>{{{BIG_JS}return [[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
+    f"([hold,clicked,selected])=>{{{BIG_JS}const e=({INNERMOST_JS})([]);"
+    f"const picker=e?.matches('iframe,frame')||({OPEN_SELECT_JS})(e);"
+    "const menu='select:enabled:not([multiple])',visible=s=>{if(s.size>1||s.closest('[inert],[aria-disabled=true i]')||"
+    "!s.checkVisibility?.({opacityProperty:true,visibilityProperty:true}))return false;"
+    "const r=s.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===s};"
+    "const field=document.activeElement;let count=0;"
+    "return [picker?'picker':(clicked&&field?.matches(menu)&&visible(field)&&"
+    "field.closest('dialog[open],[role=dialog],[role=alertdialog]')||selected&&"
+    "[...document.querySelectorAll(menu)].some(s=>visible(s)&&++count===2))&&'menu',"
+    "[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
     "RegExp(hold,'i').test(document.body?.innerText+' '+[...document.querySelectorAll('[aria-label],[title]')]"
     ".map(e=>(e.ariaLabel||'')+' '+e.title).join(' '))&&'hold']}"
 )

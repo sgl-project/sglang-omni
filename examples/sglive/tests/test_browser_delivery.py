@@ -196,3 +196,86 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(self.slow.task, 1)
             await asyncio.wait_for(pending, 1)
         self.assertNotIn(self.slow, self.gateway.clients)
+
+    async def test_tts_stop_skips_only_unsent_audio_for_that_reply(self) -> None:
+        await self.stall()
+        audio = {"type": "tts_audio", "speech_id": 1, "pcm": "old"}
+        front = {"type": "front_audio", "pcm": "front"}
+        done = {"type": "tts_done", "speech_id": 1}
+        newer = {"type": "tts_audio", "speech_id": 2, "pcm": "new"}
+        stop = {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"}
+        for event in (audio, front, audio, done, newer, stop):
+            await self.gateway.broadcast(event)
+            self.assertEqual(await asyncio.wait_for(self.fast.sent.get(), 1), event)
+        self.release.set()
+        await asyncio.wait_for(self.slow.sent.get(), 1)  # The frame in flight.
+        for event in (front, done, newer, stop):
+            self.assertEqual(await asyncio.wait_for(self.slow.sent.get(), 1), event)
+
+    async def test_tts_stop_releases_a_blocked_producer_before_the_write_finishes(
+        self,
+    ) -> None:
+        await self.stall()
+        audio = {"type": "tts_audio", "speech_id": 1, "pcm": "old"}
+        with patch("gateway.browser_sender.EVENT_HIGH_WATER", 3):
+            await self.gateway.broadcast(audio)
+            await self.gateway.broadcast(audio)
+            pending = asyncio.create_task(self.gateway.broadcast({"type": "done"}))
+            for event in (audio, audio, {"type": "done"}):
+                self.assertEqual(await asyncio.wait_for(self.fast.sent.get(), 1), event)
+            self.assertFalse(pending.done())
+            await asyncio.wait_for(
+                self.gateway.broadcast({"type": "tts_stop", "speech_id": 1}), 1
+            )
+            await asyncio.wait_for(pending, 1)
+        self.release.set()
+
+    async def test_stop_does_not_wait_for_a_browser_to_read_the_transcript(
+        self,
+    ) -> None:
+        """A slow viewer kept the active task running after another viewer saw the stop command."""
+        await self.stall()
+        audio = {"type": "tts_audio", "speech_id": 1, "pcm": "old"}
+        transcript = {"type": "user_text", "text": "Stop now", "partial": False}
+        active = self.gateway.task = asyncio.create_task(asyncio.Event().wait())
+        with patch("gateway.browser_sender.EVENT_HIGH_WATER", 2):
+            await self.gateway.broadcast(audio)
+            self.gateway.start_text("Stop now", 0)
+            for event in (audio, transcript):
+                self.assertEqual(await asyncio.wait_for(self.fast.sent.get(), 1), event)
+            try:
+                await asyncio.wait([active], timeout=1)
+                self.assertTrue(active.cancelled())
+            finally:
+                self.release.set()
+        stopped = await asyncio.wait_for(self.fast.sent.get(), 1)
+        self.assertEqual(stopped["type"], "stopped")
+        delivered = [await asyncio.wait_for(self.slow.sent.get(), 1) for _ in range(4)]
+        self.assertEqual(delivered[1:], [audio, transcript, stopped])
+
+    async def test_microphone_packet_cannot_replace_a_queued_stop(self) -> None:
+        """A sound arriving with a typed stop made the browser report the stop as ignored."""
+        active = self.gateway.task = asyncio.create_task(asyncio.Event().wait())
+        command = {"type": "text", "text": "Stop now", "id": "cancel"}
+        self.fast.incoming.put_nowait(
+            {"type": "websocket.receive", "text": json.dumps(command)}
+        )
+        first_pcm, second_pcm = b"\xd0\x07" * 2048, b"\x34\x08" * 2048
+        for socket, pcm in ((self.fast, first_pcm), (self.slow, second_pcm)):
+            socket.incoming.put_nowait({"type": "websocket.receive", "bytes": pcm})
+        self.release.set()
+        with patch.object(self.gateway, "start_connecting"):
+            first = await asyncio.wait_for(self.fast.sent.get(), 1)
+            self.assertEqual(first["type"], "user_text")
+            self.assertEqual(first["request"], "cancel")
+            events = [await asyncio.wait_for(self.fast.sent.get(), 1) for _ in range(3)]
+        self.assertTrue(active.cancelled())
+        self.assertCountEqual(
+            [event["type"] for event in events], ["speech_started", "stopped", "ended"]
+        )
+        self.assertEqual(
+            [event["request"] for event in events if event["type"] == "ended"],
+            ["cancel"],
+        )
+        self.assertEqual(len(self.gateway.speech), 2)
+        self.assertEqual(self.gateway.speech, [first_pcm, second_pcm])

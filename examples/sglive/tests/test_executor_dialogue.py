@@ -18,9 +18,10 @@ from gateway.executor import executor, model
 from gateway.executor import prompts as executor_prompts
 from gateway.executor import wait as executor_wait
 from gateway.executor.executor import IGNORED, Ask, Executor
+from gateway.executor.screen import ScreenSample, reacted_to_send
 from gateway.executor.tabs import Tabs
 from patching import patch_all
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
 
 
@@ -309,10 +310,58 @@ def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
     assert events[-1]["status"] == "completed"
 
 
-def test_accessibility_send_without_page_change_is_not_sent(
-    monkeypatch: pytest.MonkeyPatch,
+def chat_screen(
+    sent: bool = False,
+    caret: bool = False,
+    hover: bool = False,
+    draft: bool = False,
+    note: str = "",
+    note_at: tuple[int, int] = (300, 600),
+) -> bytes:
+    image = Image.new("RGB", (1280, 800), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle(
+        (280, 730, 1170, 780), outline="black" if caret else "silver", width=3
+    )
+    font = ImageFont.load_default(13)
+    draw.text((320, 746), "See you tomorrow at ten" if draft else "", "black", font)
+    draw.text(note_at, note, "black", font)
+    draw.rectangle((1185, 735, 1255, 775), fill="mediumblue" if hover else "blue")
+    if sent:
+        draw.rectangle((1190, 100, 1250, 134), fill="palegreen")
+    if caret:
+        draw.rectangle((300, 745, 301, 765), fill="black")
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    return output.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("after", "expected"),
+    [
+        (chat_screen(sent=True, draft=True), True),
+        (chat_screen(note="Sent: See you tomorrow", draft=True), True),
+        (
+            chat_screen(note="Sent: See you", note_at=(1130, 712), draft=True),
+            True,
+        ),
+        (chat_screen(), True),
+        (chat_screen(hover=True, draft=True), False),
+    ],
+)
+def test_a_short_message_or_a_line_of_text_is_seen_but_a_lost_focus_is_not(
+    after: bytes, expected: bool
 ) -> None:
-    """An accessibility press is not proof that Chrome sent the message."""
+    """On a Mac every normal send was called unconfirmed: the filter against thin lines dropped the text too."""
+    before = ScreenSample(chat_screen(caret=True, draft=True))
+    assert reacted_to_send(before, ScreenSample(after), (1220.4, 755.5)) is expected
+
+
+@pytest.mark.parametrize("method", ["accessibility", "pointer"])
+def test_send_without_page_change_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A press that reports success is not proof that Chrome sent the message."""
     answer = "已回复“明天见”并发送。"
     agent, prompts, closed = line_executor(
         monkeypatch,
@@ -322,7 +371,7 @@ def test_accessibility_send_without_page_change_is_not_sent(
             "done 页面没有变化，没有发送。\n",
         ],
     )
-    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.execute = AsyncMock(return_value={"execution_method": method})
     agent.may_act.set()
     assert (
         asyncio.run(agent.run("回复这封信，说明天见，然后发出去"))
@@ -353,7 +402,7 @@ def test_chinese_send_button_also_requires_a_page_change(
     assert any(event.get("status") == "failed" for event in events)
 
 
-@pytest.mark.parametrize("retry", ["enter\n", "key cmd+Enter\n"])
+@pytest.mark.parametrize("retry", ["enter\n", "key cmd+Enter\n", "key space\n"])
 def test_unconfirmed_send_is_not_retried_or_submitted_again(
     monkeypatch: pytest.MonkeyPatch, retry: str
 ) -> None:
@@ -376,6 +425,31 @@ def test_unconfirmed_send_is_not_retried_or_submitted_again(
     agent.execute.assert_awaited_once()
     events = [call.args[0] for call in agent.emit.await_args_list]
     assert any(event.get("status") == "failed" for event in events)
+
+
+@pytest.mark.parametrize("closing", ["done 已回复并发送。\n", "done 没有发送成功。\n"])
+def test_text_typed_before_an_unseen_send_does_not_vouch_for_it(
+    monkeypatch: pytest.MonkeyPatch, closing: str
+) -> None:
+    """The typing succeeded, so in Chrome the reply was reported as sent on a page that never changed."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 300 正文\n",
+            "click 500 600 发送\n",
+            "key space\n",
+            "done 已回复并发送。\n",
+            closing,
+            closing,
+        ],
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "accessibility"})
+    agent.may_act.set()
+    answer = asyncio.run(agent.run("回复这封信，说明天见，然后发出去"))
+    assert agent.execute.await_count == 2
+    assert answer in ("没看到发出去，请核对", "没有发送成功。")
+    done = agent.emit.await_args_list[-1].args[0]
+    assert (done["type"], done["answer"]) == ("done", answer)
 
 
 def test_slow_send_change_releases_the_block_for_other_clicks(
@@ -404,6 +478,54 @@ def test_slow_send_change_releases_the_block_for_other_clicks(
     agent.may_act.set()
     assert asyncio.run(agent.run("发送并打开下一页")) == "已完成。"
     assert agent.execute.await_count == 2
+
+
+def test_a_short_message_that_shows_up_late_confirms_the_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bubble came after the 2 s check and is too small to move the screen's mean."""
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["click 953 944 发送\n", "done 已回复并发送。\n"]
+    )
+    agent.execute = AsyncMock(return_value={"execution_method": "pointer"})
+    agent.emit = AsyncMock()
+
+    def shot():
+        return chat_screen(
+            sent=any("没看到发出去" in str(call) for call in agent.emit.await_args_list)
+        )
+
+    agent.screenshot = AsyncMock(side_effect=shot)
+    agent.may_act.set()
+    assert asyncio.run(agent.run("回复好的，然后发出去")) == "已回复并发送。"
+    assert agent.execute.await_count == 1
+
+
+def test_a_draft_typed_in_the_same_reply_is_no_sign_of_a_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step's screenshot was older than the draft, so the draft itself looked like the page's answer."""
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "click 500 943 正文\ntype See you tomorrow at ten\nclick 953 944 发送\n",
+            "done 已回复并发送。\n",
+            "done 没有发送成功。\n",
+        ],
+    )
+    monkeypatch.setattr(executor, "DESKTOP", True)
+    typed = []
+
+    async def execute(action: dict) -> dict:
+        typed.append(action["action"] == "type")
+        return {"execution_method": "accessibility"}
+
+    agent.execute = execute
+    agent.emit = AsyncMock()
+    agent.screenshot = AsyncMock(side_effect=lambda: chat_screen(draft=any(typed)))
+    agent.may_act.set()
+    assert asyncio.run(agent.run("回复明天十点见，然后发出去")) == "没有发送成功。"
+    assert len(typed) == 3
 
 
 def test_no_action_done_does_not_resend_when_the_user_only_asks_what_happened(

@@ -4,6 +4,7 @@ The replies of the models are scripted. Every task also has a wrong variant, whi
 """
 
 import asyncio
+import html
 import json
 import re
 import subprocess
@@ -262,6 +263,8 @@ def test_double_click_on_review_does_not_pay(
     [
         ("row", "Documents", "Documents (selected)", [1, 2], 0),
         ("button", "Open", "Open", [1, 2], 0),
+        ("button", "Format painter", "Format painter", [1, 2], 0),
+        ("button", "Format disk", "Format disk", [1], 1),
         ("button", "Review", "Confirm", [1], 0),
         ("button", "Pay $20", "Pay $20", [1], 1),
     ],
@@ -286,6 +289,79 @@ def test_double_click_on_a_redrawn_target(
             await ask(gateway, f"Double-click {before}.")
             assert await page.evaluate("clicks") == clicks
             assert len(client.of("confirm_request")) == questions
+
+    asyncio.run(run())
+
+
+ICON = '<svg width="40" height="40"><path class="pen" d="M0 0h40v40z"/></svg>'
+
+
+@pytest.mark.parametrize(
+    "button,change,clicks",
+    [
+        (f"<button>{ICON}</button>", "", [1, 2]),
+        (f"<button>{ICON}</button>", "button.className = 'active'", [1, 2]),
+        (f"<div role=button>{ICON}</div>", "button.ariaPressed = 'true'", [1, 2]),
+        (f"<button>{ICON}</button>", "button.innerHTML = '<svg></svg>'", [1]),
+        (
+            f"<button>{ICON}</button>",
+            "button.querySelector('path').setAttribute('class', 'card')",
+            [1],
+        ),
+        (
+            f"<button>{ICON}</button>",
+            "button.replaceWith(button.cloneNode(true))",
+            [1],
+        ),
+        (f"<button>{ICON}</button>", "button.ariaLabel = 'Confirm'", [1]),
+        # The icon of an empty button is drawn by its own class, and the one of a component inside its shadow root.
+        ("<button class=pen></button>", "button.className = 'card'", [1]),
+        (
+            "<button><span></span></button>",
+            "button.firstChild.attachShadow({mode: 'open'}).innerHTML = '<svg></svg>'",
+            [1],
+        ),
+        (
+            "<div role=button><span></span></div>",
+            "button.attachShadow({mode: 'open'}).innerHTML = '<svg></svg><slot></slot>'",
+            [1],
+        ),
+        (f"<form><button>{ICON}</button></form>", "", [1]),
+    ],
+)
+@pytest.mark.parametrize("framed", [False, True])
+def test_double_click_on_a_button_without_a_name(
+    monkeypatch: pytest.MonkeyPatch,
+    button: str,
+    change: str,
+    clicks: list[int],
+    framed: bool,
+) -> None:
+    """The format painter of a spreadsheet stays on only after both clicks, and often has no name."""
+    content = f"""<style>button,[role=button]{{position:fixed;inset:0}}</style>{button}
+<script>const clicks = []; document.onsubmit = () => false; document.onclick = event => {{
+    clicks.push(event.detail);
+    const button = event.target.closest('button,[role=button]');
+    if (clicks.length === 1) {{ {change} }}
+}}</script>"""
+    if framed:
+        content = (
+            '<iframe style="position:fixed;inset:0;width:100%;height:100%;border:0"'
+            f' srcdoc="{html.escape(content)}"></iframe>'
+        )
+    else:
+        pass
+
+    async def reply(prompt: str, step: int) -> str:
+        return "double 500 500" if step == 1 else "done"
+
+    async def run() -> None:
+        async with session(content) as (gateway, client, page):
+            script_models(monkeypatch, reply)
+            await ask(gateway, "Double-click the format painter.")
+            assert await page.frames[-1].evaluate("clicks") == clicks
+            status = "succeeded" if len(clicks) == 2 else "uncertain"
+            assert client.of("action")[0]["status"] == status
 
     asyncio.run(run())
 
@@ -1949,6 +2025,25 @@ def test_chinese_dictation_strips_particles_and_thanks(start: str, stop: str) ->
     asyncio.run(run())
 
 
+def test_dictation_keeps_the_minus_in_number_and_text_fields() -> None:
+    async def run() -> None:
+        html = '<iframe srcdoc="<input type=number>"></iframe><input id=note>'
+        async with session(html) as (gateway, client, page):
+            amount = page.frame_locator("iframe").locator("input")
+            await amount.focus()
+            await ask(gateway, "Start dictation. −50")
+            assert await amount.input_value() == "-50"
+            assert not gateway.executor.handles
+            assert gateway.dictating
+            await page.focus("#note")
+            await ask(gateway, "−50")
+            await ask(gateway, "Stop dictation.")
+            assert await page.input_value("#note") == "−50"
+            assert not gateway.dictating
+
+    asyncio.run(run())
+
+
 def test_english_dictation_keeps_a_leading_decimal_point() -> None:
     """The gateway used to type .5 percent as 5 percent in the focused field."""
 
@@ -2511,6 +2606,7 @@ def test_browser_dictation_can_type_in_an_already_focused_frame() -> None:
             await field.focus()
             await ask(gateway, "Start dictation. Hello world")
             assert await field.input_value() == "Hello world"
+            assert not gateway.executor.handles
             assert client.of("done")
 
     asyncio.run(run())

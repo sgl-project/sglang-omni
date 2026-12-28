@@ -16,7 +16,7 @@ from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patched, unfocused_page
+from patching import FakeObservation, patched, unfocused_page
 from PIL import Image
 
 LOOK = {"action": "look"}
@@ -367,6 +367,12 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_window_switch_while_routing_plans_on_the_new_window(self) -> None:
         desktop = Desktop()
+        desktop.screen_stream = MagicMock(generation=0)
+        desktop.dispatch_timing = {}
+        desktop.stop_capture = AsyncMock()
+        desktop.observation = lambda target, permission, current: FakeObservation(
+            desktop, target, permission
+        )
         self.gateway.tabs = Tabs([desktop])
         planned: list[Executor] = []
 
