@@ -319,6 +319,11 @@ ICON = '<svg width="40" height="40"><path class="pen" d="M0 0h40v40z"/></svg>'
             "button.firstChild.attachShadow({mode: 'open'}).innerHTML = '<svg></svg>'",
             [1],
         ),
+        (
+            "<div role=button><span></span></div>",
+            "button.attachShadow({mode: 'open'}).innerHTML = '<svg></svg><slot></slot>'",
+            [1],
+        ),
         (f"<form><button>{ICON}</button></form>", "", [1]),
     ],
 )

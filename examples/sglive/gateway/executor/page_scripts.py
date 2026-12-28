@@ -303,7 +303,7 @@ PRESSED_JS = (
 READ_ICON_JS = (
     f"e=>{{{PRESSED_JS}const button=up(e,'{BUTTONS}');"
     "if(!button||button.matches('a:not([role=button],[onclick])'))return {};"
-    "const hidden=[...button.querySelectorAll('*')].some(n=>n.localName==='slot'||n.shadowRoot);"
+    "const hidden=[button,...button.querySelectorAll('*')].some(n=>n.localName==='slot'||n.shadowRoot);"
     "const submits=button.form&&button.type==='submit';"
     "return {button,icon:button.firstElementChild&&!hidden&&!submits?button.innerHTML:null}}"
 )

@@ -965,9 +965,21 @@ class BrowserActions:
         page = self.page
         tab_generation = self.tabs.generation
         permission = self.may_act.generation
+
+        def interrupted() -> bool:
+            return (
+                page is not self.page
+                or tab_generation != self.tabs.generation
+                or self.stopped.is_set()
+                or not self.may_act.is_set()
+                or permission != self.may_act.generation
+            )
+
         first_icon = None
         with suppress(PlaywrightError):
             first_icon = await self.answered(self.read_icon(action))
+        if interrupted():
+            raise PlaywrightError("Interrupted before the click. Nothing was clicked.")
         yield
         # note (Songyi Li): Review order can put Pay under the pointer before the second press.
         second = {"action": "click", "x": action["x"], "y": action["y"]}
@@ -982,14 +994,7 @@ class BrowserActions:
                 )
         except PlaywrightError:
             risky = True
-        if (
-            risky
-            or page is not self.page
-            or tab_generation != self.tabs.generation
-            or self.stopped.is_set()
-            or not self.may_act.is_set()
-            or permission != self.may_act.generation
-        ):
+        if risky or interrupted():
             raise SecondClickSkipped(
                 "Clicked once. Skipped the second click. Check the screen before acting again."
             )

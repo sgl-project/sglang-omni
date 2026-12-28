@@ -22,7 +22,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import JSHandle, Page, async_playwright
 
 MAIL = """<form onsubmit="event.preventDefault();document.title='sent '+(++window.n)">
 <input id=to value=a@b.c><button id=send>Send</button></form><script>window.n=0</script>"""
@@ -601,6 +601,44 @@ def test_alt_arrow_edits_nested_text_without_navigating(content: str) -> None:
         assert not page.url.endswith("#editing")
 
     run_on_page(content, check)
+
+
+@pytest.mark.parametrize("interruption", ["pause", "pause and resume", "stop", "tab"])
+def test_an_interruption_before_a_double_click_presses_nothing(
+    monkeypatch: pytest.MonkeyPatch, interruption: str
+) -> None:
+    """Reading the icon can take a second, and a pause in that time did not stop the first click."""
+
+    async def check(page: Page) -> None:
+        other = await page.context.browser.new_page()
+        await other.set_content(await page.content())
+        runner = Executor("", "", Tabs([page, other]), no_events, decline)
+        runner.may_act.set()
+        read_icon = runner.read_icon
+
+        async def interrupt(action: dict) -> JSHandle | None:
+            icon = await read_icon(action)
+            if interruption == "stop":
+                runner.stopped.set()
+            elif interruption == "tab":
+                runner.tabs.select(1)
+            else:
+                runner.may_act.clear()
+            if interruption == "pause and resume":
+                runner.may_act.set()
+            return icon
+
+        monkeypatch.setattr(runner, "read_icon", interrupt)
+        with pytest.raises(PlaywrightError, match="Nothing was clicked"):
+            await runner.execute({"action": "double_click", "x": 500, "y": 500})
+        for tab in (page, other):
+            assert await tab.evaluate("clicks") == 0
+
+    run_on_page(
+        """<button style="position:fixed;inset:0"><svg></svg></button>
+<script>let clicks = 0; document.onclick = () => clicks++</script>""",
+        check,
+    )
 
 
 NESTED = {
