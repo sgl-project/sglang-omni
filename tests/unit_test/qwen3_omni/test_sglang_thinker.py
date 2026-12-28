@@ -4,7 +4,6 @@ precompile."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Protocol
 
@@ -21,6 +20,7 @@ from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe import fused_expert
 from sglang.srt.layers.moe.topk import StandardTopKOutput
 from sglang.srt.layers.moe.utils import MoeRunnerBackend
 from sglang.srt.layers.quantization.fp8 import Fp8Config
+from sglang.srt.layers.quantization.moe_wna16 import MoeWNA16Method
 from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod
 from sglang.srt.layers.rotary_embedding import get_rope
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
@@ -567,20 +567,38 @@ def test_thinker_routes_every_unquantized_moe_layer_through_the_shared_decode_ma
     assert wrapper.model.layers[1].mlp is dense_mlp
 
 
+class MoeForwardPass(Protocol):
+    def __call__(self, hidden_states: torch.Tensor, /) -> torch.Tensor | None: ...
+
+
 def thinker_with_moe(
     runner_backend: MoeRunnerBackend,
     w13_weight: torch.Tensor,
     w2_weight: torch.Tensor,
     top_k: int,
-    forward_normal: Callable[[torch.Tensor], torch.Tensor | None],
+    forward_normal: MoeForwardPass,
 ) -> Qwen3OmniThinkerForCausalLM:
     quant_method = object.__new__(UnquantizedFusedMoEMethod)
     quant_method.runner = SimpleNamespace(runner_backend=runner_backend)
+    return thinker_with_moe_experts(
+        SimpleNamespace(
+            quant_method=quant_method, w13_weight=w13_weight, w2_weight=w2_weight
+        ),
+        w13_weight,
+        top_k,
+        forward_normal,
+    )
+
+
+def thinker_with_moe_experts(
+    experts: SimpleNamespace,
+    lm_head_weight: torch.Tensor,
+    top_k: int,
+    forward_normal: MoeForwardPass,
+) -> Qwen3OmniThinkerForCausalLM:
     moe_block = object.__new__(Qwen3MoeSparseMoeBlock)
     torch.nn.Module.__init__(moe_block)
-    moe_block.experts = SimpleNamespace(
-        quant_method=quant_method, w13_weight=w13_weight, w2_weight=w2_weight
-    )
+    moe_block.experts = experts
     moe_block.forward_normal = forward_normal
     layer = object.__new__(Qwen3MoeDecoderLayer)
     torch.nn.Module.__init__(layer)
@@ -588,9 +606,9 @@ def thinker_with_moe(
     wrapper = object.__new__(Qwen3OmniThinkerForCausalLM)
     torch.nn.Module.__init__(wrapper)
     wrapper.model = SimpleNamespace(layers=[layer])
-    wrapper.lm_head = SimpleNamespace(weight=w13_weight)
+    wrapper.lm_head = SimpleNamespace(weight=lm_head_weight)
     wrapper.config = SimpleNamespace(
-        num_experts_per_tok=top_k, hidden_size=w13_weight.shape[2], vocab_size=64
+        num_experts_per_tok=top_k, hidden_size=lm_head_weight.shape[-1], vocab_size=64
     )
     return wrapper
 
@@ -609,6 +627,22 @@ def test_precompile_runs_no_moe_pass_on_a_backend_other_than_triton() -> None:
         wrapper.precompile_kernels_after_loading()
 
     assert token_counts == []
+
+
+def test_precompile_leaves_quantized_experts_without_plain_weights_untouched() -> None:
+    """Quantized expert layouts must bypass the unquantized MoE warmup."""
+    wrapper = thinker_with_moe_experts(
+        SimpleNamespace(
+            quant_method=object.__new__(MoeWNA16Method),
+            w13_qweight=torch.zeros(128, 16, 1, dtype=torch.int32),
+        ),
+        torch.zeros(64, 8, dtype=torch.bfloat16),
+        8,
+        lambda hidden: pytest.fail("quantized MoE warmup must not run"),
+    )
+
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
 
 
 def test_precompile_skips_moe_pass_when_expert_weights_are_on_cpu(
