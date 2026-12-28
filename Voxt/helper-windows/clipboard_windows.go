@@ -63,14 +63,16 @@ func snapshotClipboard() (*clipboardSnapshot, error) {
 
 func snapshotAndSetClipboard(text string, preserve bool) (*clipboardSnapshot, error) {
 	snapshot := &clipboardSnapshot{}
+	writeText := setClipboardText
 	if preserve {
+		writeText = setTemporaryClipboardText
 		var err error
 		snapshot, err = snapshotClipboard()
 		if err != nil {
 			return nil, err
 		}
 	}
-	if err := setClipboardText(text); err != nil {
+	if err := writeText(text); err != nil {
 		if preserve {
 			_ = snapshot.writeBack()
 			snapshot.discard()
