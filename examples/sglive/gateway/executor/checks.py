@@ -29,7 +29,7 @@ from gateway.executor.actions import (
     risky_control,
 )
 from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
-from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
+from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
     BUTTONS,
@@ -330,8 +330,8 @@ class PageChecks:
         )
         activates = presses_focused(action)
         # Note (Jiaxin Deng): the model reaches Send with Tab then Enter, which sent mail unconfirmed in the browser;
-        # on Windows without action_hits, the focused control's name is all there is to judge by.
-        if DESKTOP and (MACOS or not activates or hasattr(self.page, "action_hits")):
+        # on another desktop the focused control's name is all there is to judge by.
+        if DESKTOP and (MACOS or WINDOWS or not activates):
             return named
         elif (
             action["action"] not in ("click", "double_click", "drag", "long_press")
@@ -667,13 +667,13 @@ class PageChecks:
             return False
         else:
             pass
-        has_hits = MACOS or (DESKTOP and hasattr(self.page, "action_hits"))
+        has_hits = MACOS or WINDOWS
         hits = await self.page.action_hits(target, action) if has_hits else ()
         risky_hit = next(
             (entry for entry in hits if entry and risky_control(entry[1])), None
         )
         hit = risky_hit or next((entry for entry in hits if entry), None)
-        if not MACOS and hit:
+        if WINDOWS and hit:
             if hit[1]:
                 action["target"] = " ".join(hit[1].split())[:60]
             if getattr(hit[0], "disabled", False):
@@ -887,7 +887,6 @@ class PageChecks:
         if (
             has_hits
             and sensitive
-            and hasattr(self.page, "same_hits")
             and not self.page.same_hits(
                 target, hits, await self.page.action_hits(target, action)
             )
