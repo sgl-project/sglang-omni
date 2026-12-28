@@ -138,9 +138,6 @@ class SegmenterState:
 
         return [self.emit(is_final_segment=False)]
 
-    def buffer_token_count(self) -> int:
-        return self.token_count_fn(self.buffer) if self.buffer else 0
-
     def flush(self) -> list[TextSegment]:
         if not self.buffer:
             return []

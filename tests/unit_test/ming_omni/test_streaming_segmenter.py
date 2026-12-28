@@ -7,6 +7,8 @@ import threading
 import time
 from typing import Iterator
 
+import pytest
+
 from sglang_omni.models.ming_omni.components.streaming_segmenter import (
     MingStreamingSegmenterScheduler,
 )
@@ -151,6 +153,39 @@ def test_segmenter_handles_stream_arriving_before_payload():
     assert [uint8_tensor_to_text(m.data).strip() for m in streams] == ["Hi there."]
     assert all(m.data.numel() > 0 for m in streams)
     assert results[0].data.data["segment_count"] == 1
+
+
+def test_busy_inbox_does_not_starve_the_first_segment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unpunctuated segment never reached the talker while another request kept sending text."""
+    scheduler = MingStreamingSegmenterScheduler(
+        config=SegmenterConfig(first_segment_min_tokens=2, first_segment_max_wait_ms=20)
+    )
+    push_text_chunks(scheduler, "waiting", iter(["hello world"]))
+    push_text_chunks(scheduler, "busy", iter(["a", "b", "c", "d"]))
+    now_ms = 0
+    receive = scheduler.inbox.get
+
+    def receive_next(*, timeout: float) -> IncomingMessage:
+        nonlocal now_ms
+        if now_ms == 30:
+            scheduler.stop()
+        else:
+            assert scheduler.outbox.empty()
+        now_ms += 10
+        return receive(timeout=timeout)
+
+    monkeypatch.setattr(scheduler, "now_ms", lambda: now_ms)
+    monkeypatch.setattr(scheduler.inbox, "get", receive_next)
+    scheduler.start()
+
+    segment = scheduler.outbox.get_nowait()
+    assert segment.request_id == "waiting"
+    assert segment.target == TALKER_STREAM_STAGE
+    assert uint8_tensor_to_text(segment.data) == "hello world"
+    assert not segment.metadata["is_final_segment"]
+    assert scheduler.outbox.empty()
 
 
 def test_segmenter_first_segment_timeout_emits_before_punctuation():

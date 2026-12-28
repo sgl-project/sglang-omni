@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import queue as _queue_mod
 import time
+from collections import deque
 from dataclasses import dataclass
 
 from sglang_omni.models.ming_omni.components.streaming_text import (
@@ -36,6 +37,8 @@ from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 
 logger = logging.getLogger(__name__)
 
+INBOX_POLL_SECONDS = 0.1
+
 
 def default_token_count(text: str) -> int:
     # Whitespace tokens for English; codepoint length for CJK fallback.
@@ -51,7 +54,6 @@ class RequestState:
     finalized: bool = False
     aborted: bool = False
     segment_count: int = 0
-    first_text_ms: int | None = None
 
 
 class MingStreamingSegmenterScheduler:
@@ -77,6 +79,7 @@ class MingStreamingSegmenterScheduler:
         self.target_stage = target_stage
         self.running = False
         self.states: dict[str, RequestState] = {}
+        self.first_text_times: deque[tuple[str, int]] = deque()
 
     # ------------------------------------------------------------------ lifecycle
     def warm_up_serving_thread(self) -> None:
@@ -85,10 +88,10 @@ class MingStreamingSegmenterScheduler:
     def start(self) -> None:
         self.running = True
         while self.running:
+            timeout_seconds = self.tick_first_segment_timeouts()
             try:
-                msg = self.inbox.get(timeout=0.1)
+                msg = self.inbox.get(timeout=timeout_seconds)
             except _queue_mod.Empty:
-                self.tick_first_segment_timeouts()
                 continue
             try:
                 self.handle_message(msg)
@@ -175,15 +178,18 @@ class MingStreamingSegmenterScheduler:
         else:
             pass
         now_ms = self.now_ms()
-        if state.first_text_ms is None:
-            state.first_text_ms = now_ms
-        else:
-            pass
-
+        starts_buffer = state.segmenter.first_text_ms is None
         for segment in state.segmenter.push(text, now_ms=now_ms):
             self.emit_segment(request_id, segment)
             state.segment_count += 1
-            state.first_text_ms = None
+        if (
+            starts_buffer
+            and not state.segment_count
+            and self.config.first_segment_max_wait_ms
+        ):
+            self.first_text_times.append((request_id, now_ms))
+        else:
+            pass
 
     # ------------------------------------------------------------------ stream done
     def on_stream_done(self, msg: IncomingMessage) -> None:
@@ -200,29 +206,26 @@ class MingStreamingSegmenterScheduler:
             pass
 
     # ------------------------------------------------------------------ first-seg timer
-    def tick_first_segment_timeouts(self) -> None:
-        if not self.states:
-            return
-        else:
-            pass
-        now_ms = self.now_ms()
-        wait = self.config.first_segment_max_wait_ms
-        for request_id, state in list(self.states.items()):
-            if state.aborted or state.finalized or state.segment_count != 0:
-                continue
+    def tick_first_segment_timeouts(self) -> float:
+        """Emit due first segments and return the maximum inbox wait in seconds."""
+        # note (shichangs): All requests share one wait, so first text arrives in deadline order.
+        while self.first_text_times:
+            request_id, first_text_ms = self.first_text_times[0]
+            now_ms = self.now_ms()
+            remaining_ms = (
+                first_text_ms + self.config.first_segment_max_wait_ms - now_ms
+            )
+            if remaining_ms > 0:
+                return min(INBOX_POLL_SECONDS, remaining_ms / 1000)
             else:
-                pass
-            if state.first_text_ms is None:
-                continue
-            else:
-                pass
-            if now_ms - state.first_text_ms < wait:
-                continue
-            else:
-                pass
+                self.first_text_times.popleft()
+            state = self.states.get(request_id)
             if (
-                state.segmenter.buffer_token_count()
-                < self.config.first_segment_min_tokens
+                state is None
+                or state.aborted
+                or state.finalized
+                or state.segment_count
+                or state.segmenter.first_text_ms != first_text_ms
             ):
                 continue
             else:
@@ -230,7 +233,7 @@ class MingStreamingSegmenterScheduler:
             for segment in state.segmenter.push("", now_ms=now_ms):
                 self.emit_segment(request_id, segment)
                 state.segment_count += 1
-                state.first_text_ms = None
+        return INBOX_POLL_SECONDS
 
     # ------------------------------------------------------------------ finalize
     def finalize(self, request_id: str, state: RequestState) -> None:
