@@ -1700,14 +1700,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         give_up_answer = action.get("answer") or guessed
                         give_up = action["action"] == "ignore" or (
                             action["action"] == "done"
-                            and self.metrics
-                            and (
-                                last_note.startswith(("FAILED:", "NO EFFECT:"))
-                                or (
-                                    checked_done is not None
-                                    and bool(missing_rows(list_rows(self.last_reply)))
-                                )
-                            )
+                            and action.get("reason") == "gave_up"
                         )
                         if (
                             give_up
@@ -2528,7 +2521,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         last_screen_result = results[-1]
-                        last_note = history_parts(last_screen_result)[1]
                         last_screen_history_index = len(history) - 1
                         observed_wait_index = (
                             last_screen_history_index
@@ -2817,12 +2809,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         continue
                 else:
                     review = None
-                dump(
-                    "  did: "
-                    + "\n    ".join(
-                        results or [str(call) for call in calls] or ["(no command)"]
-                    )
-                )
+                dump("  did: " + "\n    ".join(results or calls or ["(no command)"]))
                 if not calls or self.has_refused:
                     if self.stopped.is_set():
                         return None
