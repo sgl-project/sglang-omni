@@ -15,7 +15,7 @@ from typing import Protocol
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
-    AREA_PLACE_JS,
+    AREA_PLACES_JS,
     CLICKED_CONTROL_JS,
     INNERMOST_JS,
     MARK_JS,
@@ -1048,11 +1048,12 @@ class BrowserActions:
             )
         if self.drawing_place is None and strokes:
             start = strokes[0][0]
-            place = await self.page.evaluate(AREA_PLACE_JS, start)
-            self.drawing_place = start, place
+            page, places = await self.page.evaluate(AREA_PLACES_JS, start)
+            self.drawing_place = start, page, places[0]
         elif self.drawing_place is not None:
-            start, place = self.drawing_place
-            if await self.page.evaluate(AREA_PLACE_JS, start) != place:
+            start, page, place = self.drawing_place
+            page_now, places = await self.page.evaluate(AREA_PLACES_JS, start)
+            if page_now != page or place not in places:
                 raise PlaywrightError(f"the page moved, so {missing}")
             else:
                 pass

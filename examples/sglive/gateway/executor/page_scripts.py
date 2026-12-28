@@ -351,10 +351,11 @@ OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
 )
-# The page and where such an area under a point is; another answer later means that the drawing has moved.
-AREA_PLACE_JS = (
-    f"p=>{{{BIG_JS}const area=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).find(n=>n&&big(n)),"
-    "r=area?.getBoundingClientRect();return [location.href,r&&[r.x,r.y,r.width,r.height]]}"
+# The document and where all such areas under a point are. The page may have moved if the first one is not among them later.
+# Note (Jiaxin Deng): whiteboards change the address and add a layer with each stroke, so neither means that the page moved.
+AREA_PLACES_JS = (
+    f"p=>{{{BIG_JS}const areas=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).filter(n=>n&&big(n));"
+    "return [performance.timeOrigin,areas.map(n=>n.getBoundingClientRect()).map(r=>[r.x,r.y,r.width,r.height])]}"
 )
 # Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (

@@ -191,6 +191,12 @@ def path_in(reply: str) -> str:
     return " ".join(SVG_PATH.findall(after_thinking(reply)) or SVG_PATH.findall(reply))
 
 
+def unsent(strokes: list[str], sent: list[str]) -> list[str]:
+    """The strokes to draw next: all of them if the ones already sent turned out to be thinking and not the answer."""
+    is_answer = strokes[: len(sent)] == sent
+    return strokes[len(sent) :] if is_answer else strokes
+
+
 class BrokenReply(ValueError):
     """The server ended a reply with an error; what came before it was acted on, and asking again can help."""
 
@@ -1213,7 +1219,7 @@ class ModelCalls:
         self, client: httpx.AsyncClient, image: str, text: str
     ) -> AsyncGenerator[str, None]:
         """The path in parts that each start with M, a part as soon as the model has begun the next."""
-        reply, sent = "", 0
+        reply, sent = "", []
         try:
             async with aclosing(
                 self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
@@ -1225,11 +1231,14 @@ class ModelCalls:
                         self.reasoning == "none" or self.last_reasoning
                     ):
                         written = STROKE_START.split(path_in(reply))[1:-1]
-                        if len(written) > sent:
-                            yield " ".join(written[sent:])
-                            sent = len(written)
+                        if rest := unsent(written, sent):
+                            yield " ".join(rest)
+                            sent = written
                     # Note (Jiaxin Deng): some servers ignore max_tokens, and a model that repeats itself then writes for a minute.
-                    if len(reply) > MAX_DRAWING_CHARS:
+                    if (
+                        len(reply) > MAX_DRAWING_CHARS
+                        and len(path_in(reply)) > MAX_DRAWING_CHARS
+                    ):
                         self.cut_off = True
                         break
         except (httpx.HTTPError, anthropic.APIError, BrokenReply, FilteredReply):
@@ -1239,8 +1248,7 @@ class ModelCalls:
                 # Part of the drawing is on the page, so this is a drawing to finish and not a request to repeat.
                 self.cut_off = True
         if not self.cut_off:
-            rest = STROKE_START.split(path_in(reply))[1 + sent :]
-            if rest:
+            if rest := unsent(STROKE_START.split(path_in(reply))[1:], sent):
                 yield " ".join(rest)
 
     def read_chunk(self, raw: str) -> list[str]:

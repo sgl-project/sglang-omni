@@ -705,3 +705,115 @@ def test_the_rest_is_not_drawn_on_a_page_that_moved(
         assert "the page moved, so the rest is missing" in prompts[-1]
 
     on_page(check)
+
+
+def test_a_page_that_changes_with_each_stroke_gets_the_whole_drawing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A whiteboard may save its state in the address and put each stroke in a layer of its own."""
+    go_on, prompts = written_slowly(
+        monkeypatch,
+        "Lines\nM 100 100 L 300 100 M 100 200",
+        " L 300 200 M 100 300 L 300 300",
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        await page.evaluate(
+            """addEventListener('pointerup', () => { location.hash = strokes.length;
+            document.body.insertAdjacentHTML('beforeend',
+            '<svg style="position:absolute;left:0;top:0;width:600px;height:400px"></svg>'); })"""
+        )
+        run = asyncio.create_task(gateway.executor.run("Draw lines"))
+        await page.wait_for_function("presses.length === 1", timeout=10000)
+        go_on.set()
+        await run
+        assert await page.evaluate("strokes.length") == 3
+        assert "FAILED" not in prompts[-1]
+
+    on_page(check)
+
+
+def test_no_stroke_is_lost_when_thinking_comes_against_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, _ = written_slowly(
+        monkeypatch,
+        "Try M 100 100 L 300 100 M 100 150",
+        " L 300 150</think>Lines\nM 100 300 L 300 300 M",
+        " 100 400 L 300 400",
+    )
+    go_on.set()
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        await gateway.executor.run("Draw lines")
+        strokes = await page.evaluate("strokes")
+        assert [stroke[0][1] for stroke in strokes][-2:] == [300, 400]
+
+    on_page(check)
+
+
+def test_long_thinking_does_not_count_as_a_long_drawing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("gateway.executor.model.MAX_DRAWING_CHARS", 60)
+    script(
+        monkeypatch,
+        "draw 500 450 a line",
+        "Where to put it? " * 20 + "</think>Line\nM 100 300 L 300 300",
+        "done",
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "low"
+        await gateway.executor.run("Draw a line")
+        assert await page.evaluate("strokes.length") == 1
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "later, message",
+    [
+        (" L 300 200 M 50 750 L 300 300", "a line starts on a button"),
+        (" L 300 200 M 100 300 L 1500 300", "the path leaves the screenshot"),
+    ],
+)
+def test_the_later_strokes_are_checked_like_the_first(
+    monkeypatch: pytest.MonkeyPatch, later: str, message: str
+) -> None:
+    go_on, prompts = written_slowly(
+        monkeypatch, "Lines\nM 100 100 L 300 100 M 100 200", later
+    )
+    go_on.set()
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        await gateway.executor.run("Draw lines")
+        assert await page.evaluate("[strokes.length, clicks]") == [2, 0]
+        assert message in prompts[-1] and "the rest is missing" in prompts[-1]
+
+    on_page(check)
+
+
+def test_a_stop_between_two_parts_leaves_the_rest_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, _ = written_slowly(
+        monkeypatch, "Lines\nM 100 100 L 300 100 M 100 200", " L 300 200"
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        run = asyncio.create_task(gateway.executor.run("Draw lines"))
+        await page.wait_for_function("presses.length === 1", timeout=10000)
+        gateway.executor.may_act.clear()
+        go_on.set()
+        await asyncio.sleep(0.3)
+        gateway.executor.stopped.set()
+        gateway.executor.may_act.set()
+        await run
+        assert await page.evaluate("strokes.length") == 1
+
+    on_page(check)
