@@ -118,7 +118,7 @@
   "Listening. The first words show up here": "正在听，说出的第一句话会显示在这里",
   "You asked": "你问",
   "Search this meeting": "搜索这场会议",
-  "Connect an AI service to get a summary and ask questions": "连接 AI 服务后，可以生成总结和提问",
+  "Connect an LLM service to get a summary and ask questions": "连接 LLM 服务后，可以生成总结和提问",
   "No summary yet": "还没有总结",
   "a question\u0004Ask": "提问",
   "Download MOSS-Transcribe-Diarize to tell the other speakers apart after a meeting": "下载 MOSS-Transcribe-Diarize，会后就能分清其他人谁在说话",

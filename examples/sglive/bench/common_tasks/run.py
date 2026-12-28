@@ -28,6 +28,7 @@ from common_tasks.core import (  # noqa: E402
     HERE,
     Env,
     Task,
+    action_text,
     digest,
     gateway_root,
     judge,
@@ -198,6 +199,10 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
         if has_image:
             kind = "prefill" if body.get("max_tokens") == 1 else "step"
         call = {"kind": kind, "model": body["model"], "started": time.perf_counter()}
+        if kind == "step" and isinstance(body.get("rid"), str):
+            call["rid"] = body["rid"]
+        else:
+            pass
         calls.append(call)
         try:
             response = await send(client, request, stream=stream, **options)
@@ -416,14 +421,9 @@ async def run_once(
 
 def action_line(event: dict) -> str:
     action = event["action"]
-    values = [
-        str(value)
-        for name, value in action.items()
-        if name not in ("target", "disabled") and value != ""
-    ]
     status = event.get("status", "succeeded")
     message = event.get("message") or ""
-    return " ".join(values) + (
+    return action_text(action) + (
         "" if status == "succeeded" else f"   {status.upper()}: {message}"
     )
 

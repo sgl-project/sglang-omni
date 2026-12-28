@@ -62,6 +62,10 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -
 
 PersonaPlex also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex).
 
+## Kyutai Moshi
+
+The ungated [Kyutai Moshi](moshi.md) base checkpoints (`kyutai/moshiko-pytorch-bf16` and `kyutai/moshika-pytorch-bf16`) are detected automatically and served on the same `session` and offline pipelines without a voice or role prompt. See the [Moshi Cookbook](moshi.md) for commands and framing differences.
+
 ## Request parameters
 
 | Parameter | Effect |

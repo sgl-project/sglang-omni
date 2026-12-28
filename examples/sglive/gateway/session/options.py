@@ -12,8 +12,11 @@ EXECUTOR_URL = settings.executor_base_url
 EXECUTOR_MODEL = settings.executor_model
 EXECUTOR_REASONING = settings.executor_reasoning or None
 # The screenshot executor can be a different model (for example claude-sonnet-5-5); the text router stays local.
-VISION_MODEL = settings.vision_model
-VISION_URL = settings.vision_base_url
+# note (luojiaxuan): in tick style every request goes to the tick policy's server.
+if settings.executor_style == "tick":
+    VISION_MODEL, VISION_URL = settings.tick_model, settings.tick_base_url
+else:
+    VISION_MODEL, VISION_URL = settings.vision_model, settings.vision_base_url
 VISION_REASONING = settings.vision_reasoning or None
 ASR_URL = settings.asr_base_url
 ASR_MODEL = settings.asr_model

@@ -81,6 +81,18 @@ func (g *Gateway) SetMode(t *testing.T, mode string) { g.write(t, "mode", mode) 
 // Allow sets what --permissions prints.
 func (g *Gateway) Allow(t *testing.T, printed string) { g.write(t, "permissions", printed) }
 
+// Probes counts permission-only gateway invocations.
+func (g *Gateway) Probes(t *testing.T) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(g.dir, "probes"))
+	if os.IsNotExist(err) {
+		return 0
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return len(data)
+}
+
 func (g *Gateway) write(t *testing.T, name, text string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(g.dir, name), []byte(text), 0o600); err != nil {
@@ -95,7 +107,7 @@ func (g *Gateway) Said(t *testing.T) []string {
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	return strings.Fields(string(data))
+	return strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' })
 }
 
 // ClickX is the user who closes the bar of the run.
@@ -162,6 +174,15 @@ func gateway(dir string) int {
 		return string(data)
 	}
 	if slices.Contains(os.Args, "--permissions") {
+		probes, err := os.OpenFile(filepath.Join(dir, "probes"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return 1
+		}
+		_, err = probes.WriteString("p")
+		_ = probes.Close()
+		if err != nil {
+			return 1
+		}
 		fmt.Println(read("permissions"))
 		return 0
 	}
@@ -234,7 +255,10 @@ func gateway(dir string) int {
 				return 0
 			}
 			note("said", line)
-			var command struct{ Mic, Hold, Stop *bool }
+			var command struct {
+				Mic, Hold *bool
+				StopOrMic *bool `json:"stop_or_mic"` // a task always runs, so the microphone stays as it is
+			}
 			if err := json.Unmarshal([]byte(line), &command); err != nil {
 				panic(err)
 			}
@@ -242,6 +266,8 @@ func gateway(dir string) int {
 				set(*command.Mic)
 			} else if command.Hold != nil {
 				held = *command.Hold
+			} else if command.StopOrMic != nil {
+				set(mic)
 			}
 		}
 	}

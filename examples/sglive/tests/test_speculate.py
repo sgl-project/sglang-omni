@@ -7,6 +7,7 @@ import os
 import time
 import unittest
 from dataclasses import dataclass
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -16,7 +17,7 @@ from gateway.executor.speculation import Speculation
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from patching import patched, unfocused_page
+from patching import FakeObservation, patched, unfocused_page
 from PIL import Image
 
 LOOK = {"action": "look"}
@@ -53,6 +54,11 @@ class Desktop:
 
     def __init__(self) -> None:
         self.window, self.injected = 1, []
+        self.screen_stream = SimpleNamespace(generation=0)
+        self.dispatch_timing = {}
+
+    def observation(self, target, permission, is_current):
+        return FakeObservation(self, target, permission)
 
     def foreground(self) -> Target:
         return Target(self.window)
@@ -367,6 +373,12 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_window_switch_while_routing_plans_on_the_new_window(self) -> None:
         desktop = Desktop()
+        desktop.screen_stream = MagicMock(generation=0)
+        desktop.dispatch_timing = {}
+        desktop.stop_capture = AsyncMock()
+        desktop.observation = lambda target, permission, current: FakeObservation(
+            desktop, target, permission
+        )
         self.gateway.tabs = Tabs([desktop])
         planned: list[Executor] = []
 

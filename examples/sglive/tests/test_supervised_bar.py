@@ -404,6 +404,36 @@ def test_escape_stops_a_task_during_a_hold(launch, is_swallowed: bool) -> None:
     assert gateway.process.poll() is None
 
 
+def test_another_shortcut_stops_a_task_instead_of_escape(launch) -> None:
+    gateway = launch()
+    gateway.begin()
+    gateway.send(stop_keys="F6")
+    wait_for(lambda: '"keys": "F6"' in gateway.read("bar.events"))
+    gateway.hold_a_key()
+    gateway.tell("keys.pipe", "escape")
+    time.sleep(0.5)
+    assert "task ended" not in gateway.read("gateway.log")
+    gateway.send(stop=True)
+    wait_for(lambda: gateway.read("gateway.log").count("task ended") == 1)
+    gateway.send(stop_keys="")
+    wait_for(lambda: '"keys": ""' in gateway.read("bar.events"))
+    gateway.hold_a_key()
+    gateway.tell("keys.pipe", "escape")
+    wait_for(lambda: gateway.read("gateway.log").count("task ended") == 2)
+
+
+def test_one_shortcut_stops_a_task_or_turns_on_the_microphone(launch) -> None:
+    gateway = launch()
+    gateway.begin()
+    gateway.hold_a_key()
+    gateway.send(stop_or_mic=True)
+    wait_for(lambda: "task ended" in gateway.read("gateway.log"))
+    wait_for(lambda: gateway.mics() == [False])
+    assert gateway.read("microphone.pid") == ""
+    gateway.send(stop_or_mic=True)
+    wait_for(lambda: gateway.mics() == [False, True])
+
+
 @pytest.mark.parametrize(
     ("modes", "action", "code"),
     [
