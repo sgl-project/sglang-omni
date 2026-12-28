@@ -91,7 +91,7 @@ from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 FISH_OMNI_ARCHITECTURE = "FishOmniModel"
 # The tower re-plans this backend's metadata for its first frame.
-ATTENTION_BACKEND = "triton"
+ATTENTION_BACKEND = "intel_amx" if current_platform.is_cpu() else "triton"
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
 DECODE_STEPS_BETWEEN_PREFILLS = 4
 
