@@ -325,6 +325,14 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
         )
         experts = moe.experts
+        if experts.w13_weight.device.type != "cuda":
+            logger.info(
+                f"Skipping Qwen3-Omni MoE kernel precompile because expert weights "
+                f"are on {experts.w13_weight.device}"
+            )
+            return
+        else:
+            pass
         if not (
             isinstance(experts.quant_method, UnquantizedFusedMoEMethod)
             and experts.quant_method.runner.runner_backend.is_triton()

@@ -611,6 +611,25 @@ def test_precompile_runs_no_moe_pass_on_a_backend_other_than_triton() -> None:
     assert token_counts == []
 
 
+def test_precompile_skips_moe_pass_when_expert_weights_are_on_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sglang_thinker_module, "max_prefill_buffer_tokens", lambda: 1)
+    token_counts = []
+    wrapper = thinker_with_moe(
+        MoeRunnerBackend.TRITON,
+        torch.zeros(128, 16, 8, dtype=torch.bfloat16),
+        torch.zeros(128, 8, 8, dtype=torch.bfloat16),
+        8,
+        lambda hidden: token_counts.append(hidden.shape[0]),
+    )
+
+    with get_context().override_server_args(sampling_backend="pytorch"):
+        wrapper.precompile_kernels_after_loading()
+
+    assert token_counts == []
+
+
 @pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 @pytest.mark.parametrize("sampling_backend", ["pytorch", "flashinfer"])
