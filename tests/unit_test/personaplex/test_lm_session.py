@@ -341,6 +341,19 @@ def test_an_empty_end_of_input_is_relayed_without_a_step():
     assert state.codes.shape == (0, 8) and state.text == ""
 
 
+def test_an_empty_end_from_another_session_node_is_relayed_without_a_step() -> None:
+    adapter = open_adapter()
+    unit = unit_payload(1, caller_codes(0), moshi=False)
+    audio = replace(unit_chunk(1), payload=unit.data, format=CALLER_FRAMES, eos=True)
+    end = replace(audio, duration_ms=0.0)
+
+    assert not adapter.prepare_unit(CALL, audio, unit).bypass_generation
+    assert adapter.prepare_unit(CALL, end, unit).bypass_generation
+    relayed = adapter.complete_without_generation(CALL, end, unit)
+    state = PersonaPlexState.from_dict(relayed.data)
+    assert state.codes.shape == (0, 8) and state.text == ""
+
+
 def test_a_session_with_invalid_sampling_fails_its_open():
     adapter = PersonaPlexSessionAdapter(
         vocab_size=32000, context_length=CONTEXT_LENGTH, tokenizer=PieceTokenizer()

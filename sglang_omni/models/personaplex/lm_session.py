@@ -26,7 +26,10 @@ from sglang_omni.models.personaplex.request_builders import (
     request_sampling,
     timeline_from_state,
 )
-from sglang_omni.models.personaplex.session_hooks import CALLER_FRAMES
+from sglang_omni.models.personaplex.session_hooks import (
+    CALLER_FRAMES,
+    is_empty_end_of_input,
+)
 from sglang_omni.models.personaplex.timeline import Timeline, no_codes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -95,7 +98,15 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
             payload.data = chunk.payload
         else:
             pass
-        return super().prepare_unit(session_identity, chunk, payload)
+        return ARSessionPreparation(bypass_generation=is_empty_end_of_input(chunk))
+
+    def complete_without_generation(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> StagePayload:
+        return self.finish_input(session_identity, payload)
 
     def flush(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
