@@ -313,11 +313,17 @@ class HaruWarmSessionPool:
         self.refill_task: asyncio.Task[None] | None = None
         self.refilling = False
         self.background_tasks: set[asyncio.Task[None]] = set()
+        self.closing_tasks: set[asyncio.Task[None]] = set()
         self.stopping = False
 
     def track_background_task(self, task: asyncio.Task[None]) -> None:
         self.background_tasks.add(task)
         task.add_done_callback(self.background_tasks.discard)
+
+    def track_closing_task(self, task: asyncio.Task[None]) -> None:
+        self.closing_tasks.add(task)
+        task.add_done_callback(self.closing_tasks.discard)
+        self.track_background_task(task)
 
     def new_adapter(self) -> HaruRealtimeAdapter:
         return HaruRealtimeAdapter(self.client, self.pipeline_config)
@@ -436,14 +442,17 @@ class HaruWarmSessionPool:
     async def invalidate_prepared(
         self, adapter: HaruRealtimeAdapter, limits: RuntimeLimits, *, expired: bool
     ) -> None:
+        close_task: asyncio.Task[None] | None = None
         async with self.lock:
             if self.prepared is not adapter:
                 return
             else:
                 pass
             self.prepared = None
+            close_task = asyncio.create_task(adapter.close())
+            self.track_closing_task(close_task)
         try:
-            await adapter.close()
+            await close_task
         except Exception:
             logger.warning(
                 "Failed to close invalidated Haru warm session", exc_info=True
@@ -468,9 +477,8 @@ class HaruWarmSessionPool:
         self, config: SessionConfiguration, fallback: HaruRealtimeAdapter
     ) -> HaruRealtimeAdapter:
         params = session_params(self.pipeline_config, config)
-        cancelled_refill: asyncio.Task[None] | None = None
-        wait_for_refill_cleanup = False
-        evicted: HaruRealtimeAdapter | None = None
+        evicted_close_task: asyncio.Task[None] | None = None
+        closing_to_wait: tuple[asyncio.Task[None], ...] = ()
         async with self.lock:
             if self.active >= self.pipeline_config.max_sessions:
                 raise SessionCapacityExhaustedError("Haru has no free session slots")
@@ -478,13 +486,13 @@ class HaruWarmSessionPool:
                 pass
             if self.refill_task is not None:
                 cancelled_refill = self.refill_task
-                wait_for_refill_cleanup = (
-                    self.refilling
-                    and self.active + 1 >= self.pipeline_config.max_sessions
-                )
+                was_refilling = self.refilling
                 self.refill_task = None
                 self.refilling = False
-                self.track_background_task(cancelled_refill)
+                if was_refilling:
+                    self.track_closing_task(cancelled_refill)
+                else:
+                    self.track_background_task(cancelled_refill)
                 cancelled_refill.cancel()
             else:
                 pass
@@ -502,22 +510,40 @@ class HaruWarmSessionPool:
                     return prepared
                 else:
                     pass
-                if not usable or self.active >= self.pipeline_config.max_sessions - 1:
-                    evicted = prepared
+                if (
+                    not usable
+                    or self.active + 1 + len(self.closing_tasks)
+                    >= self.pipeline_config.max_sessions
+                ):
                     self.prepared = None
+                    evicted_close_task = asyncio.create_task(prepared.close())
+                    self.track_closing_task(evicted_close_task)
                 else:
                     pass
+            else:
+                pass
+            reserved_slots = (
+                self.active
+                + 1
+                + (1 if self.prepared is not None else 0)
+                + len(self.closing_tasks)
+            )
+            if reserved_slots > self.pipeline_config.max_sessions:
+                closing_to_wait = tuple(self.closing_tasks)
             else:
                 pass
             self.active += 1
 
         try:
-            if evicted is not None:
-                await evicted.close()
+            if evicted_close_task is not None:
+                await evicted_close_task
             else:
                 pass
-            if cancelled_refill is not None and wait_for_refill_cleanup:
-                await asyncio.gather(cancelled_refill, return_exceptions=True)
+            other_closing = tuple(
+                task for task in closing_to_wait if task is not evicted_close_task
+            )
+            if other_closing:
+                await asyncio.gather(*other_closing, return_exceptions=True)
             else:
                 pass
         except BaseException:
@@ -546,17 +572,24 @@ class HaruWarmSessionPool:
                 await asyncio.sleep(delay)
             else:
                 pass
-            async with self.lock:
-                if (
-                    self.stopping
-                    or self.active != 0
-                    or self.prepared is not None
-                    or self.refill_task is not current_task
-                ):
-                    return
-                else:
-                    pass
-                self.refilling = True
+            while True:
+                async with self.lock:
+                    if (
+                        self.stopping
+                        or self.active != 0
+                        or self.prepared is not None
+                        or self.refill_task is not current_task
+                    ):
+                        return
+                    else:
+                        pass
+                    pending_closes = tuple(self.closing_tasks)
+                    if not pending_closes:
+                        self.refilling = True
+                        break
+                    else:
+                        pass
+                await asyncio.gather(*pending_closes, return_exceptions=True)
             async with asyncio.timeout(limits.session_update_timeout_s):
                 await self.prepare(limits)
         except asyncio.CancelledError:

@@ -708,3 +708,82 @@ async def test_cold_request_cancels_in_flight_refill_at_capacity(
         assert pool.prepared is None
     finally:
         await pool.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_two_concurrent_joins_during_refill_never_exceed_max_sessions(
+    reference_path: Path,
+) -> None:
+    """Reproduces the max_sessions=2 race where two joins arrive during refill."""
+    config = HaruPipelineConfig(
+        model_path="Haru-4B",
+        max_sessions=2,
+        warm_session_reference_wav=str(reference_path),
+        warm_session_refill_idle_s=0.001,
+    )
+    pool = HaruWarmSessionPool(Client(HaruSessionClient()), config)
+    limits = RuntimeLimits()
+    refill_started = asyncio.Event()
+    allow_refill_close = asyncio.Event()
+    codec_streams = [object(), object()]
+    peak_in_use = 0
+
+    def pop_stream() -> object:
+        nonlocal peak_in_use
+        stream = codec_streams.pop()
+        peak_in_use = max(peak_in_use, 2 - len(codec_streams))
+        return stream
+
+    async def slow_open_prepared(
+        open_limits: RuntimeLimits,
+    ) -> tuple[object, dict[str, object]]:
+        stream = pop_stream()
+        refill_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            await allow_refill_close.wait()
+            codec_streams.append(stream)
+            raise
+
+    pool.open_prepared = slow_open_prepared  # type: ignore[method-assign]
+    pool.active = 1
+    pool.release(limits)
+    refill_task = pool.refill_task
+    assert refill_task is not None
+
+    try:
+        await asyncio.wait_for(refill_started.wait(), timeout=2.0)
+        assert len(codec_streams) == 1
+
+        first = pool.new_adapter()
+        second = pool.new_adapter()
+        first.set_limits(limits)
+        second.set_limits(limits)
+
+        async def join(adapter):
+            claimed = await pool.acquire({}, adapter)
+            stream = pop_stream()
+            return claimed, stream
+
+        first_task = asyncio.create_task(join(first))
+        second_task = asyncio.create_task(join(second))
+
+        # First join proceeds immediately using the remaining free slot,
+        # while the second join waits for the cancelled refill to return its slot.
+        claimed_first, stream_first = await asyncio.wait_for(first_task, timeout=1.0)
+        assert claimed_first is first
+        assert len(codec_streams) == 0
+        await asyncio.sleep(0.02)
+        assert not second_task.done()
+
+        allow_refill_close.set()
+        claimed_second, stream_second = await asyncio.wait_for(second_task, timeout=1.0)
+        assert claimed_second is second
+        assert peak_in_use == 2
+        assert pool.active == 2
+        assert refill_task.cancelled()
+
+        codec_streams.extend((stream_first, stream_second))
+    finally:
+        await pool.shutdown()
