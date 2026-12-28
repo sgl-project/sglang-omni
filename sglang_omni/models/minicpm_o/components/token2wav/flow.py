@@ -126,11 +126,15 @@ class CausalConditionalCFM(torch.nn.Module):
         states: list[DiTState] | None = None,
         *,
         packed_valid_frames: int | None = None,
+        key_lengths: list[int] | None = None,
     ) -> tuple[torch.Tensor, list[DiTState] | None]:
         t = t_span[0].expand(x.size(0))
         dt = t_span[1] - t_span[0]
         assert self.inference_cfg_rate > 0, "inference_cfg_rate better > 0"
         paired_mask = torch.cat([mask, mask], dim=0)
+        paired_key_lengths = (
+            key_lengths + key_lengths if key_lengths is not None else None
+        )
         paired_mu = torch.cat([mu, torch.zeros_like(mu)], dim=0)
         paired_speaker_embeddings = torch.cat(
             [speaker_embeddings, torch.zeros_like(speaker_embeddings)], dim=0
@@ -218,6 +222,7 @@ class CausalConditionalCFM(torch.nn.Module):
                         paired_mel_conditioning,
                         packed_layout=packed_layout,
                         packed_graph=captured_packed,
+                        key_lengths=paired_key_lengths,
                     )
                 t = t + dt
                 if step < len(t_span) - 1:
@@ -243,6 +248,7 @@ class CausalConditionalCFM(torch.nn.Module):
         *,
         packed_layout: FixedPackedLayout | None = None,
         packed_graph: CapturedPackedDiTGraph | None = None,
+        key_lengths: list[int] | None = None,
     ) -> torch.Tensor:
         derivative = self.estimator.forward(
             torch.cat([x, x], dim=0),
@@ -253,6 +259,7 @@ class CausalConditionalCFM(torch.nn.Module):
             paired_mel_conditioning,
             packed_layout=packed_layout,
             packed_graph=packed_graph,
+            key_lengths=key_lengths,
         )
         conditional_derivative, unconditional_derivative = derivative.chunk(2, dim=0)
         guided_derivative = (
@@ -274,6 +281,7 @@ class CausalConditionalCFM(torch.nn.Module):
         noise_offsets: list[int] | None = None,
         *,
         packed_valid_frames: int | None = None,
+        key_lengths: list[int] | None = None,
     ) -> tuple[torch.Tensor, list[DiTState] | None]:
         if n_timesteps <= 0:
             raise ValueError("n_timesteps must be positive")
@@ -292,6 +300,7 @@ class CausalConditionalCFM(torch.nn.Module):
             mel_conditioning,
             states,
             packed_valid_frames=packed_valid_frames,
+            key_lengths=key_lengths,
         )
 
     def draw_noise(
@@ -652,19 +661,15 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
             prompt_frames = prompt_length * self.up_rate
             mel_conditioning[i, :prompt_frames] = prompt_mel[i, :prompt_frames]
         mel_conditioning = mel_conditioning.transpose(1, 2).contiguous()
-        packed_valid_frames = (
-            2
-            * sum(
-                min(
-                    (prompt_length + token_length) * self.up_rate,
-                    hidden_states.shape[1],
-                )
-                for prompt_length, token_length in zip(
-                    prompt_row_lengths, generated_row_lengths, strict=True
-                )
+        # Valid frames per row of frame_mask, from host-side lengths, computed once per call.
+        row_frame_counts = [
+            min((prompt_length + token_length) * self.up_rate, hidden_states.shape[1])
+            for prompt_length, token_length in zip(
+                prompt_row_lengths, generated_row_lengths, strict=True
             )
-            if len(generated_row_lengths) > 1
-            else None
+        ]
+        packed_valid_frames = (
+            2 * sum(row_frame_counts) if len(generated_row_lengths) > 1 else None
         )
         predicted_mel, _ = self.decoder.forward(
             mu=hidden_states.transpose(1, 2).contiguous(),
@@ -673,6 +678,7 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
             mel_conditioning=mel_conditioning,
             n_timesteps=n_timesteps,
             packed_valid_frames=packed_valid_frames,
+            key_lengths=row_frame_counts,
         )
         generated = [
             predicted_mel[

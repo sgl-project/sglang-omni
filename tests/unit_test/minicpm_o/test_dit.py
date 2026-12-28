@@ -11,7 +11,9 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+import torch.nn.functional as F
 
+from sglang_omni.models.minicpm_o.components.token2wav import dit as dit_module
 from sglang_omni.models.minicpm_o.components.token2wav.conformer_state import (
     AttentionState,
 )
@@ -431,3 +433,111 @@ def test_fused_streaming_qkv_shares_storage_and_reload(
     assert actual_state is not None and expected_state is not None
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(actual_state.history, expected_state.history)
+
+
+KEY_PADDING_HEADS = 2
+KEY_PADDING_HEAD_DIM = 16
+
+
+def right_padding_mask(lengths: list[int], padded_length: int) -> torch.Tensor:
+    return torch.arange(padded_length)[None, :] < torch.tensor(lengths)[:, None]
+
+
+class RecordedSdpa:
+    """Records whether each SDPA call carries a mask, then runs the real kernel."""
+
+    def __init__(self) -> None:
+        self.masked: list[bool] = []
+        self.original = F.scaled_dot_product_attention
+
+    def __call__(
+        self,
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+        dropout_p: float = 0.0,
+    ) -> torch.Tensor:
+        self.masked.append(attn_mask is not None)
+        return self.original(
+            query, key, value, attn_mask=attn_mask, dropout_p=dropout_p
+        )
+
+
+@pytest.mark.parametrize(
+    ("lengths", "calls"), [([7, 7, 7], 1), ([7, 3, 5, 1], 4), ([2, 9], 2)]
+)
+def test_key_lengths_attention_matches_the_mask_on_every_row(
+    monkeypatch: pytest.MonkeyPatch, lengths: list[int], calls: int
+) -> None:
+    torch.manual_seed(0)
+    padded_length = max(lengths) + 2
+    width = KEY_PADDING_HEADS * KEY_PADDING_HEAD_DIM
+    attention = Attention(
+        width, KEY_PADDING_HEADS, KEY_PADDING_HEAD_DIM, qkv_bias=True, qk_norm=True
+    )
+    attention = attention.double().eval()
+    hidden = torch.randn(len(lengths), padded_length, width, dtype=torch.float64)
+    mask = right_padding_mask(lengths, padded_length)[:, None, :]
+    recorded = RecordedSdpa()
+    monkeypatch.setattr(dit_module.F, "scaled_dot_product_attention", recorded)
+    with torch.inference_mode():
+        expected, _ = attention(hidden, mask)
+        actual, _ = attention(hidden, mask, key_lengths=lengths)
+    assert recorded.masked == [True] + [False] * calls
+    # Padded query rows are compared too: they attend to the valid keys as with the mask.
+    torch.testing.assert_close(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+def small_padded_dit(channels: int) -> DiT:
+    model = DiT(
+        in_channels=4 * channels,
+        out_channels=channels,
+        depth=2,
+        num_heads=KEY_PADDING_HEADS,
+        head_dim=KEY_PADDING_HEAD_DIM,
+        hidden_size=KEY_PADDING_HEADS * KEY_PADDING_HEAD_DIM,
+    )
+    for parameter in model.parameters():
+        torch.nn.init.normal_(parameter, std=0.2)
+    return model.double()
+
+
+def padded_dit_inputs(lengths: list[int], channels: int) -> tuple[torch.Tensor, ...]:
+    batch_size, padded_length = len(lengths), max(lengths)
+    mask = right_padding_mask(lengths, padded_length).unsqueeze(1).double()
+    noisy_mel, mu, conditioning = (
+        torch.randn(batch_size, channels, padded_length, dtype=torch.float64)
+        for _ in range(3)
+    )
+    speaker_embeddings = torch.randn(batch_size, channels, dtype=torch.float64)
+    timesteps = torch.rand(batch_size, dtype=torch.float64)
+    return noisy_mel, mask, mu, timesteps, speaker_embeddings, conditioning
+
+
+@pytest.mark.parametrize("lengths", [[5, 9, 3, 5, 9, 3], [9, 9]])
+def test_padded_dit_runs_key_lengths_unmasked_with_the_masked_result(
+    monkeypatch: pytest.MonkeyPatch, lengths: list[int]
+) -> None:
+    torch.manual_seed(0)
+    model = small_padded_dit(8).eval()
+    inputs = padded_dit_inputs(lengths, 8)
+    recorded = RecordedSdpa()
+    monkeypatch.setattr(dit_module.F, "scaled_dot_product_attention", recorded)
+    preference = {"unmasked": False}
+    monkeypatch.setattr(
+        dit_module.current_platform,
+        "prefers_unmasked_attention",
+        lambda: preference["unmasked"],
+    )
+    with torch.inference_mode():
+        masked = model(*inputs)
+        ignored = model(*inputs, key_lengths=lengths)
+        assert all(recorded.masked)
+        recorded.masked.clear()
+        preference["unmasked"] = True
+        unmasked = model(*inputs, key_lengths=lengths)
+    assert recorded.masked and not any(recorded.masked)
+    torch.testing.assert_close(ignored, masked, rtol=0, atol=0)
+    # Every frame, padded ones included, matches the masked computation.
+    torch.testing.assert_close(unmasked, masked, rtol=1e-10, atol=1e-10)

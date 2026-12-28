@@ -227,6 +227,13 @@ class OmniPlatform(DeviceMixin):
     def prepare_worker_process(self) -> None:
         """Run once in a freshly spawned stage worker, before model construction."""
 
+    def prefers_unmasked_attention(self) -> bool:
+        """Whether a key-padding mask is better run as unmasked SDPA calls over each row's valid keys.
+
+        True where the process's flash / fused SDPA kernels take no attention mask, so a masked call falls back to the math kernel, which materialises the score matrix.
+        """
+        return False
+
     def prepare_engine_runtime(self, sglang_bootstrap: ModuleType) -> None:
         """Run in an engine worker before it starts SGLang's parallel runtime from *sglang_bootstrap*."""
 

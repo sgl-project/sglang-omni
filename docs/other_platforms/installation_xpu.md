@@ -118,6 +118,16 @@ build reports `fatal error: sycl/sycl.hpp: No such file or directory`, point the
 export CPATH="$(python -c 'import sys; print(sys.prefix)')/include"
 ```
 
+### Attention kernel workaround (torch earlier than 2.16)
+
+The oneDNN bundled with torch earlier than 2.16 has a defect in the fused kernel behind torch's default XPU attention backend ([intel/torch-xpu-ops#5643](https://github.com/intel/torch-xpu-ops/issues/5643)). Half-precision `scaled_dot_product_attention` calls with 16 query rows return NaN or wrong values and write past their output buffer, so other tensors can be corrupted too. On such a torch, every stage process turns that backend off at startup and logs that SDPA uses flash or math attention instead. Unmasked half-precision calls then use the XPU flash kernel, and masked or float32 calls use math attention.
+
+Masked half-precision attention runs on math attention, which needs a temporary score buffer. The MiniCPM-o speech decoder (Token2Wav) avoids it: while the workaround is on, its right-padded batches run unmasked attention over each row's valid frames.
+
+- Only stage processes apply it. Child processes that a stage starts itself (`allow_child_processes`) keep the fused kernel.
+- From torch 2.16 the workaround is off.
+- `SGLANG_OMNI_XPU_FUSED_SDPA=1` keeps the fused kernel. Use it only with an older torch build whose oneDNN already has the fix.
+
 ### Qwen3-ASR (speech-to-text, single XPU)
 
 **Launch**

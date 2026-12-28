@@ -29,6 +29,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
     CapturedPackedDiTGraph,
     PackedDiTCudaGraphRunner,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_weight,
@@ -136,6 +137,7 @@ class Attention(torch.nn.Module):
         attn_mask: torch.Tensor | None,
         state: AttentionState | None = None,
         window: torch.Tensor | None = None,
+        key_lengths: list[int] | None = None,
     ) -> tuple[torch.Tensor, AttentionState | None]:
         """A window holds keys and values over [new frames, history] with the history already written; the new keys and values are written into its leading frames in place."""
         b, t, c = x.shape
@@ -170,17 +172,34 @@ class Attention(torch.nn.Module):
             next_state = AttentionState(history=torch.cat((k, v), dim=-1))
         else:
             next_state = None
-        if attn_mask is not None:
-            attn_mask = attn_mask.unsqueeze(1)
+        if key_lengths is not None:
+            # Row i sees only its first key_lengths[i] keys; query rows stay whole, so padded rows match the masked call.
+            assert window is None and state is None and not self.training
+            if len(set(key_lengths)) == 1:
+                valid_key_count = key_lengths[0]
+                x = F.scaled_dot_product_attention(
+                    q, k[:, :, :valid_key_count], v[:, :, :valid_key_count]
+                )
+            else:
+                x = torch.empty_like(q)
+                for row, valid_key_count in enumerate(key_lengths):
+                    x[row : row + 1] = F.scaled_dot_product_attention(
+                        q[row : row + 1],
+                        k[row : row + 1, :, :valid_key_count],
+                        v[row : row + 1, :, :valid_key_count],
+                    )
         else:
-            pass
-        x = F.scaled_dot_product_attention(
-            q,
-            k,
-            v,
-            attn_mask=attn_mask,
-            dropout_p=self.attn_drop.p if self.training else 0.0,
-        )
+            if attn_mask is not None:
+                attn_mask = attn_mask.unsqueeze(1)
+            else:
+                pass
+            x = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=attn_mask,
+                dropout_p=self.attn_drop.p if self.training else 0.0,
+            )
         x = x.transpose(1, 2).reshape(b, t, -1)
         x = self.proj(x)
         x = self.proj_drop(x)
@@ -478,6 +497,7 @@ class DiTBlock(nn.Module):
         convolution_state: ConvBlockState | None = None,
         attention_state: AttentionState | None = None,
         attention_window: torch.Tensor | None = None,
+        key_lengths: list[int] | None = None,
     ) -> tuple[torch.Tensor, ConvBlockState | None, AttentionState | None]:
         (
             shift_msa,
@@ -495,6 +515,7 @@ class DiTBlock(nn.Module):
             attn_mask,
             attention_state,
             attention_window,
+            key_lengths,
         )
         x = x + gate_msa * attention
         convolution, next_convolution_state = self.conv(
@@ -644,7 +665,9 @@ class DiT(nn.Module):
         *,
         packed_layout: FixedPackedLayout | None = None,
         packed_graph: CapturedPackedDiTGraph | None = None,
+        key_lengths: list[int] | None = None,
     ) -> torch.Tensor:
+        """key_lengths, when given, are the valid frames of each row of a right-padding mask, known on the host."""
         x, t = self.prepare_inputs(x, mu, t, speaker_embeddings, mel_conditioning)
         attn_mask = mask.bool()
         if (
@@ -666,9 +689,17 @@ class DiT(nn.Module):
                     )
                     x = self.forward_packed(projected, conditioning, sequence_lengths)
         else:
+            # Where masked SDPA falls back to the math kernel, the right padding runs as unmasked calls over each row's valid keys instead.
+            unmasked_key_lengths = (
+                key_lengths
+                if key_lengths is not None
+                and not self.training
+                and current_platform.prefers_unmasked_attention()
+                else None
+            )
             x = self.in_proj(x)
             for block in self.blocks:
-                x, _, _ = block(x, t, attn_mask)
+                x, _, _ = block(x, t, attn_mask, key_lengths=unmasked_key_lengths)
             x = self.final_layer(x, t).transpose(1, 2)
         return x
 
