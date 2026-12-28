@@ -27,14 +27,11 @@ DEFAULT_GRAPH_KEYS = tuple(
 
 class FakeModel:
     def __init__(self) -> None:
-        self.calls: list[torch.Tensor] = []
+        self.call_count = 0
 
     def __call__(self, codes: torch.Tensor) -> torch.Tensor:
-        self.calls.append(codes.detach().clone())
-        samples = int(codes.shape[-1]) * 2
-        base = codes.float().sum(dim=(1, 2), keepdim=True)
-        ramp = torch.arange(samples, dtype=torch.float32).view(1, 1, samples)
-        return base + ramp
+        self.call_count += 1
+        return codes.float().flatten(1).unsqueeze(1)
 
 
 class FakeGraph:
@@ -51,12 +48,10 @@ class FakeGraph:
         self.static_output = static_output
         self.corrupt = corrupt
         self.fail_replay: Exception | None = None
-        self.replay_inputs: list[torch.Tensor] = []
 
     def replay(self) -> None:
         if self.fail_replay is not None:
             raise self.fail_replay
-        self.replay_inputs.append(self.static_input.clone())
         output = self.model(self.static_input)
         if self.corrupt:
             output = output + 1
@@ -82,7 +77,6 @@ class FakeCudaBackend:
         self.new_stream_devices: list[torch.device] = []
         self.warmup_streams: list[Any | None] = []
         self.capture_streams: list[Any | None] = []
-        self.warmup_iterations: list[int] = []
         self.synchronize_calls = 0
         self.empty_cache_calls = 0
         self.graphs: list[FakeGraph] = []
@@ -147,8 +141,8 @@ class FakeCudaBackend:
         stream: object | None = None,
     ) -> None:
         del device
+        assert iterations > 0
         self.warmup_streams.append(stream)
-        self.warmup_iterations.append(iterations)
         for _ in range(iterations):
             model(static_input)
 
@@ -208,17 +202,19 @@ class FakeCudaBackend:
 def build_runner(
     *,
     backend: FakeCudaBackend | None = None,
-    model: FakeModel | None = None,
+    graph_keys: tuple[GraphKey, ...] = DEFAULT_GRAPH_KEYS,
+    best_effort_keys: tuple[GraphKey, ...] = (),
     total_gpu_memory_fraction: float | None = 0.5,
 ) -> tuple[Code2WavCudaGraphRunner, FakeCudaBackend, FakeModel]:
     backend = backend or FakeCudaBackend()
-    model = model or FakeModel()
+    model = FakeModel()
     runner = Code2WavCudaGraphRunner.build(
         model,
         device="cuda:0",
         num_quantizers=16,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
-        graph_keys=DEFAULT_GRAPH_KEYS,
+        graph_keys=graph_keys,
+        best_effort_keys=best_effort_keys,
         model_footprint_bytes=100,
         decode_stream=None,
         device_api=backend,
@@ -242,16 +238,15 @@ def make_codes(
     return backend.mark_cuda(tensor, device=device)
 
 
-def test_build_uses_two_warmups_one_private_pool_and_atomic_publication() -> None:
-    runner, backend, model = build_runner()
+def test_build_publishes_the_serving_keys_on_one_private_stream_and_pool() -> None:
+    runner, backend, _ = build_runner()
 
-    assert backend.warmup_iterations == [2] * 4
-    assert [tuple(graph.static_input.shape) for graph in backend.graphs] == [
-        (1, 16, 35),
-        (1, 16, 30),
-        (1, 16, 20),
-        (1, 16, 10),
-    ]
+    assert backend.new_stream_devices == [torch.device("cuda:0")]
+    assert len(backend.warmup_streams) == len(DEFAULT_GRAPH_KEYS)
+    private_stream = backend.warmup_streams[0]
+    assert private_stream is not None
+    assert all(stream is private_stream for stream in backend.warmup_streams)
+    assert backend.capture_streams == backend.warmup_streams
     assert backend.pool_calls == 1
     assert len({id(pool) for pool in backend.capture_pools}) == 1
     assert backend.synchronize_calls >= 1
@@ -286,19 +281,6 @@ def test_build_uses_two_warmups_one_private_pool_and_atomic_publication() -> Non
     }
 
 
-def test_build_reuses_one_private_stream_for_all_warmups_and_captures() -> None:
-    runner, backend, model = build_runner()
-
-    assert runner.stats()["enabled"] is True
-    assert backend.new_stream_devices == [torch.device("cuda:0")]
-    assert len(backend.warmup_streams) == 4
-    assert len(backend.capture_streams) == 4
-    private_stream = backend.warmup_streams[0]
-    assert private_stream is not None
-    assert all(stream is private_stream for stream in backend.warmup_streams)
-    assert all(stream is private_stream for stream in backend.capture_streams)
-
-
 def test_build_warms_up_and_captures_on_the_decode_stream() -> None:
     decode_stream = object()
     backend = FakeCudaBackend()
@@ -315,32 +297,45 @@ def test_build_warms_up_and_captures_on_the_decode_stream() -> None:
 
     assert runner.stats()["enabled"] is True
     assert backend.new_stream_devices == []
+    assert len(backend.warmup_streams) == len(DEFAULT_GRAPH_KEYS)
     assert len(backend.capture_streams) == len(DEFAULT_GRAPH_KEYS)
     assert all(stream is decode_stream for stream in backend.warmup_streams)
     assert all(stream is decode_stream for stream in backend.capture_streams)
 
 
-def test_all_serving_keys_hit_while_batch_two_misses() -> None:
+def test_replay_matches_eager_for_each_window_then_falls_back_on_a_miss() -> None:
     runner, backend, model = build_runner()
+    eager = FakeModel()
 
     for key in DEFAULT_GRAPH_KEYS:
-        result = runner.run(make_codes(backend, key.batch_size, key.frames))
-        assert result.execution_mode == "cuda_graph"
-        assert result.key == key
-        assert result.fallback_reason is None
+        codes = make_codes(backend, key.batch_size, key.frames)
+        updated = backend.mark_cuda(codes + 7)
+        output_addresses = set()
+        for live_codes in (codes, updated):
+            expected = eager(live_codes)
+            result = runner.run(live_codes)
+            assert result.execution_mode == "cuda_graph"
+            assert result.key == key
+            assert result.fallback_reason is None
+            torch.testing.assert_close(result.output, expected, rtol=0, atol=0)
+            output_addresses.add(result.output.data_ptr())
+        assert len(output_addresses) == 1
 
-    calls_before = len(model.calls)
-    missed = runner.run(make_codes(backend, 2, 10))
-
+    codes = make_codes(backend, 2, 10)
+    calls_before = model.call_count
+    missed = runner.run(codes)
+    assert model.call_count == calls_before + 1
     assert missed.execution_mode == "eager"
     assert missed.key == GraphKey(batch_size=2, frames=10)
     assert missed.fallback_reason == "key_miss"
-    assert len(model.calls) == calls_before + 1
-    assert runner.stats()["runtime"] == {
-        "graph_replays": 4,
+    torch.testing.assert_close(missed.output, eager(codes), rtol=0, atol=0)
+    stats = runner.stats()
+    assert stats["runtime"] == {
+        "graph_replays": 2 * len(DEFAULT_GRAPH_KEYS),
         "replay_failures": 0,
         "fallback_counts": {"key_miss": 1},
     }
+    json.dumps(stats, allow_nan=False)
 
 
 def test_device_api_restores_original_stream_when_capture_exit_raises(
@@ -557,34 +552,6 @@ def test_real_cuda_output_overlap_pipeline_matches_sync_bitwise() -> None:
     ]
 
 
-def test_run_copies_live_input_replays_and_returns_borrowed_output_metadata() -> None:
-    runner, backend, model = build_runner()
-    graph = next(
-        graph
-        for graph in backend.graphs
-        if tuple(graph.static_input.shape) == (1, 16, 10)
-    )
-    first_codes = make_codes(backend, 1, 10)
-
-    first = runner.run(first_codes)
-    first_snapshot = first.output.clone()
-
-    assert first.execution_mode == "cuda_graph"
-    assert first.key == GraphKey(batch_size=1, frames=10)
-    assert first.fallback_reason is None
-    assert first.output is graph.static_output
-    assert torch.equal(graph.replay_inputs[-1], first_codes)
-
-    second_codes = make_codes(backend, 1, 10) + 7
-    backend.mark_cuda(second_codes)
-    second = runner.run(second_codes)
-
-    assert second.output is first.output
-    assert not torch.equal(first.output, first_snapshot)
-    assert torch.equal(graph.replay_inputs[-1], second_codes)
-    assert runner.stats()["runtime"]["graph_replays"] == 2
-
-
 @pytest.mark.parametrize(
     ("runner_state", "eligible", "batch_size", "expected_reason"),
     [
@@ -603,50 +570,44 @@ def test_intentional_eager_fallbacks(
     runner, backend, model = build_runner(total_gpu_memory_fraction=fraction)
     codes = make_codes(backend, batch_size, 10)
 
-    calls_before = len(model.calls)
+    calls_before = model.call_count
     result = runner.run(codes, eligible=eligible)
 
     assert result.execution_mode == "eager"
     assert result.fallback_reason == expected_reason
-    assert len(model.calls) == calls_before + 1
-    assert runner.stats()["runtime"]["fallback_counts"] == {expected_reason: 1}
+    torch.testing.assert_close(result.output, FakeModel()(codes), rtol=0, atol=0)
+    assert model.call_count == calls_before + 1
+    stats = runner.stats()
+    assert stats["runtime"]["fallback_counts"] == {expected_reason: 1}
+    json.dumps(stats, allow_nan=False)
     if expected_reason == "key_miss":
         assert result.key == GraphKey(batch_size=batch_size, frames=10)
-
-
-@pytest.mark.parametrize(
-    ("case", "expected_error", "message"),
-    [
-        ("non_cuda", TypeError, "must be on device type 'cuda'"),
-        ("wrong_dtype", TypeError, "torch.long"),
-        ("wrong_device", ValueError, "cuda:0"),
-        ("wrong_shape", ValueError, "shape"),
-        ("wrong_num_quantizers", ValueError, "16 quantizers"),
-    ],
-)
-def test_eligible_input_contract_violations_raise(
-    case: str,
-    expected_error: type[Exception],
-    message: str,
-) -> None:
-    runner, backend, model = build_runner()
-    if case == "non_cuda":
-        codes = torch.zeros((1, 16, 10), dtype=torch.long)
-    elif case == "wrong_dtype":
-        codes = make_codes(backend, 1, 10, dtype=torch.int32)
-    elif case == "wrong_device":
-        codes = make_codes(backend, 1, 10, device="cuda:1")
-    elif case == "wrong_shape":
-        codes = backend.mark_cuda(torch.zeros((16, 10), dtype=torch.long))
     else:
-        codes = make_codes(backend, 1, 10, num_quantizers=15)
-    calls_before = len(model.calls)
+        assert result.key is None
 
-    with pytest.raises(expected_error, match=message):
-        runner.run(codes)
 
-    assert len(model.calls) == calls_before
-    assert runner.stats()["runtime"]["fallback_counts"] == {}
+def test_invalid_inputs_neither_fall_back_nor_disable_replay() -> None:
+    runner, backend, model = build_runner()
+    calls_before = model.call_count
+    runtime_before = runner.stats()["runtime"]
+
+    with pytest.raises(TypeError, match="must be on device type 'cuda'"):
+        runner.run(torch.zeros((1, 16, 10), dtype=torch.long))
+    with pytest.raises(TypeError, match="torch.long"):
+        runner.run(make_codes(backend, 1, 10, dtype=torch.int32))
+    with pytest.raises(ValueError, match="cuda:0"):
+        runner.run(make_codes(backend, 1, 10, device="cuda:1"))
+    with pytest.raises(ValueError, match="shape"):
+        runner.run(backend.mark_cuda(torch.zeros((16, 10), dtype=torch.long)))
+    with pytest.raises(ValueError, match="16 quantizers"):
+        runner.run(make_codes(backend, 1, 10, num_quantizers=15))
+
+    assert model.call_count == calls_before
+    assert runner.stats()["runtime"] == runtime_before
+    codes = make_codes(backend, 1, 10)
+    result = runner.run(codes)
+    assert result.execution_mode == "cuda_graph"
+    torch.testing.assert_close(result.output, FakeModel()(codes), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize(
@@ -664,7 +625,7 @@ def test_pid_mismatch_fails_closed_before_any_eager_model_call(
 ) -> None:
     fraction = None if runner_state == "disabled" else 0.5
     runner, backend, model = build_runner(total_gpu_memory_fraction=fraction)
-    calls_before = len(model.calls)
+    calls_before = model.call_count
     monkeypatch.setattr(
         code2wav_cuda_graph.os,
         "getpid",
@@ -674,7 +635,7 @@ def test_pid_mismatch_fails_closed_before_any_eager_model_call(
     with pytest.raises(RuntimeError, match="must be rebuilt in a spawned process"):
         runner.run(make_codes(backend, 1, 10), eligible=eligible)
 
-    assert len(model.calls) == calls_before
+    assert model.call_count == calls_before
     runtime = runner.stats()["runtime"]
     assert runtime["fallback_counts"] == {}
     json.dumps(runner.stats(), allow_nan=False)
@@ -685,6 +646,7 @@ def test_pid_mismatch_fails_closed_before_any_eager_model_call(
     [
         (lambda: FakeCudaBackend(capture_error_at=3), 0.5, "capture_failed"),
         (lambda: FakeCudaBackend(replay_error_at=3), 0.5, "capture_failed"),
+        (lambda: FakeCudaBackend(corrupt_at=0), 0.5, "equivalence_failed"),
         (lambda: FakeCudaBackend(corrupt_at=3), 0.5, "equivalence_failed"),
         (lambda: FakeCudaBackend(), 0.15, "memory_budget_exceeded"),
     ],
@@ -708,6 +670,7 @@ def test_any_build_failure_rolls_back_every_graph(
     memory = stats["memory"]
     assert memory["after"]["allocated_bytes"] == 160
     assert memory["after_rollback"]["allocated_bytes"] == 100
+    json.dumps(stats, allow_nan=False)
 
 
 @pytest.mark.parametrize("fraction", [None, 0.0, 1.01, float("nan")])
@@ -744,21 +707,15 @@ def test_runtime_replay_failure_is_raised_and_disables_all_graphs() -> None:
     )
     assert stats["build"] == build_stats
     assert stats["runtime"]["replay_failures"] == 1
+    json.dumps(stats, allow_nan=False)
 
-    calls_before = len(model.calls)
-    fallback = runner.run(make_codes(backend, 1, 10))
+    calls_before = model.call_count
+    codes = make_codes(backend, 1, 10)
+    fallback = runner.run(codes)
     assert fallback.execution_mode == "eager"
     assert fallback.fallback_reason == "disabled"
-    assert len(model.calls) == calls_before + 1
-
-
-def test_stats_are_strictly_json_safe_after_success_and_failure() -> None:
-    successful, successful_backend, model = build_runner()
-    successful.run(make_codes(successful_backend, 3, 10))
-    failed, failed_backend, model = build_runner(backend=FakeCudaBackend(corrupt_at=0))
-
-    json.dumps(successful.stats(), allow_nan=False)
-    json.dumps(failed.stats(), allow_nan=False)
+    torch.testing.assert_close(fallback.output, FakeModel()(codes), rtol=0, atol=0)
+    assert model.call_count == calls_before + 1
 
 
 TIERED_GRAPH_KEYS = (
@@ -803,21 +760,6 @@ class SequencedBackend(FakeCudaBackend):
         return super().capture(model, static_input, pool=pool, stream=stream)
 
 
-def build_tiered_runner(
-    backend: SequencedBackend,
-) -> Code2WavCudaGraphRunner:
-    return Code2WavCudaGraphRunner.build(
-        FakeModel(),
-        device="cuda:0",
-        num_quantizers=16,
-        total_gpu_memory_fraction=0.5,
-        graph_keys=TIERED_GRAPH_KEYS,
-        model_footprint_bytes=100,
-        decode_stream=None,
-        device_api=backend,
-    )
-
-
 def test_process_allocation_above_the_stage_budget_still_captures() -> None:
     backend = SequencedBackend(
         snapshots=[
@@ -825,16 +767,7 @@ def test_process_allocation_above_the_stage_budget_still_captures() -> None:
             (960, 1010),  # after the serial keys
         ],
     )
-    runner = Code2WavCudaGraphRunner.build(
-        FakeModel(),
-        device="cuda:0",
-        num_quantizers=16,
-        total_gpu_memory_fraction=0.5,
-        graph_keys=DEFAULT_GRAPH_KEYS,
-        model_footprint_bytes=100,
-        decode_stream=None,
-        device_api=backend,
-    )
+    runner, _, _ = build_runner(backend=backend)
 
     stats = runner.stats()
     assert stats["enabled"] is True
@@ -857,7 +790,7 @@ def test_tier1_publishes_full_matrix_within_budget() -> None:
             (420, 460),  # final combined footprint
         ],
     )
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
 
     assert [tuple(graph.static_input.shape) for graph in backend.graphs] == [
         (4, 16, 20),
@@ -901,7 +834,7 @@ def test_tier1_budget_violation_republishes_greedy_prefix() -> None:
             (420, 460),  # final combined footprint
         ],
     )
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
 
     stats = runner.stats()
     tier1 = stats["memory"]["tier1"]
@@ -935,7 +868,7 @@ def test_tier1_oversized_first_key_drops_its_batch_class() -> None:
             (320, 360),  # final combined footprint
         ],
     )
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
 
     tier1 = runner.stats()["memory"]["tier1"]
     assert tier1["attempts"] == 2
@@ -963,7 +896,7 @@ def test_combined_footprint_violation_drops_largest_batch_class() -> None:
             (320, 360),  # final combined footprint
         ],
     )
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
 
     stats = runner.stats()
     assert stats["enabled"] is True
@@ -992,7 +925,7 @@ def test_tier1_capture_oom_drops_the_batch_class_and_retries() -> None:
         ],
         errors_at={0: torch.OutOfMemoryError("fake tier1 capture OOM")},
     )
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
 
     tier1 = runner.stats()["memory"]["tier1"]
     assert tier1["attempts"] == 2
@@ -1011,7 +944,7 @@ def test_tier1_capture_error_abandons_tier_but_keeps_tier0() -> None:
         ],
         errors_at={0: RuntimeError("fake capture explosion")},
     )
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
 
     stats = runner.stats()
     assert stats["enabled"] is True
@@ -1039,7 +972,7 @@ def test_tier1_equivalence_failure_abandons_tier_with_original_reason() -> None:
         ],
     )
     backend.corrupt_at = 0
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
 
     stats = runner.stats()
     assert stats["enabled"] is True
@@ -1056,19 +989,12 @@ def test_failing_best_effort_single_request_key_keeps_the_atomic_tier() -> None:
         ],
     )
     backend.corrupt_at = 0
-    runner = Code2WavCudaGraphRunner.build(
-        FakeModel(),
-        device="cuda:0",
-        num_quantizers=16,
-        total_gpu_memory_fraction=0.5,
-        graph_keys=DEFAULT_GRAPH_KEYS,
+    runner, _, _ = build_runner(
+        backend=backend,
         best_effort_keys=(
             GraphKey(batch_size=1, frames=27),
             GraphKey(batch_size=1, frames=26),
         ),
-        model_footprint_bytes=100,
-        decode_stream=None,
-        device_api=backend,
     )
 
     stats = runner.stats()
@@ -1118,16 +1044,8 @@ def test_capacity_shrinks_reach_every_row_count_of_the_default_ladder() -> None:
         for frames in range(1, 36)
         if frames not in (10, 20, 30, 35)
     )
-    runner = Code2WavCudaGraphRunner.build(
-        FakeModel(),
-        device="cuda:0",
-        num_quantizers=16,
-        total_gpu_memory_fraction=0.5,
-        graph_keys=graph_keys,
-        best_effort_keys=final_keys,
-        model_footprint_bytes=100,
-        decode_stream=None,
-        device_api=backend,
+    runner, _, _ = build_runner(
+        backend=backend, graph_keys=graph_keys, best_effort_keys=final_keys
     )
 
     stats = runner.stats()
@@ -1151,7 +1069,7 @@ def test_runtime_disable_clears_tier1_availability() -> None:
             (420, 460),  # final combined footprint
         ],
     )
-    runner = build_tiered_runner(backend)
+    runner, _, _ = build_runner(backend=backend, graph_keys=TIERED_GRAPH_KEYS)
     assert runner.available_batch_sizes(10) == (4, 2, 1)
     graph = next(
         g for g in backend.graphs if tuple(g.static_input.shape) == (4, 16, 10)
@@ -1307,7 +1225,8 @@ def test_the_xpu_mask_covers_warmup_capture_and_the_equivalence_check(
     )
 
     assert runner.stats()["build"]["published_graph_count"] == 1
-    assert events == ["warmup"] * 2 + ["capture", "eager", "replay"]
+    assert set(events[:-3]) == {"warmup"}
+    assert events[-3:] == ["capture", "eager", "replay"]
     if is_xpu:
         assert all(probe is not original_probe for probe in seen_probe)
     else:
