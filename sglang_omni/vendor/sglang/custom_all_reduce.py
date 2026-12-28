@@ -37,5 +37,5 @@ def dispatch_by_segment_kind(
 
 @functools.cache
 def copy_inputs_of_expandable_segments() -> None:
-    """Make every custom all-reduce the process builds from now on follow the allocator's segment kind, once per process."""
+    """Make every custom all-reduce built after this call follow the allocator's segment kind."""
     upstream_module.dispatch_custom_allreduce = dispatch_by_segment_kind

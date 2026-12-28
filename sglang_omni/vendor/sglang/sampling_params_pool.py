@@ -125,5 +125,5 @@ class ArgmaxRowsPool(SamplingParamsPool):
 
 @functools.cache
 def build_argmax_rows_pools() -> None:
-    """Make every pool the process builds from now on an ArgmaxRowsPool, once per process."""
+    """Make every pool built after this call an ArgmaxRowsPool."""
     kv_cache_configurator.SamplingParamsPool = ArgmaxRowsPool
