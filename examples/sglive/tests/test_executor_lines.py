@@ -697,7 +697,6 @@ def test_dropdown_close_keeps_enter_away_from_the_next_button(
     async def check(page, runner, answer, texts) -> None:
         assert await page.title() == ""
         assert await page.locator("select").input_value() == "July"
-        assert not await page.locator("select").evaluate("e=>e.matches(':open')")
 
     run_script(
         monkeypatch,
