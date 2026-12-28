@@ -242,8 +242,10 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
         leading_silence_mask_frames: int = (
             qwen3_stages.DEFAULT_LEADING_SILENCE_MASK_FRAMES
         ),
+        stream_code_batching: request_builders.Qwen3TTSStreamCodeBatching | None = None,
     ) -> None:
         self.attn_implementation = attn_implementation
+        self.stream_code_batching = stream_code_batching
         self.prefill_coalesce_requests = prefill_coalesce_requests
         self.prefill_coalesce_wait_ms = prefill_coalesce_wait_ms
         self.reference_encoder_cuda_graph_bucket_frames = tuple(
@@ -541,6 +543,7 @@ class Qwen3TtsEngineBuilder(TtsEngineBuilder[Qwen3TTSSGLangRequestData]):
             request_builders.make_qwen3_tts_scheduler_adapters(
                 model=model,
                 wrapper=self.wrapper,
+                stream_code_batching=self.stream_code_batching,
             )
         )
         return request_builder, result_adapter

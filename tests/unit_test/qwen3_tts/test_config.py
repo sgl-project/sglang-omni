@@ -397,3 +397,35 @@ def test_vocoder_shares_the_engine_speech_tokenizer_only_on_its_cache_entry(
         factory_kwargs["shares_engine_speech_tokenizer"]
         is shares_engine_speech_tokenizer
     )
+
+
+@pytest.mark.parametrize(
+    ("vocoder_process", "deterministic", "vocoder_factory", "expected"),
+    [
+        ("pipeline", False, {}, None),
+        ("vocoder", False, {}, {}),
+        (
+            "vocoder",
+            False,
+            {"stream_chunk_ramp": [2, 4, 8], "stream_followup_stride": 12},
+            {"stream_chunk_ramp": [2, 4, 8], "stream_followup_stride": 12},
+        ),
+        ("vocoder", True, {}, None),
+    ],
+)
+def test_engine_batches_stream_codes_only_for_a_vocoder_in_another_process(
+    vocoder_process: str,
+    deterministic: bool,
+    vocoder_factory: dict,
+    expected: dict | None,
+) -> None:
+    config = Qwen3TTSPipelineConfig(
+        model_path="org/model", enable_deterministic_inference=deterministic
+    )
+    vocoder_stage = config.stage_named("vocoder")
+    vocoder_stage.process = vocoder_process
+    vocoder_stage.factory = FactoryArgs(dtype="bfloat16", **vocoder_factory)
+
+    factory_kwargs = config.stage_factory_kwargs("tts_engine")
+
+    assert factory_kwargs.get("vocoder_stream_chunks") == expected
