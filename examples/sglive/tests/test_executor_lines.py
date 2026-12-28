@@ -99,13 +99,23 @@ def run_script(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("line", ["scroll DY", "click the Send button", "select 10 20"])
+@pytest.mark.parametrize(
+    "line,feedback",
+    [
+        ("scroll DY", "not a valid command"),
+        (
+            "click the Send button",
+            "find the target on this screen and write click X Y NAME",
+        ),
+        ("select 10 20", "not a valid command"),
+    ],
+)
 def test_malformed_line_is_a_failed_step(
-    monkeypatch: pytest.MonkeyPatch, line: str
+    monkeypatch: pytest.MonkeyPatch, line: str, feedback: str
 ) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "fixed"
-        assert "not a valid command" in texts[1]
+        assert feedback in texts[1]
 
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
@@ -3245,6 +3255,28 @@ def test_a_text_of_several_lines_is_typed_whole(
 
     reply = f"{fence}click 500 {y} Body\ntype Dear Ada,\n\nSee you.\nBob\n{fence}"
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+@pytest.mark.parametrize("first", ["type Wednesday", 'type_json "Wednesday"'])
+def test_look_again_before_a_second_type_in_the_same_reply(
+    monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """The replacement overwrote the search term before the model could select the other field."""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert "Wednesday" in texts[1] and "Friday" not in texts[1]
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == "Wednesday"
+        assert values[2] == "Friday"
+
+    replies = [
+        f"click 500 125 Find\n{first}\ntype Friday",
+        "click 500 625 Replace\ntype Friday",
+        "done",
+    ]
+    run_script(monkeypatch, replies, check, FIELDS)
 
 
 def test_the_command_after_a_text_of_several_lines_still_runs(
