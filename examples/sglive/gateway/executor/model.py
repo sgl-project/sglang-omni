@@ -372,7 +372,9 @@ class ModelCalls:
 
     def tool_line(self, action: dict, call: dict | str) -> str:
         """Format a tool action for history in the same coordinate space the model emitted."""
-        if not self.pixel_coordinates:
+        if action["action"] == "unreadable":
+            return "unreadable"
+        elif not self.pixel_coordinates:
             return " ".join(str(value) for value in action.values())
         shown = action.copy()
         if isinstance(call, dict):
@@ -1334,6 +1336,15 @@ class ModelCalls:
                 )
             else:
                 pass
+        elif not DESKTOP and any(
+            not 0 <= action[axis] <= 1000
+            for axis in ("x", "y", "to_x", "to_y")
+            if axis in action
+        ):
+            return {
+                "action": "unreadable",
+                "message": "Outside the 0-1000 grid. This action did not run. Use coordinates relative to the screenshot.",
+            }
         else:
             pass
         return action

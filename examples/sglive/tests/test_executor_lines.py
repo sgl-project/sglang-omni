@@ -748,6 +748,90 @@ def test_grid_sentence_is_replaceable() -> None:
     assert executor_prompts.GRID_COORDS in executor_prompts.SYSTEM_PROMPT
 
 
+def test_browser_rejects_off_grid_actions_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "fixed"
+        assert texts[1].count("FAILED: Outside the 0-1000 grid") == 1
+        assert texts[2].count("FAILED: Outside the 0-1000 grid") == 2
+        assert await page.title() == "1"
+
+    run_script(
+        monkeypatch,
+        [
+            "click 1160 224 Chart",
+            "drag 173 299 1107 299 Card",
+            "click 500 500 Chart",
+            "done fixed",
+        ],
+        check,
+        "<button style='position:absolute;inset:0' onclick='document.title=1'>Chart</button>",
+        events=events,
+    )
+    assert [e["action"]["x"] for e in events if e["type"] == "action"] == [500]
+
+
+def test_rejected_tool_line_leaves_the_reason_to_the_failure_message() -> None:
+    runner = Executor("", "local", Tabs([]), None, None)
+    action = runner.from_pixels({"action": "click", "x": 1160, "y": 224})
+    call = "<function=click><parameter=x>1160</parameter><parameter=y>224</parameter></function>"
+    assert action["message"] not in runner.tool_line(action, call)
+
+
+def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> None:
+    runner = Executor("", "local", Tabs([None]), None, None)
+    assert runner.read_action("drag 100 500 900 -1")["action"] == "unreadable"
+    for line in ("drag 0 1000 1000 0", "scroll -1200", "hold 500 500 1500 Chart"):
+        assert runner.read_action(line) == executor_actions.parse_action(line)
+
+
+@pytest.mark.parametrize(
+    "line,edge",
+    [
+        ("click 1000 500", "right"),
+        ("click 500 1000", "bottom"),
+        ("drag 500 500 1000 1000", "corner"),
+    ],
+)
+def test_browser_grid_endpoint_hits_the_last_pixel(
+    monkeypatch: pytest.MonkeyPatch, line: str, edge: str
+) -> None:
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == edge
+        (action,) = (e for e in events if e["type"] == "action")
+        assert action["px_end" if line.startswith("drag") else "px"] == tuple(
+            await page.evaluate("released")
+        )
+
+    run_script(
+        monkeypatch,
+        [line + "\n", "done Finished"],
+        check,
+        """<div id=right style="position:fixed;right:0;inset-block:0;width:1px"></div>
+        <div id=bottom style="position:fixed;bottom:0;inset-inline:0;height:1px"></div>
+        <div id=corner style="position:fixed;right:0;bottom:0;width:1px;height:1px"></div>
+        <script>onpointerup = e => {
+          document.title = e.target.id;
+          window.released = [e.clientX, e.clientY];
+        }</script>""",
+        events=events,
+    )
+
+
+def test_browser_grid_endpoint_keeps_other_coordinates() -> None:
+    runner = Executor("", "local", Tabs([]), None, None, image_size=(1280, 800))
+    assert runner.pixel({"x": 999, "y": 1000}) == (1278.72, 799)
+    assert runner.pixel({"x": 0, "y": 999}) == (0, 799.2)
+    assert runner.pixel({"x": 1001, "y": -1}) == (1001 / 1000 * 1280, -0.8)
+    runner.model = "deepseek-flash"
+    assert runner.pixel({"x": 1000, "y": 1000}) == (1280, 800)
+
+
 def test_snap_needs_every_word_of_the_name() -> None:
     # A miss named "Save draft" used to land on the nearer "Delete draft", which shares one word.
     target = {"tag": "button", "control": True, "text": "x"}

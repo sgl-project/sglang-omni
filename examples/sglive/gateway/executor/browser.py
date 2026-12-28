@@ -1067,8 +1067,7 @@ class BrowserActions:
                 await self.mark(point)
         elif kind == "drag":
             start_x, start_y = self.pixel(action)
-            end_x = action["to_x"] / 1000 * self.image_size[0]
-            end_y = action["to_y"] / 1000 * self.image_size[1]
+            end_x, end_y = self.pixel({"x": action["to_x"], "y": action["to_y"]})
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
