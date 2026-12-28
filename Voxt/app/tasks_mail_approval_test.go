@@ -28,6 +28,9 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 	click(t, r.tt, "Sign in")
 	ask.ID, ask.SignedIn = "resume", true
 	show()
+	if !r.has("If the Chrome window stays open after you confirm, minimize it to continue.") {
+		t.Fatal(r.tt.Texts())
+	}
 	if r.has("The page still asks to sign in. Finish it in the Chrome window, then try again.") {
 		t.Fatal(r.tt.Texts())
 	}
