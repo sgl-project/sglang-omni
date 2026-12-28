@@ -225,6 +225,53 @@ def test_send_rechecks_the_address_after_confirmation(recipient: str) -> None:
     run_on_page(MAIL, check)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "document.querySelector('textarea').value = 'Blue'",
+        "document.querySelector('button').setAttribute('form', 'other')",
+    ],
+)
+def test_confirmation_cannot_send_a_changed_message(change: str) -> None:
+    """A change while the user answered sent a different message under the old approval."""
+
+    async def check(page) -> None:
+        async def confirm(action: dict) -> bool:
+            assert action["again"]
+            await page.evaluate(change)
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("button")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter"}, None)
+            assert await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(
+        "<form><textarea>Red</textarea><button>Send</button></form><form id=other></form>",
+        check,
+    )
+
+
+def test_an_approved_repeat_on_a_row_goes_through() -> None:
+    """A row named Send is no button, so the check of the draft refused every approval."""
+
+    async def check(page) -> None:
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "click", "x": 40, "y": 40}
+        async with runner.reading():
+            assert await runner.allowed(dict(action), None)
+            assert await runner.allowed(dict(action), None)
+        assert confirm.await_args.args[0]["again"]
+
+    run_on_page(f'<ul><li style="{PLACE}">Send</li></ul>', check)
+
+
 def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     async def check(page) -> None:
         confirm = AsyncMock(return_value=False)
