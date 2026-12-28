@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	activityCell       = 12 // the calendar's squares: the B layout's first size, and the share card's
-	activityLegendCell = 10 // the legend's squares
-	activityGap        = 4  // a third of a square: each day reads apart
-	activityRadius     = 3
+	activityCell    = 10 // the legend's squares
+	activityCellMax = 12 // the calendar's, at most
+	activityGap     = 4  // a third of a square: each day reads apart
+	activityRadius  = 3
 	// activityEmpty is a day without results: the accent, faint, so the
 	// calendar keeps to the theme's color rather than a gray of its own.
 	activityEmpty = 0.1
@@ -31,7 +31,8 @@ const (
 
 func homeActivitySection(c *ui.Context, state *homeViewState, actions homeActions) {
 	t := c.Theme()
-	if state.Insights == nil {
+	act := state.Activity
+	if act == nil {
 		return // the log is on its way
 	}
 	ui.Row(c.Key("activity-title")).AlignItems(ui.Center).Children(func() {
@@ -45,22 +46,15 @@ func homeActivitySection(c *ui.Context, state *homeViewState, actions homeAction
 		caption(c, i18n.T("History is off, so nothing is counted."))
 		return
 	}
-	// Keep the header in view when scrolled to the bottom of a short window.
-	_, height := c.Size()
-	available := height - titleBarHeight - px(t, 40+sp4+44)
-	if available >= insightsCardH || height <= 0 {
-		homeInsights(c, state)
-		return
-	}
-	scale := max(float32(.5), available/insightsCardH)
-	slot := ui.Box(c.Key("overview-fit")).FillWidth().Shrink(0).Height(insightsCardH * scale)
-	width := slot.Bounds().W
-	if width <= 0 {
-		width = insightsCardW
-	}
-	slot.Children(func() {
-		ui.Box(c.Key("overview-face")).Absolute().Left(0).Top(0).Size(width/scale, insightsCardH).
-			TransformOrigin(0, 0).Scale(scale, scale).Children(func() { homeInsights(c, state) })
+	fillCard(c.Key("home-activity")).Children(func() {
+		// The numbers sit on the calendar's middle line: the legend over the
+		// squares is as tall as the months under them.
+		ui.Row(c.Key("activity-body")).Gap(px(t, sp6)).AlignItems(ui.Center).Children(func() {
+			ui.Column(c.Key("activity-calendar")).Gap(px(t, activityGap)).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				homeActivityCalendar(c, act, actions)
+			})
+			homeActivityNumbers(c, act.Stats, actions)
+		})
 	})
 }
 
@@ -75,7 +69,7 @@ func homeActivityCalendar(c *ui.Context, act *homeActivityViewState, actions hom
 		ui.Text(c, i18n.T("Less often")).FontSize(px(t, fsMicro)).TextColor(k.Text2).SingleLine()
 		ui.Row(c.Key("legend-squares")).Gap(px(t, 3)).Children(func() {
 			for level := 1; level <= act.Levels; level++ {
-				activitySquare(c.Key("legend-"+strconv.Itoa(level)), level, false, 1).Size(px(t, activityLegendCell), px(t, activityLegendCell))
+				activitySquare(c.Key("legend-"+strconv.Itoa(level)), level, false, 1).Size(px(t, activityCell), px(t, activityCell))
 			}
 		})
 		ui.Text(c, i18n.T("More often")).FontSize(px(t, fsMicro)).TextColor(k.Text2).SingleLine()
@@ -83,20 +77,28 @@ func homeActivityCalendar(c *ui.Context, act *homeActivityViewState, actions hom
 	homeActivityGrid(c, act, actions)
 }
 
-// homeActivityNumbers is the four usage numbers below the calendar, in
-// small cards with their values on one baseline.
+// homeActivityGridW is the widest the calendar grows: its weekdays'
+// column and its weeks at activityCellMax.
+func homeActivityGridW(c *ui.Context, act *homeActivityViewState) float32 {
+	t := c.Theme()
+	return px(t, activityDayW) + float32(len(act.Weeks))*(px(t, activityCellMax)+px(t, activityGap))
+}
+
+// homeActivityNumbers is the four usage numbers beside the calendar,
+// after a hairline.
 func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actions homeActions) {
 	t := c.Theme()
 	k := tok(t)
-	ui.Row(c.Key("activity-numbers")).Gap(px(t, sp2)).Children(func() {
+	ui.Box(c.Key("numbers-line")).Width(1).AlignSelf(ui.Stretch).Background(k.Line).Shrink(0)
+	ui.Column(c.Key("activity-numbers")).Gap(px(t, sp4)).Justify(ui.Center).Padding(0, px(t, sp2)).Shrink(0).Children(func() {
 		for index, stat := range stats {
-			card(c.Key(index)).Grow(1).Basis(0).MinWidth(0).Padding(px(t, sp2), px(t, sp3)).Gap(px(t, 2)).Label(stat.Value + " " + stat.Label).Children(func() {
+			ui.Row(c.Key(index)).Gap(px(t, 8)).AlignItems(ui.End).Label(stat.Value + " " + stat.Label).Children(func() {
 				// Keep the same line height when CJK glyphs use a fallback font.
-				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4).MinWidth(0).Ellipsis("…")
+				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4)
 				if index == 1 {
-					ghostBase(c.Key("stats-range")).Label(stat.Label).Gap(px(t, 3)).AlignSelf(ui.Start).Margin(-1, 0).Children(func() {
-						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().MinWidth(0).Ellipsis("…")
-						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3).Shrink(0)
+					ghostBase(c.Key("stats-range")).Label(stat.Label).Gap(px(t, 3)).Margin(0, 0, px(t, 3), 0).Children(func() {
+						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine()
+						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
 					}).Menu(func(menu *ui.Menu) {
 						for _, p := range []struct{ id, label string }{{"1d", i18n.T("1 day")}, {"1w", i18n.T("Last week")}, {"", i18n.T("30 days")}, {"1y", i18n.T("Last year")}, {"all", i18n.T("All time")}} {
 							if menu.Item(p.label).Checked(p.id == stat.Period).Chosen() {
@@ -106,39 +108,37 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 					})
 					return
 				}
-				ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().MinWidth(0).Ellipsis("…")
+				ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Margin(0, 0, px(t, 3), 0)
 			})
 		}
 	})
 }
 
 // homeActivityGrid is a row a weekday (its name, then that day of each
-// week), and the months under the weeks they start in. Squares keep their
-// size; a wider card shows more of the weeks in act. When it appears, the
-// days with results light up a week after another, from left to right.
+// week), and the months under the weeks they start in. The squares share
+// the card's width, up to activityCellMax each. When it appears, the days
+// with results light up a week after another, from left to right.
 func homeActivityGrid(c *ui.Context, act *homeActivityViewState, actions homeActions) {
 	t := c.Theme()
 	k := tok(t)
 	gap := px(t, activityGap)
-	grid := ui.Column(c.Key("activity-grid")).Gap(gap).MinWidth(0)
-	weeks := homeActivityVisibleWeeks(c, act, grid.Bounds().W)
-	start := len(act.Weeks) - len(weeks)
+	grid := ui.Column(c.Key("activity-grid")).Gap(gap).MaxWidth(homeActivityGridW(c, act))
 	tl := grid.Timeline("light", ui.TimelineOptions{})
-	lit := make([]float32, len(weeks))
+	lit := make([]float32, len(act.Weeks))
 	for week := range lit {
 		lit[week] = tl.Tween(ui.Tween{From: 0, To: 1, Duration: activityLight, Ease: ui.EaseOut}, ui.AtTime(time.Duration(week)*activityStagger))
 	}
 	grid.Children(func() {
 		for weekday, name := range act.Weekdays {
-			ui.Row(c.Key("weekday-" + strconv.Itoa(weekday))).Gap(gap).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Row(c.Key("weekday-" + strconv.Itoa(weekday))).Gap(gap).AlignItems(ui.Center).Children(func() {
 				text := ""
 				if weekday%2 == 1 { // every other day, as calendars do
 					text = name
 				}
 				ui.Text(c, text).FontSize(px(t, fsMicro)).TextColor(k.Text3).SingleLine().Width(px(t, activityDayW)).Shrink(0)
-				for week, days := range weeks {
+				for week, days := range act.Weeks {
 					day := days[weekday]
-					square := activitySquare(c.Key(strconv.Itoa(week)), day.Level, day.Future, lit[week]).Size(px(t, activityCell), px(t, activityCell)).Shrink(0)
+					square := activitySquare(c.Key(strconv.Itoa(week)), day.Level, day.Future, lit[week]).Grow(1).Basis(0).AspectRatio(1)
 					if !day.Future {
 						square.Label(day.Date + " " + day.summary())
 						activityTip(c, square, day)
@@ -146,70 +146,31 @@ func homeActivityGrid(c *ui.Context, act *homeActivityViewState, actions homeAct
 				}
 			})
 		}
-		// The months, each under the week its first day is in. The arrows
-		// overlay the ends: they page the calendar without taking room from
-		// the weeks, whose cells stay aligned with the weekdays above.
-		ui.Box(c.Key("activity-months")).Height(px(t, activityRowH)).Children(func() {
-			ui.Row(c.Key("activity-month-weeks")).Absolute().Left(px(t, activityDayW) + gap).Right(0).
-				Height(px(t, activityRowH)).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(gap).Children(func() {
-				labels := map[int]string{}
-				last := -3
-				for _, month := range act.Months {
-					week := month.Week - start
-					if week >= 0 && week < len(weeks) && week-last >= 3 { // not over the last label
-						labels[week], last = month.Label, week
+		// The months, each under the week its first day is in, between the
+		// arrows that page the calendar.
+		ui.Row(c.Key("activity-months")).Gap(gap).AlignItems(ui.Center).Children(func() {
+			if activityArrow(c.Key("activity-back"), icons.AltArrowLeft, i18n.T("Earlier weeks"), act.CanBack) {
+				actions.activityBack()
+			}
+			labels := map[int]string{}
+			last := -3
+			for _, month := range act.Months {
+				if month.Week-last >= 3 { // not over the last label
+					labels[month.Week], last = month.Label, month.Week
+				}
+			}
+			for week := range act.Weeks {
+				ui.Box(c.Key(strconv.Itoa(week))).Grow(1).Basis(0).Children(func() {
+					if label := labels[week]; label != "" {
+						ui.Text(c, label).FontSize(px(t, fsMicro)).TextColor(k.Text3).SingleLine().Width(px(t, 40)).Absolute().Left(0).Top(px(t, -7))
 					}
-				}
-				for week := range weeks {
-					ui.Box(c.Key(strconv.Itoa(week))).Width(px(t, activityCell)).Shrink(0).Children(func() {
-						if label := labels[week]; label != "" {
-							ui.Text(c, label).FontSize(px(t, fsMicro)).TextColor(k.Text3).SingleLine().Width(px(t, 40)).Absolute().Left(0).Top(px(t, -7))
-						}
-					})
-				}
-			})
-			ui.Box(c.Key("activity-back-slot")).Absolute().Left(0).Top(0).Children(func() {
-				if activityArrow(c.Key("activity-back"), icons.AltArrowLeft, i18n.T("Earlier weeks"), homeActivityCanBack(act, start)) {
-					actions.activityBack(len(weeks))
-				}
-			})
-			ui.Box(c.Key("activity-forward-slot")).Absolute().Right(0).Top(0).Children(func() {
-				if activityArrow(c.Key("activity-forward"), icons.AltArrowRight, i18n.T("Later weeks"), act.CanForward) {
-					actions.activityForward(len(weeks))
-				}
-			})
+				})
+			}
+			if activityArrow(c.Key("activity-forward"), icons.AltArrowRight, i18n.T("Later weeks"), act.CanForward) {
+				actions.activityForward()
+			}
 		})
 	})
-}
-
-// homeActivityVisibleWeeks returns the most recent weeks that fit width at
-// the fixed cell size. act holds a wider window than the viewport, so a resize
-// reveals more history instead of stretching the squares.
-func homeActivityVisibleWeeks(c *ui.Context, act *homeActivityViewState, width float32) [][7]homeActivityDayViewState {
-	t := c.Theme()
-	cell, gap, day := px(t, activityCell), px(t, activityGap), px(t, activityDayW)
-	count := homeActivityMinWeeks
-	if width > 0 {
-		count = max(homeActivityMinWeeks, int((width-day)/(cell+gap)))
-	}
-	count = min(count, len(act.Weeks))
-	return act.Weeks[len(act.Weeks)-count:]
-}
-
-// homeActivityCanBack reports whether days precede the first visible week,
-// including weeks in the state's wider data window.
-func homeActivityCanBack(act *homeActivityViewState, start int) bool {
-	if act.CanBack {
-		return true
-	}
-	for _, days := range act.Weeks[:start] {
-		for _, day := range days {
-			if day.Level > 0 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // activitySquare is a day's square at level (0: none), sized by its

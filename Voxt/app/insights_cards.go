@@ -138,7 +138,7 @@ func insightsHighlightsCard(c *ui.Context, face *insightsFaceViewState, inks ins
 					})
 				}
 				ui.Spacer(c)
-				insightsCalendar(c, face, inks, elapsed, activityCell, 3, 2.5, false)
+				insightsCalendar(c, face, inks, elapsed, activityCellMax, 3, 2.5, false)
 			})
 		})
 	})
@@ -150,7 +150,7 @@ func insightsHighlightsCard(c *ui.Context, face *insightsFaceViewState, inks ins
 // months writes the months under it.
 func insightsCalendar(c *ui.Context, face *insightsFaceViewState, inks insightsInks, elapsed time.Duration, cell, gap, radius float32, months bool) {
 	// Home and every share-card placement share the same compact cell cap.
-	cell = min(cell, activityCell)
+	cell = min(cell, activityCellMax)
 	ui.Column(c.Key("weeks")).Gap(7).Shrink(0).Children(func() {
 		ui.Row(c.Key("grid")).Gap(gap).Children(func() {
 			for w, week := range face.Weeks {

@@ -15,6 +15,7 @@ from typing import Protocol
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
+    ANNOTATE_JS,
     CLICKED_CONTROL_JS,
     INNERMOST_JS,
     MARK_JS,
@@ -1121,6 +1122,8 @@ class BrowserActions:
                         start_x + step_x, start_y + step_y, steps=2
                     )
                     await self.page.mouse.move(end_x, end_y, steps=16)
+        elif kind == "annotate" and not DESKTOP:
+            await self.page.evaluate(ANNOTATE_JS, action)
         elif kind == "draw":
             await self.draw(action["path"])
         elif kind == "long_press":

@@ -12,9 +12,8 @@ const (
 )
 
 type homeActions interface {
-	// The arrows move by the number of weeks currently visible.
-	activityBack(weeks int)
-	activityForward(weeks int)
+	activityBack()
+	activityForward()
 	navigate(path string)
 	copyHistoryText(text string)
 	openHistoryDetail(id string)

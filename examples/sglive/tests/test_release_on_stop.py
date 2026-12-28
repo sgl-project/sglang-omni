@@ -62,6 +62,7 @@ def test_stop_releases_what_a_listen_ahead_draft_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(ListenAhead, "live_check", AsyncMock(return_value=""))
+    patch_all(monkeypatch, "session", "MACOS", False)
 
     def start(gateway: Gateway):
         gateway.executor.may_act.set()
@@ -100,6 +101,9 @@ async def stop_midway(
         held.set()
         await asyncio.Event().wait()
 
+    async def type(self, *args, **kwargs) -> None:
+        await self.press("a")
+
     async def move(self, *args, **kwargs) -> None:
         held.set()
         await asyncio.Event().wait()
@@ -123,6 +127,7 @@ async def stop_midway(
         )
         with monkeypatch.context() as patch:
             patch.setattr(Keyboard, "press", press)
+            patch.setattr(Keyboard, "type", type)
             patch.setattr(Mouse, "down", down)
             if moving:
                 patch.setattr(Mouse, "move", move)

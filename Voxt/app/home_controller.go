@@ -10,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -38,18 +39,18 @@ type homeState struct {
 // last build's, homePageModel reuses the state instead of rebuilding it
 // every frame.
 type homeViewCacheKey struct {
-	settings          uint64
-	gen               int
-	err               string
-	readiness         homeReadinessKey
-	minute            int64
-	location          string
-	zoneOffset        int
-	locale            string
-	activityGen       int
-	activityWeeksBack int
-	loading           bool
-	language          homeModelViewState
+	settings     uint64
+	gen          int
+	err          string
+	readiness    homeReadinessKey
+	minute       int64
+	location     string
+	zoneOffset   int
+	locale       string
+	activityGen  int
+	activityPage int
+	loading      bool
+	language     homeModelViewState
 }
 
 // homeReadinessKey is the comparable part of homeReadinessInput: the
@@ -212,14 +213,14 @@ func (a *app) homePageModel(now time.Time) homeViewState {
 		settings: a.settingsRevision, gen: a.hm.gen, err: a.hm.err,
 		readiness: homeReadinessKeyFor(readiness),
 		minute:    now.Unix() / 60, location: now.Location().String(), zoneOffset: zoneOffset, locale: i18n.Locale(),
-		activityWeeksBack: a.act.weeksBack, activityGen: a.act.gen, loading: !a.hm.read, language: a.homeLanguageStatus(),
+		activityPage: a.act.page, activityGen: a.act.gen, loading: !a.hm.read, language: a.homeLanguageStatus(),
 	}
 	if key != a.hm.viewKey {
 		a.hm.view = buildHomeViewState(i18n.CurrentTranslator(), homeViewStateInput{
 			KeepHistory: a.prefs.Privacy.KeepHistory, Error: a.hm.err, Features: a.prefs.Features,
 			Readiness: buildHomeReadinessList(i18n.CurrentTranslator(), a.prefs.Features, readiness), Now: now,
-			StatsRange:        a.prefs.Appearance.HomeStatsRange,
-			ActivityWeeksBack: key.activityWeeksBack, Activity: a.act.log, ActivityRead: a.act.loaded, Usage: a.hm.usage,
+			StatsRange:   a.prefs.Appearance.HomeStatsRange,
+			ActivityPage: key.activityPage, Activity: a.act.log, ActivityRead: a.act.loaded, Usage: a.hm.usage,
 			Loading: key.loading, Language: key.language, OpenAtLogin: a.prefs.General.LaunchAtLogin, Hidden: a.prefs.Appearance.HomeHidden,
 		})
 		a.hm.viewKey = key
@@ -279,7 +280,7 @@ func (a *app) fixHomeReadiness(fix string) {
 	case homeFixSpeechModels:
 		a.navigate(modelsPath)
 	case homeFixLanguageModels:
-		a.navigate(remotePath)
+		a.completeSetup(local.LLM, llm.Custom) // the cloud API setup, without a second click on its card
 	case homeFixMicrophone:
 		a.askPermission(proto.PermissionMicrophone, nil)
 	case homeFixPermissions:

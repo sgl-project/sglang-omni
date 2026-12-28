@@ -406,7 +406,7 @@ func (a *app) panelListen() {
 	}
 	if to != "" {
 		item := a.task(to)
-		if item == nil || len(item.snap.Asks) > 0 || !a.switchTaskDraft(to) {
+		if item == nil || item.visibleSnapshot().State == harness.Asking || !a.switchTaskDraft(to) {
 			return
 		}
 		a.panel.include(to)

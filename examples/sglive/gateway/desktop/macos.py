@@ -306,9 +306,11 @@ def front_window(
         if item["kCGWindowOwnerPID"] == pid:
             rect = item["kCGWindowBounds"]
             x, y = rect["X"], rect["Y"]
-            (candidates if item["kCGWindowLayer"] == 0 else raised).append(
-                (item["kCGWindowNumber"], (x, y, x + rect["Width"], y + rect["Height"]))
-            )
+            bounds = (x, y, x + rect["Width"], y + rect["Height"])
+            if bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                (candidates if item["kCGWindowLayer"] == 0 else raised).append(
+                    (item["kCGWindowNumber"], bounds)
+                )
     if not candidates:
         # Note (Jiaxin Deng): an alert is above the normal windows, and an app can show nothing else. Steam keeps a
         # focused 1x1 window far off every display, which is not one to follow.
