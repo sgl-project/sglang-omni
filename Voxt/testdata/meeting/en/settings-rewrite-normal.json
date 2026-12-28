@@ -117,7 +117,7 @@
             "feature": "rewrite",
             "index": 0,
             "while_recording": false,
-            "title": "Rewrite",
+            "title": "Shortcut",
             "icon": "rewrite",
             "key_text": "⌃ Right ⌥",
             "trigger_text": "Tap",
@@ -125,7 +125,7 @@
             "triggers": true,
             "key": {
               "id": "rewrite/0",
-              "label": "Rewrite",
+              "label": "Shortcut",
               "text": "⌃ Right ⌥"
             },
             "second": {

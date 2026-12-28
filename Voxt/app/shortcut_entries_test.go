@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 // TestEveryShortcutFeatureHasBothSettingsEntries checks the two places a user
@@ -57,8 +60,69 @@ func TestEveryShortcutFeatureHasBothSettingsEntries(t *testing.T) {
 			a.navigate(routes[feature])
 			frames(tt)
 			want := central.Key.Label + " " + central.Key.Text
+			if feature != hotkey.SGLive && feature != hotkey.SGLiveStop {
+				want = "Shortcut " + central.Key.Text
+			}
 			if !slices.Contains(tt.AccessLabels(), want) {
 				t.Errorf("%s page has no direct shortcut recorder %q: %q", feature, want, tt.AccessLabels())
+			}
+			if feature != hotkey.SGLive && feature != hotkey.SGLiveStop {
+				if !hasExact(tt, "Shortcut") {
+					t.Errorf("%s page's shortcut row is not titled Shortcut: %q", feature, tt.Texts())
+				}
+				recorders := 0
+				for _, label := range tt.AccessLabels() {
+					if label == want {
+						recorders++
+					}
+				}
+				if recorders != 1 {
+					t.Errorf("%s page has %d shortcut recorders %q, want one: %q", feature, recorders, want, tt.AccessLabels())
+				}
+			}
+		})
+	}
+}
+
+// TestShortcutRecorderSkipsHiddenSearchIndex: the global search's hidden
+// feature pages must not take focus from the visible recorder.
+func TestShortcutRecorderSkipsHiddenSearchIndex(t *testing.T) {
+	a, tt, _ := shortcutsTester(t)
+	a.settingsForm.search = "Shortcut"
+	frames(tt)
+	clickControl(t, tt, "Save a note Right ⌘")
+	if a.keyRec.ID != "note/0" || !tt.Focused("Save a note Type shortcut…") {
+		t.Errorf("the hidden search copy took the recorder: %+v, focused visible=%t", a.keyRec, tt.Focused("Save a note Type shortcut…"))
+	}
+}
+
+// TestNotesShortcutConflictAppearsOnce renders the one shortcut row and no
+// legacy empty-page or over-the-notes duplicate of its warning.
+func TestNotesShortcutConflictAppearsOnce(t *testing.T) {
+	for _, withNotes := range []bool{false, true} {
+		t.Run(map[bool]string{false: "empty", true: "with notes"}[withNotes], func(t *testing.T) {
+			a, _, tt := newTestApp(t)
+			tt.SetSize(windowWidth, 2800)
+			a.prefs.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: settings.DefaultNote, Trigger: settings.TriggerTap}}
+			if withNotes {
+				if err := a.lib.store.Notes().Put(context.Background(), store.Note{ID: "note-1", Text: "buy milk", CreatedAt: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.navigate("/notes")
+			frames(tt)
+			problems := a.notesPageModel(time.Now()).Shortcut.Problems
+			if len(problems) != 1 {
+				t.Fatalf("shortcut problems = %q, want one conflict", problems)
+			}
+			warnings := 0
+			for _, text := range tt.Texts() {
+				if text == problems[0] {
+					warnings++
+				}
+			}
+			if warnings != 1 {
+				t.Errorf("conflict warning appears %d times, want once: %q", warnings, tt.Texts())
 			}
 		})
 	}
@@ -73,7 +137,7 @@ func TestFeatureShortcutEditUpdatesCentralShortcuts(t *testing.T) {
 		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+T", Trigger: settings.TriggerTap}}
 	})
 	frames(tt)
-	clickControl(t, tt, "Transcribe Right ⌥")
+	clickControl(t, tt, "Shortcut Right ⌥")
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	frames(tt)
 	if got := a.settings.Get().Features.Transcribe.Hotkeys[0].Keys; got != "Control+Option+K" {

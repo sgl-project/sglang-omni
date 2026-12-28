@@ -15,7 +15,7 @@
           "feature": "translate",
           "index": 0,
           "while_recording": false,
-          "title": "翻译",
+          "title": "快捷键",
           "icon": "translate",
           "key_text": "右 ⌥ ⇧",
           "trigger_text": "点按",
@@ -23,7 +23,7 @@
           "triggers": true,
           "key": {
             "id": "translate/0",
-            "label": "翻译",
+            "label": "快捷键",
             "text": "右 ⌥ ⇧"
           },
           "second": {

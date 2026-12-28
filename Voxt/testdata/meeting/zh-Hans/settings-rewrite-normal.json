@@ -117,7 +117,7 @@
             "feature": "rewrite",
             "index": 0,
             "while_recording": false,
-            "title": "改写",
+            "title": "快捷键",
             "icon": "rewrite",
             "key_text": "⌃ 右 ⌥",
             "trigger_text": "点按",
@@ -125,7 +125,7 @@
             "triggers": true,
             "key": {
               "id": "rewrite/0",
-              "label": "改写",
+              "label": "快捷键",
               "text": "⌃ 右 ⌥"
             },
             "second": {

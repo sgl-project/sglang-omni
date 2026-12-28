@@ -140,14 +140,14 @@
             "feature": "meeting",
             "index": 0,
             "while_recording": false,
-            "title": "开始或结束会议",
+            "title": "快捷键",
             "icon": "transcribe",
             "key_text": "未设置",
             "trigger_text": "",
             "trigger": 0,
             "key": {
               "id": "meeting/0",
-              "label": "开始或结束会议",
+              "label": "快捷键",
               "text": "未设置"
             },
             "second": {

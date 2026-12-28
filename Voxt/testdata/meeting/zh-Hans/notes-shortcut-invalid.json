@@ -54,14 +54,14 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "保存笔记",
+          "title": "快捷键",
           "icon": "note",
           "key_text": "NotAKey",
           "trigger_text": "点按",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "保存笔记",
+            "label": "快捷键",
             "text": "NotAKey"
           },
           "second": {
@@ -76,11 +76,6 @@
           ]
         }
       ]
-    },
-    "empty_key": {
-      "id": "note/0",
-      "label": "笔记",
-      "text": "NotAKey"
     }
   }
 }

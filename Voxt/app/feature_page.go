@@ -21,7 +21,6 @@ func featureSettings(c *ui.Context, state *featureViewState, choice modelChoiceV
 	settingsMeetingActions
 	labActions
 }, local *featureUI, dialogs *labLocalUI, form *llmDebugUI) {
-	keyNotice(c, state.KeyNotice, actions)
 	featureShortcutRows(c, state.Shortcuts, actions)
 	for _, items := range [][]featureModelNoticeViewState{state.Models.Before, state.Models.After} {
 		for _, item := range items {

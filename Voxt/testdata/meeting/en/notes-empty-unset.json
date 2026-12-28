@@ -29,14 +29,14 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "Save a note",
+          "title": "Shortcut",
           "icon": "note",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "Save a note",
+            "label": "Shortcut",
             "text": "Not set"
           },
           "second": {
@@ -49,19 +49,6 @@
           "problems": null
         }
       ]
-    },
-    "key_notice": {
-      "text": "Notes has no key yet. Pick one to save a note from any app.",
-      "key": {
-        "id": "note/0",
-        "label": "Notes",
-        "text": "Choose a key"
-      }
-    },
-    "empty_key": {
-      "id": "note/0",
-      "label": "Notes",
-      "text": "Choose a key"
     }
   }
 }

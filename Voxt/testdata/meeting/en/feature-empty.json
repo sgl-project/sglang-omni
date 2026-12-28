@@ -15,14 +15,14 @@
           "feature": "transcribe",
           "index": 0,
           "while_recording": false,
-          "title": "Transcribe",
+          "title": "Shortcut",
           "icon": "transcribe",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "transcribe/0",
-            "label": "Transcribe",
+            "label": "Shortcut",
             "text": "Not set"
           },
           "second": {

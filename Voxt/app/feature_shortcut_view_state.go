@@ -23,9 +23,14 @@ type featureShortcutStateInput struct {
 }
 
 func buildFeatureShortcutsViewState(translator *i18n.Translator, input featureShortcutStateInput) featureShortcutsViewState {
+	rows := buildSettingsShortcutRows(translator, input.Features, input.Feature, input.Recording)
+	for i := range rows {
+		rows[i].Title = translator.T("Shortcut")
+		rows[i].Key.Label = rows[i].Title
+	}
 	return featureShortcutsViewState{
 		Prefix: uitext.FeaturePrefix(input.Feature), HotkeysInstalled: input.HotkeysInstalled, EndWord: input.EndWord,
-		Rows:        buildSettingsShortcutRows(translator, input.Features, input.Feature, input.Recording),
+		Rows:        rows,
 		NoTapNotice: translator.T("Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.", uitext.HotkeyText("Control+Option+Space")),
 	}
 }

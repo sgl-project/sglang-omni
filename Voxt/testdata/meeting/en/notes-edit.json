@@ -50,14 +50,14 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "Save a note",
+          "title": "Shortcut",
           "icon": "note",
           "key_text": "Right ⌘",
           "trigger_text": "Tap",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "Save a note",
+            "label": "Shortcut",
             "text": "Right ⌘"
           },
           "second": {

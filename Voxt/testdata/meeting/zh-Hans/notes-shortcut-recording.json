@@ -29,14 +29,14 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "保存笔记",
+          "title": "快捷键",
           "icon": "note",
           "key_text": "未设置",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "保存笔记",
+            "label": "快捷键",
             "text": "Used by Transcribe",
             "listening": true,
             "refused": true,
@@ -53,27 +53,6 @@
           "problems": null
         }
       ]
-    },
-    "key_notice": {
-      "text": "“笔记”还没有快捷键。选一个，就能在任意应用里记笔记",
-      "key": {
-        "id": "note/0",
-        "label": "笔记",
-        "text": "Used by Transcribe",
-        "listening": true,
-        "refused": true,
-        "press": 1,
-        "still": true
-      }
-    },
-    "empty_key": {
-      "id": "note/0",
-      "label": "笔记",
-      "text": "Used by Transcribe",
-      "listening": true,
-      "refused": true,
-      "press": 1,
-      "still": true
     }
   }
 }

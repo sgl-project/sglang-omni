@@ -140,14 +140,14 @@
             "feature": "meeting",
             "index": 0,
             "while_recording": false,
-            "title": "Start or end a meeting",
+            "title": "Shortcut",
             "icon": "transcribe",
             "key_text": "Not set",
             "trigger_text": "",
             "trigger": 0,
             "key": {
               "id": "meeting/0",
-              "label": "Start or end a meeting",
+              "label": "Shortcut",
               "text": "Not set"
             },
             "second": {

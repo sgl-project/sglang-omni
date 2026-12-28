@@ -47,8 +47,6 @@ type notesViewState struct {
 	Edit        notesEditViewState        `json:"edit"`
 	Shortcut    notesShortcutViewState    `json:"shortcut"`
 	Shortcuts   featureShortcutsViewState `json:"shortcuts"`
-	KeyNotice   *keyNoticeViewState       `json:"key_notice,omitempty"` // over the notes
-	EmptyKey    *keyButtonViewState       `json:"empty_key,omitempty"`  // in the page without notes
 }
 
 type notesViewStateInput struct {
@@ -90,14 +88,6 @@ func buildNotesViewState(translator *i18n.Translator, input notesViewStateInput)
 	state.Shortcuts = buildFeatureShortcutsViewState(translator, featureShortcutStateInput{
 		Feature: hotkey.Note, Features: input.Features, HotkeysInstalled: input.HotkeysInstalled, Recording: input.Recording,
 	})
-	state.KeyNotice = buildKeyNoticeViewState(translator, input.Recording, input.Features, hotkey.Note)
-	switch keys := input.Features.Note.Keys; {
-	case state.KeyNotice != nil:
-		state.EmptyKey = &state.KeyNotice.Key
-	case len(state.Shortcut.Problems) > 0:
-		key := buildKeyButtonViewState(translator, input.Recording, hotkey.ID(hotkey.Note, 0), translator.T("Notes"), uitext.HotkeyTextFor(translator, keys))
-		state.EmptyKey = &key
-	}
 	return state
 }
 

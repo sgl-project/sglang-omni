@@ -29,14 +29,14 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "Save a note",
+          "title": "Shortcut",
           "icon": "note",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "Save a note",
+            "label": "Shortcut",
             "text": "Used by Transcribe",
             "listening": true,
             "refused": true,
@@ -53,27 +53,6 @@
           "problems": null
         }
       ]
-    },
-    "key_notice": {
-      "text": "Notes has no key yet. Pick one to save a note from any app.",
-      "key": {
-        "id": "note/0",
-        "label": "Notes",
-        "text": "Used by Transcribe",
-        "listening": true,
-        "refused": true,
-        "press": 1,
-        "still": true
-      }
-    },
-    "empty_key": {
-      "id": "note/0",
-      "label": "Notes",
-      "text": "Used by Transcribe",
-      "listening": true,
-      "refused": true,
-      "press": 1,
-      "still": true
     }
   }
 }

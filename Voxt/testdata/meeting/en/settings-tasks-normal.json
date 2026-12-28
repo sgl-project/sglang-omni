@@ -156,14 +156,14 @@
             "feature": "task",
             "index": 0,
             "while_recording": false,
-            "title": "Vocode",
+            "title": "Shortcut",
             "icon": "transcribe",
             "key_text": "Not set",
             "trigger_text": "",
             "trigger": 0,
             "key": {
               "id": "task/0",
-              "label": "Vocode",
+              "label": "Shortcut",
               "text": "Not set"
             },
             "second": {

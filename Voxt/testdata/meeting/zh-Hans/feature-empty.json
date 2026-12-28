@@ -15,14 +15,14 @@
           "feature": "transcribe",
           "index": 0,
           "while_recording": false,
-          "title": "转录",
+          "title": "快捷键",
           "icon": "transcribe",
           "key_text": "未设置",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "transcribe/0",
-            "label": "转录",
+            "label": "快捷键",
             "text": "未设置"
           },
           "second": {

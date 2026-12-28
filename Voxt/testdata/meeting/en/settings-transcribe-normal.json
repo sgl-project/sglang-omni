@@ -117,7 +117,7 @@
             "feature": "transcribe",
             "index": 0,
             "while_recording": false,
-            "title": "Transcribe",
+            "title": "Shortcut",
             "icon": "transcribe",
             "key_text": "Right ⌥",
             "trigger_text": "Tap",
@@ -125,7 +125,7 @@
             "triggers": true,
             "key": {
               "id": "transcribe/0",
-              "label": "Transcribe",
+              "label": "Shortcut",
               "text": "Right ⌥"
             },
             "second": {
