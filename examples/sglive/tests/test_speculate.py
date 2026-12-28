@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+from gateway import router
 from gateway.executor import browser, executor, prompts
 from gateway.executor.executor import Executor
 from gateway.executor.speculation import Speculation
@@ -529,6 +530,78 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
                     self.page.keyboard.type.assert_awaited_once_with("hello")
                     self.assertEqual(done[0]["answer"], "ok")
                     self.assertEqual(len(self.calls), 2)
+                self.assert_no_leak()
+
+    async def test_streamed_router_cancels_only_the_draft_before_arguments(
+        self,
+    ) -> None:
+        """A key may cancel the screenshot early, but only a complete router reply can press it."""
+        for fallback in (False, True):
+            with self.subTest(fallback=fallback):
+                await self.make_gateway()
+                started = asyncio.Event()
+                cancelled = asyncio.Event()
+                release = asyncio.Event()
+
+                class Visual(httpx.AsyncByteStream):
+                    async def __aiter__(self):
+                        started.set()
+                        try:
+                            await release.wait()
+                            yield b'data: {"choices":[{"delta":{"content":"type stale"}}]}\n\n'
+                        finally:
+                            cancelled.set()
+
+                class Router(httpx.AsyncByteStream):
+                    async def __aiter__(self):
+                        await started.wait()
+                        yield b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"press_"}}]}}]}\n\n'
+                        yield b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"key"}}]}}]}\n\n'
+                        await release.wait()
+                        if fallback:
+                            yield b'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"look"}}]},"finish_reason":"tool_calls"}]}\n\n'
+                        else:
+                            yield b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\\"key\\":\\"Tab\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+                        yield b"data: [DONE]\n\n"
+
+                def respond(request: httpx.Request) -> httpx.Response:
+                    body = json.loads(request.content)
+                    self.assertTrue(body.get("stream"))
+                    if "tools" in body:
+                        return httpx.Response(200, stream=Router())
+                    elif not started.is_set():
+                        return httpx.Response(200, stream=Visual())
+                    else:
+                        return httpx.Response(
+                            200,
+                            text='data: {"choices":[{"delta":{"content":"done ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+                        )
+
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(respond)
+                ) as self.gateway.http:
+                    with (
+                        patch.object(routing, "STREAM_ROUTER", True),
+                        patch.object(routing, "route_request", router.route_request),
+                        patch.object(Executor, "deltas", DELTAS),
+                    ):
+                        self.utterance("Please press the tab key now")
+                        try:
+                            await asyncio.wait_for(cancelled.wait(), 3)
+                            self.page.keyboard.press.assert_not_awaited()
+                            self.assertEqual(self.events("action"), [])
+                        finally:
+                            release.set()
+                        await self.finish()
+                self.assertEqual(self.gateway.speculation["discarded"], 1)
+                self.assertEqual(self.gateway.speculation["discarded_cancelled"], 1)
+                if fallback:
+                    self.page.keyboard.press.assert_not_awaited()
+                    self.assertEqual(self.events("task")[0]["route"], "look")
+                    self.assertEqual(self.events("done")[0]["answer"], "ok")
+                else:
+                    self.page.keyboard.press.assert_awaited_once_with("Tab")
+                self.page.keyboard.type.assert_not_awaited()
                 self.assert_no_leak()
 
     async def test_other_routes_discard_the_speculative_run(self) -> None:

@@ -89,6 +89,7 @@ MAX_TITLE_LENGTH = 200
 OFFER_S = 60
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate and STYLE != "tick"
+STREAM_ROUTER = settings.stream_router
 POLISH = settings.polish_requests
 # The executor's events that only a reply of its model brings; warm-up shows the start of an action too.
 REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
@@ -1245,6 +1246,16 @@ class Routing:
                 and not ENTERS_TEXT.search(in_simplified(text))
                 else None
             )
+            cancelled_early = False
+
+            def cancel_speculation() -> None:
+                nonlocal cancelled_early
+                if run and not run.done():
+                    executor.stopped.set()
+                    cancelled_early = run.cancel()
+                else:
+                    pass
+
             try:
                 if STYLE == "tick" and QUESTION_FILLER.fullmatch(in_simplified(text)):
                     routing = known_route("ignore")
@@ -1266,6 +1277,15 @@ class Routing:
                         VOCABULARY,
                         EXECUTOR_REASONING,
                         is_same_window,
+                        **(
+                            {"cancel_speculation": cancel_speculation}
+                            if STREAM_ROUTER
+                            and run
+                            and not DESKTOP
+                            and not self.listen_ahead
+                            and polishing is None
+                            else {}
+                        ),
                         **({"allow_stop": True} if is_busy else {}),
                     )
                 draft = None
@@ -1563,7 +1583,8 @@ class Routing:
                 # A step planned on a window that is no longer in front would be cancelled; plan again instead. So is a
                 # step that was planned without the earlier requests and needs them.
                 if run and (
-                    (DESKTOP and self.tabs.page.foreground() != planned_on)
+                    (look and cancelled_early)
+                    or (DESKTOP and self.tabs.page.foreground() != planned_on)
                     or (look and may_stand_alone and not alone)
                 ):
                     executor.stopped.set()
@@ -1778,7 +1799,7 @@ class Routing:
                 if speculation is not None:
                     speculation.decide("discarded")
                 if run:
-                    if not run.done():
+                    if not run.done() and not cancelled_early:
                         executor.stopped.set()
                         run.cancel()
                     await asyncio.gather(run, return_exceptions=True)

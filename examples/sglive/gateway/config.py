@@ -161,6 +161,11 @@ class Settings(BaseModel):
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
+    stream_router: bool = option(
+        False,
+        "executor",
+        "stream the browser router to cancel unused screenshot requests early",
+    )
     draft_steps: bool = option(
         True,
         "executor",

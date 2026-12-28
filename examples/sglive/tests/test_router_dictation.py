@@ -526,3 +526,113 @@ def test_the_router_tells_whether_the_words_need_earlier_requests(
             )
 
     assert asyncio.run(run()) == expected
+
+
+@pytest.mark.parametrize(
+    ("fragments", "expected", "cancels"),
+    [
+        (
+            [
+                {"tool_calls": [{"index": 0, "function": {"name": "dic"}}]},
+                {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "function": {"name": "tate", "arguments": '{"skip":'},
+                        }
+                    ]
+                },
+                {
+                    "tool_calls": [
+                        {"index": 0, "function": {"arguments": '"请帮我输入"}'}}
+                    ]
+                },
+            ],
+            {"action": "type_text", "text": "lab1"},
+            1,
+        ),
+        (
+            [
+                {
+                    "tool_calls": [
+                        {"index": 0, "function": {"name": "look", "arguments": "{}"}}
+                    ]
+                }
+            ],
+            {"action": "look"},
+            0,
+        ),
+        (
+            [{"content": "<function=ig"}, {"content": "nore></function>"}],
+            {"action": "ignore"},
+            0,
+        ),
+    ],
+)
+def test_router_stream_preserves_arguments_and_ignores_alternative_choices(
+    fragments, expected, cancels
+) -> None:
+    cancel = Mock()
+    alternative = {
+        "index": 1,
+        "delta": {"tool_calls": [{"index": 0, "function": {"name": "ignore"}}]},
+    }
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["stream"] is True
+        chunks = [
+            {"choices": [alternative, {"index": 0, "delta": fragment}]}
+            for fragment in fragments
+        ]
+        chunks.extend(
+            [{"choices": [{"delta": {}, "finish_reason": "stop"}]}, {"choices": []}]
+        )
+        return httpx.Response(
+            200,
+            text="".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+            + "data: [DONE]\n\n",
+        )
+
+    async def run() -> dict:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            return await router.route_request(
+                client,
+                "http://router",
+                "model",
+                "请帮我输入 lab1",
+                [],
+                "",
+                "",
+                cancel_speculation=cancel,
+            )
+
+    assert asyncio.run(run()) == expected
+    assert cancel.call_count == cancels
+
+
+def test_truncated_router_stream_cannot_dispatch_a_complete_looking_key() -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        call = {
+            "index": 0,
+            "function": {"name": "press_key", "arguments": '{"key":"Enter"}'},
+        }
+        chunk = {"choices": [{"delta": {"tool_calls": [call]}}]}
+        return httpx.Response(
+            200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            with pytest.raises(ValueError, match="Incomplete router stream"):
+                await router.route_request(
+                    client,
+                    "http://router",
+                    "model",
+                    "please press enter now",
+                    [],
+                    "",
+                    "",
+                    cancel_speculation=Mock(),
+                )
+
+    asyncio.run(run())
