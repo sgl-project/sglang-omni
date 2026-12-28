@@ -45,10 +45,9 @@ IDLE_TIMEOUT_S = 30.0
 MAX_CONFIG_MESSAGE_BYTES = MAX_SPEECH_WS_CONFIG_MESSAGE_BYTES
 MAX_TEXT_MESSAGE_BYTES = MAX_SPEECH_WS_TEXT_MESSAGE_BYTES
 MAX_BUFFERED_TEXT_CHARS = 256 * 1024
-MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION = 16
-MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION = (
-    MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION * MAX_TEXT_MESSAGE_BYTES
-)
+MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION = 16 * MAX_TEXT_MESSAGE_BYTES
+# Charge even empty frames for their ASGI envelope so the queue stays bounded.
+MIN_BUFFERED_FRAME_BYTES = 256
 SENTENCE_BOUNDARIES = frozenset(".!?。！？")
 CLAUSE_BOUNDARIES = frozenset(".!?。！？,，;；")
 SUPPORTED_SPLIT_GRANULARITIES = frozenset({"sentence", "clause"})
@@ -552,8 +551,11 @@ class SpeechWebSocketSession:
                 await cancel_tasks(disconnect_task)
                 return generation_task.result()
             else:
-                disconnect_task.result()
-                return await generation_task
+                pass
+
+            await cancel_tasks(generation_task)
+            disconnect_task.result()
+            raise WebSocketDisconnect
         except asyncio.CancelledError:
             await cancel_tasks(generation_task, disconnect_task)
             raise
@@ -562,17 +564,13 @@ class SpeechWebSocketSession:
             raise
 
     async def watch_client_disconnect(self) -> None:
-        """Stop reading when the buffer fills so the transport can apply backpressure."""
-        while (
-            len(self.buffered_receive_messages)
-            < MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION
-        ):
+        while True:
             message = await self.websocket.receive()
             if message.get("type") == "websocket.disconnect":
                 raise WebSocketDisconnect
             else:
                 pass
-            message_size = self.receive_message_size(message)
+            message_size = self.buffered_frame_size(message)
             if (
                 message_size > MAX_TEXT_MESSAGE_BYTES
                 or self.buffered_receive_message_bytes + message_size
@@ -596,8 +594,7 @@ class SpeechWebSocketSession:
             message = self.buffered_receive_messages.popleft()
             self.buffered_receive_message_bytes = max(
                 0,
-                self.buffered_receive_message_bytes
-                - self.receive_message_size(message),
+                self.buffered_receive_message_bytes - self.buffered_frame_size(message),
             )
         else:
             message = await asyncio.wait_for(
@@ -631,18 +628,18 @@ class SpeechWebSocketSession:
         return raw
 
     @staticmethod
-    def receive_message_size(message: Message) -> int:
+    def buffered_frame_size(message: Message) -> int:
         text = message.get("text")
         if isinstance(text, str):
-            return len(text.encode("utf-8"))
+            return max(MIN_BUFFERED_FRAME_BYTES, len(text.encode("utf-8")))
         else:
             pass
         frame_bytes = message.get("bytes")
         if isinstance(frame_bytes, (bytes, bytearray, memoryview)):
-            return len(frame_bytes)
+            return max(MIN_BUFFERED_FRAME_BYTES, len(frame_bytes))
         else:
             pass
-        return 0
+        return MIN_BUFFERED_FRAME_BYTES
 
     @staticmethod
     def validate_message_size(raw: str, max_bytes: int, message_kind: str) -> None:

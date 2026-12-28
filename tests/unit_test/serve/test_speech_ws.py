@@ -30,8 +30,8 @@ from sglang_omni.serve.speech_service import (
     SpeechRequestValidator,
 )
 from sglang_omni.serve.speech_ws import (
-    MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION,
     MAX_TEXT_MESSAGE_BYTES,
+    MIN_BUFFERED_FRAME_BYTES,
     SpeechWebSocketSession,
 )
 from tests.unit_test.fixtures.speech_fakes import FixedSpeechClient
@@ -1101,11 +1101,21 @@ def test_speech_websocket_completed_send_failure_does_not_abort() -> None:
     asyncio.run(run())
 
 
-def test_speech_websocket_peer_disconnect_aborts_blocked_speech() -> None:
+@pytest.mark.parametrize("queued_frames", [0, 16])
+def test_speech_websocket_peer_disconnect_aborts_blocked_speech(
+    queued_frames: int,
+) -> None:
     async def run() -> None:
         client_impl = BlockingSpeechClient()
+        frames = [
+            {
+                "type": "websocket.receive",
+                "text": json.dumps({"type": "input.text", "text": "word "}),
+            }
+            for _ in range(queued_frames)
+        ]
         websocket = RecordingWebSocket(
-            receive_messages=[{"type": "websocket.disconnect"}]
+            receive_messages=[*frames, {"type": "websocket.disconnect"}]
         )
         session = SpeechWebSocketSession(
             websocket,
@@ -1115,7 +1125,9 @@ def test_speech_websocket_peer_disconnect_aborts_blocked_speech() -> None:
         session.config = SpeechStreamSessionConfig(stream_audio=False)
 
         with pytest.raises(WebSocketDisconnect):
-            await session.generate_sentence("Hello.")
+            await asyncio.wait_for(session.generate_sentence("Hello."), timeout=1.0)
+
+        assert not websocket.receive_messages
 
         assert client_impl.aborted == [f"{session.session_id}-0"]
         assert session.active_request_id is None
@@ -1186,13 +1198,10 @@ def test_speech_websocket_disconnect_watch_preserves_client_frames() -> None:
 
 
 @pytest.mark.asyncio
-async def test_speech_websocket_pauses_reads_when_generation_buffer_fills() -> None:
+async def test_speech_websocket_preserves_small_frames_during_generation() -> None:
     """A burst of input during generation must reach the next sentence in order."""
     client_impl = PausingStreamingSpeechClient()
-    fragments = [
-        str(index)
-        for index in range(MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION + 1)
-    ]
+    fragments = [str(index) for index in range(32)]
     messages = [
         {
             "type": "websocket.receive",
@@ -1212,12 +1221,12 @@ async def test_speech_websocket_pauses_reads_when_generation_buffer_fills() -> N
     session.config = SpeechStreamSessionConfig(stream_audio=True)
 
     generation = asyncio.create_task(session.generate_sentence("Hello."))
-    await asyncio.wait_for(wait_for_buffered_receive(session), timeout=1.0)
-    unread_messages = websocket.receive_messages.copy()
+    await asyncio.wait_for(
+        wait_for_buffered_receive(session, len(messages)), timeout=1.0
+    )
     client_impl.release.set()
     await generation
 
-    assert unread_messages == messages[MAX_BUFFERED_RECEIVE_MESSAGES_DURING_GENERATION:]
     await session.message_loop()
     assert [
         event["sentence_text"]
@@ -1263,12 +1272,16 @@ def test_speech_websocket_disconnect_watch_rejects_oversized_buffered_frame() ->
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "first_message", ["", json.dumps({"type": "input.text", "text": "a" * 512})]
+)
 def test_speech_websocket_disconnect_watch_aborts_on_buffered_byte_cap(
     monkeypatch: pytest.MonkeyPatch,
+    first_message: str,
 ) -> None:
     async def run() -> None:
-        first_message = json.dumps({"type": "input.text", "text": "queued"})
-        byte_cap = len(first_message) + 1
+        first_size = max(MIN_BUFFERED_FRAME_BYTES, len(first_message))
+        byte_cap = first_size + 1
         monkeypatch.setattr(
             speech_ws_module,
             "MAX_BUFFERED_RECEIVE_BYTES_DURING_GENERATION",
@@ -1296,7 +1309,7 @@ def test_speech_websocket_disconnect_watch_aborts_on_buffered_byte_cap(
             await session.generate_sentence("Hello.")
 
         assert len(session.buffered_receive_messages) == 1
-        assert session.buffered_receive_message_bytes == len(first_message)
+        assert session.buffered_receive_message_bytes == first_size
         assert session.buffered_receive_message_bytes <= byte_cap
         assert client_impl.aborted == [f"{session.session_id}-0"]
         assert session.active_request_id is None
@@ -1305,8 +1318,10 @@ def test_speech_websocket_disconnect_watch_aborts_on_buffered_byte_cap(
     asyncio.run(run())
 
 
-async def wait_for_buffered_receive(session: SpeechWebSocketSession) -> None:
-    while not session.buffered_receive_messages:
+async def wait_for_buffered_receive(
+    session: SpeechWebSocketSession, count: int = 1
+) -> None:
+    while len(session.buffered_receive_messages) < count:
         await asyncio.sleep(0)
 
 
