@@ -47,10 +47,37 @@
       ],
       "empty_hint": "选一个键，开始记笔记"
     },
-    "empty_key": {
-      "id": "note/0",
-      "label": "笔记",
-      "text": "⌘空格"
+    "shortcuts": {
+      "prefix": "tr",
+      "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "note",
+          "index": 0,
+          "while_recording": false,
+          "title": "快捷键",
+          "icon": "note",
+          "key_text": "⌘空格",
+          "trigger_text": "点按",
+          "trigger": 0,
+          "key": {
+            "id": "note/0",
+            "label": "快捷键",
+            "text": "⌘空格"
+          },
+          "second": {
+            "id": "note/0/second",
+            "label": "快捷键 1: 保存笔记",
+            "text": "⌘空格"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": false,
+          "problems": [
+            "macOS 已把这组按键用于聚焦搜索"
+          ]
+        }
+      ]
     }
   }
 }

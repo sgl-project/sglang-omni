@@ -144,7 +144,7 @@ func meetingDemoView(c *ui.Context, host *meetingDemoHost) {
 			case "meeting-settings":
 				ui.Scroll(c.Key("demo-meeting-settings")).Grow(1).Children(func() {
 					pageColumn(c).Children(func() {
-						meetingSettings(c, *fixture.state.MeetingSettings, host.meetingChoice(), host, &host.settingsMeetingUI, nil)
+						meetingSettings(c, *fixture.state.MeetingSettings, host.meetingChoice(), host, &host.settingsMeetingUI)
 					})
 				})
 			case "shortcut-prompt":

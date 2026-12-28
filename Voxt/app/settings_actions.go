@@ -36,6 +36,7 @@ type settingsPrivacyActions interface {
 }
 
 type settingsMeetingActions interface {
+	keyActions
 	setMeetingHideFromSharing(hideFromSharing bool)
 	setMeetingDetect(detect bool)
 	setMeetingAutoStart(auto bool)
@@ -84,6 +85,7 @@ type settingsShortcutsActions interface {
 }
 
 type settingsTasksActions interface {
+	keyActions
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskExtension(on bool)

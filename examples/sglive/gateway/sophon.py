@@ -720,17 +720,17 @@ class SophonFront(FrontHooks):
     # brain: Sophon's tool calls.
 
     def on_call(self, event: Mapping[str, object]) -> Coroutine[None, None, None]:
-        """Capture the voice connection before the event loop schedules the call."""
-        return self.handle_call(event, self.gateway.front)
+        """Bind the call to the voice connection and confirmation present at receipt."""
+        return self.handle_call(event, self.gateway.front, self.gateway.pending_confirm)
 
     async def handle_call(
         self,
         event: Mapping[str, object],
         voice_connection: websockets.ClientConnection | None,
+        pending: asyncio.Future[bool] | None,
     ) -> None:
         gateway = self.gateway
         call_id, name = event.get("call_id", ""), event.get("name", "")
-        pending = gateway.pending_confirm
         response_id = event.get("response_id")
         if (
             voice_connection is None

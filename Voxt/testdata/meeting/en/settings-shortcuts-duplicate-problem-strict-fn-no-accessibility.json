@@ -294,19 +294,19 @@
           "feature": "task",
           "index": 0,
           "while_recording": false,
-          "title": "Speak a task",
+          "title": "Vocode",
           "icon": "transcribe",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "task/0",
-            "label": "Speak a task",
+            "label": "Vocode",
             "text": "Not set"
           },
           "second": {
             "id": "task/0/second",
-            "label": "Shortcut 1: Speak a task",
+            "label": "Shortcut 1: Vocode",
             "text": "Not set"
           },
           "has_shortcut": false,

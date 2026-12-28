@@ -332,23 +332,12 @@ func (a *app) settingsDialogSectionModel(state *settingsDialogViewState, id stri
 		a.lastSettings = id
 		section := a.featurePageModel(id)
 		choice := a.featureModelChoice(id)
-		section.KeyNotice = a.keyNotice(id)
 		state.Feature, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(id)
 	case "meetings":
 		a.lastSettings = "meetings"
 		section := a.meetingSettingsModel()
 		choice := meetingModelChoice(section)
-		section.Shortcut = i18n.T("Not set")
-		var keys []string
-		for _, row := range a.shortcutsSettingsModel().Rows {
-			if row.Feature == hotkey.Meeting && row.HasShortcut {
-				keys = append(keys, row.KeyText)
-			}
-		}
-		if len(keys) > 0 {
-			section.Shortcut = strings.Join(keys, "  ")
-		}
 		state.Meeting, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(labMeetingPart(&a.lab.ui))
 	case labTasks:

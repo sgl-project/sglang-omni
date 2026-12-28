@@ -342,7 +342,7 @@ func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewSt
 		if saved := state.SearchSectionStates[id]; saved.Choice != nil {
 			choice = saved.Choice
 		}
-		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting, func() { actions.navigate("/settings/shortcuts") })
+		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting)
 		labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
 	case labTasks:
 		settingGroup(c, "", func() {
