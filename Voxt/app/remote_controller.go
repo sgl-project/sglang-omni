@@ -47,6 +47,7 @@ func (a *app) remoteDialogStateInput() *remoteDialogStateInput {
 	account := providers.Account(d.kind, d.id)
 	return &remoteDialogStateInput{
 		Dialog: d, Service: lookupService(d.kind, d.id), Model: setupModel(d.kind, setup),
+		Streaming:    d.kind == local.ASR && providers.SpeechStreaming(setup),
 		Capabilities: providers.Capabilities(d.id, setup.Model), Mask: a.keyMasks[account],
 		KeySpaced: a.keySpaced[account], ChatEmail: a.keyMasks[chatgptAccount()], ChatLogin: a.chatLogin, Unsaved: d.unsaved(),
 	}

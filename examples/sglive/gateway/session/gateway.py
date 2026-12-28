@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -107,6 +108,15 @@ class ModelClient(httpx.AsyncClient):
         return await super().send(request, **options)
 
 
+@dataclass(kw_only=True)
+class RunningStop:
+    """A stop still waiting for the task it stopped. A stop from input meanwhile leaves the stopped report to it."""
+
+    reason: str
+    executor: Executor | None
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+
+
 class Gateway(Speech, Routing, Questions, BarControl, Front):
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
@@ -200,6 +210,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.input_stop: asyncio.Task[None] | None = None
         # Escape among the input it covers makes it the key stop.
         self.input_stop_reason = "user input"
+        self.running_stop: RunningStop | None = None
         self.speech_generation = 0
         self.input_generation = 0
         self.conversation_generation = 0
@@ -623,6 +634,42 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
 
     async def stop(self, reason: str, since: float | None = None) -> None:
         """Emergency stop: the stop flag is set synchronously, so no action starts after this call returns."""
+        first = self.running_stop
+        if reason == "superseded":
+            await self.stop_now(reason, since)
+        elif (
+            reason in ("user input", "key")
+            and first is not None
+            and first.executor is self.executor
+        ):
+            # note (onedaydayy): the stopped task leaves self.task before its cleanup ends, so this stop finds it gone
+            # and would report stopped while the task was still releasing a button.
+            if reason == "key" and first.reason not in ("disconnect", "shutdown"):
+                first.reason = "key"
+            else:
+                pass
+            await self.stop_now(reason, since, first=first)
+        else:
+            running = self.running_stop = RunningStop(
+                reason=reason, executor=self.executor
+            )
+            try:
+                await self.stop_now(reason, since, running=running)
+            finally:
+                running.finished.set()
+                if self.running_stop is running:
+                    self.running_stop = None
+                else:
+                    pass
+
+    async def stop_now(
+        self,
+        reason: str,
+        since: float | None,
+        *,
+        running: RunningStop | None = None,
+        first: RunningStop | None = None,
+    ) -> None:
         started = time.perf_counter()
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
@@ -739,6 +786,14 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         if self.executor is not executor:
             return
+        elif first is not None and (
+            not first.finished.is_set() or not (interrupted or plans)
+        ):
+            # The first stop reports once its task has ended, with the key as its reason after Escape.
+            await first.finished.wait()
+            return
+        elif running is not None:
+            reason = running.reason
         else:
             pass
         await self.hooks.on_stop(reason)
