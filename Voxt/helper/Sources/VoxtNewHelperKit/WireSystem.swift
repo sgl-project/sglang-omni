@@ -49,6 +49,59 @@ public func systemTapPlan(ownPIDs: [Int32]) -> SystemTapPlan {
 /// came back at 480 Hz, as stereo read as mono would).
 public func systemTapNamesOutput(macOS major: Int) -> Bool { major != 15 }
 
+/// Sample rate at which a process tap's aggregate IOProc delivers frames.
+/// Because the aggregate device is clocked by its main subdevice (the default
+/// output) with drift compensation enabled on the tap, Core Audio delivers
+/// callbacks at the aggregate/output nominal rate even when
+/// kAudioTapPropertyFormat reports a different rate (for example 48000 Hz
+/// while a Bluetooth HFP headset runs at 16000 Hz, #6691).
+public func systemTapSampleRate(
+    tapFormatRate: Double,
+    aggregateNominalRate: Double?,
+    outputNominalRate: Double?
+) -> Double {
+    if let rate = aggregateNominalRate, rate.isFinite, rate > 0 { return rate }
+    if let rate = outputNominalRate, rate.isFinite, rate > 0 { return rate }
+    return tapFormatRate
+}
+
+/// Builds the AVAudioFormat for a process tap's aggregate IOProc buffers,
+/// preserving the tap's channel count and PCM layout while applying the
+/// aggregate/output nominal sample rate (#6691).
+public func systemTapAudioFormat(
+    tapDescription: AudioStreamBasicDescription,
+    aggregateNominalRate: Double?,
+    outputNominalRate: Double?
+) -> AVAudioFormat? {
+    var asbd = tapDescription
+    let resolved = systemTapSampleRate(
+        tapFormatRate: asbd.mSampleRate,
+        aggregateNominalRate: aggregateNominalRate,
+        outputNominalRate: outputNominalRate
+    )
+    guard resolved.isFinite, resolved > 0 else { return nil }
+    asbd.mSampleRate = resolved
+    return AVAudioFormat(streamDescription: &asbd)
+}
+
+/// Whether the aggregate or output nominal sample rate has moved away from
+/// initialRate (such as a Bluetooth A2DP 48 kHz <-> HFP 16 kHz profile switch,
+/// #6691), or both nominal rates could not be queried. Matches
+/// directInputNeedsRestart's 1 Hz tolerance.
+public func systemTapNeedsRestart(
+    initialRate: Double,
+    aggregateNominalRate: Double?,
+    outputNominalRate: Double?
+) -> Bool {
+    if let agg = aggregateNominalRate, !agg.isFinite || agg <= 0 || abs(agg - initialRate) > 1 {
+        return true
+    }
+    if let out = outputNominalRate, !out.isFinite || out <= 0 || abs(out - initialRate) > 1 {
+        return true
+    }
+    return aggregateNominalRate == nil && outputNominalRate == nil
+}
+
 /// Index of the process tap's AudioBuffer in an aggregate device's input
 /// AudioBufferList. When the output subdevice also exposes input streams
 /// (for example BoomAudio's 6 input channels, #5336), Core Audio places the

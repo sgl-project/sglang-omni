@@ -58,6 +58,12 @@ func objectList(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector
     return Array(ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
 }
 
+func nominalSampleRate(_ device: AudioObjectID) -> Double? {
+    var rate = 0.0
+    guard property(device, kAudioDevicePropertyNominalSampleRate, &rate) else { return nil }
+    return rate
+}
+
 func inputBufferCount(_ device: AudioObjectID) -> Int? {
     var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
                                              mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)

@@ -55,11 +55,15 @@ final class SystemTap: @unchecked Sendable {
     private var procID: AudioDeviceIOProcID?
     private var listener: AudioObjectPropertyListenerBlock?
     private var streamConfigListener: AudioObjectPropertyListenerBlock?
+    private var outputRateListener: AudioObjectPropertyListenerBlock?
+    private var aggregateRateListener: AudioObjectPropertyListenerBlock?
     private let notified = OSAllocatedUnfairLock(initialState: false)
     private var defaultOutputAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                                   mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     private var inputStreamConfigAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
                                                                       mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+    private var nominalRateAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                                                mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
     /// Makes the tap of plan and its aggregate device; device_unavailable
     /// without an output.
@@ -80,10 +84,9 @@ final class SystemTap: @unchecked Sendable {
         do {
             try check(AudioHardwareCreateProcessTap(desc, &tap), "the tap")
             var asbd = AudioStreamBasicDescription()
-            guard property(tap, kAudioTapPropertyFormat, &asbd), let tf = AVAudioFormat(streamDescription: &asbd) else {
+            guard property(tap, kAudioTapPropertyFormat, &asbd) else {
                 throw RPCError(Code.deviceUnavailable, "system audio: the tap has no format")
             }
-            f = tf
             let aggregate: [String: Any] = [
                 kAudioAggregateDeviceNameKey: "VoxtNew system audio",
                 kAudioAggregateDeviceUIDKey: "voxtnew.system." + UUID().uuidString,
@@ -95,7 +98,16 @@ final class SystemTap: @unchecked Sendable {
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
             ]
             try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &agg), "the aggregate device")
+            guard let tf = systemTapAudioFormat(
+                tapDescription: asbd,
+                aggregateNominalRate: nominalSampleRate(agg),
+                outputNominalRate: nominalSampleRate(out.id)
+            ) else {
+                throw RPCError(Code.deviceUnavailable, "system audio: the tap has no format")
+            }
+            f = tf
         } catch {
+            if agg != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(agg) }
             if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
             throw error
         }
@@ -103,7 +115,7 @@ final class SystemTap: @unchecked Sendable {
         aggregateID = agg
         format = f
         let notified = self.notified
-        let block: AudioObjectPropertyListenerBlock = { _, _ in
+        let notifyChange: @Sendable () -> Void = {
             let shouldNotify = notified.withLock { already in
                 if already { return false }
                 already = true
@@ -111,14 +123,44 @@ final class SystemTap: @unchecked Sendable {
             }
             if shouldNotify { outputChanged() }
         }
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            notifyChange()
+        }
+        let initialRate = f.sampleRate
+        let outID = out.id
+        let aggID = agg
+        let rateBlock: AudioObjectPropertyListenerBlock = { _, _ in
+            if systemTapNeedsRestart(
+                initialRate: initialRate,
+                aggregateNominalRate: nominalSampleRate(aggID),
+                outputNominalRate: nominalSampleRate(outID)
+            ) {
+                notifyChange()
+            }
+        }
         // Subscribe before reading the subdevice input buffer count so a stream
         // configuration change between the query and listener registration is not missed.
         if AudioObjectAddPropertyListenerBlock(out.id, &inputStreamConfigAddress, queue, block) == noErr {
             streamConfigListener = block
         }
         subdeviceInputBuffers = inputBufferCount(out.id)
+        if AudioObjectAddPropertyListenerBlock(out.id, &nominalRateAddress, queue, rateBlock) == noErr {
+            outputRateListener = rateBlock
+        }
+        if AudioObjectAddPropertyListenerBlock(agg, &nominalRateAddress, queue, rateBlock) == noErr {
+            aggregateRateListener = rateBlock
+        }
         if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutputAddress, queue, block) == noErr {
             listener = block
+        }
+        // Catch a sample-rate switch (for example Bluetooth A2DP <-> HFP) that
+        // raced between resolving format and registering the nominal-rate listeners.
+        if systemTapNeedsRestart(
+            initialRate: initialRate,
+            aggregateNominalRate: nominalSampleRate(agg),
+            outputNominalRate: nominalSampleRate(out.id)
+        ) {
+            notifyChange()
         }
     }
 
@@ -144,6 +186,14 @@ final class SystemTap: @unchecked Sendable {
         if let l = streamConfigListener {
             AudioObjectRemovePropertyListenerBlock(deviceID, &inputStreamConfigAddress, queue, l)
             streamConfigListener = nil
+        }
+        if let l = outputRateListener {
+            AudioObjectRemovePropertyListenerBlock(deviceID, &nominalRateAddress, queue, l)
+            outputRateListener = nil
+        }
+        if let l = aggregateRateListener {
+            AudioObjectRemovePropertyListenerBlock(aggregateID, &nominalRateAddress, queue, l)
+            aggregateRateListener = nil
         }
         if let p = procID {
             AudioDeviceStop(aggregateID, p)

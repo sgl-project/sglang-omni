@@ -20,6 +20,88 @@ final class SystemCaptureTests: XCTestCase {
         XCTAssertTrue(systemTapNamesOutput(macOS: 26))
     }
 
+    func testSystemTapAudioFormatFollowsAggregateNominalSampleRate() throws {
+        let tap48k = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let asbd48k = tap48k.streamDescription.pointee
+
+        // Bluetooth HFP/SCO runs the output & aggregate device at 16 kHz even
+        // when kAudioTapPropertyFormat reports 48 kHz (#6691).
+        let resolvedHFP = try XCTUnwrap(systemTapAudioFormat(
+            tapDescription: asbd48k,
+            aggregateNominalRate: 16_000,
+            outputNominalRate: 16_000
+        ))
+        XCTAssertEqual(resolvedHFP.sampleRate, 16_000)
+        XCTAssertEqual(resolvedHFP.channelCount, 1)
+        XCTAssertEqual(resolvedHFP.commonFormat, .pcmFormatFloat32)
+
+        // Aggregate nominal rate takes precedence; output nominal rate is used
+        // when aggregate query is unavailable; tap ASBD rate is the last fallback.
+        XCTAssertEqual(
+            systemTapSampleRate(tapFormatRate: 48_000, aggregateNominalRate: 24_000, outputNominalRate: 16_000),
+            24_000
+        )
+        XCTAssertEqual(
+            systemTapSampleRate(tapFormatRate: 48_000, aggregateNominalRate: nil, outputNominalRate: 16_000),
+            16_000
+        )
+        XCTAssertEqual(
+            systemTapSampleRate(tapFormatRate: 48_000, aggregateNominalRate: 0, outputNominalRate: 16_000),
+            16_000
+        )
+        XCTAssertEqual(
+            systemTapSampleRate(tapFormatRate: 48_000, aggregateNominalRate: nil, outputNominalRate: nil),
+            48_000
+        )
+        var badASBD = asbd48k
+        badASBD.mSampleRate = 0
+        XCTAssertNil(systemTapAudioFormat(tapDescription: badASBD, aggregateNominalRate: nil, outputNominalRate: nil))
+
+        // Regression for the 3:1 duration mismatch in #6691: 1.0 s of 16 kHz
+        // audio (50 x 320 frames) must stay ~16000 samples (1.0 s) at 16 kHz,
+        // not compress to ~5333 samples (1/3 s) as a 48 kHz resampler would.
+        let resampler = try XCTUnwrap(MonoResampler(inputRate: resolvedHFP.sampleRate, rate: 16_000))
+        var totalSamples = 0
+        var chunk = (0 ..< 320).map { i in Float(sin(2.0 * .pi * 440.0 * Double(i) / 16_000.0)) * 0.25 }
+        let listPtr = AudioBufferList.allocate(maximumBuffers: 1)
+        defer { free(listPtr.unsafeMutablePointer) }
+        try chunk.withUnsafeMutableBytes { raw in
+            listPtr[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(raw.count), mData: raw.baseAddress)
+            for _ in 0 ..< 50 {
+                let pcm = try XCTUnwrap(systemTapPCMBuffer(
+                    from: UnsafePointer(listPtr.unsafeMutablePointer),
+                    format: resolvedHFP,
+                    subdeviceInputBuffers: 0
+                ))
+                let mono = try XCTUnwrap(MonoResampler.downmix(pcm, into: resampler.mono))
+                if let out = resampler.convert(mono) {
+                    totalSamples += Int(out.frameLength)
+                }
+            }
+        }
+        XCTAssertEqual(Double(totalSamples), 16_000, accuracy: 200)
+    }
+
+    func testSystemTapNeedsRestartDetectsSampleRateSwitch() {
+        // Steady state (48 kHz A2DP or 16 kHz HFP) and sub-1 Hz jitter do not restart.
+        XCTAssertFalse(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: 48_000, outputNominalRate: 48_000))
+        XCTAssertFalse(systemTapNeedsRestart(initialRate: 16_000, aggregateNominalRate: 16_000, outputNominalRate: 16_000))
+        XCTAssertFalse(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: 48_000.5, outputNominalRate: 48_000))
+        XCTAssertFalse(systemTapNeedsRestart(initialRate: 16_000, aggregateNominalRate: nil, outputNominalRate: 16_000))
+        XCTAssertFalse(systemTapNeedsRestart(initialRate: 16_000, aggregateNominalRate: 16_000, outputNominalRate: nil))
+
+        // Dynamic A2DP <-> HFP transitions restart regardless of which device updates first.
+        XCTAssertTrue(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: 48_000, outputNominalRate: 16_000))
+        XCTAssertTrue(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: 16_000, outputNominalRate: 48_000))
+        XCTAssertTrue(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: 16_000, outputNominalRate: 16_000))
+        XCTAssertTrue(systemTapNeedsRestart(initialRate: 16_000, aggregateNominalRate: 48_000, outputNominalRate: 48_000))
+
+        // Unreadable or non-positive rates restart.
+        XCTAssertTrue(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: nil, outputNominalRate: nil))
+        XCTAssertTrue(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: 0, outputNominalRate: 48_000))
+        XCTAssertTrue(systemTapNeedsRestart(initialRate: 48_000, aggregateNominalRate: 48_000, outputNominalRate: .nan))
+    }
+
     func testTapInputBufferIndexSkipsSubdeviceInputBuffers() {
         func select(_ channels: [UInt32], subdevice: Int?, expected: UInt32 = 1) -> Int? {
             selectSystemTapBufferIndex(
