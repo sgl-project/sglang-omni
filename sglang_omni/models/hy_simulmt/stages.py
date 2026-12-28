@@ -3,6 +3,7 @@
 
 from collections.abc import Mapping
 
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig, AutoTokenizer, WhisperFeatureExtractor
@@ -87,6 +88,17 @@ class HySimulMTEngineBuilder(AsrEngineBuilder[HySimulMTRequestData]):
             )
         else:
             pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "Hy-SimulMT on CPU requires dtype=bfloat16 because SGLang's CPU attention and normalization kernels have no float32 path."
+            )
+        else:
+            super().validate_before_infrastructure(server_args)
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         self.request_builder.context_length = int(server_args.context_length)

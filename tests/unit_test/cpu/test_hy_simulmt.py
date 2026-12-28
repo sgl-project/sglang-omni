@@ -19,6 +19,7 @@ from sglang_omni.models.hy_simulmt.stages import HySimulMTEngineBuilder
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.xpu import XPUOmniPlatform
+from sglang_omni.scheduling.engine_factory import AsrEngineBuilder
 from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
@@ -82,6 +83,41 @@ def test_cpu_kv_pool_cap_yields_to_a_byte_budget(
         consume_stage_kv_cache_bytes()
 
     assert overrides == {"max_running_requests": 16}
+
+
+@pytest.mark.parametrize("dtype", ["float", "float32"])
+def test_cpu_server_refuses_a_float32_decoder_at_startup(
+    monkeypatch: pytest.MonkeyPatch, dtype: str
+) -> None:
+    """A float32 CPU server reported ready and then answered every translation with a 500."""
+    monkeypatch.setattr(stages, "current_platform", CPUOmniPlatform())
+
+    with pytest.raises(ValueError, match="requires dtype=bfloat16"):
+        make_builder().validate_before_infrastructure(SimpleNamespace(dtype=dtype))
+
+
+@pytest.mark.parametrize(
+    ("platform", "dtype"),
+    [(CPUOmniPlatform(), "bfloat16"), (CUDAOmniPlatform(), "float32")],
+    ids=["cpu-bfloat16", "cuda-float32"],
+)
+def test_other_decoder_dtypes_reach_the_shared_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: CPUOmniPlatform | CUDAOmniPlatform,
+    dtype: str,
+) -> None:
+    monkeypatch.setattr(stages, "current_platform", platform)
+    validated: list[SimpleNamespace] = []
+    monkeypatch.setattr(
+        AsrEngineBuilder,
+        "validate_before_infrastructure",
+        lambda builder, server_args: validated.append(server_args),
+    )
+    server_args = SimpleNamespace(dtype=dtype)
+
+    make_builder().validate_before_infrastructure(server_args)
+
+    assert validated == [server_args]
 
 
 def test_cpu_output_head_scores_tokens_with_the_checkpoint_weights(
