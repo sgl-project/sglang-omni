@@ -63,7 +63,7 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 	})
 	if state.Computer {
 		ext := i18n.T("Read pages in my Chrome (extension)")
-		note := i18n.T("Isolated Chrome opens exact HTTPS links you request. Other links, clicks and typing need approval. You can allow site reads for this turn.")
+		note := i18n.T("Isolated Chrome opens exact HTTPS links you request. Other links, clicks and typing need approval. You can allow opening and reading a site for this turn.")
 		if state.Extension {
 			note = i18n.T("Personal Chrome is read-only. Voxt opens one approved tab and stops if the extension is unavailable or access is denied.")
 		}

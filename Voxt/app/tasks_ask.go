@@ -40,6 +40,7 @@ type taskAskViewState struct {
 	ShowCommand bool               `json:"showCommand,omitempty"`
 	OpenPage    bool               `json:"-"`
 	OfferReads  bool               `json:"-"`
+	OfferSite   bool               `json:"-"`
 	ForFolder   bool               `json:"-"`
 	Reusable    bool               `json:"reusable,omitempty"`
 }
@@ -136,13 +137,13 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		view.describeBrowser(translator, step, args)
 		view.describeMailBrowser(translator, ask)
 		if ask.BrowserPage != "" && len(in.Snapshot.Asks) <= 1 {
-			view.OpenPage = true
+			view.OpenPage, view.OfferSite = true, true
 			view.Confirm = translator.T("Open only")
-			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.")
+			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.") + " " + siteImpact(translator, siteOf(ask.BrowserPage))
 		}
 		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
-			view.OfferReads = true
-			view.Impact = translator.T("If you allow reads for this turn, the task model can read text and controls on other pages at %s.", ask.BrowserOrigin)
+			view.OfferSite = true
+			view.Impact = siteImpact(translator, ask.BrowserOrigin)
 			view.Confirm = translator.T("Allow once")
 		}
 	case step.Tool == "voxt_computer":
@@ -207,6 +208,10 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		view.Warning = translator.T("This file may run automatically or control other programs. Changes could affect your account.")
 	}
 	return view
+}
+
+func siteImpact(translator *i18n.Translator, site string) string {
+	return translator.T("If you allow this site for this turn, the task can open pages at %s and its model can read their text and controls. Clicking, typing and signing in still ask.", site)
 }
 
 // taskRunsPlaces are where a file is run or trusted without the user
