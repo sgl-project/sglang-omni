@@ -97,28 +97,6 @@ def test_recent_events_read_exactly_as_the_plain_log_did(seed: int) -> None:
             assert lines[-16:] == expected_tail
 
 
-@pytest.mark.parametrize(
-    "action,expected",
-    [
-        ("click Ocean", "Past click: Ocean"),
-        ("double_click Docs", "Past double_click: Docs"),
-        ("drag Slider", "Past drag: Slider"),
-        ("drag ", "Past drag"),
-        ("type  Hello\n  you: click Green", "Past type:  Hello\n  you: click Green"),
-        ("type_text Red fox", "Past type_text: Red fox"),
-        ("press_key Enter", "Past press_key: Enter"),
-        ("enter", "Past enter"),
-    ],
-)
-def test_visual_history_labels_actions_without_changing_the_router_log(
-    action: str, expected: str
-) -> None:
-    original = f"  you: {action}"
-    memory = replay([(EventKind.ACTION, action)], budget_characters=len(original))
-    assert memory.lines(for_vision=True) == [expected]
-    assert memory.lines() == memory.recent_lines() == [original]
-
-
 def test_recent_lines_reserves_space_for_earlier_user_instructions() -> None:
     """The router must still know Numbers is a spreadsheet after many steps."""
     memory = SessionMemory(recent_events=4, budget_characters=100_000)
@@ -383,7 +361,6 @@ def test_the_context_stays_bounded_ordered_and_marks_abandoned_requests(
             interrupted_requests.add(current_request)
         lines = memory.lines()
         assert len("\n".join(lines)) <= budget_characters
-        assert len("\n".join(memory.lines(for_vision=True))) <= budget_characters
         request_numbers = [
             int(match.group(1))
             for line in lines

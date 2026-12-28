@@ -218,7 +218,6 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
     async def test_head_carries_a_stopped_request_and_follows_it(self) -> None:
         memory = self.gateway.memory
         memory.record(EventKind.INSTRUCTION, "open the form")
-        memory.record(EventKind.ACTION, "click 1 2 name")
         memory.record(EventKind.INTERRUPTION, "voice")
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: "end 1" in self.log)
@@ -227,7 +226,6 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         memory.record(EventKind.QUESTION, "Which form?")
         await self.until(lambda: "end 3" in self.log)
         self.assertIn("Which form?", text_of(self.warm[2]))
-        self.assertIn("Past click: 1 2 name", text_of(self.warm[2]))
         await self.finish()
         self.assertTrue(text_of(self.steps[0]).startswith(text_of(self.warm[2])))
         self.assertEqual(self.prefilled(), [True])
@@ -235,14 +233,12 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
     async def test_head_leaves_out_finished_requests(self) -> None:
         """Most words need no earlier request, and the prefill is only of use to a step that starts the same way."""
         self.gateway.memory.record(EventKind.INSTRUCTION, "open the form")
-        self.gateway.memory.record(EventKind.ACTION, "click 1 2 name")
         self.gateway.memory.record(EventKind.RESULT, "The form is open.")
         self.route = {"action": "look", "alone": True}
         await self.gateway.on_mic(LOUD)
         await self.until(lambda: "end 1" in self.log)
         self.assertNotIn("open the form", text_of(self.warm[0]))
         await self.finish()
-        self.assertNotIn("1 2 name", text_of(self.steps[0]))
         self.assertTrue(text_of(self.steps[0]).startswith(text_of(self.warm[0])))
         self.assertEqual(self.prefilled(), [True])
 

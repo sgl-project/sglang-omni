@@ -227,6 +227,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     ask: Ask | None = field(default=None, kw_only=True)
     # A follow-up can be planned while its predecessor is held, but must be adopted before it acts.
     accept_request: AcceptRequest | None = field(default=None, kw_only=True)
+    earlier_clicks: set[str] = field(default_factory=set, init=False)
+    earlier_types: set[tuple[str, str]] = field(default_factory=set, init=False)
     clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     # Cleared while the user is speaking: user input has priority, so no action starts until it is routed.
@@ -1184,6 +1186,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 )
                                 started = time.perf_counter()
                                 continue
+                        elif (
+                            action["action"] == "type"
+                            and "inserted" not in action
+                            and calls
+                            and STYLE == "line"
+                            and (calls[-1], line) in self.earlier_types
+                        ):
+                            # note (1WanSicheng): Replaying two replacements in one field overwrites the first. Look again for the next field.
+                            break
                         else:
                             calls.append(call)
                             # Only the first part of a long text says how it is entered.
@@ -1380,10 +1391,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             else:
                                 pass
                         if action["action"] == "unreadable":
-                            explanation = action.get(
-                                "message",
-                                "not a valid command, write it exactly in one of the forms above",
-                            )
+                            if "message" in action:
+                                explanation = action["message"]
+                            elif line in self.earlier_clicks:
+                                explanation = (
+                                    "Earlier clicks omit coordinates. Find the exact target on this screen "
+                                    "and use click X Y NAME. Scroll if it is out of view."
+                                )
+                            else:
+                                explanation = "not a valid command, write it exactly in one of the forms above"
                             history.append(f"{line}   FAILED: {explanation}")
                             results.append(history[-1])
                             action_id += 1

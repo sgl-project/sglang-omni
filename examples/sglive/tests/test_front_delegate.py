@@ -16,7 +16,6 @@ from gateway.executor.tabs import Tabs
 from gateway.session import front as session_front
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from gateway.session.memory import EventKind
 from patching import patched
 
 
@@ -32,7 +31,6 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_delegate_roundtrip_via_loopback_front(self) -> None:
         """A delegated task skips local ASR/router and returns function_call_output to the front."""
-        self.gateway.memory.record(EventKind.ACTION, "click Docs")
         received_events: list[dict] = []
         output_received = asyncio.Event()
 
@@ -64,7 +62,6 @@ class FrontDelegateTest(unittest.IsolatedAsyncioTestCase):
 
             async def fake_run(executor_self: object, prompt: str) -> str:
                 self.assertIn("Open SGLang docs", prompt)
-                self.assertIn("Past click: Docs", prompt)
                 await executor_self.emit(
                     {"type": "done", "answer": "Opened SGLang docs."}
                 )

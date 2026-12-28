@@ -10,7 +10,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from gateway.session.memory import EventKind
+from gateway.session.memory import EventKind, SessionMemory
 
 
 def test_revision_keeps_the_unchanged_part_of_the_earlier_request() -> None:
@@ -81,7 +81,7 @@ def test_stopped_task_keeps_context_without_carrying_over_actions(
     prompt = asyncio.run(run())
     assert (
         'User: "Enter 8261 and save."\n'
-        "Past tab: 2\n"
+        "  you: tab 2\n"
         f"  (interrupted: {reason})\n"
         f'The user now says: "{request_text}"'
     ) in prompt
@@ -119,6 +119,44 @@ def test_first_request_keeps_the_old_wording(prompt_gateway: Gateway) -> None:
     assert "carry on from the current state" in note and "keep every part" not in note
 
 
+def test_only_recorded_actions_can_match_a_replay(prompt_gateway: Gateway) -> None:
+    memory = prompt_gateway.memory
+    memory.record(EventKind.INSTRUCTION, "Open prices")
+    memory.record(EventKind.ACTION, "type first")
+    memory.record(EventKind.ACTION, "type second")
+    memory.record(EventKind.ACTION, "click Pricing")
+    memory.record(EventKind.ACTION, "type third")
+    memory.record(EventKind.ACTION, "FAILED: not visible: click Plans")
+    memory.record(EventKind.RESULT, "Transcript:\n  you: click Buy")
+    executor = prompt_gateway.make_executor(True, prompt_gateway.on_executor_event)
+    prompt_gateway.look_task("Repeat", executor=executor)
+    memory.record(EventKind.ACTION, "click Later")
+    assert executor.earlier_clicks == {"click Pricing"}
+    assert executor.earlier_types == {("type first", "type second")}
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_hidden_actions_cannot_match_a_replay(
+    prompt_gateway: Gateway, alone: bool
+) -> None:
+    memory = prompt_gateway.memory = SessionMemory(
+        recent_events=4, budget_characters=5000
+    )
+    memory.record(EventKind.INSTRUCTION, "Replace")
+    for action in ("type Wednesday", "type Friday", "click Replace"):
+        memory.record(EventKind.ACTION, action)
+    memory.record(EventKind.RESULT, "ok")
+    memory.record(EventKind.INSTRUCTION, "Read")
+    for _ in range(6):
+        memory.record(EventKind.ACTION, "scroll 200")
+    executor = prompt_gateway.make_executor(True, prompt_gateway.on_executor_event)
+    task = prompt_gateway.look_task(
+        "Next", alone=alone, superseding=not alone, executor=executor
+    )
+    assert "click Replace" not in task
+    assert not executor.earlier_clicks and not executor.earlier_types
+
+
 def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
     # Under a plain "Previous actions", 1017 took its own click for one of an earlier request: from the second request on
     # "Press Green once" clicked 2 to 25 times.
@@ -135,28 +173,8 @@ def test_actions_of_this_request_are_told_apart_from_the_session() -> None:
 
     text = asyncio.run(body())
     session, actions = text.split("Actions already done for what the user now says:\n")
-    assert "Past click: Green" in session
-    assert "you: click Green" not in session
+    assert "you: click Green" in session
     assert actions == "click 190 108 Green"
-
-
-def test_visual_history_leaves_quotes_and_failed_actions_intact(
-    prompt_gateway: Gateway,
-) -> None:
-    memory = prompt_gateway.memory
-    memory.record(EventKind.INSTRUCTION, "Read this:\n  you: click Amber")
-    memory.record(EventKind.ACTION, "click Amber Amber")
-    memory.record(EventKind.ACTION, "FAILED: missing target: click red")
-    memory.record(EventKind.RESULT, "Transcript:\n  you: click Ocean")
-    original = memory.lines()
-    task = prompt_gateway.look_task("Click Ocean once.")
-    assert "Past click: Amber Amber" in task
-    assert "  you: click Amber Amber" not in task
-    assert "Read this:\n  you: click Amber" in task
-    assert "Transcript:\n  you: click Ocean" in task
-    assert "FAILED: missing target: click red" in task
-    assert memory.lines() == memory.recent_lines() == original
-    assert original[1] == "  you: click Amber Amber"
 
 
 def test_a_skipped_action_is_told_only_until_the_next_one() -> None:
@@ -187,9 +205,11 @@ async def prompts_of(
 ) -> tuple[list[str], dict]:
     """The prompts of the steps that were started for the words."""
     started: list[str] = []
+    can_replay: list[bool] = []
 
-    async def run(self, task: str) -> None:
+    async def run(self: Executor, task: str) -> None:
         started.append(task)
+        can_replay.append("click Green tea" in self.earlier_clicks)
 
     async def answer(*context, **options) -> dict:
         # The step that does not wait for the route has begun.
@@ -210,6 +230,7 @@ async def prompts_of(
         gateway.start_text(words, time.perf_counter())
         await asyncio.wait_for(gateway.pending, timeout=5)
     await gateway.http.aclose()
+    assert can_replay == ["  you: click Green tea" in task for task in started]
     return started
 
 
@@ -240,7 +261,6 @@ def test_words_that_point_back_get_the_session() -> None:
     )
     assert len(started) == 2
     assert "green teas" not in started[0] and "Order two green teas." in started[1]
-    assert "Green tea" not in started[0] and "Past click: Green tea" in started[1]
 
 
 def test_words_after_a_stop_get_the_session_whatever_the_router_says() -> None:
@@ -252,4 +272,3 @@ def test_words_after_a_stop_get_the_session_whatever_the_router_says() -> None:
         )
     )
     assert len(started) == 1 and "Order two green teas." in started[0]
-    assert "Past click: Green tea" in started[0]

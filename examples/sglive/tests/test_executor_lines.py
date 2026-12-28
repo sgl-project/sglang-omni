@@ -110,6 +110,32 @@ def test_malformed_line_is_a_failed_step(
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_retry_a_click_from_the_session(
+    monkeypatch: pytest.MonkeyPatch, visible: bool
+) -> None:
+    """A copied click without coordinates got the same generic error as a new malformed command."""
+
+    def remember(runner: Executor, _number: int) -> None:
+        runner.earlier_clicks = {"click Pricing" if visible else "click Docs"}
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert "Earlier clicks omit coordinates" not in texts[0]
+        assert "click Pricing   FAILED:" in texts[1]
+        assert ("use click X Y NAME" in texts[1]) is visible
+        assert await page.evaluate("window.clicks") == 1
+
+    run_script(
+        monkeypatch,
+        ["click Pricing", "click 500 500 Pricing", "done"],
+        check,
+        '<button style="position:fixed;inset:0" onclick="window.clicks++">Pricing</button><script>window.clicks=0</script>',
+        on_request=remember,
+    )
+
+
 def test_an_open_line_in_the_browser_fails_the_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3245,6 +3271,61 @@ def test_a_text_of_several_lines_is_typed_whole(
 
     reply = f"{fence}click 500 {y} Body\ntype Dear Ada,\n\nSee you.\nBob\n{fence}"
     run_script(monkeypatch, [reply, "done"], check, FIELDS)
+
+
+@pytest.mark.parametrize("replay", [True, False])
+def test_two_replacements_in_one_reply(
+    monkeypatch: pytest.MonkeyPatch, replay: bool
+) -> None:
+    """Repeating the previous find and replace inputs overwrote the search term in the first field."""
+
+    def remember(runner: Executor, _number: int) -> None:
+        runner.earlier_types = {
+            ("type Wednesday", "type Friday" if replay else "type Thursday")
+        }
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        recent = texts[1].split("Actions already done for what the user now says:\n")[1]
+        assert "type Wednesday" in recent
+        assert ("type Friday" not in recent) is replay
+        values = await page.evaluate(READ_FIELDS)
+        assert values[0] == ("Wednesday" if replay else "Friday")
+        assert values[2] == ("Friday" if replay else "")
+
+    replies = ["click 500 125 Find\ntype Wednesday\ntype Friday"]
+    if replay:
+        replies.append("click 500 625 Replace\ntype Friday")
+    else:
+        pass
+    replies.append("done")
+    run_script(
+        monkeypatch,
+        replies,
+        check,
+        FIELDS,
+        on_request=remember,
+    )
+
+
+def test_a_streamed_prefix_matching_an_old_input_does_not_end_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first part of a new text can match an entire earlier input."""
+    prefix = "A sentence whose first part coincides with the previous input"
+    text = f"{prefix}\ntoday"
+
+    def remember(runner: Executor, _number: int) -> None:
+        runner.earlier_types = {("type Wednesday", f"type {prefix}")}
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert (await page.evaluate(READ_FIELDS))[0] == text
+
+    reply = f"click 500 125 Find\ntype Wednesday\ntype {text}"
+    run_script(monkeypatch, [reply, "done"], check, FIELDS, on_request=remember)
 
 
 def test_the_command_after_a_text_of_several_lines_still_runs(
