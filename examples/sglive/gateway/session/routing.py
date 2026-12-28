@@ -831,7 +831,7 @@ class Routing:
         request = self.waiting.popleft()
         self.offer = request, time.monotonic() + OFFER_S
         if CJK_CHARACTER.search(request):
-            question = f"刚才你还说了“{request}”，现在做吗？说“确认”就开始。"
+            question = f"还有一条指令“{request}”，是否现在执行？说“确认”即可开始。"
         else:
             question = f'You also said "{request}". Do it now? Say yes to start.'
         return f"{answer}\n{question}".strip()
@@ -1533,7 +1533,7 @@ class Routing:
                         pass
                     chinese = bool(CJK_CHARACTER.search(text))
                     message = (
-                        f"先做完现在的任务，再问你要不要“{text}”。"
+                        f"当前任务完成后，再询问是否执行“{text}”。"
                         if chinese
                         else f'This task comes first. Then I will ask about "{text}".'
                     )
@@ -2205,7 +2205,7 @@ class Routing:
                         ):
                             self.typed_target = None
                             answer = (
-                                "页面变了，这句没有输入。"
+                                "页面已变化，这句话未输入。"
                                 if CJK_CHARACTER.search(action["text"])
                                 else "The page changed. This sentence was not typed."
                             )
