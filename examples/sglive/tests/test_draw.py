@@ -17,7 +17,8 @@ from gateway.executor import options
 from gateway.executor import prompts as executor_prompts
 from gateway.executor.actions import parse_action
 from gateway.executor.executor import Executor
-from gateway.executor.model import FilteredReply
+from gateway.executor.model import STROKE_START, FilteredReply
+from gateway.executor.page_scripts import STROKES_JS
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
@@ -109,6 +110,46 @@ def test_each_m_is_a_stroke_and_corners_stay(monkeypatch: pytest.MonkeyPatch) ->
         assert math.dist(square[0], square[-1]) < 1
         assert math.dist(line[0], (400, 100)) < 1 and line[-1] == [450, 100]
         assert min(y for _, y in wave) < 262 and max(y for _, y in wave) > 338
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "path, corner",
+    [
+        ("M500 200 l184 0 0 200", (684, 200)),
+        ("M500 200 684 200 684 400", (684, 200)),
+        ("M500 200h100 87V300 407", (687, 200)),
+        ("M100 100c0 50 90 50 90 0 0 50 90 50 90 0", (190, 100)),
+        ("M100 300q40-90 83 0 40-90 83 0", (183, 300)),
+    ],
+)
+def test_corners_stay_where_the_letter_is_not_repeated(
+    path: str, corner: tuple[int, int]
+) -> None:
+    async def check(page, gateway) -> None:
+        (stroke,) = await page.evaluate(STROKES_JS, path)
+        assert min(math.dist(corner, point) for point in stroke) < 0.01
+
+    on_page(check)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "M100 100L200 200 M500 200 l184 0 0 200 M950 100 V300",
+        "M100 100 L200 150 m50 0 l30 30 M300 300 C350 200 450 200 500 300 m10 0 h90",
+        "M100 100 a60 40 20 1 0 90 10 Z m5 5 l40 0 M700 300 q50 -90 100 0 t100 0",
+    ],
+)
+def test_a_path_in_parts_gives_the_same_strokes_as_the_whole(path: str) -> None:
+    async def check(page, gateway) -> None:
+        whole = await page.evaluate(STROKES_JS, path)
+        parts = [
+            await page.evaluate(STROKES_JS, part)
+            for part in STROKE_START.split(path)[1:]
+        ]
+        assert len(parts) > 1 and sum(parts, []) == whole
 
     on_page(check)
 
