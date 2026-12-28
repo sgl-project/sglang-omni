@@ -10729,6 +10729,7 @@ def test_named_coordinate_miss_fails_before_posting_mouse_events(
         page, target, permission
     )
     monkeypatch.setattr(page, "title", AsyncMock(return_value="B2 fixture"))
+    monkeypatch.setattr(page, "windows_on_screen", lambda size: "")
     monkeypatch.setattr(page, "hit", lambda target, action: (2, ""))
 
     def attribute(element: int, attribute_name: str) -> str | int | None:
