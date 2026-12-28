@@ -51,6 +51,9 @@ type meetingAfter struct {
 // meetingContentProtectionHook is set in tests to observe SetContentProtection.
 var meetingContentProtectionHook func(bool)
 
+// meetingIgnoreMouseEvents is set in tests to observe caption click-through.
+var meetingIgnoreMouseEvents = func(w *mygo.Window, ignore bool) { w.SetIgnoreMouseEvents(ignore) }
+
 func (a *app) rebuildMeetingOverlay() {
 	if a.meetOvTranslator == nil || a.meetOvLocale != i18n.Locale() {
 		a.meetOvTranslator = i18n.NewTranslator(i18n.Locale())
@@ -274,17 +277,22 @@ func (a *app) captionPointer() {
 	if a.meetOvWin == nil || !a.meetOvView.Visible || a.meetOvView.Shape != meetingShapeStrip {
 		a.meetOvFollows = false
 		if a.meetOvThrough && a.meetOvWin != nil {
-			a.meetOvWin.SetIgnoreMouseEvents(false)
+			meetingIgnoreMouseEvents(a.meetOvWin, false)
 		}
 		a.meetOvThrough = false
 		return
 	}
-	at := mygo.Screen.CursorScreenPoint()
+	at := overlayCursor()
 	x, y := float32(at.X-a.meetOvFrame.X), float32(at.Y-a.meetOvFrame.Y)
 	over, through := captionPointerAt(x, y, a.meetOvModel, ui)
+	if a.meetOvDragging && overlayPointerDown() {
+		// The native drag owns the events until the button is released. Making
+		// the window transparent now would hand them to the window underneath.
+		through = false
+	}
 	if through != a.meetOvThrough {
 		a.meetOvThrough = through
-		a.meetOvWin.SetIgnoreMouseEvents(through)
+		meetingIgnoreMouseEvents(a.meetOvWin, through)
 	}
 	if over != ui.over {
 		ui.over = over

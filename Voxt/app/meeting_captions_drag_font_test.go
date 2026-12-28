@@ -30,6 +30,53 @@ func TestMeetingCaptionDragHandle(t *testing.T) {
 	}
 }
 
+// TestMeetingCaptionDragKeepsNativeEvents: a pointer poll while the captions
+// are dragged must not turn click-through back on under the mouse button.
+func TestMeetingCaptionDragKeepsNativeEvents(t *testing.T) {
+	a := recordingCard(t, meeting.ModeCaptions)
+	a.meetSnap.Presenting = true
+	tt, model := meetingCardTester(t, a, false)
+	text, ok := tt.Find("Listening…")
+	if !ok {
+		t.Fatal("the caption text is not drawn")
+	}
+	frame := mygo.Rectangle{X: 100, Y: 100, Width: model.Width, Height: model.Height}
+	a.meetOvFrame = frame
+	a.meetOvWin = new(mygo.Window)
+	a.meetOvUI.over = true // do not invalidate a zero-value native window in this test
+	a.meetOvDragging = true
+	a.meetOvThrough = true
+	t.Cleanup(func() { a.meetOvWin = nil })
+
+	previousCursor, previousDown := overlayCursor, overlayPointerDown
+	overlayCursor = func() mygo.Point {
+		return mygo.Point{X: 100 + int(text.X+text.W/2), Y: 100 + int(text.Y+text.H/2)}
+	}
+	down := true
+	overlayPointerDown = func() bool { return down }
+	t.Cleanup(func() { overlayCursor, overlayPointerDown = previousCursor, previousDown })
+	var ignores []bool
+	previousIgnore := meetingIgnoreMouseEvents
+	meetingIgnoreMouseEvents = func(_ *mygo.Window, ignore bool) { ignores = append(ignores, ignore) }
+	t.Cleanup(func() { meetingIgnoreMouseEvents = previousIgnore })
+
+	a.captionPointer()
+	if a.meetOvThrough || len(ignores) != 1 || ignores[0] {
+		t.Fatalf("a drag poll made the captions transparent to mouse events: through=%v, ignores=%v", a.meetOvThrough, ignores)
+	}
+	down = false
+	a.meetOvDragging = false
+	a.captionPointer()
+	if !a.meetOvThrough || len(ignores) != 2 || !ignores[1] {
+		t.Fatalf("releasing the drag did not restore click-through on the caption words: through=%v, ignores=%v", a.meetOvThrough, ignores)
+	}
+	down = true
+	a.captionPointer()
+	if !a.meetOvThrough || len(ignores) != 2 {
+		t.Fatalf("an ordinary caption click stopped passing through: through=%v, ignores=%v", a.meetOvThrough, ignores)
+	}
+}
+
 // TestMeetingCaptionDragPositionIsItsOwn: a caption drag is saved apart from
 // the card's position, which is left alone.
 func TestMeetingCaptionDragPositionIsItsOwn(t *testing.T) {
