@@ -33,8 +33,7 @@ class InputArtifact(BaseModel):
 
     file: str
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    # The caller rate the run's input carries; see DuplexProfile.input_sample_rate.
-    sample_rate: Literal[16000, 24000]
+    sample_rate: Literal[16000]
 
 
 class CaseArtifact(BaseModel):

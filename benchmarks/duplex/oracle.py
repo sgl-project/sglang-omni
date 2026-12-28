@@ -45,9 +45,14 @@ __all__ = [
     "pcm_bytes",
 ]
 
+INPUT_SAMPLE_RATE = 16000
+INPUT_BYTES_PER_MS = INPUT_SAMPLE_RATE * 2 / 1000
+INPUT_BYTES_PER_S = INPUT_SAMPLE_RATE * 2
+
 REQUIRED_CAPABILITIES = {
     "interaction": "native",
     "native_full_duplex": True,
+    "input_audio_format": {"type": "audio/pcm", "rate": INPUT_SAMPLE_RATE},
     "tail_policy": "pad",
     "microturn_ms": None,
     "client_commit": False,
@@ -167,13 +172,9 @@ def evaluate_trace(
     terminal_reasons = TERMINAL_REASONS.copy()
     ended_terminals = NATIVE_ENDED_TERMINALS.copy()
     unit_duration_ms = profile_contract.native_unit_ms
-    input_sample_rate = profile_contract.input_sample_rate
-    input_bytes_per_ms = input_sample_rate * 2 / 1000
-    input_bytes_per_s = input_sample_rate * 2
-    input_bytes_per_unit = input_sample_rate * unit_duration_ms // 1000 * 2
+    input_bytes_per_unit = INPUT_SAMPLE_RATE * unit_duration_ms // 1000 * 2
     required_capabilities = {
         **(TURN_BASED_CAPABILITIES if turn_based else REQUIRED_CAPABILITIES),
-        "input_audio_format": {"type": "audio/pcm", "rate": input_sample_rate},
         "native_unit_ms": unit_duration_ms,
         "output_audio_format": {
             "type": "audio/pcm",
@@ -292,7 +293,7 @@ def evaluate_trace(
                         event.sglang.t_start_ms is None
                         or math.isclose(
                             event.sglang.t_start_ms,
-                            input_byte_count / input_bytes_per_ms,
+                            input_byte_count / INPUT_BYTES_PER_MS,
                             rel_tol=0,
                             abs_tol=1e-7,
                         ),
@@ -313,7 +314,7 @@ def evaluate_trace(
                         f"client command outside this scenario: {event_type}"
                     )
                 sent_commands[event.event_id] = SentCommand(
-                    event, event_time_s, input_byte_count / input_bytes_per_ms
+                    event, event_time_s, input_byte_count / INPUT_BYTES_PER_MS
                 )
                 continue
             else:
@@ -434,7 +435,7 @@ def evaluate_trace(
                     pass
             elif event_type == "sglang.input_audio.ended":
                 check(
-                    event.accepted_end_ms == input_byte_count / input_bytes_per_ms,
+                    event.accepted_end_ms == input_byte_count / INPUT_BYTES_PER_MS,
                     "ended input duration mismatch",
                 )
                 check(
@@ -444,7 +445,7 @@ def evaluate_trace(
                 ended = True
             elif event_type == "sglang.input_audio.drained":
                 check(ended, "input drained before ended receipt")
-                expected_ms = input_byte_count / input_bytes_per_ms
+                expected_ms = input_byte_count / INPUT_BYTES_PER_MS
                 check(
                     event.accepted_end_ms == expected_ms,
                     "drained input duration mismatch",
@@ -706,7 +707,7 @@ def evaluate_trace(
             f"expected exactly one {direction} {event_type}",
         )
     check(bool(input_times), "missing audio input")
-    input_ms = input_byte_count / input_bytes_per_ms
+    input_ms = input_byte_count / INPUT_BYTES_PER_MS
     expected_units = math.ceil(input_byte_count / input_bytes_per_unit)
     # note (wenyao): Only unit-aligned input produces an extra empty EOS unit.
     nonempty_unit_durations = [duration for _, duration in units if duration]
@@ -776,7 +777,7 @@ def evaluate_trace(
         )
     }
     metrics = {
-        "input_audio_s": input_byte_count / input_bytes_per_s,
+        "input_audio_s": input_byte_count / INPUT_BYTES_PER_S,
         "output_audio_s": output_byte_count / (profile_contract.output_sample_rate * 2),
         "admission_denials": admissions,
         "admission_rejections": admission_rejections,
@@ -838,8 +839,6 @@ def evaluate_legacy_trace(
         else:
             pass
 
-    input_bytes_per_ms = profile_contract.input_sample_rate * 2 / 1000
-    input_bytes_per_s = profile_contract.input_sample_rate * 2
     counts: Counter[tuple[str, str]] = Counter()
     event_ids: dict[str, set[str]] = {"send": set(), "receive": set()}
     response_states: dict[str, ResponseState] = {}
@@ -940,7 +939,7 @@ def evaluate_legacy_trace(
                         event.sglang.t_start_ms is None
                         or math.isclose(
                             event.sglang.t_start_ms,
-                            input_byte_count / input_bytes_per_ms,
+                            input_byte_count / INPUT_BYTES_PER_MS,
                             rel_tol=0,
                             abs_tol=1e-7,
                         ),
@@ -1123,7 +1122,7 @@ def evaluate_legacy_trace(
         )
     }
     metrics = {
-        "input_audio_s": input_byte_count / input_bytes_per_s,
+        "input_audio_s": input_byte_count / INPUT_BYTES_PER_S,
         "output_audio_s": output_byte_count / (profile_contract.output_sample_rate * 2),
         "admission_denials": admissions,
         "first_audio_packet_s": (
