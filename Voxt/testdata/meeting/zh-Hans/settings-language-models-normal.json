@@ -665,54 +665,6 @@
         "kind": "llm",
         "groups": [
           {
-            "key": "remote-here",
-            "title": "本机",
-            "caption": "免费，文字不离开这台 Mac",
-            "cards": [
-              {
-                "kind": "llm",
-                "id": "ollama",
-                "account": "llm.ollama",
-                "name": "Ollama",
-                "model": "qwen3",
-                "where": "",
-                "configured": false,
-                "status": "neutral",
-                "status_text": "未设置",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "omlx",
-                "account": "llm.omlx",
-                "name": "oMLX",
-                "model": "未选择模型",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "未设置",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "lmstudio",
-                "account": "llm.lmstudio",
-                "name": "LM Studio",
-                "model": "未选择模型",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "未设置",
-                "key_text": "…",
-                "key_status": "neutral"
-              }
-            ]
-          },
-          {
             "key": "remote-online",
             "title": "在线服务",
             "cards": [
@@ -1005,6 +957,54 @@
                 "where": "",
                 "configured": false,
                 "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              }
+            ]
+          },
+          {
+            "key": "remote-here",
+            "title": "本机",
+            "caption": "免费，文字不离开这台 Mac",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "ollama",
+                "account": "llm.ollama",
+                "name": "Ollama",
+                "model": "qwen3",
+                "where": "",
+                "configured": false,
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "omlx",
+                "account": "llm.omlx",
+                "name": "oMLX",
+                "model": "未选择模型",
+                "where": "",
+                "configured": false,
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "lmstudio",
+                "account": "llm.lmstudio",
+                "name": "LM Studio",
+                "model": "未选择模型",
+                "where": "",
+                "configured": false,
+                "missing": "model",
                 "status": "neutral",
                 "status_text": "未设置",
                 "key_text": "…",
