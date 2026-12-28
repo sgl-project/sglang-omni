@@ -1654,6 +1654,42 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await gateway.http.aclose()
 
+    async def test_volume_and_mute_change_the_sound_on_windows_and_macos(self) -> None:
+        for action, answer in (
+            ({"action": "set_system_volume", "percent": 75}, "System volume is 75%."),
+            (
+                {"action": "adjust_system_volume", "percent": -5},
+                "System volume is 35%.",
+            ),
+            ({"action": "set_system_mute", "state": "muted"}, "System audio is muted."),
+        ):
+            for macos in (False, True):
+                with self.subTest(action=action["action"], macos=macos):
+                    gateway = Gateway()
+                    page = unfocused_page()
+                    page.set_system_volume = lambda percent, relative: (
+                        40 + percent if relative else percent
+                    )
+                    page.set_system_mute = lambda muted: muted
+                    gateway.tabs = Tabs([page])
+                    gateway.task_target = (None, object())
+                    gateway.executor = MagicMock()
+                    gateway.executor.allowed = AsyncMock(return_value=True)
+                    gateway.executor.stopped.is_set.return_value = False
+                    gateway.on_executor_event = AsyncMock()
+                    gateway.broadcast = AsyncMock()
+                    try:
+                        with (
+                            patched("session", "MACOS", macos),
+                            patched("session", "CLIENT", False),
+                        ):
+                            await gateway.fast(action, 0)
+                    finally:
+                        await gateway.http.aclose()
+                    done = gateway.broadcast.await_args.args[0]
+                    self.assertEqual(done["answer"], answer)
+                    page.act.assert_not_awaited()
+
     async def test_english_instant_commands_skip_router_http_and_compound_falls_through(
         self,
     ) -> None:
