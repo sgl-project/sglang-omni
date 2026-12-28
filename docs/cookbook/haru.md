@@ -111,6 +111,28 @@ Server-side pipeline settings are passed as CLI flags to `sgl-omni serve` or set
 | `--instructions` | `""` | Default character card when a session omits `instructions`. |
 | `--haru.engine.mem_fraction_static` | auto on CUDA (`0.85` in `session_122b_h100.yaml`); `0.85` on XPU | Static GPU memory fraction for the `haru` stage (`--mem-fraction-static` also sets it). |
 | `--skip-server-warmup` | `false` | Report ready without running startup warmup sessions. |
+| `--fa3_single_split_decode` | `false` | CUDA-only (FA3 decode backend). Pin FA3 decode splits and scheduler metadata to `1` before CUDA graph capture while keeping prefill splits unchanged. |
+| `--gdn_single_row_decode_norm` | `false` | Unquantized CUDA-only. Launch the GDN gated RMSNorm kernel with `ROWS_PER_BLOCK=1` during decode while leaving prefill unchanged. |
+
+### Decode determinism controls
+
+By default, both `--fa3_single_split_decode` and `--gdn_single_row_decode_norm` are `false` to preserve full long-context throughput. Turn them on when verifying fixed-seed reproducibility across warm vs. cold session admission or varying decode batch sizes:
+
+- **`--fa3_single_split_decode true`**: Forces FA3 decode (`decode_num_splits = 1` and decode `_compute_scheduler_metadata`) to reduce KV blocks in a single split so reduction order does not depend on SplitKV heuristics. Prefill keeps its normal split policy.
+- **`--gdn_single_row_decode_norm true`**: Forces GDN gated RMSNorm to dispatch one row per Triton block (`ROWS_PER_BLOCK=1`) during Haru decode steps so reduction layout stays identical across decode batch sizes. Prefill keeps SGLang's standard kernel selection.
+
+**Decode-time cost (Haru-4B on 1 × NVIDIA H20, 40 decode frames, `seed=47`, `temperature=0.0`):**
+
+| Setting | `B=1` mean / p50 / p95 (ms/frame) | `B=4` mean / p50 / p95 (ms/frame) | Delta vs. baseline |
+|---|---:|---:|---:|
+| Both off (default) | 21.56 / 22.11 / 22.37 | 56.73 / 57.10 / 59.52 | — |
+| `--fa3_single_split_decode true` | 20.88 / 21.79 / 22.32 | 56.75 / 56.73 / 59.44 | -0.68 ms (`B=1`), +0.02 ms (`B=4`) |
+| `--gdn_single_row_decode_norm true` | 21.57 / 22.11 / 22.34 | 57.17 / 58.95 / 59.52 | +0.01 ms (`B=1`), +0.44 ms (`B=4`) |
+| Both on | 21.01 / 21.94 / 22.30 | 57.53 / 58.20 / 59.51 | -0.55 ms (`B=1`), +0.80 ms (`B=4`, +1.4%) |
+
+For long conversations, pinning FA3 to one split disables SplitKV parallelism across SMs during decode. Across Haru-4B's 8 full-attention layers on H20 (`16` Q heads, `4` KV heads, `head_dim=256`), single-split FA3 decode adds `+0.00–0.01 ms/frame` at `kv_len=256`, `+1.76–2.33 ms/frame` at `kv_len=2,048` (~4.5 min), `+6.26–9.38 ms/frame` at `kv_len=8,192` (~18 min), and `+11.99–18.78 ms/frame` at `kv_len=16,384` (~36 min). `--gdn_single_row_decode_norm` does not depend on context length (~0.61 ms across 24 GDN layers vs. ~0.89 ms default dispatch, `< 0.5 ms` end-to-end difference).
+
+If you also need global batch-invariant GEMMs (`aten::mm`/`addmm`/`bmm`), SGLang's `--haru.engine.enable_deterministic_inference true` covers both FA3 splits and fixed-row GDN norm globally, but replaces every ATen matmul/norm across the backbone, MeanFlow head, and codec—adding **+5.62 ms/frame (+26.1%)** at `B=1` and **+11.71 ms/frame (+20.6%)** at `B=4` on Haru-4B H20 (plus prefill `num_splits=1` and cold-cache JIT compilation overhead).
 
 ## Known limitations
 
