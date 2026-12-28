@@ -379,6 +379,11 @@ def shortcut_tokens(shortcut: str) -> list[str]:
 
 
 ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
+COMMAND_MODIFIERS = frozenset(("cmd", "command", "meta", "metaleft", "metaright"))
+CONTROL_MODIFIERS = frozenset(("control", "ctrl", "controlleft", "controlright"))
+ALT_MODIFIERS = frozenset(("alt", "altleft", "altright"))
+OPTION_MODIFIERS = frozenset(("option", *ALT_MODIFIERS))
+CLOSE_KEYS = frozenset(("w", "q", "keyw", "keyq"))
 
 
 def is_line_delete_key(combo: str) -> bool:
@@ -405,19 +410,26 @@ def is_risky_key(combo: str) -> bool:
         modifiers = tokens[:-1]
     token_set = set(tokens)
     modifier_set = set(modifiers)
-    has_command = bool(modifier_set & {"cmd", "command", "meta"})
+    has_command = bool(modifier_set & COMMAND_MODIFIERS)
     has_platform_command = has_command or (
         sys.platform == "darwin" and "controlormeta" in modifier_set
     )
-    has_close_modifier = has_command or "controlormeta" in modifier_set
-    has_option = bool(modifier_set & {"option", "alt"})
-    if any("delete" in token for token in tokens):
+    has_platform_control = sys.platform != "darwin" and (
+        bool(modifier_set & CONTROL_MODIFIERS) or "controlormeta" in modifier_set
+    )
+    has_close_modifier = (
+        has_command or "controlormeta" in modifier_set or has_platform_control
+    )
+    has_alt = bool(modifier_set & ALT_MODIFIERS)
+    has_f4_modifier = has_alt or has_platform_control
+    has_option = bool(modifier_set & OPTION_MODIFIERS)
+    if any("delete" in token or token == "numpaddecimal" for token in tokens):
         return True
     elif modifiers and bool(token_set & ENTER_KEYS):
         return True
-    elif "alt" in modifier_set and "f4" in token_set:
+    elif has_f4_modifier and "f4" in token_set:
         return True
-    elif has_close_modifier and bool(token_set & {"w", "q"}):
+    elif has_close_modifier and bool(token_set & CLOSE_KEYS):
         return True
     elif has_platform_command and "backspace" in token_set:
         return True

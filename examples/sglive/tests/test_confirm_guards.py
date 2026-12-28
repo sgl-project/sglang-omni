@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import sys
 from unittest.mock import AsyncMock
 
 import httpx
@@ -1197,6 +1198,181 @@ def test_is_risky_key_recognizes_modified_enter_aliases(
 ) -> None:
     """Modified Playwright Enter aliases must be classified as risky while bare aliases stay focused-checked."""
     assert is_risky_key(shortcut) is expected_risky
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_risky",
+    [
+        ("NumpadDecimal", True),
+        ("Control+NumpadDecimal", True),
+        ("Shift+NumpadDecimal", True),
+        ("++NumpadDecimal", True),
+        ("MetaLeft+w", True),
+        ("MetaRight+w", True),
+        ("MetaLeft+q", True),
+        ("MetaRight+q", True),
+        ("Meta+KeyW", True),
+        ("Meta+KeyQ", True),
+        ("Command+KeyW", True),
+        ("Command+KeyQ", True),
+        ("ControlOrMeta+KeyW", True),
+        ("ControlOrMeta+KeyQ", True),
+        ("MetaLeft+KeyW", True),
+        ("MetaRight+KeyQ", True),
+        ("Shift+MetaLeft+KeyW", True),
+        ("MetaLeft+++KeyW", True),
+        ("MetaLeft+ + +KeyW", True),
+        ("MetaLeft+KeyW+Tab", True),
+        ("NumpadDecimal+Tab", True),
+        ("NumpadDecimal+Shift", True),
+        ("AltLeft+F4", True),
+        ("AltRight+F4", True),
+        ("AltLeft+F4+Tab", True),
+        ("MetaLeft+Backspace", True),
+        ("MetaRight+Backspace", True),
+        ("MetaLeft+Backspace+Tab", True),
+        ("MetaLeft+AltLeft+Escape", True),
+        ("MetaRight+AltRight+Esc", True),
+        ("MetaLeft+AltLeft+Escape+Tab", True),
+        ("Command+AltLeft+Escape", True),
+        ("MetaLeft+Option+Escape", True),
+        ("KeyW", False),
+        ("KeyQ", False),
+        ("KeyW+MetaLeft", False),
+        ("F4+AltLeft", False),
+        ("Shift+KeyW", False),
+        ("ShiftLeft+KeyW", False),
+        ("AltLeft+Backspace", False),
+        ("AltRight+Backspace", False),
+        ("ControlLeft+Backspace", False),
+        ("ShiftLeft+Backspace", False),
+        ("MetaLeft+c", False),
+        ("MetaLeft+KeyC", False),
+        ("MetaLeft+Escape", False),
+        ("AltLeft+Escape", False),
+        ("Numpad0", False),
+        ("NumpadAdd", False),
+    ],
+)
+def test_is_risky_key_recognizes_playwright_key_codes_and_sided_modifiers(
+    shortcut: str, expected_risky: bool
+) -> None:
+    """Playwright physical key codes and sided modifiers must trigger the same confirmation guards as logical names."""
+    assert is_risky_key(shortcut) is expected_risky
+
+
+@pytest.mark.parametrize(
+    "platform, shortcut, expected_risky",
+    [
+        ("darwin", "ControlOrMeta+AltLeft+Escape", True),
+        ("win32", "ControlOrMeta+AltLeft+Escape", False),
+        ("linux", "ControlOrMeta+AltRight+Escape", False),
+        ("win32", "ControlOrMeta+KeyW", True),
+        ("linux", "ControlOrMeta+KeyQ", True),
+        ("win32", "MetaLeft+Backspace", True),
+        ("linux", "MetaRight+Backspace", True),
+        ("win32", "Control+w", True),
+        ("win32", "Ctrl+w", True),
+        ("win32", "Control+Shift+w", True),
+        ("win32", "Control+KeyW", True),
+        ("win32", "ControlLeft+KeyW", True),
+        ("win32", "ControlRight+KeyW", True),
+        ("win32", "ControlLeft+KeyW+Tab", True),
+        ("win32", "ControlLeft+++KeyW", True),
+        ("win32", "Control+q", True),
+        ("linux", "Ctrl+q", True),
+        ("linux", "ControlLeft+KeyQ", True),
+        ("linux", "ControlRight+KeyQ", True),
+        ("win32", "Control+F4", True),
+        ("win32", "Ctrl+F4", True),
+        ("win32", "ControlLeft+F4", True),
+        ("linux", "ControlRight+F4", True),
+        ("win32", "ControlOrMeta+F4", True),
+        ("win32", "ControlLeft+F4+Tab", True),
+        ("win32", "KeyW+ControlLeft", False),
+        ("win32", "F4+ControlLeft", False),
+        ("win32", "ControlLeft+Backspace", False),
+        ("linux", "ControlRight+Backspace", False),
+        ("darwin", "Control+w", False),
+        ("darwin", "Ctrl+w", False),
+        ("darwin", "ControlLeft+KeyW", False),
+        ("darwin", "Control+q", False),
+        ("darwin", "ControlRight+KeyQ", False),
+        ("darwin", "Control+F4", False),
+        ("darwin", "ControlLeft+F4", False),
+        ("darwin", "ControlOrMeta+F4", False),
+    ],
+)
+def test_is_risky_key_sided_modifiers_respect_platform_control_or_meta(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    shortcut: str,
+    expected_risky: bool,
+) -> None:
+    """Platform-specific Control and ControlOrMeta close shortcuts follow host platform semantics."""
+    monkeypatch.setattr(sys, "platform", platform)
+    assert is_risky_key(shortcut) is expected_risky
+
+
+@pytest.mark.parametrize(
+    "platform, shortcut, expected_key, expected_meta, expected_alt, expected_ctrl",
+    [
+        (None, "NumpadDecimal", "Delete", False, False, False),
+        (None, "MetaLeft+KeyW", "w", True, False, False),
+        (None, "MetaLeft+++KeyW", "w", True, False, False),
+        (None, "MetaRight+KeyQ", "q", True, False, False),
+        (None, "AltLeft+F4", "F4", False, True, False),
+        (None, "MetaLeft+Backspace", "Backspace", True, False, False),
+        (None, "MetaLeft+AltLeft+Escape", "Escape", True, True, False),
+        ("win32", "ControlLeft+KeyW", "w", False, False, True),
+        ("linux", "ControlLeft+F4", "F4", False, False, True),
+    ],
+)
+def test_playwright_physical_and_sided_risky_shortcuts_ask_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str | None,
+    shortcut: str,
+    expected_key: str,
+    expected_meta: bool,
+    expected_alt: bool,
+    expected_ctrl: bool,
+) -> None:
+    """Risky Playwright physical codes and sided modifiers ask first and dispatch the matching browser key events."""
+    page_html = (
+        "<input id=box value=hello>"
+        "<script>window.events=[];addEventListener('keydown',e=>window.events.push("
+        "{key:e.key,meta:e.metaKey,alt:e.altKey,ctrl:e.ctrlKey}));</script>"
+    )
+
+    async def check(page: Page) -> None:
+        await page.focus("#box")
+        await page.eval_on_selector("#box", "e=>e.setSelectionRange(1,1)")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        with monkeypatch.context() as platform_patch:
+            if platform is not None:
+                platform_patch.setattr(sys, "platform", platform)
+            else:
+                pass
+            assert not await runner.allowed({"action": "key", "key": shortcut}, None)
+        assert confirm.await_count == 1
+        assert await page.eval_on_selector("#box", "e=>e.value") == "hello"
+
+        await executor_browser.press_shortcut(page, shortcut)
+        events = await page.evaluate("window.events")
+        assert events[-1] == {
+            "key": expected_key,
+            "meta": expected_meta,
+            "alt": expected_alt,
+            "ctrl": expected_ctrl,
+        }
+        if shortcut == "NumpadDecimal":
+            assert await page.eval_on_selector("#box", "e=>e.value") == "hllo"
+        else:
+            pass
+
+    run_on_page(page_html, check)
 
 
 @pytest.mark.parametrize(
