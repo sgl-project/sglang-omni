@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The Session protocol over /v1/session: msgpack frames over a WebSocket."""
 
+import asyncio
 
 import msgpack
 import pytest
@@ -180,6 +181,76 @@ def test_control_reaches_the_session_and_is_answered():
         send(websocket, {"op": "close"})
         assert receive(websocket) == {"op": "closed"}
     assert client.controlled == [(event, ["sink"], True), (event, None, False)]
+
+
+class WaitingClient(FakeClient):
+    """Holds appends and controls back until the test opens their gate."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.append_gate, self.control_gate = asyncio.Event(), asyncio.Event()
+
+    async def append_session(self, session_identity, chunk):
+        await self.append_gate.wait()
+        return await super().append_session(session_identity, chunk)
+
+    async def control_session(self, session_identity, event, **options):
+        await self.control_gate.wait()
+        await super().control_session(session_identity, event, **options)
+
+
+def settle(websocket, *gates: asyncio.Event) -> None:
+    """Open the gates and let the server go as far as it can."""
+
+    async def run() -> None:
+        for gate in gates:
+            gate.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    websocket.portal.call(run)
+
+
+def control(seq):
+    return {"op": "control", "chunk": TimedChunk("control", 0, 0, seq, {}).to_dict()}
+
+
+@pytest.mark.parametrize("is_between_controls", [False, True])
+def test_a_client_that_leaves_ends_its_waiting_control(is_between_controls: bool):
+    """The server read nothing while a control waited for the input before it, and later forgot a disconnect that arrived between two controls."""
+    client = WaitingClient()
+    with connect(client) as websocket:
+        open_session(websocket)
+        for message in (control(0), {"op": "append", "chunk": chunk(0)}, control(1)):
+            send(websocket, message)
+        settle(websocket)
+        settle(websocket, *([client.control_gate] if is_between_controls else []))
+        client.control_gate.clear()
+        websocket.close()
+        settle(websocket)
+        assert client.closed.is_set() is not is_between_controls
+        settle(websocket, client.append_gate)
+        assert client.closed.is_set()
+    assert len(client.controlled) == len(client.appended) == int(is_between_controls)
+
+
+def test_frames_behind_a_waiting_control_keep_their_order():
+    """Also one that fails the session, and with more of them than the server reads ahead."""
+    client = WaitingClient()
+    client.append_gate.set()
+    append = {"op": "append", "chunk": chunk(0)}
+    with connect(client, SessionLimits(max_pending_chunks=2)) as websocket:
+        open_session(websocket)
+        for message in (control(0), append, control(1), {"op": "open"}):
+            send(websocket, message)
+        settle(websocket)
+        assert client.appended == []
+        settle(websocket, client.control_gate)
+        frames = [receive(websocket)]
+        while frames[-1]["op"] != "error":
+            frames.append(receive(websocket))
+    replies = [(frame["op"], frame["seq"]) for frame in frames if "seq" in frame]
+    assert replies == [("controlled", 0), ("accepted", 0), ("controlled", 1)]
 
 
 def test_a_client_may_not_request_session_limits():

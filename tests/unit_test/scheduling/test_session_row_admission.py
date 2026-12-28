@@ -390,7 +390,8 @@ def test_session_prefill_adder_marks_a_unit_refused_for_kv_with_nothing_running(
         omni_data=SimpleNamespace(kv_admission_refused=not refused),
     )
     plain_request = SimpleNamespace(
-        session=None, omni_data=SimpleNamespace(kv_admission_refused=False)
+        session=None,
+        omni_data=SimpleNamespace(kv_admission_refused=False, is_session_answer=False),
     )
 
     assert adder.add_one_req(session_unit, False, None) == result

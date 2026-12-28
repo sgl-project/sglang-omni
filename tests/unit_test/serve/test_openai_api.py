@@ -1519,6 +1519,16 @@ def test_chat_stream_never_sends_a_stop_string(
     assert events[-1]["choices"][0]["finish_reason"] == "stop"
 
 
+def test_a_stop_string_for_one_stage_stays_whole() -> None:
+    """It was split into its characters, so an answer ended at its first N."""
+    request = ChatCompletionRequest(
+        messages=[{"role": "user", "content": "count"}],
+        stage_sampling={"thinker": {"stop": "END"}},
+    )
+    params = Client.build_omni_request(build_chat_generate_request(request)).params
+    assert params["stage_sampling"]["thinker"]["stop"] == ["END"]
+
+
 def test_stream_stop_check_is_bounded_by_the_held_text() -> None:
     class CountingStop(str):
         prefixes = 0
