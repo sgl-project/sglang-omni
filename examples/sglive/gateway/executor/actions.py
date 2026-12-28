@@ -497,13 +497,15 @@ LOSSES = re.compile(
     re.I,
 )
 CHARGES = re.compile(r"^\W*(?:charge\b|扣款)", re.I)
-# Names that say a button only opens, moves around, searches or starts a reply. One that names a second act is none.
+# Names that say a button only opens, moves around, searches or starts a reply. One that names a second act is none, and
+# a place counts only as the whole name: "Home" opens a page, "Home delivery order" may not.
 OPENS = re.compile(
-    r"^\W*(?:(?:reply|search|find|open|view|show|preview|edit|compose|next|previous|prev|(?:go )?back(?!\W*up\b)|"
-    r"expand|collapse|more|menu|details|filter|sort|settings|help|home)\b"
+    r"^\W*(?:(?:menu|details|settings|help|home|菜单|選單|详情|詳情|设置|設定|帮助|說明|首页|首頁)\W*$"
+    r"|(?:(?:reply|search|find|open|view|show|preview|edit|compose|next|previous|prev|(?:go )?back(?!\W*up\b)|"
+    r"expand|collapse|more|filter|sort)\b"
     r"|回复|回覆|搜索|搜尋|查找|查看|打开|打開|显示|顯示|预览|預覽|编辑|編輯|写信|寫信|写邮件|寫郵件|下一|上一|返回"
-    r"|展开|展開|收起|更多|菜单|選單|详情|詳情|筛选|篩選|排序|设置|設定|帮助|說明|首页|首頁)"
-    r"(?!.*(?:\b(?:and|then|or|without)\b|[&+/,:;，、：；→不并並且]))",
+    r"|展开|展開|收起|更多|筛选|篩選|排序)"
+    r"(?!.*(?:\b(?:and|then|or|without)\b|[&+/,:;，、：；→不并並且后後再为為])))",
     re.I,
 )
 
