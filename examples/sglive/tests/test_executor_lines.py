@@ -120,6 +120,75 @@ def test_malformed_line_is_a_failed_step(
     run_script(monkeypatch, [line + "\n", "done fixed"], check)
 
 
+def test_invalid_click_retries_keep_the_previous_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run of rejected click lines pushed the last executed click out of the model history."""
+    valid = "click 500 500 Target"
+    invalid = "click [324, 522] Open review"
+    events: list[dict] = []
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "Finished"
+        assert await page.title() == "1"
+        assert valid in texts[-1]
+        assert "rejected 12 times without clicking" in texts[-1]
+        assert texts[-1].count(invalid) == 1
+        assert "click X Y NAME" in texts[-1]
+        assert len(set(texts)) == len(texts)
+
+    run_script(
+        monkeypatch,
+        [valid + "\n"] + [invalid + "\n"] * 12 + ["done Finished"],
+        check,
+        "<button style='position:absolute;inset:0' onclick='document.title=String(++n)'>Target</button><script>let n=0</script>",
+        events=events,
+    )
+    assert (
+        sum(e["type"] == "action_feedback" and e["status"] == "failed" for e in events)
+        == 12
+    )
+
+
+def test_a_wait_separates_identical_click_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = "click [324, 522] Open review"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert texts[-1].count(invalid) == 2
+        assert texts[-1].count("rejected 2 times") == 2
+        assert "wait" in texts[-1]
+        assert answer == "Finished"
+
+    misses = [invalid + "\n"] * 2
+    run_script(monkeypatch, [*misses, "wait\n", *misses, "done Finished"], check)
+
+
+def test_only_adjacent_rejected_clicks_are_grouped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalid = "click [324, 522] Open review"
+
+    async def check(page, runner, answer, texts) -> None:
+        failure = texts[1].splitlines()[-1]
+        other = failure.replace("324", "420")
+        skipped = "SKIPPED: click"
+        # A real button name can contain the same feedback as a rejected command.
+        valid = failure.replace("[324, 522]", "324 522")
+        lines = [failure, skipped, failure, other, valid, valid, skipped]
+        text = await runner.step_text("request", lines)
+        assert text.endswith(
+            "\n".join([failure, failure, other, valid, valid, skipped])
+        )
+        monkeypatch.setattr(model, "DESKTOP", True)
+        runner.offers = AsyncMock(return_value=("", "", ""))
+        text = await runner.step_text("request", [failure, failure])
+        assert text.endswith(f"{failure}\n{failure}")
+
+    run_script(monkeypatch, [invalid + "\n", "done Finished"], check)
+
+
 def test_an_open_line_in_the_browser_fails_the_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
