@@ -246,13 +246,7 @@ class PageChecks:
         """Whether navigation abandons an editor that asks to stay or resends a submitted form."""
         try:
             if back:
-                if not await has_page(self.page, "go_back") or await self.answered(
-                    self.page.evaluate(
-                        "()=>{const i=navigation.currentEntry?.index;return i>0&&navigation.entries()[i-1].sameDocument}"
-                    )
-                ):
-                    return False
-                move = "go_back"
+                move: str | None = "go_back"
             elif destination is None:
                 move = await page_move(self.page, key)
             elif (
@@ -263,6 +257,16 @@ class PageChecks:
             else:
                 move = "goto"
             if move is None:
+                return False
+            elif move in ("go_back", "go_forward") and (
+                not await has_page(self.page, move)
+                or await self.answered(
+                    self.page.evaluate(
+                        "step=>{const i=navigation.currentEntry?.index;return i!==undefined&&!!navigation.entries()[i+step]?.sameDocument}",
+                        -1 if move == "go_back" else 1,
+                    )
+                )
+            ):
                 return False
             elif move == "reload" and self.page in self.tabs.posted:
                 return True

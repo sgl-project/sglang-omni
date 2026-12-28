@@ -1206,6 +1206,66 @@ def test_browser_says_when_there_is_no_page_to_go_back_or_forward_to(
 
 
 @pytest.mark.parametrize(
+    ("shortcut", "case", "asks"),
+    [
+        ("Alt+ArrowLeft", "no_history", False),
+        ("Alt+ArrowRight", "no_history", False),
+        ("Alt+ArrowLeft", "same_document", False),
+        ("Alt+ArrowRight", "same_document", False),
+        ("Alt+ArrowRight", "other_document", True),
+    ],
+)
+def test_browser_back_and_forward_confirm_only_when_leaving_the_document(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    shortcut: str,
+    case: str,
+    asks: bool,
+) -> None:
+    """Back/forward shortcuts must not confirm with no history entry or within the same document."""
+    script_shortcut(monkeypatch, False, shortcut)
+    editor = tmp_path / "editor.html"
+    editor.write_text(
+        "<title>editor</title><textarea id=note></textarea><script>window.onbeforeunload=event=>{"
+        "if(note.value)event.preventDefault()}</script>"
+    )
+    other = tmp_path / "other.html"
+    other.write_text("<title>other</title>")
+
+    async def run() -> None:
+        async with session("", [False]) as (gateway, client, page):
+            await page.goto(editor.as_uri())
+            if case == "same_document":
+                await page.evaluate("location.hash='notes'")
+                if shortcut == "Alt+ArrowRight":
+                    await page.go_back()
+            elif case == "other_document":
+                await page.goto(other.as_uri())
+                await page.go_back()
+            await page.fill("textarea", "unsaved")
+            await page.evaluate("document.activeElement.blur()")
+            await ask(gateway, f"Press {shortcut}")
+            assert bool(client.of("confirm_request")) is asks
+            assert await page.input_value("textarea") == "unsaved"
+            if case == "no_history":
+                (action, *_) = client.of("action")
+                where = "back" if shortcut == "Alt+ArrowLeft" else "forward"
+                assert action["status"] == "failed"
+                assert action["message"] == f"there is no page to go {where} to"
+            elif case == "same_document":
+                expected_url = (
+                    editor.as_uri() + "#notes"
+                    if shortcut == "Alt+ArrowRight"
+                    else editor.as_uri()
+                )
+                assert page.url == expected_url
+            else:
+                assert page.url == editor.as_uri()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     "draft,fragment,answer,leaves",
     [
         ("unsaved", False, False, False),
