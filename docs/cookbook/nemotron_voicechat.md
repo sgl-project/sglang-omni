@@ -147,7 +147,9 @@ To use your own tools, copy `examples/nemotron_voicechat/tool.yaml` and update:
 
 Each tool is declared once. Set `tool_names` to a list of registered names to offer a subset; otherwise all registered tools are offered.
 
-Each function accepts an argument dictionary and returns a JSON-serializable value. See `examples/nemotron_voicechat/tools.py` for an example. Make your tool module importable in the server environment, then launch with `--config` pointing to your configuration file.
+Each function accepts an argument dictionary and returns finite JSON data with string object keys and valid UTF-8 strings. Integers must be between `-2**63` and `2**64 - 1`, inclusive. Tuples become arrays, and results may nest up to 64 levels. Tool exceptions and invalid results become `{"error": "tool failed"}` for that call, preserving sibling results. Arguments, results and exception text are omitted from tool execution logs.
+
+See `examples/nemotron_voicechat/tools.py` for an example. Make your tool module importable in the server environment, then launch with `--config` pointing to your configuration file.
 
 Keep the realtime audio stream running, including silence while waiting for a reply. Stopping audio input can prevent the model from finishing its response.
 
