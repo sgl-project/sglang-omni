@@ -151,8 +151,9 @@ func Diarize(ctx context.Context, req SpeechRequest, client *http.Client) (Speec
 	}
 	wire := make([]SpeakerSegment, 0, len(segs))
 	parts := make([]string, 0, len(segs))
+	w := chineseWriter(req.Script, req.Terms)
 	for i, sg := range segs {
-		txt := strings.TrimSpace(sg.Text)
+		txt := w.Write(strings.TrimSpace(sg.Text), "")
 		if txt == "" {
 			continue
 		}

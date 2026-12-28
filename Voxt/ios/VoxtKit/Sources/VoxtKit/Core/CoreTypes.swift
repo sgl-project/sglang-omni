@@ -313,12 +313,14 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
     public var language: String?
     public var languageHints: [String]?
     public var prompt: String?
+    /// The script to write Chinese in (ChineseScript); nil: as recognised.
+    public var script: String?
     public var terms: [Term]?
 
     public init(path: String, preset: String? = nil, endpoint: String? = nil, model: String? = nil,
                 key: String? = nil, appID: String? = nil, language: String? = nil,
                 languageHints: [String]? = nil, prompt: String? = nil,
-                terms: [Term]? = nil) {
+                script: String? = nil, terms: [Term]? = nil) {
         self.path = path
         self.preset = preset
         self.endpoint = endpoint
@@ -328,8 +330,21 @@ public struct SpeechRequest: Codable, Equatable, Sendable {
         self.language = language
         self.languageHints = languageHints
         self.prompt = prompt
+        self.script = script
         self.terms = terms
     }
+}
+
+/// Text the app recognised itself, to write in a Chinese script.
+public struct ScriptRequest: Codable, Equatable, Sendable {
+    public var text: String
+    public var script: String
+    public var language: String?
+    public var terms: [Term]?
+}
+
+public struct ScriptResult: Codable, Equatable, Sendable {
+    public var text: String
 }
 
 /// A remote speech service setup for connection testing and portable transfer.
@@ -1305,6 +1320,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
     public var language: String?
     public var languageHints: [String]?
     public var prompt: String?
+    public var script: String?
     public var terms: [Term]?
     public var enableSpeakerDiarization: Bool?
 
@@ -1317,6 +1333,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         language: String? = nil,
         languageHints: [String]? = nil,
         prompt: String? = nil,
+        script: String? = nil,
         terms: [Term]? = nil,
         enableSpeakerDiarization: Bool? = nil
     ) {
@@ -1328,6 +1345,7 @@ public struct StreamStartRequest: Codable, Equatable, Sendable {
         self.language = language
         self.languageHints = languageHints
         self.prompt = prompt
+        self.script = script
         self.terms = terms
         self.enableSpeakerDiarization = enableSpeakerDiarization
     }

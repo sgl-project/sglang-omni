@@ -85,6 +85,7 @@ public protocol CoreService: Sendable {
     func presets() async throws -> [Preset]
     func speechPresets() async throws -> [SpeechPreset]
     func languages() async throws -> [Language]
+    func writeScript(_ request: ScriptRequest) async throws -> ScriptResult
     func warmup(_ request: WarmupRequest) async throws -> WarmupResult
     func streamStart(_ request: StreamStartRequest) async throws -> StreamStartResult
     func streamPush(_ request: StreamPushRequest) async throws -> StreamPushResult
@@ -206,6 +207,10 @@ public extension CoreService {
                 runner.cancel()
             }
         }
+    }
+
+    func writeScript(_ request: ScriptRequest) async throws -> ScriptResult {
+        ScriptResult(text: request.text)
     }
 
     func warmup(_ request: WarmupRequest) async throws -> WarmupResult {
@@ -378,6 +383,10 @@ public struct VoxtCore: CoreService {
 
     public func languages() async throws -> [Language] {
         try await call("languages", Empty())
+    }
+
+    public func writeScript(_ request: ScriptRequest) async throws -> ScriptResult {
+        try await call("text.script", request)
     }
 
     public func warmup(_ request: WarmupRequest) async throws -> WarmupResult {

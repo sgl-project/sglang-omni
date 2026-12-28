@@ -44,6 +44,8 @@ The session (`VoxtKit/Session/VoiceSession.swift`) is the iOS counterpart of `in
 
 To use [Muse Voice Transcribe](https://dev.meta.ai/docs/speech-to-text), open **Settings → Speech models → Remote speech service** and choose **Meta Muse Voice** under **Service**. Enter a Meta Model API key, leave the address and model blank for the defaults, and tap **Test connection**. Voxt sends audio and active dictionary terms to Meta when you use this service.
 
+Chinese is written in one script, chosen in **Settings → Languages → Write Chinese in** (简体 or 繁體) and kept in the main language's tag (`zh-Hant`), as on macOS. Until it is chosen, the first Chinese language the iPhone lists decides. Apple's recognition gets the matching locale (`zh-TW` or `zh-CN`), and the Go core writes every transcript, live partial and clean-up in the script (`voxtcore/chinese.go`), whichever engine recognised it. Cantonese stays as recognised.
+
 Keys stay in the Keychain (`llm.<preset>`, `asr.remote` / `asr.<preset>`, the macOS app's account names), readable after the first unlock and never synced off the device. Settings and history are JSON files in Application Support with file protection.
 
 ## The Voxt keyboard

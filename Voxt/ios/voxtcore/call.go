@@ -276,6 +276,12 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			err = speechError{err}
 		}
 		return res, err
+	case MethodScript:
+		var req ScriptRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return WriteScript(req), nil
 	case MethodDiarize:
 		var req SpeechRequest
 		if err := decode(params, &req); err != nil {

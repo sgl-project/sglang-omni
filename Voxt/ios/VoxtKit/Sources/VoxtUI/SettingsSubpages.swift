@@ -83,9 +83,12 @@ struct LanguagesSettings: View {
                 LanguagePicker(
                     model: model,
                     title: L("Main language"),
-                    code: $model.settings.general.mainLanguage,
+                    code: $model.settings.mainLanguageCode,
                     automatic: true
                 )
+                if ChineseScript.applies(to: model.settings.mainLanguage()) {
+                    ChineseScriptPicker(model: model)
+                }
 
                 NavigationLink {
                     OtherLanguages(model: model)

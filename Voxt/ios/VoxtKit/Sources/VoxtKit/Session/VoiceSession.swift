@@ -277,6 +277,10 @@ public struct SessionEnvironment: Sendable {
         availableMemoryMB: @escaping @Sendable () -> Double? = { Qwen3ASRANEMemory.availableMemoryMB() }
     ) -> @Sendable (AppSettings, KeyStore) -> SpeechEngine {
         { settings, keys in
+            let script = settings.chineseScript()
+            func written(_ engine: SpeechEngine) -> SpeechEngine {
+                script.map { ScriptedSpeechEngine(base: engine, core: core, script: $0) } ?? engine
+            }
             func makeANEEngine() -> SpeechEngine {
                 let bg = isBackground()
                 let avail = availableMemoryMB()
@@ -292,20 +296,20 @@ public struct SessionEnvironment: Sendable {
             case .onDevice:
                 switch settings.speech.effectiveLocalModel {
                 case .appleSpeech:
-                    return AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch)
+                    return written(AppleSpeechEngine(requireOffline: settings.speech.requireOffline, scratch: scratch))
                 case .qwen3ASR17BANE:
-                    return makeANEEngine()
+                    return written(makeANEEngine())
                 }
             case .localANE:
-                return makeANEEngine()
+                return written(makeANEEngine())
             case .local:
                 if settings.speech.uses17B { Self.attachANEChunkCleaner(core: core) }
-                return LocalEngines.speech(settings.speech)
+                return written(LocalEngines.speech(settings.speech))
             case .remote:
                 let canonicalPreset = SavedProviderProfile.canonicalPreset(for: settings.speech.preset)
                 return RemoteSpeechEngine(core: core, preset: canonicalPreset, endpoint: settings.speech.endpoint,
                                           model: settings.speech.model, key: keys.key(KeyAccount.speech(settings.speech.preset)),
-                                          appID: settings.speech.appID, scratch: scratch)
+                                          appID: settings.speech.appID, script: script, scratch: scratch)
             }
         }
     }
@@ -1675,7 +1679,10 @@ public final class VoiceSession: ObservableObject {
     ///   is non-empty so mixed Chinese/English/Cantonese/Japanese speech auto-detects per utterance.
     public nonisolated static func speechLanguage(for settings: AppSettings, feature: Feature = .transcribe) -> String? {
         if settings.speech.engine == .onDevice && settings.speech.effectiveLocalModel == .appleSpeech {
-            return settings.general.mainLanguage.isEmpty ? nil : settings.general.mainLanguage
+            // Chinese is named even when it follows the iPhone: the app's own locale (Locale.current) is one Voxt is
+            // translated into, so it loses Traditional.
+            let main = settings.mainLanguage()
+            return settings.general.mainLanguage.isEmpty && !ChineseScript.applies(to: main) ? nil : main
         }
         return feature == .rewrite || settings.general.otherLanguages.isEmpty ? settings.mainLanguage() : nil
     }
@@ -2655,6 +2662,7 @@ public final class VoiceSession: ObservableObject {
                 language: speechLanguage(for: snapshot),
                 languageHints: Self.speechLanguageHints(for: snapshot),
                 prompt: Self.speechPrompt(for: snapshot, resolvedLanguage: speechLanguage(for: snapshot)),
+                script: snapshot.chineseScript()?.rawValue,
                 terms: snapshot.activeTerms
             )
             let res = try await env.core.diarize(req)

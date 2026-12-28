@@ -871,6 +871,7 @@
 "When you say a trigger in Transcribe, Voxt puts in its text as you saved it." = "When you say a trigger in Transcribe, Voxt puts in its text as you saved it.";
 "Words spoken" = "Words spoken";
 "Words spoken with Voxt" = "Words spoken with Voxt";
+"Write Chinese in" = "Write Chinese in";
 "Write rules in plain language (Markdown from Mac's Personal dictionary works too). Used only for cleanup, never sent to speech engines." = "Write rules in plain language (Markdown from Mac's Personal dictionary works too). Used only for cleanup, never sent to speech engines.";
 "Writing" = "Writing";
 "Yesterday %@" = "Yesterday %@";

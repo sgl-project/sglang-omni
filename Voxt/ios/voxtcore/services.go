@@ -224,7 +224,7 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 		if err != nil {
 			return SpeechResult{}, err
 		}
-		return SpeechResult{Text: res.Text, Language: res.Lang, Model: res.Model, LatencyMillis: time.Since(start).Milliseconds()}, nil
+		return SpeechResult{Text: chineseWriter(req.Script, req.Terms).Write(res.Text, res.Lang), Language: res.Lang, Model: res.Model, LatencyMillis: time.Since(start).Milliseconds()}, nil
 	}
 	pcm, rate, channels, err := asr.ReadWAV(audio)
 	if err != nil {
@@ -261,5 +261,5 @@ func Transcribe(ctx context.Context, req SpeechRequest, client *http.Client) (Sp
 	if err != nil {
 		return SpeechResult{}, err
 	}
-	return SpeechResult{Text: res.Text, Language: res.Lang, Model: res.Model, LatencyMillis: time.Since(start).Milliseconds()}, nil
+	return SpeechResult{Text: chineseWriter(req.Script, req.Terms).Write(res.Text, res.Lang), Language: res.Lang, Model: res.Model, LatencyMillis: time.Since(start).Milliseconds()}, nil
 }

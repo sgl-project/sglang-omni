@@ -121,8 +121,10 @@ type Input struct {
 	// Text).
 	Glossary []Term
 	// MainLanguage and OtherLanguages are lang codes ("zh", "en"):
-	// settings.General's, with "" resolved by the caller. TargetLanguage
-	// is a translation's (M4).
+	// settings.General's, with "" resolved by the caller. A Chinese main
+	// language's tag names the script to write in ("zh-Hant";
+	// lang.WithChineseScript); without one the prompt names none.
+	// TargetLanguage is a translation's (M4).
 	MainLanguage   string
 	OtherLanguages []string
 	TargetLanguage string
@@ -265,6 +267,10 @@ func Build(in Input) (Output, error) {
 		return Output{}, fmt.Errorf("%w: no instruction", ErrInput)
 	}
 	set := TemplateSet(in.MainLanguage)
+	script := lang.MandarinScript(in.MainLanguage)
+	if in.TargetLanguage = strings.TrimSpace(in.TargetLanguage); lang.Canonical(in.TargetLanguage) == "zh" && lang.ChineseScript(in.TargetLanguage, nil) == "" {
+		in.TargetLanguage = lang.WithChineseScript(in.TargetLanguage, script)
+	}
 	vars := Variables(in, set)
 	if in.KeepVariables {
 		for name, value := range vars {
@@ -295,6 +301,10 @@ func Build(in Input) (Output, error) {
 		"FOR_TRANSLATE":  on(in.Task == Translate),
 		"SELECTED":       on(selected),
 		"TYPED":          on(in.Task == Rewrite && strings.TrimSpace(in.Typed) != ""),
+	}
+	if in.Task != Translate { // the target language's name says it
+		// SCRIPT is only in the Chinese set: a script comes with Mandarin as the main language.
+		flags["SCRIPT"] = map[string]string{"zh-Hans": "简体中文", "zh-Hant": "繁体中文"}[script]
 	}
 	render := func(name string, extra map[string]string) string {
 		x := maps.Clone(flags)
@@ -388,7 +398,9 @@ func Build(in Input) (Output, error) {
 		// prompt, in the request's own <input> and <output> form. As an earlier
 		// user and assistant turn, it lets a short dictation read as an
 		// instruction about it (#4228; docs/eval.md).
-		add("example", render("example-transcribe", nil))
+		// Its Chinese is in the script asked for, or it would
+		// teach the other one.
+		add("example", lang.RenderChineseScript(render("example-transcribe", nil), script))
 	}
 	out.System, out.Layers, out.Dictionary = strings.Join(parts, "\n\n"), layers, dictionary
 	if in.Task == Rewrite {
@@ -472,6 +484,9 @@ func Variables(in Input, set string) map[string]string {
 		app = strings.TrimSpace(in.Scene.AppName)
 	}
 	main := name(in.MainLanguage)
+	if script := lang.MandarinScript(in.MainLanguage); script != "" {
+		main = LanguageName(script, set)
+	}
 	if strings.TrimSpace(in.MainLanguage) == "" {
 		main = name("en")
 	}

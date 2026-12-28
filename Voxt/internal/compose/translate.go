@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"unicode"
@@ -283,7 +284,7 @@ func WrittenIn(text string, codes ...string) string {
 // targetCode is Translate's code (TargetLanguages) for a lang code.
 func targetCode(code string) string {
 	if lang.Canonical(code) == "zh" {
-		return "zh-Hans"
+		return cmp.Or(lang.ChineseScript(code, nil), "zh-Hans")
 	}
 	return code
 }

@@ -197,7 +197,7 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
     static func joinTranscriptParts(_ parts: [String], language: String?) -> String {
         let nonEmpty = parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard nonEmpty.count > 1 else { return nonEmpty.first ?? "" }
-        let isCJK = language?.hasPrefix("zh") == true || language == "ja" || language == "yue"
+        let isCJK = language.map { $0 == "ja" || $0 == "yue" || ChineseScript.applies(to: $0) } ?? false
         if isCJK {
             return nonEmpty.joined()
         }
@@ -300,7 +300,7 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
         if let exact = supported.first(where: { normalized($0.identifier) == wanted }) {
             return exact
         }
-        let lang = (code?.isEmpty == false ? code! : current.language.languageCode?.identifier ?? "en").lowercased()
+        let lang = (code?.isEmpty == false ? ChineseScript.code(code!) : current.language.languageCode?.identifier ?? "en").lowercased()
         let preferredFallback: String? = switch lang {
         case "en": "en-us"
         case "zh": "zh-cn"
@@ -321,10 +321,15 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
     }
 
     /// The recognizer's locale for a lang code: the region the device
-    /// uses for it when there is one ("en" → "en-US" on a US device).
+    /// uses for it when there is one ("en" → "en-US" on a US device). A
+    /// Chinese tag with a script takes the locale that writes it, whatever
+    /// the device's: Taiwan's or the mainland's.
     static func localeIdentifier(_ code: String?, current: Locale = .current) -> String {
         guard let code, !code.isEmpty else {
             return current.identifier
+        }
+        if let script = ChineseScript(main: code) {
+            return script == .traditional ? "zh-TW" : "zh-CN"
         }
         switch code {
         case "zh":
@@ -720,16 +725,19 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
     public var model: String
     public var key: String?
     public var appID: String
+    /// The script the core writes Chinese in; nil: as recognised.
+    public var script: ChineseScript?
     public var scratch: URL
 
     public init(core: CoreService, preset: String = "openai", endpoint: String, model: String, key: String?,
-                appID: String = "", scratch: URL = FileManager.default.temporaryDirectory) {
+                appID: String = "", script: ChineseScript? = nil, scratch: URL = FileManager.default.temporaryDirectory) {
         self.core = core
         self.preset = preset
         self.endpoint = endpoint
         self.model = model
         self.key = key
         self.appID = appID
+        self.script = script
         self.scratch = scratch
     }
 
@@ -773,6 +781,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             language: input.language,
             languageHints: input.languageHints,
             prompt: input.prompt,
+            script: script?.rawValue,
             terms: input.terms
         ))
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -804,6 +813,7 @@ public struct RemoteSpeechEngine: StreamingSpeechEngine {
             language: language,
             languageHints: languageHints,
             prompt: prompt,
+            script: script?.rawValue,
             terms: terms,
             enableSpeakerDiarization: enableSpeakerDiarization ? true : nil
         ))

@@ -3,6 +3,8 @@ package compose
 import (
 	"maps"
 	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
 // buildFullPrompt sends the user's template as the custom system layer,
@@ -59,7 +61,7 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 		example := render("example-transcribe", nil)
 		intro, body, _ := strings.Cut(example, "\n")
 		if !strings.Contains(full, intro) && !strings.Contains(full, body) {
-			add("example", example)
+			add("example", lang.RenderChineseScript(example, lang.MandarinScript(in.MainLanguage)))
 		}
 		if full != "" {
 			add("custom-cleanup", render("cleanup-custom", nil))

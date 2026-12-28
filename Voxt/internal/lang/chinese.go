@@ -2,8 +2,10 @@ package lang
 
 import (
 	_ "embed"
+	"slices"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -19,8 +21,15 @@ var traditionalSimplifiedCharacters string
 //go:embed TSPhrases.txt
 var traditionalSimplifiedPhrases string
 
+// usualVariants are characters Taiwan and Hong Kong write as Simplified does,
+// though the tables give another Traditional form (群, 羣).
+const usualVariants = "唇峰床秘群抬晒灶痴粽肴雇"
+
 type chineseConversion struct {
-	characters     map[rune]rune
+	characters map[rune]rune
+	// only are the characters that text already in the target script does not
+	// have: 发 is Simplified only, while 后 is also Traditional (皇后).
+	only           map[rune]bool
 	phrases        map[string]string
 	maxPhraseRunes int
 }
@@ -35,16 +44,133 @@ var traditionalToSimplified = sync.OnceValue(func() *chineseConversion {
 
 // RenderChineseScript renders Chinese text in the script the language tag
 // names. A tag without a Hans or Hant script leaves the text unchanged.
+//
+// Text already in Traditional stays as it is, so rendering twice is safe:
+// characters both scripts have would be converted again (干擾 to 幹擾).
 func RenderChineseScript(text, languageTag string) string {
 	languageTag = strings.ToLower(strings.ReplaceAll(languageTag, "_", "-"))
 	switch {
 	case strings.Contains(languageTag, "hans"):
 		return renderChineseConversion(text, "Traditional-Simplified", traditionalToSimplified())
 	case strings.Contains(languageTag, "hant"):
-		return renderChineseConversion(text, "Simplified-Traditional", simplifiedToTraditional())
+		return renderTraditional(text)
 	default:
 		return text
 	}
+}
+
+// renderTraditional converts text clause by clause, but for the clauses
+// written in Traditional already.
+func renderTraditional(text string) string {
+	convert := func(s string) string {
+		return renderChineseConversion(s, "Simplified-Traditional", simplifiedToTraditional())
+	}
+	if !strings.ContainsFunc(text, func(r rune) bool { return traditionalToSimplified().only[r] }) {
+		return convert(text)
+	}
+	var out strings.Builder
+	for len(text) > 0 {
+		end := strings.IndexFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) })
+		switch end {
+		case 0:
+			_, end = utf8.DecodeRuneInString(text)
+		case -1:
+			end = len(text)
+		}
+		clause := text[:end]
+		if !InChineseScript(clause, "zh-Hant") || InChineseScript(clause, "zh-Hans") {
+			clause = convert(clause)
+		}
+		out.WriteString(clause)
+		text = text[end:]
+	}
+	return out.String()
+}
+
+// InChineseScript reports whether text can be written in the script tag
+// names, "zh-Hans" or "zh-Hant": it has no character of the other script
+// alone. Text of characters both scripts have is in both.
+func InChineseScript(text, tag string) bool {
+	other := traditionalToSimplified()
+	if chineseTagScript(tag, false) == "zh-Hant" {
+		other = simplifiedToTraditional()
+	}
+	return !strings.ContainsFunc(text, func(r rune) bool { return other.only[r] })
+}
+
+// MandarinScript is the script main's tag names when it is Mandarin
+// ("zh-Hant"), for the language model and what it writes. "" for Cantonese:
+// told to write "Traditional Chinese", a model may put it into Mandarin.
+func MandarinScript(main string) string {
+	if Canonical(main) != "zh" {
+		return ""
+	}
+	return ChineseScript(main, nil)
+}
+
+// WithChineseScript is the lang code main with script, "zh-Hans" or
+// "zh-Hant", in its tag ("yue", "zh-Hant" → "yue-Hant"): how the settings
+// keep the user's choice. main stays when script is "" or main is not
+// Chinese.
+func WithChineseScript(main, script string) string {
+	c := Canonical(main)
+	if script == "" || c != "zh" && c != "yue" {
+		return main
+	}
+	return c + strings.TrimPrefix(script, "zh")
+}
+
+// ChineseWriter writes recognised speech and a language model's answers in
+// the user's Chinese script. The zero value changes nothing.
+type ChineseWriter struct {
+	script string
+	terms  *strings.Replacer
+}
+
+// NewChineseWriter is the writer of script, "zh-Hans" or "zh-Hant"; "" keeps
+// text as it is. terms are the dictionary's: one written in script keeps its
+// spelling where the conversion has another (台積電, not 臺積電).
+func NewChineseWriter(script string, terms ...string) ChineseWriter {
+	w := ChineseWriter{script: script}
+	if script == "" {
+		return w
+	}
+	var pairs []string
+	for _, term := range terms {
+		term = strings.TrimSpace(term)
+		if utf8.RuneCountInString(term) < 2 || !strings.ContainsFunc(term, func(r rune) bool { return unicode.Is(unicode.Han, r) }) || !InChineseScript(term, script) {
+			continue
+		}
+		for _, other := range []string{RenderChineseScript(term, script), RenderChineseScript(RenderChineseScript(term, "zh-Hans"), script)} {
+			if other != term {
+				pairs = append(pairs, other, term)
+			}
+		}
+	}
+	if len(pairs) > 0 {
+		w.terms = strings.NewReplacer(pairs...)
+	}
+	return w
+}
+
+// Write is text in the writer's script. Text in another language stays as
+// it is, or its kanji would be rewritten: said is the language the speech
+// model reported ("" when it did not), and kana marks Japanese either way.
+func (w ChineseWriter) Write(text, said string) string {
+	if w.script == "" || text == "" {
+		return text
+	}
+	if c := Canonical(said); c != "" && c != "zh" && c != "yue" {
+		return text
+	}
+	if strings.ContainsFunc(text, func(r rune) bool { return unicode.In(r, unicode.Hiragana, unicode.Katakana) }) {
+		return text
+	}
+	text = RenderChineseScript(text, w.script)
+	if w.terms != nil {
+		text = w.terms.Replace(text)
+	}
+	return text
 }
 
 // ChineseScript is the script Chinese speech in the language main is
@@ -130,12 +256,16 @@ func renderChineseConversion(text, transformID string, fallback *chineseConversi
 func newChineseConversion(characterPairs, phrasePairs string) *chineseConversion {
 	conversion := &chineseConversion{
 		characters: map[rune]rune{},
+		only:       map[rune]bool{},
 		phrases:    chineseDictionary(phrasePairs),
 	}
-	for source, target := range chineseDictionary(characterPairs) {
+	for line := range strings.Lines(characterPairs) {
+		source, targets, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		target, _, _ := strings.Cut(targets, " ")
 		sourceRunes, targetRunes := []rune(source), []rune(target)
 		if len(sourceRunes) == 1 && len(targetRunes) == 1 {
 			conversion.characters[sourceRunes[0]] = targetRunes[0]
+			conversion.only[sourceRunes[0]] = !slices.Contains(strings.Fields(targets), source) && !strings.Contains(usualVariants, source)
 		}
 	}
 	for phrase := range conversion.phrases {

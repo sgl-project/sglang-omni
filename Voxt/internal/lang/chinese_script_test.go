@@ -48,3 +48,55 @@ func TestChineseScriptMixed(t *testing.T) {
 		t.Errorf("no Chinese read: %q, want it unchanged", got)
 	}
 }
+
+// TestTraditionalStays: text already in Traditional is not converted again,
+// so a cleaned answer or zh-TW speech keeps its characters.
+func TestTraditionalStays(t *testing.T) {
+	for _, text := range []string{"不要干擾群組", "皇后說台灣的天氣", "台積電，不要干擾我們", "以後裡面再說。"} {
+		if got := RenderChineseScript(text, "zh-Hant"); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+	for _, text := range []string{"不要干扰我，以后再说。", "头发", "请发邮件给我", "以后"} {
+		once := RenderChineseScript(text, "zh-Hant")
+		if twice := RenderChineseScript(once, "zh-Hant"); once == text || twice != once {
+			t.Errorf("%q: once %q, twice %q", text, once, twice)
+		}
+	}
+	// One clause left in Simplified is converted, and the others stay.
+	if got, want := RenderChineseScript("不要干擾我們，请发邮件", "zh-Hant"), "不要干擾我們，請發郵件"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestWithChineseScript(t *testing.T) {
+	for _, c := range []struct{ main, script, want string }{
+		{"zh", "zh-Hant", "zh-Hant"}, {"zh-Hans", "zh-Hant", "zh-Hant"}, {"yue", "zh-Hans", "yue-Hans"},
+		{"zh-TW", "zh-Hant", "zh-Hant"}, {"zh", "", "zh"}, {"en", "zh-Hant", "en"},
+	} {
+		if got := WithChineseScript(c.main, c.script); got != c.want {
+			t.Errorf("WithChineseScript(%q, %q) = %q, want %q", c.main, c.script, got, c.want)
+		}
+	}
+}
+
+func TestChineseWriter(t *testing.T) {
+	for _, c := range []struct {
+		name, script, text, said, want string
+		terms                          []string
+	}{
+		{"Traditional", "zh-Hant", "请发邮件给我", "zh", "請發郵件給我", nil},
+		{"Simplified", "zh-Hans", "請發郵件給我", "", "请发邮件给我", nil},
+		{"no script", "", "請发邮件", "zh", "請发邮件", nil},
+		{"Japanese by name", "zh-Hans", "東京駅", "ja", "東京駅", nil},
+		{"Japanese by its kana", "zh-Hans", "東京駅で会いましょう", "", "東京駅で会いましょう", nil},
+		{"a term in the script keeps its spelling", "zh-Hant", "请问台积电", "", "請問台積電", []string{"台積電"}},
+		{"a term in the other script does not", "zh-Hant", "学习机器学习", "", "學習機器學習", []string{"机器学习"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := NewChineseWriter(c.script, c.terms...).Write(c.text, c.said); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}
