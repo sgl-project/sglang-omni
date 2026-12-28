@@ -84,6 +84,9 @@ func keyButton(c *ui.Context, state keyButtonViewState, actions keyActions) ui.E
 		}
 	}
 	b.Children(func() { ui.Text(c, state.Text).FontSize(px(t, 12)).TextColor(color).SingleLine() })
+	if settingsSearchIndexing {
+		return b
+	}
 	if !state.Listening {
 		if b.Clicked() {
 			actions.recordKeys(state.ID)
