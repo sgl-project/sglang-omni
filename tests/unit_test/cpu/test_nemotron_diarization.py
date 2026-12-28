@@ -1,16 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 """Intel CPU execution of the Nemotron 3 Sortformer pipeline."""
 
+import io
+import threading
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
+import soundfile as sf
 import torch
 
+import sglang_omni.platforms as platforms
+from sglang_omni.client.client import Client
+from sglang_omni.client.types import GenerateRequest
+from sglang_omni.models.nemotron_diarization import stages
 from sglang_omni.models.nemotron_diarization.backend import PROFILES
 from sglang_omni.models.nemotron_diarization.model import (
     NemotronDiarizationModel,
     RotaryEmbedding,
     TransformerEncoder,
 )
+from sglang_omni.proto import StagePayload
+from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.step_scheduler import StepScheduler
 
 SAMPLE_RATE = 16000
 
@@ -29,6 +41,82 @@ def seeded_model() -> NemotronDiarizationModel:
         featurizer.window.copy_(torch.hann_window(400, periodic=False))
         featurizer.fb.uniform_(generator=generator)
     return model.eval()
+
+
+def run_request(
+    scheduler: StepScheduler, prompt: dict[str, bytes | str], task: str
+) -> dict[str, float | list[dict[str, float | str]]]:
+    request = Client.build_omni_request(
+        GenerateRequest(prompt=prompt, stream=False, metadata={"task": task})
+    )
+    payload = StagePayload(request_id=task, request=request, data={})
+    scheduler.inbox.put(IncomingMessage(task, "new_request", payload))
+    result = scheduler.outbox.get(timeout=60)
+    if result.type == "error":
+        raise result.data
+    else:
+        return result.data.data["diarization"]
+
+
+@pytest.mark.parametrize("max_concurrency", [1, 2])
+def test_cpu_stage_gives_uploads_and_live_audio_the_same_speaker_timeline(
+    monkeypatch: pytest.MonkeyPatch, max_concurrency: int
+) -> None:
+    monkeypatch.setattr(
+        platforms,
+        "current_platform",
+        SimpleNamespace(device_type="cpu", supports_torchaudio_resample=lambda: True),
+    )
+    model = seeded_model()
+    monkeypatch.setattr(
+        stages, "load_diarization_model", lambda model_path, *, device, profile: model
+    )
+    scheduler = stages.create_diarization_executor(
+        "unused",
+        gpu_id=0,
+        profile="low_latency",
+        max_concurrency=max_concurrency,
+        max_live_sessions=1,
+        max_running_requests=2,
+        max_queued_requests=2,
+    )
+    noise = np.random.default_rng(0).normal(scale=3000, size=3 * SAMPLE_RATE)
+    samples = noise.astype(np.int16)
+    recording = io.BytesIO()
+    sf.write(recording, samples, SAMPLE_RATE, format="WAV", subtype="PCM_16")
+
+    thread = threading.Thread(target=scheduler.start)
+    thread.start()
+    try:
+        upload = run_request(
+            scheduler, {"audio_bytes": recording.getvalue()}, "diarization"
+        )
+        live_active: dict[str, set[int]] = {}
+        for operation, pcm in [
+            ("open", b""),
+            *(("append", second.tobytes()) for second in np.split(samples, 3)),
+            ("finish", b""),
+        ]:
+            live = run_request(
+                scheduler,
+                {"session_id": "live", "operation": operation, "pcm": pcm},
+                "diarization_stream",
+            )
+            for segment in live["segments"]:
+                live_active.setdefault(segment["speaker"], set()).update(
+                    range(round(segment["start"] * 100), round(segment["end"] * 100))
+                )
+    finally:
+        scheduler.stop()
+        thread.join(timeout=5)
+    upload_active: dict[str, set[int]] = {}
+    for segment in upload["segments"]:
+        upload_active.setdefault(segment["speaker"], set()).update(
+            range(round(segment["start"] * 100), round(segment["end"] * 100))
+        )
+    assert upload["duration"] == live["duration"] == 3.0
+    assert 0 < sum(len(frames) for frames in upload_active.values()) < 300 * 8
+    assert live_active == upload_active
 
 
 def test_cpu_rotary_matches_complex_rotation() -> None:
