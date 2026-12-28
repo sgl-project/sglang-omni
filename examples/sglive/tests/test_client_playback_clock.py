@@ -479,6 +479,9 @@ async function run() {
   emit({ type: "phase", phase: "routing" });
   emit({ type: "speech_stopped" });
   assert.equal(getElement("voiceState").textContent, "正在理解指令…");
+  emit({ type: "stopped", reason: "button", new_speech: true });
+  assert.equal(getElement("voiceState").textContent, "正在理解指令…");
+  assert.equal(vm.runInNewContext("pendingSpeech", sandbox), true);
   emit({ type: "user_text", text: "打开文档", partial: false });
   assert.equal(getElement("captions").children.length, 1);
   emit({ type: "task", text: "打开文档", route: "look" });
@@ -522,6 +525,17 @@ async function run() {
   assert.equal(getElement("taskResult").textContent, "打开 Calculator");
   emit({ type: "stopped", reason: "button" });
   assert.equal(taskState(), "completed");
+
+  emit({ type: "task", text: "向下滚动", route: "look" });
+  emit({ type: "assistant_message", kind: "progress", text: "向下滚动中" });
+  emit({ type: "speech_started" });
+  emit({ type: "stopped", reason: "button", new_speech: true });
+  assert.equal(taskState(), "stopped");
+  assert.equal(getElement("subtitle").hidden, true);
+  assert.equal(getElement("voiceState").textContent, "正在听你说话…");
+  assert.equal(vm.runInNewContext("pendingSpeech", sandbox), true);
+  emit({ type: "speech_stopped" });
+  assert.equal(getElement("voiceState").textContent, "正在识别语音…");
 
   sandbox.navigator = { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => makeStream() } };
   await getElement("mic").onclick();
@@ -1523,6 +1537,24 @@ console.log(JSON.stringify({ passed: true }));
 """
             ),
             {"passed": True},
+        )
+
+    def test_dictation_end_keeps_the_next_utterance(self) -> None:
+        self.assertEqual(
+            self.run_client_harness(
+                r"""
+const emit = event => activeWs.onmessage({ data: JSON.stringify(event) });
+emit({ type: "dictation", on: true });
+emit({ type: "speech_started" });
+emit({ type: "dictation", on: false, new_speech: true });
+emit({ type: "stopped", reason: "button", new_speech: true });
+const listening = getElement("voiceState").textContent;
+emit({ type: "speech_stopped" });
+console.log(JSON.stringify([listening, getElement("voiceState").textContent,
+  vm.runInNewContext("[pendingSpeech, taskActive, dictating]", sandbox)]));
+"""
+            ),
+            ["正在听你说话…", "正在识别语音…", [True, False, False]],
         )
 
     def test_only_requested_progress_finishes_the_voice_query(self) -> None:
