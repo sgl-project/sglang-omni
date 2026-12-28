@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing, asynccontextmanager, suppress
 from itertools import groupby
 
@@ -176,11 +176,19 @@ def pixel_to_grid(value: int, span: int) -> int:
         return round(value * 1000 / span)
 
 
+MAX_DRAWING_CHARS = 12000
+STROKE_START = re.compile(r"(?=M)")
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
 
 
 class RejectedLine(str):
     """A history entry for a command the parser rejected before dispatch."""
+
+
+def path_in(reply: str) -> str:
+    # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
+    reply = ActionText().feed(reply)
+    return " ".join(SVG_PATH.findall(after_thinking(reply)) or SVG_PATH.findall(reply))
 
 
 class BrokenReply(ValueError):
@@ -274,6 +282,8 @@ def progress_report(rows: list[str], held: str = "") -> str:
 
 class ModelCalls:
     """The part of the executor that talks to the model."""
+
+    later_strokes: AsyncGenerator[str, None] | None = None
 
     lost_reply: Exception | None = None
     last_reply: str = ""
@@ -1180,21 +1190,58 @@ class ModelCalls:
     async def drawing_path(
         self, client: httpx.AsyncClient, task: str, what: str
     ) -> str:
-        """Asks for a drawing as an SVG path, on the screen as it is now; empty when the reply has no complete one."""
+        """Asks for a drawing as an SVG path, on the screen as it is now, and returns its first strokes as soon as they are written; later_strokes has the rest. Empty when the reply has no complete path."""
+        await self.drop_drawing()
         image = data_url(await self.screenshot())
         text = f"Request: {self.clarified_task(task)}\nDraw: {what}"
-        reply = ""
-        async with aclosing(
-            self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
-        ) as deltas:
-            async for delta in deltas:
-                reply += delta
-        if self.cut_off:
-            return ""
-        # Note (Jiaxin Deng): a server without a reasoning parser sends the thinking as text, with trial paths in it.
-        reply = ActionText().feed(reply)
-        answer = after_thinking(reply)
-        return " ".join(SVG_PATH.findall(answer) or SVG_PATH.findall(reply))
+        self.later_strokes = self.strokes(client, image, text)
+        return await anext(self.later_strokes, "")
+
+    @asynccontextmanager
+    async def drawing(self) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await self.drop_drawing()
+
+    async def drop_drawing(self) -> None:
+        if self.later_strokes is not None:
+            strokes, self.later_strokes = self.later_strokes, None
+            await strokes.aclose()
+
+    async def strokes(
+        self, client: httpx.AsyncClient, image: str, text: str
+    ) -> AsyncGenerator[str, None]:
+        """The path in parts that each start with M, a part as soon as the model has begun the next."""
+        reply, sent = "", 0
+        try:
+            async with aclosing(
+                self.deltas(client, image, text, DRAW_PROMPT, max_tokens=1000)
+            ) as deltas:
+                async for delta in deltas:
+                    reply += delta
+                    # Note (Jiaxin Deng): thinking sent as text has trial paths in it, so only a reply known to be without it is drawn early.
+                    if "M" in delta and (
+                        self.reasoning == "none" or self.last_reasoning
+                    ):
+                        written = STROKE_START.split(path_in(reply))[1:-1]
+                        if len(written) > sent:
+                            yield " ".join(written[sent:])
+                            sent = len(written)
+                    # Note (Jiaxin Deng): some servers ignore max_tokens, and a model that repeats itself then writes for a minute.
+                    if len(reply) > MAX_DRAWING_CHARS:
+                        self.cut_off = True
+                        break
+        except (httpx.HTTPError, anthropic.APIError, BrokenReply, FilteredReply):
+            if not sent:
+                raise
+            else:
+                # Part of the drawing is on the page, so this is a drawing to finish and not a request to repeat.
+                self.cut_off = True
+        if not self.cut_off:
+            rest = STROKE_START.split(path_in(reply))[1 + sent :]
+            if rest:
+                yield " ".join(rest)
 
     def read_chunk(self, raw: str) -> list[str]:
         payload = sse_payload(raw)

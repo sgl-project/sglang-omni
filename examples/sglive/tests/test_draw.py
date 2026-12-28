@@ -17,6 +17,7 @@ from gateway.executor import options
 from gateway.executor import prompts as executor_prompts
 from gateway.executor.actions import parse_action
 from gateway.executor.executor import Executor
+from gateway.executor.model import FilteredReply
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway
 from patching import patch_all
@@ -132,6 +133,99 @@ def test_a_path_that_cannot_be_drawn_presses_nothing(
         await gateway.executor.run("Draw a circle")
         assert await page.evaluate("strokes") == []
         assert "FAILED" in requests[2][1] and message in requests[2][1]
+
+    on_page(check)
+
+
+def written_slowly(
+    monkeypatch: pytest.MonkeyPatch, *parts: str
+) -> tuple[asyncio.Event, list[str]]:
+    """Holds the reply back after its first part until the event is set."""
+    go_on, prompts = asyncio.Event(), []
+
+    async def deltas(self, client, image, text, system="", max_tokens=300):
+        self.cut_off = False
+        prompts.append(text)
+        if system != executor_prompts.DRAW_PROMPT:
+            yield "draw 500 450 lines\n" if len(prompts) == 1 else "done"
+        else:
+            self.is_drawing_requested = True
+            try:
+                for number, part in enumerate(parts):
+                    if number == 1:
+                        await go_on.wait()
+                    yield part
+            finally:
+                self.is_drawing_requested = False
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+    return go_on, prompts
+
+
+def test_a_stroke_is_drawn_while_the_next_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, prompts = written_slowly(
+        monkeypatch,
+        "Two lines\nM 100 100 L 300 100 M 100 200",
+        " L 300 200 M 100 300 L",
+        " 300 300",
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        run = asyncio.create_task(gateway.executor.run("Draw lines"))
+        await page.wait_for_function("presses.length === 1", timeout=10000)
+        assert not run.done() and len(prompts) == 2
+        go_on.set()
+        await run
+        strokes = await page.evaluate("strokes")
+        assert [stroke[-1] for stroke in strokes] == [
+            [300, 100],
+            [300, 200],
+            [300, 300],
+        ]
+        assert "FAILED" not in prompts[-1]
+
+    on_page(check)
+
+
+def test_thinking_that_may_be_text_is_not_drawn_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, _ = written_slowly(
+        monkeypatch,
+        "Try M 100 100 L 300 100 M 100 200",
+        " L 300 200</think>One line\nM 100 300 L 300 300",
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "low"
+        run = asyncio.create_task(gateway.executor.run("Draw a line"))
+        await asyncio.sleep(1)
+        assert await page.evaluate("strokes") == []
+        go_on.set()
+        await run
+        [stroke] = await page.evaluate("strokes")
+        assert stroke[0][1] == 300
+
+    on_page(check)
+
+
+def test_a_drawing_that_never_ends_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("gateway.executor.model.MAX_DRAWING_CHARS", 60)
+    go_on, prompts = written_slowly(
+        monkeypatch, "Lines\nM 100 100 L 300 100 M 100 200", *[" L 300 200"] * 50
+    )
+    go_on.set()
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        await gateway.executor.run("Draw lines")
+        assert len(await page.evaluate("strokes")) == 1
+        assert "the rest is missing" in prompts[-1]
 
     on_page(check)
 
@@ -443,3 +537,130 @@ def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> No
 def test_the_bar_names_the_action() -> None:
     assert describe(parse_action("draw 500 450 a tree")) == "draw a tree"
     assert describe(parse_action("hold 5 5 800 Rec"), chinese=True) == "长按 Rec"
+
+
+def started_points(gateway) -> list[object]:
+    events = [call.args[0] for call in gateway.executor.emit.call_args_list]
+    return [
+        event["desktop_point"] for event in events if event["type"] == "action_started"
+    ]
+
+
+def test_the_pen_waits_while_the_user_speaks(monkeypatch: pytest.MonkeyPatch) -> None:
+    go_on, _ = written_slowly(
+        monkeypatch,
+        "Lines\nM 100 100 L 300 100 M 100 200",
+        " L 300 200 M 100 300 L 300 300",
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        run = asyncio.create_task(gateway.executor.run("Draw lines"))
+        await page.wait_for_function("presses.length === 1", timeout=10000)
+        gateway.executor.may_act.clear()
+        go_on.set()
+        await asyncio.sleep(0.5)
+        assert await page.evaluate("strokes.length") == 1
+        gateway.executor.may_act.set()
+        await run
+        assert await page.evaluate("strokes.length") == 3
+
+    on_page(check)
+
+
+@pytest.mark.parametrize("error", [httpx.ReadError("gone"), FilteredReply("cut")])
+def test_a_drawing_whose_reply_breaks_off_is_reported_as_unfinished(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    prompts = []
+
+    async def deltas(self, client, image, text, system="", max_tokens=300):
+        self.cut_off = False
+        prompts.append(text)
+        if system != executor_prompts.DRAW_PROMPT:
+            yield "draw 500 450 lines\n" if len(prompts) == 1 else "done"
+        else:
+            yield "Lines\nM 100 100 L 300 100 M 100 200"
+            raise error
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "STYLE", "line")
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        await gateway.executor.run("Draw lines")
+        assert await page.evaluate("strokes.length") == 1
+        assert "the rest is missing" in prompts[-1]
+
+    on_page(check)
+
+
+def test_a_failed_drawing_ends_its_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    go_on, _ = written_slowly(
+        monkeypatch, "Lines\nM 20 750 L 60 750 M 100 200", " L 300 200"
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        is_open = []
+        emit = gateway.executor.emit
+
+        async def record(event: dict) -> None:
+            if event["type"] == "action":
+                is_open.append(gateway.executor.is_drawing_requested)
+            await emit(event)
+
+        gateway.executor.emit = record
+        await gateway.executor.run("Draw lines")
+        assert is_open == [False] and not go_on.is_set()
+
+    on_page(check)
+
+
+def test_a_skipped_drawing_ends_its_request_before_the_next_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, _ = written_slowly(
+        monkeypatch, "Lines\nM 100 100 L 300 100 M 100 200", " L 300 200"
+    )
+    replies, is_open = Executor.deltas, []
+
+    async def deltas(self, client, image, text, system="", max_tokens=300):
+        if system != executor_prompts.DRAW_PROMPT:
+            is_open.append(vars(self).get("is_drawing_requested"))
+        async for part in replies(self, client, image, text, system, max_tokens):
+            yield part
+
+    monkeypatch.setattr(Executor, "deltas", deltas)
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        monkeypatch.setattr(gateway.executor, "moved_on", AsyncMock(return_value=True))
+        await gateway.executor.run("Draw lines")
+        assert await page.evaluate("strokes.length") == 0
+        assert is_open[:2] == [None, False] and not go_on.is_set()
+
+    on_page(check)
+
+
+def test_the_rest_is_not_drawn_on_a_page_that_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    go_on, prompts = written_slowly(
+        monkeypatch,
+        "Lines\nM 100 100 L 300 100 M 100 200",
+        " L 300 200 M 100 300 L 300 300",
+    )
+
+    async def check(page, gateway) -> None:
+        gateway.executor.reasoning = "none"
+        run = asyncio.create_task(gateway.executor.run("Draw lines"))
+        await page.wait_for_function("presses.length === 1", timeout=10000)
+        await page.evaluate("c.style.marginTop = '60px'")
+        go_on.set()
+        await run
+        assert await page.evaluate("strokes.length") == 1
+        assert "the page moved, so the rest is missing" in prompts[-1]
+
+    on_page(check)

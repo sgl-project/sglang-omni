@@ -466,6 +466,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             client_context = httpx.AsyncClient(timeout=60, mounts=DIRECT_LOOPBACK)
         async with (
             client_context as client,
+            self.drawing(),
             self.prefilling(client),
             self.reading(),
             AsyncExitStack() as frame_scope,
@@ -477,6 +478,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             terminal_eligible = False
             steps_left = list(range(MAX_STEPS, -1, -1))
             while steps_left:
+                await self.drop_drawing()
                 step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
                 if terminal_only:

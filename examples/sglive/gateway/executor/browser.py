@@ -15,6 +15,7 @@ from typing import Protocol
 import httpx
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, NOTES, STYLE
 from gateway.executor.page_scripts import (
+    AREA_PLACE_JS,
     CLICKED_CONTROL_JS,
     INNERMOST_JS,
     MARK_JS,
@@ -1003,30 +1004,66 @@ class BrowserActions:
         await mouse.up(**options)
 
     async def draw(self, path: str) -> None:
-        strokes = await self.page.evaluate(STROKES_JS, path)
-        width, height = self.image_size
-        if not strokes:
+        """Draws the first strokes, and the later ones while the model still writes."""
+        self.drawing_place = None
+        try:
+            drawn = await self.draw_strokes(path, "nothing was drawn")
+            if self.later_strokes is not None:
+                async for part in self.later_strokes:
+                    missing = "the rest is missing" if drawn else "nothing was drawn"
+                    # The user may have begun to speak since the last part.
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        raise PlaywrightError(f"the task was stopped, so {missing}")
+                    else:
+                        drawn = await self.draw_strokes(part, missing) or drawn
+            else:
+                pass
+        finally:
+            await self.drop_drawing()
+        if not drawn:
             raise PlaywrightError(
                 "the path has no line to draw or was too long, so nothing was drawn; draw fewer things at a time"
             )
+        elif self.cut_off:
+            raise PlaywrightError(
+                "the path was cut off, so the rest is missing; draw only what is missing"
+            )
+
+    async def draw_strokes(self, path: str, missing: str) -> bool:
+        strokes = await self.page.evaluate(STROKES_JS, path)
+        width, height = self.image_size
         if not all(
             0 <= x <= width and 0 <= y <= height
             for stroke in strokes
             for x, y in stroke
         ):
             raise PlaywrightError(
-                f"the path leaves the screenshot, which is {width} wide and {height} high, so nothing was drawn"
+                f"the path leaves the screenshot, which is {width} wide and {height} high, so {missing}"
             )
         # Note (Jiaxin Deng): a small closed stroke on a button is a click on it, so no stroke may start on one.
         if not await self.page.evaluate(ON_AREA_JS, [stroke[0] for stroke in strokes]):
             raise PlaywrightError(
-                "a line starts on a button or outside the drawing area, so nothing was drawn"
+                f"a line starts on a button or outside the drawing area, so {missing}"
             )
+        if self.drawing_place is None and strokes:
+            start = strokes[0][0]
+            place = await self.page.evaluate(AREA_PLACE_JS, start)
+            self.drawing_place = start, place
+        elif self.drawing_place is not None:
+            start, place = self.drawing_place
+            if await self.page.evaluate(AREA_PLACE_JS, start) != place:
+                raise PlaywrightError(f"the page moved, so {missing}")
+            else:
+                pass
+        else:
+            pass
         for start, *points in strokes:
             await self.page.mouse.move(*start)
             async with self.button_down():
                 for point in points:
                     await self.page.mouse.move(*point)
+        return bool(strokes)
 
     async def execute(self, action: dict) -> None:
         kind = action["action"]

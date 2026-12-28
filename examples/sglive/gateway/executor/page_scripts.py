@@ -346,6 +346,11 @@ OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
 )
+# The page and where such an area under a point is; another answer later means that the drawing has moved.
+AREA_PLACE_JS = (
+    f"p=>{{{BIG_JS}const area=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).find(n=>n&&big(n)),"
+    "r=area?.getBoundingClientRect();return [location.href,r&&[r.x,r.y,r.width,r.height]]}"
+)
 # Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (
     f"([hold,clicked,selected])=>{{{BIG_JS}const e=({INNERMOST_JS})([]);"
