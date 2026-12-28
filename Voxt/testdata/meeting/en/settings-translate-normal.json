@@ -9,7 +9,7 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -83,8 +83,8 @@
       },
       {
         "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -111,7 +111,33 @@
       "shortcuts": {
         "prefix": "tl",
         "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
-        "hotkeys_installed": false
+        "hotkeys_installed": false,
+        "rows": [
+          {
+            "feature": "translate",
+            "index": 0,
+            "while_recording": false,
+            "title": "Shortcut",
+            "icon": "translate",
+            "key_text": "Right ⌥ ⇧",
+            "trigger_text": "Tap",
+            "trigger": 0,
+            "triggers": true,
+            "key": {
+              "id": "translate/0",
+              "label": "Shortcut",
+              "text": "Right ⌥ ⇧"
+            },
+            "second": {
+              "id": "translate/0/second",
+              "label": "Shortcut 1: Translate",
+              "text": "Right ⌥ ⇧"
+            },
+            "has_shortcut": true,
+            "needs_accessibility": true,
+            "problems": null
+          }
+        ]
       },
       "models": {
         "prefix": "tl",
@@ -126,7 +152,7 @@
           },
           {
             "key": "tl-no-llm",
-            "text": "Translate needs an AI service",
+            "text": "Translate needs an LLM service",
             "note": "Connect one, and it works here and for your dictation",
             "warning": true,
             "action": "language",
@@ -135,7 +161,7 @@
         ],
         "after": null,
         "asr_label": "Speech model for Translate",
-        "llm_label": "AI service for Translate",
+        "llm_label": "LLM service for Translate",
         "asr": {
           "value": "Automatic",
           "options": [
@@ -361,7 +387,7 @@
         "disabled": true
       },
       "asr_label": "Speech model for Translate",
-      "llm_label": "AI service for Translate",
+      "llm_label": "LLM service for Translate",
       "problems": [
         {
           "key": "tl-asr-model",
@@ -388,21 +414,21 @@
         {
           "feature": "translate",
           "title": "Translate",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "rewrite",
           "title": "Rewrite",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "meetings",
           "title": "Meetings",
-          "note": "Needs a speech model. Needs an AI service"
+          "note": "Needs a speech model. Needs an LLM service"
         },
         {
           "feature": "tasks",
-          "title": "Tasks",
+          "title": "Vocode",
           "note": "Works in ~/Voxt Tasks"
         }
       ],

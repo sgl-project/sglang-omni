@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -96,8 +97,10 @@ type run struct {
 	// historyRetry owns a private snapshot instead of a Manager session.
 	// onDraft optionally receives its streaming answer.
 	historyRetry bool
-	onDraft      func(string)
-	own          Snapshot
+	// hideErrors keeps what a model said of its failure out of the log: it can quote the text.
+	hideErrors bool
+	onDraft    func(string)
+	own        Snapshot
 
 	svc         Services
 	usedLLM     atomic.Bool // a language model was asked (set by the chat paths)
@@ -207,6 +210,14 @@ func (r *run) logText(s string) string {
 	return fmt.Sprintf("%d chars", len([]rune(s)))
 }
 
+// logError is a model's failure for the log, or with hideErrors only its code.
+func (r *run) logError(err error) string {
+	if r.hideErrors {
+		return cmp.Or(llm.Code(err), "failed")
+	}
+	return err.Error()
+}
+
 func (r *run) now() time.Time { return r.m.cfg.Now() }
 
 func (r *run) recordStopAt(at time.Time) time.Time {
@@ -286,8 +297,7 @@ func (r *run) main() {
 	}
 	r.logf("info", "start %s in %s", kind, r.req.Target.BundleID)
 	r.readStartFocus()
-	// Rewrite's window picture waits for the clipboard's: the copied
-	// picture wins, and a picture that will not be sent is never taken.
+	// Automatic window capture is disabled for every feature.
 	if kind != store.KindRewrite {
 		r.shootWindow()
 	}
@@ -332,11 +342,10 @@ func (r *run) main() {
 		r.selDone, r.listened = selDone, listened
 		r.m.mu.Unlock()
 		go func() {
-			r.readClipboardImage() // first: reading the selection may ⌘C over the clipboard
+			// Both calls return immediately for every feature. Only the
+			// composer's paste or drop path attaches pictures.
+			r.readClipboardImage()
 			if !r.req.Box {
-				// The box's session shoots when the answer is asked for:
-				// pictures pasted into it while it records win, and a
-				// picture that will not be sent is never taken.
 				r.shootWindow()
 			}
 			sel := r.readSelection(listened)

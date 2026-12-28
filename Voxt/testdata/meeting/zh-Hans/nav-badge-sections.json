@@ -33,6 +33,21 @@
         "title": "功能",
         "pages": [
           {
+            "path": "/transcribe",
+            "title": "转录",
+            "selected": false
+          },
+          {
+            "path": "/translate",
+            "title": "翻译",
+            "selected": false
+          },
+          {
+            "path": "/rewrite",
+            "title": "改写",
+            "selected": false
+          },
+          {
             "path": "/meetings",
             "title": "会议",
             "keys": "⌘4",

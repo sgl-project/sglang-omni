@@ -1,7 +1,7 @@
 package main
 
 // Home (/home): what is still to set up, the models in use, the last
-// results, one thing to try next, and the last 30 days.
+// results and the activity calendar.
 
 import (
 	"strconv"
@@ -15,20 +15,30 @@ import (
 
 func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	c.After(time.Minute) // the rolling usage windows change at local midnight
-	topBar(c, i18n.T("Home"), "", nil)
+	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, nil)
 	pageScroll(c, "home-scroll").Grow(1).MinHeight(0).Children(func() {
-		pageColumn(c).Gap(px(c.Theme(), 20)).Children(func() {
+		pageColumn(c).Gap(px(c.Theme(), sp4)).Children(func() {
 			if state.Error != "" {
 				notice(c, "home-history-error", noticeError, i18n.T("Could not read the history."), state.Error, nil, nil)
 			}
+			homeActivitySection(c, state, actions)
+			homeRecent(c, state, actions)
 			homeReadiness(c, state, actions)
 			homeSteps(c, state, actions)
 			homeModels(c, state, actions)
-			homeRecent(c, state, actions)
 			homeNext(c, state, actions)
-			homeMonth(c, state, actions)
+			homeInsights(c, state)
 		})
 	})
+}
+
+// homeInsights is the share card's own face, directly on Home. It uses the
+// same component and settled layout as Share, without opening the deck.
+func homeInsights(c *ui.Context, state *homeViewState) {
+	if state.Insights == nil || !state.KeepHistory {
+		return
+	}
+	insightsCardFace(c, state.Insights, insightsSettled, false, insightsAppPalette(c))
 }
 
 // homeSection is a card under its title, with trailing at the title's right.
@@ -105,9 +115,9 @@ func homeModels(c *ui.Context, state *homeViewState, actions homeActions) {
 	}, func() {
 		groupCard(c).Row().Wrap().Padding(px(t, sp1)).Children(func() {
 			for _, model := range state.Models {
-				ic, path := icons.LineMicrophone, "/settings/models"
+				ic, path := icons.VoxtMicrophone, "/settings/models"
 				if model.ID == "home-llm" {
-					ic, path = icons.LineSparkles, "/settings/language-models"
+					ic, path = icons.Cloud, "/settings/language-models"
 				}
 				col := k.Success
 				switch model.Status {
@@ -153,7 +163,7 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 	}
 	t := c.Theme()
 	k := tok(t)
-	homeSection(c, "home-recent", i18n.T("Recent"), func() {
+	homeSection(c, "home-recent", i18n.T("Recent transcripts"), func() {
 		if len(state.Recent) > 0 && ghostButton(c.Key("history"), i18n.T("All history")).Clicked() {
 			actions.navigate("/history")
 		}
@@ -179,7 +189,14 @@ func homeRecent(c *ui.Context, state *homeViewState, actions homeActions) {
 						actions.copyHistoryText(item.Text)
 					}
 				}
-				listRow(c, item.Kind+item.ID, false, nil, func() {
+				var pick func()
+				if !open {
+					pick = func() {
+						actions.navigate("/history")
+						actions.openHistoryDetail(item.ID)
+					}
+				}
+				listRow(c, item.Kind+item.ID, false, pick, func() {
 					rowText(c).Grow(1).Children(func() {
 						ui.Text(c, strings.ReplaceAll(item.Text, "\n", " ")).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0)
 						ui.Text(c, item.Meta).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").MinWidth(0)
@@ -278,29 +295,5 @@ func homeNext(c *ui.Context, state *homeViewState, actions homeActions) {
 		if iconButtonSized(c.Key("hide"), icons.Close, i18n.T("Not now"), 28, 14).Clicked() {
 			actions.hideHomeNext(next.ID)
 		}
-	})
-}
-
-// homeMonth is the last 30 days in three numbers, and the days Voxt was used.
-func homeMonth(c *ui.Context, state *homeViewState, actions homeActions) {
-	if state.Activity == nil || !state.KeepHistory || !state.Activity.Any {
-		return
-	}
-	t := c.Theme()
-	homeSection(c, "home-month", i18n.T("Last 30 days"), func() {
-		if ghostButton(c.Key("share"), i18n.T("Share")).Clicked() {
-			actions.openInsightsShare()
-		}
-	}, func() {
-		groupCard(c).Row().Wrap().GapX(px(t, 26)).GapY(px(t, 14)).Padding(px(t, 14), px(t, sp4)).AlignItems(ui.Center).Children(func() {
-			for i, stat := range state.Activity.Stats {
-				ui.Column(c.Key(i)).Gap(px(t, 2)).Shrink(0).Label(stat.Value + " " + stat.Label).Children(func() {
-					ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).FontFeatures("tnum").SingleLine()
-					caption(c, stat.Label).SingleLine()
-				})
-			}
-			ui.Spacer(c)
-			homeActivityGrid(c, state.Activity)
-		})
 	})
 }

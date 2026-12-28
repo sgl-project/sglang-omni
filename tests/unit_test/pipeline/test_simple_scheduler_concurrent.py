@@ -60,6 +60,57 @@ def test_stop_runs_shutdown_callback_once() -> None:
     assert shutdowns == [None]
 
 
+@pytest.mark.parametrize("concurrency", [1, 2])
+def test_stop_before_start_keeps_queued_work_out_of_compute(concurrency: int) -> None:
+    """A late start dispatched work after the stage had shut down."""
+    computed: list[str] = []
+
+    def compute(value: str) -> str:
+        computed.append(value)
+        scheduler.stop()
+        return value
+
+    scheduler = SimpleScheduler(compute, max_concurrency=concurrency)
+    scheduler.inbox.put(IncomingMessage("req", "new_request", "queued"))
+    scheduler.stop()
+    scheduler.start()
+
+    assert not computed
+    assert scheduler.outbox.empty()
+    assert not scheduler.running
+
+
+def test_stop_during_batch_collection_skips_dispatch() -> None:
+    """A batch could reach compute after its cost check triggered shutdown."""
+    batches: list[list[str]] = []
+
+    def cost(payload: str) -> int:
+        if payload == "last":
+            scheduler.stop()
+        else:
+            pass
+        return 1
+
+    def compute_batch(payloads: list[str]) -> list[str]:
+        batches.append(payloads)
+        return payloads
+
+    scheduler = SimpleScheduler(
+        lambda value: value,
+        batch_compute_fn=compute_batch,
+        request_cost_fn=cost,
+        max_batch_size=2,
+        max_batch_cost=2,
+    )
+    for request_id in ("first", "last"):
+        scheduler.inbox.put(IncomingMessage(request_id, "new_request", request_id))
+    scheduler.start()
+
+    assert not batches
+    assert scheduler.outbox.empty()
+    assert not scheduler.has_pending_cache_writes()
+
+
 def test_max_concurrency_runs_sync_fn_in_parallel() -> None:
     """Two sync compute_fn invocations must be in flight simultaneously
     when max_concurrency=2, not serialized."""

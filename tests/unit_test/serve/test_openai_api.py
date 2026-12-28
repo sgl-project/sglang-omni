@@ -3252,6 +3252,97 @@ def test_streaming_transcription_probes_the_upload_once(monkeypatch) -> None:
     assert len(calls) == 1
 
 
+class RequestIdRecordingTranscriptionClient(SuccessfulTranscriptionClient):
+    """Keeps the request ID of every generation."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.request_ids: list[str | None] = []
+
+    async def completion(
+        self,
+        request: GenerateRequest,
+        *,
+        request_id: str,
+        audio_format: str = "wav",
+    ):
+        self.request_ids.append(request_id)
+        return await super().completion(
+            request, request_id=request_id, audio_format=audio_format
+        )
+
+    async def generate(
+        self,
+        request: GenerateRequest,
+        request_id: str | None = None,
+    ):
+        self.request_ids.append(request_id)
+        async for chunk in super().generate(request, request_id):
+            yield chunk
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+@pytest.mark.parametrize("caller_request_id", [None, "turn-ab12-partial_asr-cd34.5"])
+def test_a_transcription_is_named_after_the_callers_request_id(
+    stream: str, caller_request_id: str | None
+) -> None:
+    """The server took its own ID over the caller's X-Request-Id and sent no ID in a non-stream answer."""
+    transcription_client = RequestIdRecordingTranscriptionClient()
+    client = chunking_test_client(transcription_client)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "stream": stream},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers=(
+            {} if caller_request_id is None else {"X-Request-Id": caller_request_id}
+        ),
+    )
+
+    assert response.status_code == 200
+    answered_request_id = response.headers["X-Request-Id"]
+    assert transcription_client.request_ids == [answered_request_id]
+    if caller_request_id is None:
+        assert answered_request_id.startswith("transcription-")
+    else:
+        assert answered_request_id == caller_request_id
+
+
+@pytest.mark.parametrize("caller_request_id", ["", "a" * 129, "turn:1", "turn/1"])
+def test_a_transcription_refuses_a_malformed_request_id(caller_request_id: str) -> None:
+    transcription_client = RequestIdRecordingTranscriptionClient()
+    client = chunking_test_client(transcription_client)
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr"},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers={"X-Request-Id": caller_request_id},
+    )
+
+    assert response.status_code == 400
+    assert "X-Request-Id" in response.json()["detail"]
+    assert transcription_client.request_ids == []
+
+
+@pytest.mark.parametrize("stream", ["false", "true"])
+def test_a_request_id_in_use_answers_409(stream: str) -> None:
+    """A second request with the ID of one in flight answered 400, as if its body were wrong."""
+    client = chunking_test_client(
+        FailingTranscriptionClient("Request turn-ab12-asr-cd34 already exists")
+    )
+
+    response = client.post(
+        "/v1/audio/transcriptions",
+        data={"model": "asr", "stream": stream},
+        files={"file": ("short.wav", wav_upload(0.5), "audio/wav")},
+        headers={"X-Request-Id": "turn-ab12-asr-cd34"},
+    )
+
+    assert response.status_code == 409
+    assert "already exists" in response.json()["detail"]
+
+
 def test_streamed_audio_within_the_native_limit_streams_whole() -> None:
     # The chunk length is a scheduling choice for the non-stream path; a
     # stream request only needs to fit the engine natively. 2.5s is past the

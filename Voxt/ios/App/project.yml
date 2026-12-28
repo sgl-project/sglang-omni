@@ -65,7 +65,11 @@ targets:
         basedOnDependencyAnalysis: false
       - name: Generate Apple Shortcuts templates
         script: |
-          python3 "$SRCROOT/../scripts/generate-shortcuts.py" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --team-id "$DEVELOPMENT_TEAM" --output-dir "$SRCROOT/Resources/ShortcutTemplates"
+          if [ "${CONFIGURATION:-}" = "Release" ]; then
+            python3 "$SRCROOT/../scripts/generate-shortcuts.py" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --team-id "$DEVELOPMENT_TEAM" --output-dir "$SRCROOT/Resources/ShortcutTemplates" --require-sign
+          else
+            python3 "$SRCROOT/../scripts/generate-shortcuts.py" --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --team-id "$DEVELOPMENT_TEAM" --output-dir "$SRCROOT/Resources/ShortcutTemplates"
+          fi
         basedOnDependencyAnalysis: false
       - name: Build the Go core
         script: exec "$SRCROOT/../scripts/build-core.sh" xcode

@@ -341,7 +341,7 @@ func TestAddCustomServer(t *testing.T) {
 	if len(p) != 2 || p[1].ID != "custom-2" || p[1].Endpoint != "https://b.example/v1" || p[1].Model != "model-b" || p[0].Model != "model-a" {
 		t.Fatalf("setups %+v", p)
 	}
-	if !has(tt, "Custom 2 (OpenAI-compatible)") {
+	if !has(tt, "model-b") {
 		t.Errorf("no card of the second server: %q", tt.Texts())
 	}
 	var ids []string
@@ -375,6 +375,7 @@ func TestDragFallbackOrder(t *testing.T) {
 	a.navigate(modelsPath)
 	a.orderOpen = true
 	frames(tt)
+	scrollSettingsToText(tt, "Move m3 up")
 	arrow := func(label string) ui.Rect { // in the middle of its row
 		r, ok := tt.Find(label)
 		if !ok {
@@ -382,7 +383,7 @@ func TestDragFallbackOrder(t *testing.T) {
 		}
 		return r
 	}
-	from, to := arrow("Move Custom 3 (OpenAI-compatible) up"), arrow("Move Custom (OpenAI-compatible) down")
+	from, to := arrow("Move m3 up"), arrow("Move m1 down")
 	x, y := from.X-200, from.Y+from.H/2
 	top := to.Y // the top half of the first row
 	tt.Press(x, y)
