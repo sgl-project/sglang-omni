@@ -15,6 +15,7 @@ import torch
 from sentencepiece import SentencePieceProcessor
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.personaplex.architecture import MOSHI_WEIGHTS_NAME, TEXT_CARD
@@ -169,6 +170,18 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 "PersonaPlex needs disable_radix_cache=True: its prompt ids do not "
                 "identify the voice, so a radix hit would reuse another voice's "
                 "prompt KV"
+            )
+        elif not current_platform.is_cpu():
+            return
+        elif not cpu_has_amx_support():
+            raise ValueError(
+                "PersonaPlex on CPU requires an Intel Xeon with AMX: its Depformer "
+                "and INT8 weights run on SGLang's AMX kernels."
+            )
+        elif resolved_view(server_args).dtype != "bfloat16":
+            raise ValueError(
+                "PersonaPlex on CPU requires a bfloat16 LM because SGLang's CPU "
+                "RMSNorm kernel has no float32 path. Set dtype=bfloat16."
             )
         else:
             pass

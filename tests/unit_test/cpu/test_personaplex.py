@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 
 import pytest
+from sglang.srt.server_args import ServerArgs
 
 from sglang_omni.models.personaplex import engine_builder
 from sglang_omni.models.personaplex.config import (
@@ -66,6 +67,22 @@ def test_cpu_kv_pool_holds_one_context_per_running_request(
         consume_stage_kv_cache_bytes()
 
     assert overrides["max_total_tokens"] == expected
+
+
+@pytest.mark.parametrize(
+    ("has_amx", "dtype", "message"),
+    [(False, "bfloat16", "with AMX"), (True, "float32", "requires a bfloat16 LM")],
+)
+def test_cpu_engine_refuses_what_its_kernels_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, has_amx: bool, dtype: str, message: str
+) -> None:
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
+    server_args = ServerArgs(model_path="unused", dtype=dtype, disable_radix_cache=True)
+
+    with pytest.raises(ValueError, match=message):
+        make_builder().validate_before_infrastructure(server_args)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
+    make_builder().validate_before_infrastructure(server_args)
 
 
 @pytest.mark.parametrize("config_class", CONFIG_CLASSES)
