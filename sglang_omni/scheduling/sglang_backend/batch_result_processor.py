@@ -3,21 +3,14 @@
 
 from __future__ import annotations
 
-from typing import Protocol
-
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler_components.request_retirer import run_release_ops
 
 from sglang_omni.vendor.sglang.batch_result_processor import (
+    ReleaseOperation,
     SchedulerBatchResultProcessor,
 )
-
-
-class ReleaseOperation(Protocol):
-    """Gives back the cache row of one request a step finished."""
-
-    def __call__(self) -> None: ...
 
 
 class OmniBatchResultProcessor(SchedulerBatchResultProcessor):

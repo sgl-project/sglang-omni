@@ -23,18 +23,18 @@ from sglang.srt.sampling.sampling_params_pool import (
 from sglang.srt.utils.device import async_h2d_tensor
 
 
-def takes_only_argmax(req: Req) -> bool:
+def takes_only_argmax(request: Req) -> bool:
     """Whether the request's table entry is the one entry every plain argmax request has."""
-    params = req.sampling_params
+    params = request.sampling_params
     return (
         params.top_k == 1
         and params.temperature == 1.0
         and params.top_p == 1.0
         and params.min_p == 0.0
         and params.sampling_seed is None
-        and not req.filler_seed
-        and req.penalty_index is None
-        and req.logit_bias_entries is None
+        and not request.filler_seed
+        and request.penalty_index is None
+        and request.logit_bias_entries is None
     )
 
 
@@ -69,15 +69,16 @@ class ArgmaxRowsPool(SamplingParamsPool):
 
     def write(self, reqs: Sequence[Req]) -> None:
         argmax_slots = []
-        table_reqs = []
-        for req in reqs:
-            if self.has_plain_entries and takes_only_argmax(req):
-                argmax_slots.append(req.kv.req_pool_idx)
+        table_requests = []
+        for request in reqs:
+            if self.has_plain_entries and takes_only_argmax(request):
+                argmax_slots.append(request.kv.req_pool_idx)
             else:
-                table_reqs.append(req)
-        if table_reqs:
-            super().write(table_reqs)
-            self.is_argmax_host[[req.kv.req_pool_idx for req in table_reqs]] = False
+                table_requests.append(request)
+        if table_requests:
+            super().write(table_requests)
+            table_slots = [request.kv.req_pool_idx for request in table_requests]
+            self.is_argmax_host[table_slots] = False
         else:
             pass
         changed_slots = [slot for slot in argmax_slots if not self.is_argmax_host[slot]]

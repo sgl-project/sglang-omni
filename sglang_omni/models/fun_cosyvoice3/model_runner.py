@@ -148,14 +148,13 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         """
         del logits_output, requests
 
-    def penalize_redrawn_token(self, req: Req, token_id: int) -> None:
+    def penalize_redrawn_token(self, request: Req, token_id: int) -> None:
         """Count a redrawn token in the output penalties in place of the rejected draw."""
-        if req.penalty_index is not None:
-            sampling_params_pool = self.tp_worker.model_runner.sampling_params_pool
-            sampling_params_pool.penalty_state_pool.pending_init[req.penalty_index] = [
-                *req.output_ids,
-                token_id,
-            ]
+        if request.penalty_index is not None:
+            pending_histories = (
+                self.tp_worker.model_runner.sampling_params_pool.penalty_state_pool.pending_init
+            )
+            pending_histories[request.penalty_index] = [*request.output_ids, token_id]
         else:
             pass
 

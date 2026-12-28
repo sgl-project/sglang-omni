@@ -176,6 +176,9 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     SessionUnit,
     is_close_request,
 )
+from sglang_omni.scheduling.sglang_backend.batch_result_processor import (
+    OmniBatchResultProcessor,
+)
 from sglang_omni.scheduling.sglang_backend.history_cut import DraftSessionKV
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.scheduling.tp_broadcast import (
@@ -1349,10 +1352,6 @@ class OmniScheduler(Generic[RequestDataT]):
         )
         from sglang.srt.managers.scheduler_components.pool_stats_observer import (
             SchedulerPoolStatsObserver,
-        )
-
-        from sglang_omni.scheduling.sglang_backend.batch_result_processor import (
-            OmniBatchResultProcessor,
         )
 
         self.profiler_manager = SchedulerProfilerManager(

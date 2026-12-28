@@ -7,7 +7,8 @@ Patches applied to the module:
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
+from typing import Protocol
 
 from sglang.srt.managers.req import Req
 from sglang.srt.managers.scheduler_components import (
@@ -17,6 +18,17 @@ from sglang.srt.managers.scheduler_components.batch_result_processor import (
     SchedulerBatchResultProcessor,
 )
 from sglang.srt.managers.scheduler_components.request_retirer import run_release_ops
+
+
+class ReleaseOperation(Protocol):
+    """Gives back the cache row of one request a step finished."""
+
+    def __call__(self) -> None: ...
+
+
+class SendOutputs(Protocol):
+    def __call__(self) -> None: ...
+
 
 KNOWN_PARAMETERS = ("stream", "reqs", "release_ops")
 
@@ -28,9 +40,9 @@ else:
 
 
 def release_then_stream(
-    stream: Callable[[], None],
+    stream: SendOutputs,
     reqs: Sequence[Req],
-    release_ops: list[Callable[[], None]],
+    release_ops: list[ReleaseOperation],
 ) -> None:
     run_release_ops(release_ops)
     stream()
@@ -38,4 +50,4 @@ def release_then_stream(
 
 upstream_module.stream_then_release = release_then_stream
 
-__all__ = ["SchedulerBatchResultProcessor"]
+__all__ = ["ReleaseOperation", "SchedulerBatchResultProcessor"]

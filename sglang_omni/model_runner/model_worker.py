@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypedDict
 
+from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.configs.model_execution import (
     ModelRole,
     model_role_scope,
@@ -43,7 +44,6 @@ else:
     pass
 
 if TYPE_CHECKING:
-    from sglang.srt.configs.model_config import ModelConfig
     from sglang.srt.model_executor.forward_batch_info import ForwardBatch
     from sglang.srt.server_args import ServerArgs
     from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
@@ -219,8 +219,6 @@ class ModelWorker:
         else:
             pass
 
-        from sglang.srt.configs.model_config import ModelConfig
-
         self.model_config = ModelConfig.from_server_args(
             server_args=self.server_args,
             is_draft_model=False,
@@ -363,8 +361,6 @@ class ModelWorker:
 
     def init_model_execution_configs(self) -> None:
         """Install how the served model and its draft execute, and select the served model's entry for this process."""
-        from sglang.srt.configs.model_config import ModelConfig
-
         spec = get_spec()
         spec_algorithm = SpeculativeAlgorithm.from_string(spec.speculative_algorithm)
         model_configs = {ModelRole.TARGET: self.model_config}
