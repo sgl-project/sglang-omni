@@ -9199,6 +9199,75 @@ def test_multi_window_chromium_isolates_clicked_page_state(
 
 
 @DARWIN_ONLY
+@pytest.mark.parametrize(
+    "end_x, replacement, stale",
+    [
+        (380, "Test", []),
+        (900, "Test", ["next"]),
+        (380, "Test", ["page", "page"]),
+        (380, "Next", []),
+    ],
+)
+def test_chromium_drag_uses_the_control_seen_before_hover(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    end_x: int,
+    replacement: str,
+    stale: list[str],
+) -> None:
+    """A page recovered during a drag and a short drag clicked a new button at its start."""
+    page, target, log, shown = chromium_page
+    pending = deque(stale)
+
+    def read(element: str, name: str) -> str | list[str] | None:
+        if name == "AXTitle":
+            return {"next": "Next", "fresh": replacement}.get(element)
+        else:
+            return shown.attribute(element, name)
+
+    def hit(x: float, y: float) -> str | None:
+        if pending and "fresh" in shown.tree and (x, y) == (25, 30):
+            return pending.popleft()
+        else:
+            return shown.hit(x, y)
+
+    monkeypatch.setattr(ax, "attribute", read)
+    monkeypatch.setattr(ax, "hit", hit)
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+        before = page.clicked[target.pid, target.window].pressed_at
+
+        def recover() -> None:
+            if (
+                shown.hangs
+                and "move" in log
+                and any(point != (25, 30) for point in shown.asked)
+            ):
+                shown.tree = dict(TWO_BUTTONS)
+                shown.tree["fresh"] = shown.tree.pop("next")
+                shown.hangs = False
+                shown.last = None
+            else:
+                pass
+
+        shown.on_sleep = recover
+        drag = {"action": "drag", "x": 250, "y": 300, "to_x": end_x, "to_y": 340}
+        if replacement == "Test":
+            with pytest.raises(PlaywrightError, match="target changed"):
+                await page.act(target, drag)
+            assert log == ["move"]
+            assert page.clicked[target.pid, target.window].pressed_at == before
+        else:
+            await page.act(target, drag)
+            assert "down" in log and "drag" in log and log[-1] == "up"
+
+    asyncio.run(run())
+
+
+@DARWIN_ONLY
 def test_drag_from_browser_chrome_into_hanging_web_page_is_blocked(
     chromium_page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
