@@ -334,7 +334,7 @@
                         id: String(i + 1),
                         label: label(e),
                         type: e.type || e.getAttribute('role') || e.tagName,
-                        ...(leads(e) ? { href: leads(e), shown: line(e.innerText + ' ' + (e.title || ''), 240) } : {}),
+                        ...(leads(e) ? { href: leads(e), shown: line(e.innerText, 240), title: line(e.title, 240) } : {}),
                         ...(select(e)
                             ? {
                                 value: e.selectedOptions[0] ? option(e.selectedOptions[0]) : '',

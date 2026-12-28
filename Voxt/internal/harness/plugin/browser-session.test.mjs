@@ -1041,11 +1041,14 @@ test('an address acts by its verbs, not by the name of what it shows', () => {
     ]) assert.equal(actingAddress(new URL('https://a.example' + path)), acts, path);
 });
 
-test('a link acts by a short label or its first word, not by a word in a title', () => {
+test('a link acts by what it says, but a few words in a long title do not count', () => {
     for (const [label, acts] of [
         ['Cancel order', true], ['Yes, delete', true], ['取消订阅', true], ['Cancel my subscription to the weekly newsletter now', true],
         ['[Fix][Voxt] Resample system audio at the aggregate device live rate', false],
+        ['Please click here to permanently delete your account and all saved data', true], ['如果你不想再收到我们每周发送的产品资讯和活动通知邮件，也不想收到任何优惠信息，可以在这里随时退订', true],
     ]) assert.equal(actingLabel(label, undefined), acts, label);
+    // The title of a link counts by itself, however long its text is.
+    assert.equal(actingLabel('Monthly newsletter preferences and offers', 'Monthly newsletter preferences and offers', 'Report'), true);
 });
 
 test('an address is only another view of its page if all of it says so', () => {

@@ -293,10 +293,10 @@ export function taskBrowser(driver, visible, hosts, own = false) {
         named, show: driver.show,
         whole: () => JSON.stringify(seen),
         // The addresses that the page last read names as something that acts, such as "Cancel order".
-        acting: () => (seen?.controls ?? []).filter(({ href, label, shown }) => href && actingLabel(label, shown)).map((c) => c.href),
+        acting: () => (seen?.controls ?? []).filter(({ href, label, shown, title }) => href && actingLabel(label, shown, title)).map((c) => c.href),
         // The links of the page last read. With the user's account a link can act, so one that says so is left out.
-        links: () => (seen?.controls ?? []).filter(({ href, label, shown }) =>
-            href && !(hosts && (actingLabel(label, shown) || actingAddress(new URL(href))))).map((c) => c.href),
+        links: () => (seen?.controls ?? []).filter(({ href, label, shown, title }) =>
+            href && !(hosts && (actingLabel(label, shown, title) || actingAddress(new URL(href))))).map((c) => c.href),
     };
 }
 
