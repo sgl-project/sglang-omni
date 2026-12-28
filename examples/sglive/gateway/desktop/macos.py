@@ -51,7 +51,7 @@ from gateway.desktop.page_answer import (
 )
 from gateway.desktop.screen_stream import STREAM_FPS, ScreenStream
 from gateway.desktop.system_prompts import SYSTEM_PROMPT_MESSAGE, system_asks
-from gateway.desktop.window_list import OpenApps, describe_windows
+from gateway.desktop.window_list import describe_windows
 from gateway.executor.actions import (
     DELETE,
     LEAVES,
@@ -726,7 +726,6 @@ class DesktopPage:
         self.dispatching = False
         self.dispatch_timing = {}
         self.controls_work = None
-        self.open_apps = OpenApps()
         self.asked: set[int] = set()
         self.building: set[int] = set()
         self.focused_fields: deque[ax.TextFieldPlace] = deque(maxlen=FOCUSED_FIELDS)
@@ -816,14 +815,12 @@ class DesktopPage:
     def windows_on_screen(self, size: tuple[int, int]) -> str:
         """The windows that the last foreground() saw, with places in coordinates from 0 to size."""
         target, windows = self.last_look
-        running = AppKit.NSWorkspace.sharedWorkspace().runningApplications()
-        apps = self.open_apps.read(
-            # A copy, so that a later change of the list cannot change the one to compare with.
-            AppKit.NSArray.arrayWithArray_(running),
-            windows,
-            AppKit.NSApplicationActivationPolicyRegular,
-            AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_,
-        )
+        regular = AppKit.NSApplicationActivationPolicyRegular
+        apps = {
+            app.processIdentifier(): app.localizedName()
+            for app in AppKit.NSWorkspace.sharedWorkspace().runningApplications()
+            if app.activationPolicy() == regular
+        }
         return describe_windows(windows, target.window, target.display, size, apps)
 
     def apps_on_other_screens(self) -> list[str]:

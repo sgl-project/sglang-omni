@@ -3,11 +3,7 @@ application, nor what is under another window."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from AppKit import NSArray, NSRunningApplication
+from collections.abc import Iterable
 
 Rectangle = tuple[float, float, float, float]
 
@@ -16,42 +12,6 @@ MAX_HIDDEN_APPS = 12
 # Applications also keep windows of a few points that nobody sees.
 MIN_SIDE = 40
 SAMPLES = 10
-
-
-class OpenApps:
-    """The running applications, which macOS is asked about again only when their list changes."""
-
-    def __init__(self) -> None:
-        self.running: NSArray | None = None
-        # By process; None for an application without a Dock icon.
-        self.names: dict[int, str | None] = {}
-
-    def read(
-        self,
-        running: NSArray,
-        windows: Iterable[dict],
-        regular: int,
-        find: Callable[[int], NSRunningApplication | None],
-    ) -> dict[int, str]:
-        """The names of the applications with a Dock icon, by process."""
-
-        def name(app: NSRunningApplication) -> str | None:
-            return app.localizedName() if app.activationPolicy() == regular else None
-
-        # Note (Jiaxin Deng): one native comparison, because a call per application took 9 ms on an M4, and as keys of
-        # a dict they took 72 ms: their Python hashes are all the same.
-        if self.running is None or not running.isEqualToArray_(self.running):
-            self.names = {app.processIdentifier(): name(app) for app in running}
-            self.running = running
-        # An application can get its Dock icon after its start, which does not change the list.
-        for pid in {
-            window["kCGWindowOwnerPID"]
-            for window in windows
-            if window["kCGWindowLayer"] == 0
-        }:
-            if self.names.get(pid, "") is None and (app := find(pid)):
-                self.names[pid] = name(app)
-        return {pid: name for pid, name in self.names.items() if name}
 
 
 def inside(window: dict, display: Rectangle) -> Rectangle | None:
