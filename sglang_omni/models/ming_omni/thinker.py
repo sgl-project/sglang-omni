@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 from sglang.srt.runtime_context import get_parallel
@@ -77,7 +77,7 @@ class BailingMoeV2Attention(nn.Module):
         self,
         config: BailingMoeV2Config,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -156,7 +156,7 @@ class BailingMoeV2Attention(nn.Module):
         self,
         hidden_states: torch.Tensor,
         forward_batch: ForwardBatch,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """QKV projection + QK norm + RoPE."""
         qkv, _ = self.qkv_proj(hidden_states)
         q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
@@ -219,7 +219,7 @@ class BailingMoeV2MLP(nn.Module):
         self,
         config: BailingMoeV2Config,
         intermediate_size: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         reduce_results: bool = True,
         prefix: str = "",
         *,
@@ -249,7 +249,7 @@ class BailingMoeV2MLP(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
         if (self.tp_size == 1) and hidden_states.shape[0] == 0:
             return hidden_states
@@ -281,7 +281,7 @@ class BailingMoeV2SparseMoeBlock(nn.Module):
         self,
         config: BailingMoeV2Config,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -342,7 +342,7 @@ class BailingMoeV2SparseMoeBlock(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
         del forward_batch
         num_tokens, hidden_dim = hidden_states.shape
@@ -398,7 +398,7 @@ class BailingMoeV2SparseMoeBlock(nn.Module):
 
     def group_limited_topk(
         self, scores: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Group-limited top-k expert selection.
 
         1. Reshape scores to [tokens, n_group, experts_per_group]
@@ -450,7 +450,7 @@ class BailingMoeV2DecoderLayer(nn.Module):
         self,
         config: BailingMoeV2Config,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ):
         super().__init__()
@@ -536,7 +536,7 @@ class BailingMoeV2TextModel(nn.Module):
     def __init__(
         self,
         config: BailingMoeV2Config,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
     ):
         super().__init__()
         self.config = config
@@ -558,7 +558,7 @@ class BailingMoeV2TextModel(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         **kwargs,
     ) -> torch.Tensor:
         if input_embeds is not None:
@@ -575,7 +575,7 @@ class BailingMoeV2TextModel(nn.Module):
         )
         return hidden_states
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         """Load weights with prefix-based selection and MoE mapping."""
 
         from sglang_omni.models.qwen3_omni.components.thinker_model import (
@@ -779,7 +779,7 @@ class BailingMoeV2ForCausalLM(nn.Module):
     def __init__(
         self,
         config: PretrainedConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
     ) -> None:
         super().__init__()
         # Keep the original HF config reference so SGLang runtime can read
@@ -883,7 +883,7 @@ class BailingMoeV2ForCausalLM(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
     ):
         hidden_states = self.model(input_ids, positions, forward_batch, input_embeds)
 
@@ -891,7 +891,7 @@ class BailingMoeV2ForCausalLM(nn.Module):
             input_ids, hidden_states, self.lm_head, forward_batch
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         """Load weights from Ming-Omni checkpoint.
 
         Routes weights to sub-modules:

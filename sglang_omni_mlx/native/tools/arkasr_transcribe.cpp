@@ -75,9 +75,11 @@ int main(int argc, char **argv) {
                          : nlohmann::json()},
         {"generated_token_count", result.generated_token_count},
         {"finish_reason", omni_common::FinishReasonName(result.finish_reason)},
-        {"verify_rounds", result.verify_round_count},
-        {"proposed_draft_token_count", result.proposed_draft_token_count},
-        {"accepted_draft_token_count", result.accepted_draft_token_count},
+        {"verify_rounds", result.draft_statistics.verify_round_count},
+        {"proposed_draft_token_count",
+         result.draft_statistics.proposed_token_count},
+        {"accepted_draft_token_count",
+         result.draft_statistics.accepted_token_count},
         {"seconds", std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - started)
                         .count()},

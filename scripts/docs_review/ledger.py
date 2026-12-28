@@ -97,9 +97,12 @@ class ReviewLedger:
         follow_up_authorized: bool,
         retry_count: int,
         reviewed_at: datetime,
+        calls_per_attempt: int,
     ) -> SpendAuthorization:
         rounds = self.round_count(pull_request_number)
-        worst_case_cents = (retry_count + 1) * budget.call_cost_cents
+        worst_case_cents = (
+            (retry_count + 1) * calls_per_attempt * budget.call_cost_cents
+        )
         if rounds >= 2:
             return SpendAuthorization(
                 allowed=False, reason="pull request round limit reached"

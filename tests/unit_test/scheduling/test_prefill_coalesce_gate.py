@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Behavior tests for the prefill admission-coalescing gate.
 
-The gate holds prefill until ``prefill_coalesce_requests`` are waiting or the
-oldest queued request has waited ``prefill_coalesce_wait_ms``. The deadline is
-keyed on each request's enqueue time (``_coalesce_enqueue_t``), so partial
+The gate holds prefill until prefill_coalesce_requests are waiting or the
+oldest queued request has waited prefill_coalesce_wait_ms. The deadline is
+keyed on each request's enqueue time (_coalesce_enqueue_t), so partial
 upstream admission or an aborted request never restarts the window for the
 requests left behind. Chunked prefill in flight and an empty queue pass
 straight through. Tested against a stub scheduler with the upstream call
@@ -40,7 +40,9 @@ class StubScheduler:
     """The attribute surface get_new_batch_prefill touches."""
 
     enable_plain_fallback = False
+    mixed_prefill_decode = False
     get_coalesced_batch_prefill = OmniScheduler.get_coalesced_batch_prefill
+    align_mixed_prefill_plan = OmniScheduler.align_mixed_prefill_plan
 
     def __init__(
         self,

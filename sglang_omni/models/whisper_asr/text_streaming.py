@@ -35,8 +35,6 @@ class ExactWhisperStreamOutputBuilder:
         payload = request_data.stage_payload
         if request is None or payload is None:
             return []
-        elif request.inflight_middle_chunks > 0:
-            return []
         elif not (payload.request.params or {}).get("stream", False):
             return []
         elif request_data.detect_language or request_data.segment_timestamps:

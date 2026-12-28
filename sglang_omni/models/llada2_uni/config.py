@@ -35,6 +35,7 @@ IMAGE_DECODE_STAGE = "image_decode"
 
 DEFAULT_THINKER_MAX_NEW_TOKENS = 2048
 CFG_ATTENTION_BACKEND = "llada2_uni_cfg_flashinfer"
+TRITON_CFG_ATTENTION_BACKEND = "llada2_uni_cfg_triton"
 
 
 class LLaDA2OffloadFactoryArgs(FactoryArgs):

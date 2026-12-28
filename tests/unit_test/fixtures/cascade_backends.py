@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 
 import numpy as np
 import pytest
@@ -18,13 +19,24 @@ SPEECH_SAMPLES = np.array([0, 16384, -16384], dtype="<i2")
 CHAT_MODEL = "Qwen/Qwen3-4B-Instruct-2507"
 
 
+class TentativeTtsEvents(NamedTuple):
+    first_started: threading.Event
+    first_release: threading.Event
+    second_started: threading.Event
+
+
 @pytest.fixture
 def backend_requests():
     return []
 
 
+@pytest.fixture
+def tentative_tts_events():
+    return TentativeTtsEvents(*(threading.Event() for _ in range(3)))
+
+
 @pytest.fixture(params=["streaming"])
-def backends(request, backend_requests):
+def backends(request, backend_requests, tentative_tts_events):
     """Loopback transcription, chat SSE, streaming speech and forced alignment on one HTTP server.
 
     In the streaming scenario the chat holds its reply until the
@@ -56,7 +68,15 @@ def backends(request, backend_requests):
             if self.path == "/v1/audio/transcriptions":
                 assert b'name="file"' in body and b"RIFF" in body
                 received_audio.append(body)
-                self.send("application/json", b'{"text": " test question "}')
+                if scenario.startswith("tentative"):
+                    text = (
+                        "Earlier question"
+                        if len(received_audio) == 1
+                        else "Follow-up" if scenario == "tentative_confirmed" else ""
+                    )
+                    self.send("application/json", json.dumps({"text": text}).encode())
+                else:
+                    self.send("application/json", b'{"text": " test question "}')
             elif self.path == "/v1/chat/completions":
                 self.chat(json.loads(body))
             elif self.path == "/v1/audio/speech":
@@ -65,6 +85,21 @@ def backends(request, backend_requests):
                 reference = {"audio_path": "/tmp/ref.wav", "text": "ref"}
                 assert request["references"] == [reference]
                 received_words.append(request["input"])
+                if scenario.startswith("tentative") and len(received_words) == 1:
+                    tentative_tts_events.first_started.set()
+                    if not tentative_tts_events.first_release.wait(60):
+                        self.send_response(503)
+                        self.end_headers()
+                        return
+                    else:
+                        pass
+                elif (
+                    scenario in ("tentative_backlog", "tentative_confirmed")
+                    and request["input"] == "Second."
+                ):
+                    tentative_tts_events.second_started.set()
+                else:
+                    pass
                 if scenario == "speech_tool_failed_speech" and len(received_words) == 1:
                     self.send_response(500)
                     self.end_headers()
@@ -89,7 +124,11 @@ def backends(request, backend_requests):
                     pass
                 self.send("audio/pcm", pcm[:3], **rate)
                 self.wfile.write(pcm[3:])
-                audio_sent.set()
+                self.wfile.flush()
+                if scenario != "speech_tool" or request["input"] == "world":
+                    audio_sent.set()
+                else:
+                    pass
             elif self.path == "/align" and scenario == "failed_align":
                 self.send_response(500)
                 self.end_headers()
@@ -128,7 +167,11 @@ def backends(request, backend_requests):
                 return
             else:
                 pass
-            deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
+            if scenario.startswith("tentative"):
+                response = "First. Second. " if len(received_messages) == 1 else "Next."
+                deltas = [{"content": response}]
+            else:
+                deltas = [{"content": text} for text in ("Hel", "lo ", "world.")]
             finish_reason = {"failed_chat": "abort", "length_chat": "length"}.get(
                 scenario, "stop"
             )
@@ -148,7 +191,10 @@ def backends(request, backend_requests):
             self.wfile.write(b"data: [DONE]\n\n")
 
         def call_speech_tool(self, messages: list[dict]) -> None:
-            """Speak through tts_start in two fragments."""
+            """Withhold screen details until this turn has spoken its unpunctuated tail."""
+            audio_sent.clear()
+            self.event({"delta": {"reasoning_content": "Private thought."}})
+            self.event({"delta": {"content": "Not spoken."}})
             for fragment in (
                 {
                     "index": 0,
@@ -158,9 +204,28 @@ def backends(request, backend_requests):
                         "arguments": '{"text": "Hel',
                     },
                 },
-                {"index": 0, "function": {"arguments": 'lo world."}'}},
+                {
+                    "index": 0,
+                    "function": {
+                        "arguments": (
+                            'lo world."'
+                            if scenario == "speech_tool_failed_speech"
+                            else 'lo world"'
+                        )
+                    },
+                },
             ):
                 self.event({"delta": {"tool_calls": [fragment]}, "finish_reason": None})
+            if scenario == "speech_tool":
+                assert audio_sent.wait(3), "TTS waited for the display-only argument"
+            elif scenario == "speech_tool_late_screen":
+                assert tentative_tts_events.first_release.wait(
+                    10
+                ), "turn.done waited for the screen argument"
+            else:
+                pass
+            screen = {"arguments": ', "screen": "Full details."}'}
+            self.event({"delta": {"tool_calls": [{"index": 0, "function": screen}]}})
             self.event({"delta": {}, "finish_reason": "tool_calls"})
             self.wfile.write(b"data: [DONE]\n\n")
 
@@ -176,14 +241,16 @@ def backends(request, backend_requests):
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     base_url = f"http://127.0.0.1:{server.server_port}/v1"
-    settings = (
-        loopback_speech_tool_graph(base_url)
-        if scenario.startswith("speech_tool")
-        else loopback_graph(base_url)
-    )
+    if scenario.startswith("speech_tool"):
+        settings = loopback_speech_tool_graph(base_url)
+    elif scenario.startswith("tentative"):
+        settings = loopback_tentative_graph(base_url)
+    else:
+        settings = loopback_graph(base_url)
     try:
         yield settings, received_audio, received_words, received_messages
     finally:
+        tentative_tts_events.first_release.set()
         server.shutdown()
         server.server_close()
         thread.join(5)
@@ -370,8 +437,24 @@ def loopback_speech_tool_graph(base_url: str) -> StreamingCascadePipelineConfig:
 
 
 def loopback_graph(base_url: str) -> StreamingCascadePipelineConfig:
-    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at `base_url`."""
+    """A commit-driven cascade of the OpenAI-compatible kinds, every one served at base_url."""
     declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
+    return StreamingCascadePipelineConfig(
+        model_path="loopback", timeout_s=5, **declaration
+    )
+
+
+def loopback_tentative_graph(base_url: str) -> StreamingCascadePipelineConfig:
+    """Use the VAD-to-ASR-to-Dialog routes in recovery integration tests."""
+    declaration = yaml.safe_load(LOOPBACK_GRAPH.replace("URL", base_url))
+    nodes = declaration["session_nodes"]
+    nodes["vad"] = {
+        "stages": ["vad"],
+        "inputs": ["input:pcm16", "input:session"],
+    }
+    nodes["asr"]["inputs"].append("vad:session")
+    nodes["dialog"]["inputs"].append("vad:session")
+    declaration["session_publish"]["vad"] = ["session"]
     return StreamingCascadePipelineConfig(
         model_path="loopback", timeout_s=5, **declaration
     )

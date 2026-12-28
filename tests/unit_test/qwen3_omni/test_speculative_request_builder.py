@@ -75,7 +75,9 @@ def test_verify_positions_of_a_mixed_batch_stay_integer(monkeypatch) -> None:
         ],
     )
     delta = multimodal_request.multimodal_inputs.mrope_position_delta
-    forward_batch = SimpleNamespace(seq_lens=torch.tensor([5, 9]))
+    forward_batch = SimpleNamespace(
+        seq_lens=torch.tensor([5, 9]), ragged_verify_layout=None
+    )
 
     ForwardBatch.compute_spec_mrope_positions(
         forward_batch,

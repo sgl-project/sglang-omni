@@ -107,6 +107,15 @@ func (s *server) acquire(ctx context.Context) (*lease, error) {
 	}
 }
 
+// load waits until the process runs, starting one when none runs.
+func (s *server) load(ctx context.Context) error {
+	l, err := s.acquire(ctx)
+	if err == nil {
+		l.release()
+	}
+	return err
+}
+
 // launch starts a process for op's waiters. It is not bound to their
 // contexts: a start nobody waits for any more still ends in a server,
 // which the idle timer stops.
@@ -296,6 +305,11 @@ func (s *server) shutdown() {
 		s.idle = nil
 	}
 	p, sp := s.proc, s.spawned
+	if p == nil {
+		// The idle timer or a retirement took the process off and is
+		// stopping it: wait for that stop too.
+		p = s.loaded
+	}
 	s.proc = nil
 	s.mu.Unlock()
 	if sp != nil {

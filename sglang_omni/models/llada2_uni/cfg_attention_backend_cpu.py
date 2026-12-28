@@ -13,7 +13,7 @@ from sglang.srt import server_args
 from sglang.srt.layers.attention.attention_registry import ATTENTION_BACKENDS
 from sglang.srt.layers.attention.torch_native_backend import TorchNativeAttnBackend
 from sglang.srt.layers.radix_attention import RadixAttention
-from sglang.srt.mem_cache.memory_pool import KVWriteLoc
+from sglang.srt.mem_cache.memory_pool import KVWriteLoc, window_write_locs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
 from torch.nn.functional import scaled_dot_product_attention
@@ -71,13 +71,17 @@ class LLaDA2CFGTorchNativeAttnBackend(TorchNativeAttnBackend):
             pass
 
         if save_kv_cache and k is not None and v is not None:
-            cache_loc = (
-                forward_batch.encoder_out_cache_loc
-                if layer.is_cross_attention
-                else forward_batch.out_cache_loc
-            )
             self.token_to_kv_pool.set_kv_buffer(  # noqa: leading-underscore  # SGLang API
-                layer, KVWriteLoc(cache_loc, self.swa_out_cache_loc), k, v
+                layer,
+                KVWriteLoc.for_layer(
+                    forward_batch,
+                    layer,
+                    window_locs=window_write_locs(
+                        self.runner_ids, self.swa_out_cache_loc
+                    ),
+                ),
+                k,
+                v,
             )
         else:
             pass

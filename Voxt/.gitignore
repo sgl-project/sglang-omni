@@ -11,11 +11,17 @@ mygo_windows_*.syso
 /helper/.build/
 /helper/.swiftpm/
 /resources/darwin-arm64/helper/
+/resources/windows-amd64/voxtnew-helper.exe
+/resources/windows-amd64/omni/
 
 # The Omni runtime: its build tree is under build/; the staged copy mygo
 # ships, and the sources scripts/mac.sh syncs on the Mac
 /resources/darwin-arm64/omni/
 /.omni-native/
+
+# The SGLive gateway with its Python (scripts/build-sglive.sh), and the sources scripts/mac.sh syncs on the Mac
+/resources/darwin-arm64/sglive/
+/.sglive-gateway/
 
 # voxtnew-llm, gone from Voxt: what an older checkout built of it (delete it)
 /llm/.build/
@@ -29,3 +35,9 @@ mygo_windows_*.syso
 !*.txt
 !*.wav
 !*.log
+
+# Independent audio speaker runtime and its staged executable
+/speaker/.build/
+/speaker/.swiftpm/
+/resources/darwin-arm64/speaker/
+/helper-windows.exe

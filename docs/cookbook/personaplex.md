@@ -62,6 +62,10 @@ curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -
 
 PersonaPlex also serves live full-duplex voice sessions on `/v1/realtime` with its `session` variant. Launching, settings and the protocol are in [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-personaplex).
 
+## Kyutai Moshi
+
+The ungated [Kyutai Moshi](moshi.md) base checkpoints (`kyutai/moshiko-pytorch-bf16` and `kyutai/moshika-pytorch-bf16`) are detected automatically and served on the same `session` and offline pipelines without a voice or role prompt. See the [Moshi Cookbook](moshi.md) for commands and framing differences.
+
 ## Request parameters
 
 | Parameter | Effect |
@@ -127,6 +131,10 @@ These results cover offline requests, not full-duplex sessions. FP8 KV was teste
 
 - On Ascend NPU the backbone graph is off by default; pass `--lm.engine.disable_cuda_graph false` to replay the backbone's NPU graph.
 - On Ascend NPU, the platform enables the same Mimi graph ladder; the capture temporarily disables internal formats so Mimi's convolutions run through [aclnn](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850/API/aolapi/context/ops-math/op_api_list.md).
+
+### Intel XPU
+
+- On Intel XPU the backbone's decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.
 
 ## Tests
 

@@ -340,6 +340,8 @@ def test_reference_encoder_graph_replays_match_the_compiled_encode_and_miss_abov
     short = torch.randn(3 * hop + 5, device=device)
     long = torch.randn(7 * hop, device=device)
     long_other = torch.randn(6 * hop + 9, device=device)
+    # note (0xtoward): Make the non-default CUDA stream wait on the default stream allocations of short, long, and long_other before graph replay reads them.
+    stream.wait_stream(torch.cuda.current_stream(device))
     with torch.inference_mode(), torch.cuda.stream(stream):
         first = runner.encode(short)
         second = runner.encode(long)

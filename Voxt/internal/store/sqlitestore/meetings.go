@@ -23,7 +23,7 @@ var segmentSources = []store.SegmentSource{store.SegmentMic, store.SegmentSystem
 type meetingsRepo struct{ db *sqlite.DB }
 
 const meetingColumns = `seq, id, created_at, ended_at, status, mode, title, duration_ms, asr_model, diar_model, llm_model,
-speakers, summary, chat, audio, audio_until`
+speakers, summary, chat, audio, audio_until, context`
 
 const segmentColumns = `meeting_seq, idx, source, speaker, start_ms, end_ms, text, translation, final`
 
@@ -45,9 +45,9 @@ func (r *meetingsRepo) CreateMeeting(ctx context.Context, m store.Meeting) (stor
 	}
 	_, err := r.db.Execute(ctx,
 		`INSERT INTO meetings (id, created_at, ended_at, status, mode, title, duration_ms, asr_model, diar_model, llm_model,
-speakers, summary, chat, audio, audio_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+speakers, summary, chat, audio, audio_until, context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.Title, m.DurationMS,
-		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil))
+		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.Context)
 	if err != nil {
 		return store.Meeting{}, wrap("meeting "+m.ID, err)
 	}
@@ -76,7 +76,9 @@ func (r *meetingsRepo) UpdateMeeting(ctx context.Context, m store.Meeting) error
 	}
 	res, err := r.db.Execute(ctx,
 		`UPDATE meetings SET id = ?, created_at = ?, ended_at = ?, status = ?, mode = ?, title = ?, duration_ms = ?,
-asr_model = ?, diar_model = ?, llm_model = ?, speakers = ?, summary = ?, chat = ?, audio = ?, audio_until = ?
+asr_model = ?, diar_model = ?, llm_model = ?,
+speakers = CASE WHEN status = 'recording' THEN json_patch(?, speakers) ELSE speakers END,
+summary = ?, chat = ?, audio = ?, audio_until = ?
 WHERE seq = ?`,
 		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.Title, m.DurationMS,
 		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.Seq)
@@ -85,6 +87,19 @@ WHERE seq = ?`,
 	}
 	if res.Changes == 0 {
 		return fmt.Errorf("meeting %s: %w", m.ID, core.ErrNotFound)
+	}
+	return nil
+}
+
+// SetMeetingContext writes only the context: UpdateMeeting saves snapshots
+// read earlier (the end of a recording, a summary) and would undo an edit.
+func (r *meetingsRepo) SetMeetingContext(ctx context.Context, id, text string) error {
+	res, err := r.db.Execute(ctx, `UPDATE meetings SET context = ? WHERE id = ?`, text, id)
+	if err != nil {
+		return wrap("meeting context", err)
+	}
+	if res.Changes == 0 {
+		return fmt.Errorf("meeting %s: %w", id, core.ErrNotFound)
 	}
 	return nil
 }
@@ -121,13 +136,21 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	return wrap("meeting segments", err)
 }
 
+func (r *meetingsRepo) ClearSegmentTranslations(ctx context.Context, seq int64) error {
+	if seq <= 0 {
+		return fmt.Errorf("meeting seq: %w", core.ErrInvalid)
+	}
+	_, err := r.db.Execute(ctx, `UPDATE meeting_segments SET translation = '' WHERE meeting_seq = ? AND translation <> ''`, seq)
+	return wrap("clear meeting translations", err)
+}
+
 func (r *meetingsRepo) UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error {
 	return r.updateSegment(ctx, "translation", seq, idx, translation)
 }
 
 // UpdateSegmentTexts rewrites several segments' text atomically (a
 // correction's batches land in one save: internal/meeting's
-// CorrectTranscript).
+// CorrectTranscript). An empty text removes the segment.
 func (r *meetingsRepo) UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error {
 	if seq <= 0 {
 		return fmt.Errorf("meeting seq: %w", core.ErrInvalid)
@@ -139,6 +162,10 @@ func (r *meetingsRepo) UpdateSegmentTexts(ctx context.Context, seq int64, texts 
 	for idx, text := range texts {
 		if idx < 0 {
 			return fmt.Errorf("meeting segment: %w", core.ErrInvalid)
+		}
+		if text == "" {
+			stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM meeting_segments WHERE meeting_seq = ? AND idx = ?`, Args: []any{seq, idx}})
+			continue
 		}
 		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE meeting_segments SET text = ? WHERE meeting_seq = ? AND idx = ?`,
 			Args: []any{text, seq, idx}})
@@ -245,6 +272,27 @@ SELECT rowid FROM meeting_segments_fts WHERE meeting_segments_fts MATCH ?))`)
 	return out, nil
 }
 
+func (r *meetingsRepo) SpeakerCounts(ctx context.Context, seqs []int64) (map[int64]int, error) {
+	counts := map[int64]int{}
+	if len(seqs) == 0 {
+		return counts, nil
+	}
+	args := make([]any, len(seqs))
+	for i, seq := range seqs {
+		args[i] = seq
+	}
+	// "~1" is a live preview's number, and "" a voice without a label.
+	rows, err := r.db.Query(ctx, `SELECT meeting_seq, COUNT(DISTINCT speaker) FROM meeting_segments
+WHERE meeting_seq IN (?`+strings.Repeat(`, ?`, len(seqs)-1)+`) AND speaker <> '' AND speaker NOT LIKE '~%' GROUP BY meeting_seq`, args...)
+	if err != nil {
+		return nil, wrap("meeting speakers", err)
+	}
+	for _, row := range rows.Values {
+		counts[asInt(row[0])] = int(asInt(row[1]))
+	}
+	return counts, nil
+}
+
 func (r *meetingsRepo) DeleteMeeting(ctx context.Context, id string) error {
 	res, err := r.db.Execute(ctx, `DELETE FROM meetings WHERE id = ?`, id)
 	if err != nil {
@@ -288,6 +336,7 @@ func scanMeeting(row []any) store.Meeting {
 		Status: store.MeetingStatus(str(4)), Mode: store.MeetingMode(str(5)), Title: str(6),
 		DurationMS: asInt(row[7]), ASRModel: str(8), DiarModel: str(9), LLMModel: str(10),
 		Speakers: str(11), Summary: str(12), Chat: str(13), Audio: str(14), AudioUntil: untilTime(row[15]),
+		Context: str(16),
 	}
 }
 

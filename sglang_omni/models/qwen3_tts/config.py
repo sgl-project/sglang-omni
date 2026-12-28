@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import ClassVar, TypedDict
 
+from sglang.srt.utils.device import is_gfx942_supported
+
 from sglang_omni.config import (
     CustomVoiceConfig,
     EngineStageConfig,
@@ -41,6 +43,8 @@ _QWEN3_TTS_CUSTOM_VARIANT_MARKERS = (
 )
 QWEN3_TTS_MAX_RUNNING_REQUESTS = 64
 QWEN3_TTS_MAX_QUEUED_REQUESTS = 64
+# note (ericligit05): KiB, the unit torch reads HIPBLASLT_WORKSPACE_SIZE in.
+ROCM_HIPBLASLT_WORKSPACE_KIB = "1"
 
 
 class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
@@ -115,6 +119,21 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             stream_to=["vocoder"],
         ),
     ]
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        env_defaults = super().resolved_stage_env_defaults(stage_name)
+        process = stage_process_name(self.stage_named(stage_name))
+        written = "HIPBLASLT_WORKSPACE_SIZE" in self.env_defaults or any(
+            "HIPBLASLT_WORKSPACE_SIZE" in stage.env
+            for stage in self.stages
+            if stage_process_name(stage) == process
+        )
+        if current_platform.is_rocm() and not written and is_gfx942_supported():
+            # note (ericligit05): hipBLASLt's split-K GEMMs hang captured graphs on gfx942 when they share a handle, and a 1 KiB workspace leaves them no room.
+            env_defaults["HIPBLASLT_WORKSPACE_SIZE"] = ROCM_HIPBLASLT_WORKSPACE_KIB
+        else:
+            pass
+        return env_defaults
 
     def preprocessing_in_own_process(self) -> bool:
         stages = {stage.name: stage for stage in self.stages}

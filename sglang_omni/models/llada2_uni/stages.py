@@ -36,6 +36,7 @@ from sglang_omni.models.llada2_uni.config import (
     CFG_ATTENTION_BACKEND,
     IMAGE_STAGE,
     THINKER_STAGE,
+    TRITON_CFG_ATTENTION_BACKEND,
 )
 from sglang_omni.models.llada2_uni.merge import decode_events, extract_image_vq_tokens
 from sglang_omni.models.llada2_uni.payload_types import (
@@ -179,11 +180,12 @@ def create_sglang_dllm_thinker_executor_from_config(
     }
     if dllm_algorithm == "LowConfidenceCFG":
         register_llada2_uni_cfg(concrete_device.type)
-        overrides["attention_backend"] = (
-            CFG_CPU_ATTENTION_BACKEND
-            if concrete_device.type == "cpu"
-            else CFG_ATTENTION_BACKEND
-        )
+        if concrete_device.type == "cpu":
+            overrides["attention_backend"] = CFG_CPU_ATTENTION_BACKEND
+        elif concrete_device.type == "xpu":
+            overrides["attention_backend"] = TRITON_CFG_ATTENTION_BACKEND
+        else:
+            overrides["attention_backend"] = CFG_ATTENTION_BACKEND
         overrides["dllm_fdfo"] = False
     else:
         pass

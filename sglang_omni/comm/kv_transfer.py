@@ -118,7 +118,7 @@ class KVPageDestination:
 class KVReceiver(Protocol):
     """Request-scoped allocation lifecycle owned by the receiving stage.
 
-    A successful ``commit`` transfers responsibility for releasing the pages
+    A successful commit transfers responsibility for releasing the pages
     from the transfer engine to the receiver's normal request lifecycle.
     """
 

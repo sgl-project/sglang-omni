@@ -70,12 +70,12 @@ func servedByQwen(kind string) bool { return kind == kindQwen3ASR || kind == kin
 
 // ASRTuning is a speech model's request policy (Voxt's, for Qwen3-ASR).
 type ASRTuning struct {
-	// TokensPerSecond and ExtraTokens make a Final's budget:
+	// TokensPerSecond and ExtraTokens make the budget of each request of a
+	// Final, from the seconds of its audio:
 	// ceil(seconds × TokensPerSecond) + ExtraTokens, within
 	// [MinTokens, MaxTokens] (Voxt: 28/s covers dense mixed Chinese and
 	// English; the end token still stops early).
-	// TokensPerSecond 0: each request's budget is MaxTokens (0: the
-	// server's own), not shared by the chunks.
+	// TokensPerSecond 0: the budget is MaxTokens (0: the server's own).
 	TokensPerSecond float64
 	ExtraTokens     int
 	MinTokens       int
@@ -118,8 +118,16 @@ type ASRTuning struct {
 	// Hotwords sends the dictionary in MOSS's final-only prompt suffix.
 	Hotwords bool
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
-	// as MOSS writes words for audio without any.
+	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
+	// PauseFinal: a live session runs the Final once the user has been silent
+	// this long, and Stop takes it when nothing was said since
+	// (pause_final.go). It needs SpeechOnly and Silero. 0: only after Stop.
+	PauseFinal time.Duration
+	// SkipSpeechFree: a request whose audio has no speech is not made
+	// (speechFree): told the language, Qwen3-ASR writes its context, or
+	// words of its own, for it.
+	SkipSpeechFree bool
 	// A live session longer than PiecesAfter is recognised in pieces while
 	// it records (pieces.go), so that Stop leaves only the tail: a piece
 	// is cut in a pause of at least PauseMin, PieceMin to PieceSeconds
@@ -164,8 +172,9 @@ func qwenTuning() *ASRTuning {
 		TokensPerSecond: 28, ExtraTokens: 64, MinTokens: 256, MaxTokens: 8192,
 		ChunkSeconds: 60, MinChunkSeconds: 1, CutSearch: 5 * time.Second, CutWindow: 100 * time.Millisecond,
 		ContextTerms: 500, ContextChars: 8000,
-		AudioLayout: "voxt_swift",
-		Realtime:    true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
+		SkipSpeechFree: true,
+		AudioLayout:    "voxt_swift",
+		Realtime:       true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
 		PiecesAfter: 60 * time.Second, PieceMin: 20 * time.Second, PieceSeconds: 30 * time.Second, PieceMax: 45 * time.Second,
 		PauseMin: 300 * time.Millisecond,
 		CacheMB:  512,
@@ -192,6 +201,14 @@ func batchTuning(chunk float64, maxTokens int) *ASRTuning {
 		PiecesAfter:    20 * time.Second, PieceMin: 8 * time.Second, PieceSeconds: 15 * time.Second, PieceMax: 25 * time.Second,
 		PauseMin: 300 * time.Millisecond,
 	}
+}
+
+// whisperTuning is batchTuning with Silero speech gating on: Whisper
+// fabricates text on silent pauses and background noise.
+func whisperTuning(chunk float64, maxTokens int) *ASRTuning {
+	t := batchTuning(chunk, maxTokens)
+	t.SpeechOnly = true
+	return t
 }
 
 // streamTuning is batchTuning for a model with a realtime API of its own
@@ -233,15 +250,15 @@ var specs = []Spec{
 	},
 	{
 		ID: ASRWhisperTurbo, Repo: "mlx-community/whisper-large-v3-turbo", Revision: "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperLarge, Repo: "mlx-community/whisper-large-v3-mlx", Revision: "49e6aa286ad60c14352c404340ded53710378a11",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRWhisperSmall, Repo: "mlx-community/whisper-small-mlx", Revision: "45f3915923c7a79a5a5b5a7d909d39aeb0e5630e",
-		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: batchTuning(30, 1024),
+		Kind: kindWhisper, Binary: "whisper_server", Languages: lang.WhisperCodes(), ASR: whisperTuning(30, 1024),
 	},
 	{
 		ID: ASRParakeet, Repo: "mlx-community/parakeet-tdt-0.6b-v3", Revision: "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
@@ -266,11 +283,15 @@ var specs = []Spec{
 	{
 		ID: ASRMoss, Repo: "OpenMOSS-Team/MOSS-Transcribe-Diarize", Revision: "704aa4a9c304e8520be88901e0d1960158ef5b15",
 		Kind: kindMoss, Binary: "moss_transcribe_diarize_server", Languages: []string{"zh", "en"}, ASR: func() *ASRTuning {
-			t := streamTuning(60)
+			// One request up to the server's limit: it cuts a longer one
+			// at its pauses into chunks of at most 60 s and decodes them
+			// together.
+			t := streamTuning(1200)
 			t.ContextTerms, t.ContextChars = 500, 8000
 			t.Hotwords = true
 			t.Instruction = mossPlain
 			t.SpeechOnly = true
+			t.PauseFinal = 300 * time.Millisecond
 			return t
 		}(),
 	},

@@ -37,19 +37,21 @@ enum Permissions {
         return SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
-    /// The Microphone, Accessibility, Speech Recognition and Screen Recording.
+    /// The Microphone, Accessibility, Speech Recognition, Screen Recording and
+    /// Input Monitoring.
     /// (CGPreflightPostEventAccess is not asked: it stays false in a
     /// process started before the grant, while posting keys works;
     /// AXIsProcessTrusted is the truth for both.)
     static func status() -> PermissionsResult {
         PermissionsResult(microphone: microphone(), accessibility: AXIsProcessTrusted(), speechRecognition: speechRecognition(),
-                          screenRecording: CGPreflightScreenCaptureAccess())
+                          screenRecording: CGPreflightScreenCaptureAccess(), inputMonitoring: CGPreflightListenEventAccess())
     }
 
-    /// Shows macOS's prompt, then reports: the microphone's and Speech
-    /// Recognition's wait for the user's answer; Accessibility's and
-    /// System Audio Recording's add VoxtNew to the list in System Settings
-    /// and answer at once (the user grants it there).
+    /// Shows macOS's prompt, then reports: the microphone's, Speech
+    /// Recognition's and System Audio Recording's wait for the user's answer;
+    /// Accessibility's adds VoxtNew to the list in System Settings and
+    /// answers at once (the user grants it there). System Audio Recording's
+    /// is the self-test (systemAudioAllowed), which also runs once asked.
     static func request(_ permission: String) async throws -> PermissionsResult {
         switch permission {
         case PermissionName.microphone:
@@ -65,13 +67,14 @@ enum Permissions {
             // Asks once and adds Voxt to the list in System Settings; the
             // user grants it there.
             _ = CGRequestScreenCaptureAccess()
+        case PermissionName.inputMonitoring:
+            // As Screen Recording. The helper needs it for nothing; SGLive's
+            // listen-only tap does.
+            _ = CGRequestListenEventAccess()
         case PermissionName.systemAudio:
-            // macOS asks (and lists Voxt in System Settings) when a tap
-            // starts; there is no call that asks or reads it.
-            let tap = try SystemTap(ownPIDs: [getpid(), getppid()]) {}
-            defer { tap.stop() }
-            try tap.start { _, _ in }
-            try? await Task.sleep(for: .milliseconds(500))
+            var result = status()
+            result.systemAudio = try await systemAudioAllowed() ? "granted" : "denied"
+            return result
         default:
             throw RPCError(Code.badRequest, "Unknown permission \(permission)")
         }

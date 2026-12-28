@@ -4,7 +4,7 @@
 Each in-flight request holds a fixed row; per-step feedback, the EOS state
 machine and the generation step live in pre-allocated GPU tensors indexed by
 row, so the decode tail can update state as device math. Modelled on
-``moss_tts_local.state_pool``. A reserved padding row (``P-1``) is never handed
+moss_tts_local.state_pool. A reserved padding row (P-1) is never handed
 out, giving graph replay a stable index for padded batch slots.
 """
 
@@ -80,7 +80,7 @@ class Zonos2DecodeStatePool:
         self.active_rows: torch.Tensor | None = None
 
     def acquire_row(self, rid: str) -> int:
-        """Assign (or return the existing) row for ``rid``. Idempotent by rid."""
+        """Assign (or return the existing) row for rid. Idempotent by rid."""
         existing = self.rid_to_row.get(rid)
         if existing is not None:
             return existing
@@ -98,7 +98,7 @@ class Zonos2DecodeStatePool:
         return row_idx
 
     def release_row(self, rid: str) -> None:
-        """Free ``rid``'s row and reset it. No-op if ``rid`` holds no row."""
+        """Free rid's row and reset it. No-op if rid holds no row."""
         row_idx = self.rid_to_row.pop(rid, None)
         if row_idx is None:
             return
@@ -113,7 +113,7 @@ class Zonos2DecodeStatePool:
         self.free_rows.append(row_idx)
 
     def reset_row(self, row_idx: int) -> None:
-        """Clear every field of ``row_idx`` (stranded feedback/EOS state)."""
+        """Clear every field of row_idx (stranded feedback/EOS state)."""
         self.feedback_embeds[row_idx].zero_()
         self.eos_frame_set[row_idx] = False
         self.eos_frame_val[row_idx] = 0
@@ -127,7 +127,7 @@ class Zonos2DecodeStatePool:
 
     def prepare_active_rows(self, requests: list[SchedulerRequest]) -> torch.Tensor:
         """Acquire (idempotent) a row per request and return the row-index tensor
-        aligned to ``requests`` order, for a single batched gather/scatter.
+        aligned to requests order, for a single batched gather/scatter.
 
         Memoized by the request-id tuple: in steady decode the set (and order)
         is unchanged for hundreds of frames, so the per-step torch.tensor(...)

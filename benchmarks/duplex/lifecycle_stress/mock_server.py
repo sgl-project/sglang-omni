@@ -447,6 +447,7 @@ async def serve_in_process(
         log_level="warning",
         ws_ping_interval=None,
         ws_ping_timeout=None,
+        ws_per_message_deflate=False,
     )
     server = uvicorn.Server(config)
     serve_task = asyncio.create_task(server.serve())

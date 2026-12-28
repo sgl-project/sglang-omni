@@ -13,15 +13,18 @@ from sglang.srt.arg_groups.model_override_base import (
 from sglang.srt.dllm.algorithm import algo_name_to_cls
 from sglang.srt.dllm.config import DllmConfig
 from sglang.srt.environ import envs
+from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils.hf_transformers_utils import get_tokenizer
 
 from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
     CFG_CPU_ATTENTION_BACKEND,
     register_llada2_cfg_torch_native_backend,
 )
-from sglang_omni.models.llada2_uni.config import CFG_ATTENTION_BACKEND
+from sglang_omni.models.llada2_uni.config import (
+    CFG_ATTENTION_BACKEND,
+    TRITON_CFG_ATTENTION_BACKEND,
+)
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.offload_scheduler import SerialOffloadDllmScheduler
 from sglang_omni.models.llada2_uni.request_builders import (
@@ -39,7 +42,14 @@ def register_llada2_uni_cfg(device_type: str) -> None:
     """
     algo_name_to_cls["LowConfidenceCFG"] = LowConfidenceCFG
     register_llada2_cfg_torch_native_backend()
-    if device_type != "cpu":
+    if device_type == "cpu":
+        pass
+    else:
+        triton_backend = importlib.import_module(
+            "sglang_omni.models.llada2_uni.cfg_attention_backend_triton"
+        )
+        triton_backend.register_llada2_cfg_triton_backend()
+    if device_type not in ("cpu", "xpu"):
         flashinfer_backend = importlib.import_module(
             "sglang_omni.models.llada2_uni.cfg_attention_backend"
         )
@@ -55,11 +65,19 @@ def validate_cfg(server_args: ServerArgs) -> None:
     else:
         pass
     register_llada2_uni_cfg(cfg.device)
-    supported_attention_backends = (
-        (CFG_CPU_ATTENTION_BACKEND,)
-        if cfg.device == "cpu"
-        else (CFG_ATTENTION_BACKEND, CFG_CPU_ATTENTION_BACKEND)
-    )
+    if cfg.device == "cpu":
+        supported_attention_backends = (CFG_CPU_ATTENTION_BACKEND,)
+    elif cfg.device == "xpu":
+        supported_attention_backends = (
+            TRITON_CFG_ATTENTION_BACKEND,
+            CFG_CPU_ATTENTION_BACKEND,
+        )
+    else:
+        supported_attention_backends = (
+            CFG_ATTENTION_BACKEND,
+            TRITON_CFG_ATTENTION_BACKEND,
+            CFG_CPU_ATTENTION_BACKEND,
+        )
     if any(
         backend not in supported_attention_backends
         for backend in attention_backends_of(cfg)
@@ -71,6 +89,16 @@ def validate_cfg(server_args: ServerArgs) -> None:
         pass
     if cfg.dllm_fdfo:
         raise ValueError("LowConfidenceCFG requires synchronous DLLM, not FDFO")
+    else:
+        pass
+    if (
+        TRITON_CFG_ATTENTION_BACKEND in attention_backends_of(cfg)
+        and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+    ):
+        raise ValueError(
+            f"{TRITON_CFG_ATTENTION_BACKEND} masks CFG padding only in eager "
+            "mode; set disable_cuda_graph=true"
+        )
     else:
         pass
     if (
@@ -96,8 +124,8 @@ def create_dllm_thinker_scheduler(
 ) -> DllmScheduler:
     """Create an DllmScheduler for the LLaDA2-Uni thinker.
 
-    Returns a ``DllmScheduler`` with ``dllm_config`` set, ready to be
-    driven by a ``Stage``.
+    Returns a DllmScheduler with dllm_config set, ready to be
+    driven by a Stage.
     """
     validate_cfg(server_args)
     dllm_config = DllmConfig.from_server_args(server_args)

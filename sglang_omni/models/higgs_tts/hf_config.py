@@ -11,14 +11,14 @@ from collections.abc import Mapping
 
 import transformers
 
-# Higgs Qwen3 sub-configs ship ``rope_theta=null``; transformers' default
+# Higgs Qwen3 sub-configs ship rope_theta=null; transformers' default
 # 10000 is wrong for Qwen3 (trained at 1e6). Patch before instantiation
 # so sglang's RoPE picks up the right base.
 _QWEN3_ROPE_THETA = 1_000_000
 
 
 def build_text_config(raw: object) -> transformers.PretrainedConfig:
-    """Realise a text-backbone sub-config into a concrete ``PretrainedConfig``."""
+    """Realise a text-backbone sub-config into a concrete PretrainedConfig."""
     if isinstance(raw, transformers.PretrainedConfig):
         return raw
     else:
@@ -42,10 +42,10 @@ def build_text_config(raw: object) -> transformers.PretrainedConfig:
 class HiggsMultimodalQwen3Config(transformers.PretrainedConfig):
     """HiggsMultimodalQwen3 config.
 
-    ``audio_encoder_config`` is a unified dict with an ``encoder_type``
-    discriminator (``"discrete"`` for TTS, ``"whisper"`` for ASR);
-    ``text_config`` is the Qwen3 backbone config, eagerly realised so
-    consumers can access ``self.text_config.num_attention_heads`` directly.
+    audio_encoder_config is a unified dict with an encoder_type
+    discriminator ("discrete" for TTS, "whisper" for ASR);
+    text_config is the Qwen3 backbone config, eagerly realised so
+    consumers can access self.text_config.num_attention_heads directly.
     """
 
     model_type = "higgs_multimodal_qwen3"
@@ -57,10 +57,13 @@ class HiggsMultimodalQwen3Config(transformers.PretrainedConfig):
         text_config: Mapping[str, object] | transformers.PretrainedConfig | None = None,
         audio_token_id: int = -100,
         mel_per_sample: int = 8,
+        enable_fp8_decoder: bool = True,
         **kwargs,
     ):
         self.audio_token_id = audio_token_id
         self.mel_per_sample = mel_per_sample
+        # note (emre570): a serving choice, not a checkpoint field. The engine builder sets it through json_model_override_args.
+        self.enable_fp8_decoder = enable_fp8_decoder
         self.audio_encoder_config = audio_encoder_config
         self.text_config = build_text_config(text_config)
         super().__init__(**kwargs)

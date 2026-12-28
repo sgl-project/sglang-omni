@@ -11,7 +11,8 @@ before-baseline for Q-PR3 (#1326, merged), Q-PR4, and Q-PR5.
 - Model: `Qwen/Qwen3-ASR-1.7B`, bf16, one 80 GB GPU per server (DP=1).
 - Data: full SeedTTS reference sets — EN 1088 clips, ZH 2020 clips — staged by
   `benchmarks.dataset.seedtts`; both systems receive the same files through
-  the same client (`benchmarks/eval/benchmark_asr_seedtts.py`).
+  the same client (`benchmarks/eval/benchmark_asr_seedtts.py` at the time,
+  now `python -m benchmarks run asr/seedtts-en` and `asr/seedtts-zh`).
 - Sweep: concurrency `1, 8, 16, 32, 64`, one discarded warmup pass plus three
   measured repeats per level; closed-loop client.
 - Current is SGLang-Omni at the commit under review, served with the default
@@ -23,8 +24,10 @@ before-baseline for Q-PR3 (#1326, merged), Q-PR4, and Q-PR5.
 - Telemetry: per-request profiler events (request build, admission queue,
   first forward, decode tail), host CPU and per-GPU utilization sampling, raw
   per-request JSONL, and an environment fingerprint are captured by the
-  benchmark's `--profile-events --sample-util --fingerprint --save-raw-dir`
-  flags added in this PR.
+  benchmark's `--profile-events --monitor-utilization --fingerprint` flags
+  (named `--profile-events --sample-util --fingerprint --save-raw-dir` when
+  this PR added them; the per-request JSONL is now always written to
+  `requests.jsonl`).
 
 ### Reproduce
 
@@ -32,17 +35,17 @@ before-baseline for Q-PR3 (#1326, merged), Q-PR4, and Q-PR5.
 # current
 sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --port 8511
 
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port 8511 --concurrencies 1,8,16,32,64 --repeats 3 --warmup \
-  --profile-events --profile-event-dir /tmp/asr_profile \
-  --sample-util --util-gpu-ids <gpu> --fingerprint \
-  --save-raw-dir raw-current --output asr_en_current.json
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:8511 --concurrency 1,8,16,32,64 --repeats 3 --cache warm \
+  --profile-events --profile-dir /tmp/asr_profile \
+  --monitor-utilization --monitor-utilization-gpus <gpu> --fingerprint \
+  --output-dir asr_en_current
 
 # baseline: point the same client at the baseline server's port
-python -m benchmarks.eval.benchmark_asr_seedtts \
-  --port <baseline-port> --concurrencies 1,8,16,32,64 --repeats 3 --warmup \
-  --sample-util --util-gpu-ids <gpu> --fingerprint \
-  --output asr_en_baseline.json
+python -m benchmarks run asr/seedtts-en \
+  --base-url http://127.0.0.1:<baseline-port> --concurrency 1,8,16,32,64 --repeats 3 --cache warm \
+  --monitor-utilization --monitor-utilization-gpus <gpu> --fingerprint \
+  --output-dir asr_en_baseline
 ```
 
 ## Shared-host variance

@@ -36,3 +36,66 @@ func TestStoredCardSizesKeepTheirMeaning(t *testing.T) {
 		}
 	}
 }
+
+// TestCleanWhen: each clean-up choice survives a save and a load, and
+// documents from before the choice keep their meaning: cleanAfterStop
+// true is After Stop, false or absent the default (with the head start).
+func TestCleanWhen(t *testing.T) {
+	for _, when := range []string{CleanAhead, CleanTurns, CleanAtStop} {
+		s := Defaults()
+		s.Features.Transcribe.SetCleanWhen(when)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := Migrate(data)
+		if err != nil || m.Features.Transcribe.CleanWhen() != when {
+			t.Errorf("%s: read back %q, %v", when, m.Features.Transcribe.CleanWhen(), err)
+		}
+	}
+	for doc, want := range map[string]string{
+		`{"version":3}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true}}}`:                        CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":false}}}`: CleanAhead,
+		`{"version":3,"features":{"transcribe":{"enhance":true,"cleanup":true,"cleanAfterStop":true}}}`:  CleanAtStop,
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.Transcribe.CleanWhen() != want {
+			t.Errorf("%s: %q, want %q (%v)", doc, s.Features.Transcribe.CleanWhen(), want, err)
+		}
+	}
+}
+
+func TestTaskPermissionMigration(t *testing.T) {
+	for _, doc := range []string{`{}`, `{"features":{"taskAsk":false}}`, `{"features":{"taskAsk":true}}`, `{"features":{"taskPermission":"unknown"}}`} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.TaskPermission != TaskAutomatic || !s.Features.TasksOn || s.Features.TaskTold {
+			t.Fatalf("%s: %+v %v", doc, s.Features, err)
+		}
+	}
+	for _, mode := range []string{TaskAutomatic, TaskCritical, TaskAll} {
+		s := Defaults()
+		s.Features.TaskPermission = mode
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Migrate(b)
+		if err != nil || got.Features.TaskPermission != mode {
+			t.Fatalf("%s: %v", mode, err)
+		}
+	}
+}
+
+func TestExplicitTaskOptOut(t *testing.T) {
+	s := Defaults()
+	s.Features.TasksOn = false
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Migrate(b)
+	if err != nil || got.Features.TasksOn {
+		t.Fatalf("explicit opt-out lost: %v", err)
+	}
+}

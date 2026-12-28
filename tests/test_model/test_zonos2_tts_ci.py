@@ -2,8 +2,8 @@
 """Speed benchmarks and voice-clone WER CI for ZONOS2 (Zyphra MoE TTS).
 
 ZONOS2's default pipeline is a single-process colocated (DP1) server, so the
-TTS server is launched through ``managed_omni_server`` (one
-``sglang_omni.cli serve`` process) rather than the 2-worker router used by
+TTS server is launched through managed_omni_server (one
+sglang_omni.cli serve process) rather than the 2-worker router used by
 Qwen3-Omni / Higgs. The WER phase reuses the shared Qwen3-ASR router fixture
 exactly like the other TTS CI tests.
 
@@ -25,13 +25,13 @@ import pytest
 
 from benchmarks.benchmarker.utils import managed_omni_server
 from benchmarks.dataset.prepare import DATASETS, download_dataset
-from benchmarks.eval.benchmark_tts_seedtts import (
+from benchmarks.metrics.performance import print_speed_summary
+from benchmarks.metrics.wer import print_wer_summary
+from benchmarks.tasks.tts_seedtts import (
     TtsSeedttsBenchmarkConfig,
     run_tts_seedtts_benchmark,
     run_tts_seedtts_transcribe,
 )
-from benchmarks.metrics.performance import print_speed_summary
-from benchmarks.metrics.wer import print_wer_summary
 from tests.test_model.omni_router_utils import (
     ManagedRouterHandle,
     find_available_port_range,
@@ -52,10 +52,10 @@ from tests.utils import (
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 # ZONOS2 auto-detects its architecture from params.json (model_type "zonos2"
-# -> Zonos2ForCausalLM in sglang_omni/utils/hf.py), so ``serve`` needs only
+# -> Zonos2ForCausalLM in sglang_omni/utils/hf.py), so serve needs only
 # --model-path, no --config (mirrors Higgs).
 ZONOS2_MODEL_PATH = os.environ.get("ZONOS2_MODEL_PATH", "/data/gaokaiz/zonos2")
-# The benchmark echoes this into the request ``model`` field; default it to the
+# The benchmark echoes this into the request model field; default it to the
 # model path so it matches the served pipeline name.
 ZONOS2_MODEL_NAME = os.environ.get("ZONOS2_MODEL_NAME", ZONOS2_MODEL_PATH)
 
@@ -164,7 +164,7 @@ class SpeedArtifacts:
 
     Speed-threshold assertions are deliberately NOT made here so that a
     speed miss does not cascade-skip the WER fixture chain. The speed
-    test asserts; the WER test reuses only ``output_dir``.
+    test asserts; the WER test reuses only output_dir.
     """
 
     output_dir: str

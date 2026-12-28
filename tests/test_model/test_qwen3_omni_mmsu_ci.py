@@ -12,15 +12,15 @@ Author:
 
 from __future__ import annotations
 
-import argparse
-import asyncio
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
+from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.run import run
 from benchmarks.dataset.prepare import DATASETS
-from benchmarks.eval.benchmark_omni_mmsu import run as run_mmsu
 from benchmarks.metrics._format import format_benchmark_dataset_label
 from benchmarks.metrics.mmsu import print_mmsu_summary
 from tests.test_model.omni_ci_config import OmniCiModelPreset
@@ -33,37 +33,6 @@ from tests.utils import MetricCheckCollector, assert_speed_thresholds
 CONCURRENCY_BY_MODEL = {"qwen3-omni": 96, "minicpmo": 16}
 
 
-def build_args(
-    omni_ci_model: OmniCiModelPreset, port: int, output_dir: str
-) -> argparse.Namespace:
-    return argparse.Namespace(
-        base_url=None,
-        host="localhost",
-        port=port,
-        model=omni_ci_model.name,
-        modalities="text",
-        output_dir=output_dir,
-        max_samples=None,
-        task_names=None,
-        categories=None,
-        prompt=None,
-        max_tokens=32,
-        temperature=0.0,
-        warmup=0,
-        max_concurrency=CONCURRENCY_BY_MODEL[omni_ci_model.name],
-        request_rate=float("inf"),
-        timeout_s=300,
-        save_audio=False,
-        disable_tqdm=False,
-        seed=None,
-        fingerprint=False,
-        repo_id=DATASETS["mmsu-ci-2000"],
-        # Unused by this text-output benchmark (modalities="text"); kept for API consistency with run().
-        lang="en",
-        asr_device="cuda:0",
-    )
-
-
 @pytest.mark.benchmark
 def test_mmsu_accuracy_and_speed(
     omni_ci_model: OmniCiModelPreset,
@@ -71,25 +40,43 @@ def test_mmsu_accuracy_and_speed(
     tmp_path: Path,
 ) -> None:
     """Run MMSU eval and assert accuracy and speed meet thresholds."""
-    args = build_args(omni_ci_model, omni_ci_server.port, str(tmp_path / "mmsu"))
+    concurrency = CONCURRENCY_BY_MODEL[omni_ci_model.name]
+    options = RunOptions(
+        base_url=f"http://localhost:{omni_ci_server.port}",
+        model=omni_ci_model.name,
+        concurrency=[concurrency],
+        repeats=1,
+        warmup=0,
+        max_tokens=32,
+        temperature=0.0,
+        timeout_s=300,
+        output_dir=tmp_path / "mmsu",
+        progress=True,
+    )
     with router_worker_traffic_guard(
         omni_ci_server,
         label=f"{omni_ci_model.name} MMSU",
     ) as router_guard:
-        results = asyncio.run(run_mmsu(args))
+        results = run("omni/mmsu-ci-2000", options)
 
+    details = results.loads[0].repeats[0].details
+    # note (wilsonzheng0327): the file the CI stage prints and uploads, with the keys it had before.
+    (tmp_path / "mmsu" / "mmsu_results.json").write_text(
+        json.dumps({**details, "per_sample": results.requests}, indent=2)
+    )
+    summary, speed = details["summary"], details["speed"]
     print_mmsu_summary(
-        results["accuracy"],
-        args.model,
-        speed_metrics=results["speed"],
+        summary,
+        options.model,
+        speed_metrics=speed,
         dataset=format_benchmark_dataset_label(
             dataset="mmsu-ci-2000",
-            repo_id=args.repo_id,
+            repo_id=DATASETS["mmsu-ci-2000"],
         ),
     )
 
-    failed = results["accuracy"].get("failed_samples", 0)
-    total = results["accuracy"].get("total_samples", 0)
+    failed = summary.get("failed_samples", 0)
+    total = summary.get("total_samples", 0)
     thresholds = omni_ci_model.thresholds["mmsu"]
     checks = MetricCheckCollector("MMSU accuracy and speed")
     checks.check_assertion(
@@ -103,7 +90,7 @@ def test_mmsu_accuracy_and_speed(
         f"any failure fails the test",
     )
 
-    accuracy = results["accuracy"].get("overall_accuracy")
+    accuracy = summary.get("overall_accuracy")
     if accuracy is None:
         checks.fail("MMSU overall_accuracy missing from accuracy results")
     elif thresholds.calibrated:
@@ -115,9 +102,9 @@ def test_mmsu_accuracy_and_speed(
 
     if thresholds.calibrated:
         assert_speed_thresholds(
-            results["speed"],
+            speed,
             thresholds.speed,
-            args.max_concurrency,
+            concurrency,
             collector=checks,
         )
     thresholds.require_calibrated(omni_ci_model.name, "mmsu", checks)

@@ -11,6 +11,7 @@ import pytest
 
 
 @pytest.mark.accelerator
+@pytest.mark.serial
 @pytest.mark.parametrize("model_family", ["qwen3_asr", "moss_td"])
 def test_plain_fallback_uses_one_target_worker(
     model_family: Literal["qwen3_asr", "moss_td"],
@@ -28,6 +29,7 @@ def test_plain_fallback_uses_one_target_worker(
 
 
 @pytest.mark.accelerator
+@pytest.mark.serial
 @pytest.mark.parametrize("model_family", ["qwen3_asr", "moss_td"])
 @pytest.mark.parametrize("scenario", ["kv_pressure", "blocked_path"])
 def test_plain_fallback_progress_with_shared_resource_limits(

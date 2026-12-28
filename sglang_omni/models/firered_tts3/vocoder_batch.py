@@ -196,8 +196,8 @@ class FireRedStreamState:
     has_prompt: bool = False
     stream_start_sample: int = 0
     emitted_samples: int = 0
-    codes_ready_event: torch.cuda.Event | None = None
-    pending_codes_ready_event: torch.cuda.Event | None = None
+    codes_ready_event: torch.Event | None = None
+    pending_codes_ready_event: torch.Event | None = None
     is_prompt_chunk: bool = False
 
     def latch_contract(
@@ -214,10 +214,10 @@ class FireRedStreamState:
         assert isinstance(source, Mapping)
         metadata = source
         ready_event = metadata.get("codes_ready_event")
-        if ready_event is None or isinstance(ready_event, torch.cuda.Event):
+        if ready_event is None or isinstance(ready_event, torch.Event):
             self.pending_codes_ready_event = ready_event
         else:
-            raise TypeError("FireRedTTS3 codes_ready_event must be a CUDA event")
+            raise TypeError("FireRedTTS3 codes_ready_event must be a device event")
         if not metadata.get(PROMPT_CHUNK_METADATA_KEY):
             return
         else:
@@ -253,7 +253,9 @@ class FireRedStreamState:
             return
         else:
             pass
-        torch.cuda.current_stream(device).wait_event(self.codes_ready_event)
+        torch.get_device_module(device).current_stream(device).wait_event(
+            self.codes_ready_event
+        )
         self.codes_ready_event = None
 
     def emit_cpu_window(self, waveform: torch.Tensor) -> torch.Tensor | None:

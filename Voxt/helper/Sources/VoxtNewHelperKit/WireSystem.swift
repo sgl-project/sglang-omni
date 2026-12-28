@@ -1,3 +1,5 @@
+@preconcurrency import AVFoundation
+import CoreAudio
 import Foundation
 
 // capture.system: the sound the Mac plays, through a Core Audio process
@@ -21,12 +23,11 @@ public struct SystemParams: Codable, Sendable {
     public var capture: CaptureParams { CaptureParams(sampleRate: sampleRate, frameMs: frameMs, levelHz: levelHz, maxSeconds: maxSeconds) }
 }
 
-/// What the process tap is asked for: every process's sound but VoxtNew's
-/// and the helper's, mixed to one mono stream, private to the helper, left
-/// audible to the user, on the default output.
+/// What the process tap is asked for, on the default output: the sound of
+/// every process but pids (exclusive) or of pids alone, mixed to one mono
+/// stream, private to the helper, and left audible to the user unless muted.
 public struct SystemTapPlan: Equatable, Sendable {
-    public var excludedPIDs: [Int32]
-    public var outputUID: String
+    public var pids: [Int32]
     public var mono = true
     public var mixdown = true
     public var isPrivate = true
@@ -34,11 +35,83 @@ public struct SystemTapPlan: Equatable, Sendable {
     public var exclusive = true
 }
 
-/// The tap for outputUID, leaving out ownPIDs (the helper and VoxtNew;
-/// 0, 1 and duplicates dropped).
-public func systemTapPlan(ownPIDs: [Int32], outputUID: String) -> SystemTapPlan {
+/// capture.system's tap, leaving out ownPIDs (the helper and VoxtNew; 0, 1
+/// and duplicates dropped).
+public func systemTapPlan(ownPIDs: [Int32]) -> SystemTapPlan {
     var seen = Set<Int32>()
-    return SystemTapPlan(excludedPIDs: ownPIDs.filter { $0 > 1 && seen.insert($0).inserted }, outputUID: outputUID)
+    return SystemTapPlan(pids: ownPIDs.filter { $0 > 1 && seen.insert($0).inserted })
+}
+
+/// Whether a tap names the output, by macOS's major version, or hears every
+/// output. macOS 15 cannot tap one output in mono: without a stream the tap
+/// has no format ("Stream out of range for tap", after 1.3 s; #4939), and on
+/// the output's stream 0 its sound is garbled with no error (a 997 Hz tone
+/// came back at 480 Hz, as stereo read as mono would).
+public func systemTapNamesOutput(macOS major: Int) -> Bool { major != 15 }
+
+/// Index of the process tap's AudioBuffer in an aggregate device's input
+/// AudioBufferList. When the output subdevice also exposes input streams
+/// (for example BoomAudio's 6 input channels, #5336), Core Audio places the
+/// subdevice's input buffers ahead of the tap's mono buffer. If the subdevice
+/// input count could not be queried (nil), only a 1-buffer list is accepted so
+/// a hardware microphone stream is never mistaken for the tap.
+func selectSystemTapBufferIndex(
+    count: Int,
+    subdeviceInputBuffers: Int?,
+    expectedChannels: UInt32,
+    channelsAt: (Int) -> UInt32
+) -> Int? {
+    guard count > 0 else { return nil }
+    guard let subdeviceInputBuffers else {
+        return count == 1 && channelsAt(0) == expectedChannels ? 0 : nil
+    }
+    guard count > subdeviceInputBuffers else { return nil }
+    let index = count - 1
+    return channelsAt(index) == expectedChannels ? index : nil
+}
+
+/// Extracts the process tap's mono audio from an aggregate device's IOProc
+/// input list into an AVAudioPCMBuffer matching format without copying sample
+/// data. When the output subdevice adds input buffers ahead of the tap (#5336),
+/// it wraps only the tap's trailing buffer so the subdevice's silent input is
+/// skipped with zero heap allocations on the audio callback path.
+public func systemTapPCMBuffer(
+    from input: UnsafePointer<AudioBufferList>,
+    format: AVAudioFormat,
+    subdeviceInputBuffers: Int?
+) -> AVAudioPCMBuffer? {
+    let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+    let count = buffers.count
+    guard let index = selectSystemTapBufferIndex(
+        count: count,
+        subdeviceInputBuffers: subdeviceInputBuffers,
+        expectedChannels: format.channelCount,
+        channelsAt: { buffers[$0].mNumberChannels }
+    ) else { return nil }
+    if count == 1 {
+        return AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
+    }
+    let source = buffers[index]
+    guard source.mData != nil, source.mDataByteSize > 0 else { return nil }
+    var single = AudioBufferList(mNumberBuffers: 1, mBuffers: source)
+    return AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: &single, deallocator: nil)
+}
+
+/// The tap of the System Audio Recording self-test: the helper's sound
+/// alone, muted, so the tone it plays reaches the tap and not the speakers.
+public func systemAudioTestPlan(helperPID: Int32) -> SystemTapPlan {
+    SystemTapPlan(pids: [helperPID], muted: true, exclusive: false)
+}
+
+/// The self-test's tone, and the level a sample must pass to count as it:
+/// macOS gives an app without the permission samples of exactly zero, and
+/// the tone comes back at 0.7 to 1 times its level, by the output.
+public let systemAudioTestTone: Float = 0.02
+public let systemAudioTestFloor: Float = 0.001
+
+/// Whether samples hold the self-test's tone.
+public func systemAudioTestHeard(_ samples: UnsafeBufferPointer<Float>) -> Bool {
+    samples.contains { abs($0) > systemAudioTestFloor }
 }
 
 /// The recordings that run: at most one capture.start and one

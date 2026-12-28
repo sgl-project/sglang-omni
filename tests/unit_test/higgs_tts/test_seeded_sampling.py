@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Seeded reproducibility of the Higgs batched sampler.
 
-``multinomial_with_seed`` uses a Triton kernel, so these run on CUDA only.
+multinomial_with_seed uses a Triton kernel, so these run on CUDA only.
 """
 
 from __future__ import annotations

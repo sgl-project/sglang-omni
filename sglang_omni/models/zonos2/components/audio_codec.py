@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import torch
 
-from ..payload_types import N_CODEBOOKS, ZONOS2_SAMPLE_RATE
+from sglang_omni.models.zonos2.payload_types import N_CODEBOOKS, ZONOS2_SAMPLE_RATE
 
 DAC_HOP_LENGTH = 512
 # eoa_id=1024, audio_pad_id=1025 are sentinels, not real codes; clamp >=1024 before decode.
@@ -19,7 +19,7 @@ _dac_cache: tuple[str, torch.nn.Module] | None = None
 
 
 def get_dac(device: str):
-    """Lazily load and cache the DAC 44 kHz model on ``device``."""
+    """Lazily load and cache the DAC 44 kHz model on device."""
     global _dac_cache
     if _dac_cache is None or _dac_cache[0] != device:
         import dac as dac_module
@@ -46,10 +46,10 @@ def get_dac(device: str):
 
 
 def shear_up(codes: torch.Tensor, pad_id: int = _AUDIO_PAD_ID) -> torch.Tensor:
-    """Remove the AR delay pattern: column ``j`` is shifted up by ``j`` rows.
+    """Remove the AR delay pattern: column j is shifted up by j rows.
 
-    Inverse of ``tts/prompt.py::shear``. The trailing ``W - 1`` rows become a
-    flush region filled with ``pad_id`` and are dropped before decoding.
+    Inverse of tts/prompt.py::shear. The trailing W - 1 rows become a
+    flush region filled with pad_id and are dropped before decoding.
     """
     H, W = codes.shape[-2:]
     out = codes.new_full(codes.shape, pad_id)
@@ -78,8 +78,8 @@ class Zonos2DACVocoder:
         audio_codes: torch.Tensor,
         eos_frame: int | None = None,
     ) -> torch.Tensor:
-        """Decode delayed per-frame codes ``[T, 9]`` (or ``[B, T, 9]``) to a 1-D
-        float32 PCM tensor at 44.1 kHz on CPU. ``eos_frame`` caps the number of
+        """Decode delayed per-frame codes [T, 9] (or [B, T, 9]) to a 1-D
+        float32 PCM tensor at 44.1 kHz on CPU. eos_frame caps the number of
         aligned frames kept before EOS.
         """
         codes = torch.as_tensor(audio_codes, dtype=torch.long, device=self.device)
@@ -124,7 +124,7 @@ class Zonos2DACVocoder:
         audio_codes_list: list[torch.Tensor],
         eos_frames: list[int | None],
     ) -> list[torch.Tensor]:
-        """Decode many delayed ``[T_i, 9]`` code tensors in ONE DAC forward.
+        """Decode many delayed [T_i, 9] code tensors in ONE DAC forward.
 
         Returns one 1-D float32 CPU PCM tensor per input, trimmed to its own
         valid frame count (empty when the item has no aligned frames). Each item

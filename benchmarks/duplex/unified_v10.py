@@ -354,10 +354,10 @@ def wilson(count: int, n: int) -> list[float] | None:
 
 
 def rate(flags: list[bool], selected: int) -> dict[str, JsonValue]:
-    """Share of the scored samples (one flag each) out of `selected` samples.
+    """Share of the scored samples (one flag each) out of selected samples.
 
     The selected - n samples beyond the flags have an unknown outcome, and
-    selected_bounds is the share over all `selected` samples with each of them
+    selected_bounds is the share over all selected samples with each of them
     taken as False, then as True.
     """
     count, n = sum(flags), len(flags)
@@ -445,7 +445,7 @@ def latency_summary(latencies: list[float]) -> dict[str, JsonValue]:
 def subset_metrics(
     task: Task, rows: list[dict[str, JsonValue]], selected: int
 ) -> dict[str, JsonValue]:
-    """Metrics over the eligible rows of a subset with `selected` samples."""
+    """Metrics over the eligible rows of a subset with selected samples."""
     if task == "pause_handling":
         return {
             "pause_intrusion_rate": rate(

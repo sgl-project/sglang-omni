@@ -26,6 +26,10 @@ type Provider struct {
 	// service's URL (wss://…, https://…/audio/transcriptions).
 	Endpoint string `json:"endpoint,omitempty"`
 	Model    string `json:"model,omitempty"`
+	// Stream is a remote speech setup's explicit route: streaming when true,
+	// upload when false. nil keeps the service's default route, including
+	// configurations saved before this option existed.
+	Stream *bool `json:"stream,omitempty"`
 	// AppID is Doubao's App ID (its older console: the key is then the
 	// Access Token); "" for its newer console's single API key.
 	AppID string `json:"appID,omitempty"`
@@ -80,6 +84,13 @@ type Generation struct {
 	// PromptCache: Anthropic's Messages API keeps the system prompt in its
 	// prompt cache.
 	PromptCache bool `json:"promptCache,omitempty"`
+	// OutputCapRatio caps each request's output at this many times its
+	// input's tokens (0: off): a model that runs away writes the text two
+	// or three times over.
+	OutputCapRatio float64 `json:"outputCapRatio,omitempty"`
+	// WarmUp sends the clean-up's prompt for one output token when a
+	// recording starts (an OpenAI-compatible service's prompt cache).
+	WarmUp bool `json:"warmUp,omitempty"`
 	// ExtraBodyJSON is the dialog's Request parameters: a JSON object
 	// applied to the request body last as a JSON merge patch (RFC 7386),
 	// so its keys win, an object merges into the one Voxt sends (Ollama's
