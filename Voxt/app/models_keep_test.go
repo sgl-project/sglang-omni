@@ -43,7 +43,7 @@ func TestKeepIdle(t *testing.T) {
 func TestKeepLoadedRow(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	readyModels(a)                // the features' menus then name the model
-	tt.SetSize(windowWidth, 4800) // the section under every card
+	tt.SetSize(windowWidth, 6000) // note (0xtoward): room below the last card and its menu on Linux
 	a.navigate(modelsPath)
 	if !hasExact(tt, "Keep speech models loaded") || !hasExact(tt, "Automatic") {
 		t.Fatalf("no row: %q", tt.Texts())
