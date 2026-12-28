@@ -32,9 +32,15 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 			func() { problemLines(c, state.Problems) }, func() { keyButton(c, state.Key, actions) })
 		settingRowWith(c, "sglive-stop-row", i18n.T("Stop"), i18n.T("Stops what SGLive is doing, or cancels what it asks you. It can be the same as the shortcut that opens SGLive."), "",
 			func() { problemLines(c, state.StopProblems) }, func() { keyButton(c, state.StopKey, actions) })
+		title := i18n.T("Larger floating bar")
+		settingRowNote(c, "sglive-large-bar-row", title, i18n.T("Use larger text, buttons and captions the next time you open SGLive."), func() {
+			if toggle(c.Key("sglive-large-bar"), &state.LargeBar).Label(title).Changed() {
+				actions.setSGLiveLargeBar(state.LargeBar)
+			}
+		})
 		sgliveStatus(c, state, actions)
 	})
-	settingGroup(c, i18n.T("Tasks"), func() {
+	settingGroup(c, i18n.T("Vocode"), func() {
 		sglivePolish(c, state, actions)
 		sgliveApproveAll(c, state, actions)
 		sgliveSteps(c, state, actions)
@@ -80,12 +86,12 @@ func sgliveSteps(c *ui.Context, state settingsSGLiveViewState, actions settingsS
 func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
 	title, note := i18n.T("Model"), i18n.T("The model must see pictures. When you choose one, and each time SGLive opens, Voxt sends its service one small test picture.")
 	if len(state.Models) == 0 {
-		note = i18n.T("No AI service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.")
+		note = i18n.T("No LLM service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.")
 	}
 	if state.Address != "" {
 		note = state.Address + "\n" + note
 	}
-	settingRowWith(c, "sglive-model-row", title, i18n.T("The list has the models of the AI services that SGLive can use. Your choice does not change the model for text clean-up."), note, func() {
+	settingRowWith(c, "sglive-model-row", title, i18n.T("The list has the models of the LLM services that SGLive can use. Your choice does not change the model for text clean-up."), note, func() {
 		if state.ModelProblem != "" {
 			warnLine(c, state.ModelProblem)
 		}
@@ -96,7 +102,7 @@ func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settings
 			actions.setSGLiveModel(settingsLanguageCode(model, state.Models))
 		}
 	})
-	navRow(c, "sglive-service", i18n.T("Add an AI service…"), "", "", func() { actions.navigate(remotePath) })
+	navRow(c, "sglive-service", i18n.T("Add an LLM…"), "", "", func() { actions.navigate(remotePath) })
 	if state.SpeechProblem != "" {
 		settingRowNote(c, "sglive-speech-row", i18n.T("Speech model"), state.SpeechProblem, func() {
 			if ui.Button(c.Key("sglive-speech-open"), i18n.T("Open Models")).Clicked() {

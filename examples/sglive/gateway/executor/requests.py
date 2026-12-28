@@ -12,7 +12,7 @@ import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -23,9 +23,13 @@ from gateway.executor.prompts import SYSTEM_PROMPT
 from gateway.model_profiles import model_profile
 from pydantic import JsonValue
 
+# Voxt looks for these words on standard error (Voxt/internal/sglive/process.go).
+LOG_PREFIX = "SGLive could not do a request: "
 # Note (JinyanSu1): literal JSON text must fit through its closing quote before any text can be entered.
 LINE_MAX_TOKENS = 4096
 REASONING_TOKENS = 2000
+# What a retry of a cut-off reply may ask for; some hosted models refuse more.
+MOST_TOKENS = 8192
 THINKING_OFF = {"type": "disabled"}
 UPLOAD_IDS = itertools.count(1)
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
@@ -67,7 +71,7 @@ def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) 
 
 @asynccontextmanager
 async def model_call(kind: str) -> AsyncIterator[str]:
-    """Gives one request to a model server its id, then records the request with its send and end times.
+    """Gives one request to a model server its id, then records the request with its send and end times and how it ended.
 
     The times are wall-clock nanoseconds, the clock of the sglang-omni request profiler, so the server's own
     records of the request can be found by its id and lined up with the gateway's.
@@ -76,8 +80,16 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     # SGLang refuses a rid in use, and another gateway may send the same client id to one server.
     call_id = f"{turn.id if turn else 'gateway'}-{kind}-{uuid.uuid4().hex[:12]}"
     sent_ns = time.time_ns()
+    # A cancelled call, as for speech that went on or a step whose stream was left, ends before the server's answer.
+    outcome = "returned"
     try:
         yield call_id
+    except (asyncio.CancelledError, GeneratorExit):
+        outcome = "cancelled"
+        raise
+    except BaseException:
+        outcome = "raised"
+        raise
     finally:
         if turn is not None:
             await turn.emit(
@@ -88,6 +100,7 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "kind": kind,
                     "sent_ns": sent_ns,
                     "ended_ns": time.time_ns(),
+                    "outcome": outcome,
                 }
             )
         else:
@@ -143,6 +156,8 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
+    elif not profile.thinking_switch:
+        body["max_tokens"] += REASONING_TOKENS
     # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
     if shape or not profile.sglang_extensions or not is_own_server(base_url):
         if not reasoning:
@@ -158,6 +173,23 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     elif not profile.sglang_extensions and "max_tokens" in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
     return body
+
+
+def with_more_room(body: dict) -> dict:
+    """The request again after its reply was all thinking or cut off: a higher limit and less thinking."""
+    roomy = dict(body)
+    for name in ("max_tokens", "max_completion_tokens"):
+        if name in roomy:
+            roomy[name] = max(roomy[name], min(2 * roomy[name], MOST_TOKENS))
+    effort = roomy.get("reasoning_effort")
+    if effort not in (None, "none", "minimal") or (
+        effort is None
+        and not model_profile(roomy["model"]).thinking_switch
+        # A service may refuse an effort next to its own field for thinking.
+        and not {"thinking", "reasoning"} & roomy.keys()
+    ):
+        roomy["reasoning_effort"] = "low"
+    return roomy
 
 
 LineImages = str | tuple[str, str, str]
@@ -214,6 +246,8 @@ def is_own_server(url: str) -> bool:
 
 # Note (Jiaxin Deng): httpx counts any byte as an answer, so a server that sent only keep-alives held a step forever.
 SILENT_LIMIT_S = 60
+# Note (shichangs): allow a short round trip for HTTP trailers without another full model timeout after the final marker.
+STREAM_CLOSE_TIMEOUT_S = 0.2
 
 
 async def chunks_in_time(
@@ -240,7 +274,8 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
     pending = bytearray()
     clock = asyncio.get_running_loop().time
     heard = [clock()]
-    async for chunk in chunks_in_time(reply, heard):
+    chunks = chunks_in_time(reply, heard)
+    async for chunk in chunks:
         # Bytes split only at CR, LF and CRLF. A UTF-8 character can span chunks.
         for part in chunk.splitlines(keepends=True):
             pending.extend(part)
@@ -250,8 +285,19 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                 if line:
                     text = line.decode(errors="replace")
                     yield text
+                    payload = sse_payload(text)
+                    if payload == "[DONE]":
+                        # Note (shichangs): tool calls stop at the marker. Line readers continue for connection reuse.
+                        with suppress(httpx.HTTPError, TimeoutError):
+                            async with asyncio.timeout(STREAM_CLOSE_TIMEOUT_S):
+                                async for trailing in chunks:
+                                    if trailing.strip():
+                                        break
+                                    else:
+                                        pass
+                        return
                     # After the yield: the time in which an action was performed is not the model's.
-                    if sse_payload(text):
+                    elif payload:
                         heard[0] = clock()
                     else:
                         pass
@@ -263,15 +309,6 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         yield pending.decode(errors="replace")
     else:
         pass
-
-
-def action_choices(choices: list[dict[str, JsonValue]]) -> list[dict[str, JsonValue]]:
-    """Only choice zero supplies actions, even when alternatives stream out of order."""
-    return [
-        choice
-        for index, choice in enumerate(choices)
-        if choice.get("index", index) == 0
-    ]
 
 
 def sse_payload(line: str) -> str:

@@ -32,7 +32,7 @@
 "1 snippet" = "1 条短语";
 "1 term" = "1 个词条";
 "1:1" = "一对一";
-"AI model ready" = "AI 模型已就绪";
+"AI model ready" = "LLM 模型已就绪";
 "API key" = "API 密钥";
 "API key (optional)" = "API 密钥（可不填）";
 "API keys already saved on this iPhone" = "本机已存有对应 API 密钥";
@@ -173,7 +173,7 @@
 "Connect %@" = "连接 %@";
 "Connect Notion or Feishu in one tap to send this note directly." = "一键连接 Notion 或飞书，即可直接发送这份记录。";
 "Connect Notion, Linear, GitHub, or any custom MCP server to save new summaries automatically." = "接入 Notion、Linear、GitHub 或自定义 MCP，新总结自动保存。";
-"Connect your AI model" = "连接你的 AI 模型";
+"Connect your AI model" = "连接你的 LLM 模型";
 "Connected" = "已连接";
 "Connected (%d ms)" = "连接成功（%d 毫秒）";
 "Connected apps" = "连接应用";
@@ -434,7 +434,7 @@
 "New keys save end-to-end encrypted in iCloud Keychain. Existing keys stay untouched." = "新密钥会端到端加密存入 iCloud 钥匙串，已有密钥不会被覆盖。";
 "New keys save in this iPhone's Keychain. Existing keys stay untouched." = "新密钥会存入本机钥匙串，已有密钥不会被覆盖。";
 "New summary" = "新建总结";
-"No AI model connected yet. Tap here to connect one for full AI polish." = "尚未连接 AI 模型，轻点此处配置以体验完整 AI 润色。";
+"No AI model connected yet. Tap here to connect one for full AI polish." = "尚未连接 LLM 模型，轻点此处配置以体验完整 AI 润色。";
 "No Voxt recordings are available yet." = "暂时没有 Voxt 录音。";
 "No Voxt recordings or summaries were found in this time range." = "该时间范围内没有找到 Voxt 录音或总结。";
 "No Voxt summaries are available yet." = "暂时没有 Voxt 总结。";

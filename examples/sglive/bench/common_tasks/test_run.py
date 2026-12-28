@@ -29,7 +29,11 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
-from common_tasks.report import completion_verdict, show_completion  # noqa: E402
+from common_tasks.report import (  # noqa: E402
+    completion_verdict,
+    show_completion,
+    show_step_tokens,
+)
 from common_tasks.run import (  # noqa: E402
     MeteredStream,
     action_lines,
@@ -158,10 +162,8 @@ def test_usage_keeps_measured_zeros_and_falls_back_only_for_missing_counts() -> 
 def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     add = lines_of_oracle("sample.add_errand")
     send = lines_of_oracle("sample.send_list")
-    draft = lines_of_oracle("sample.send_declined")
-    for lines in (send, draft):
-        assert lines[-1].startswith("ask click ")
-        assert not any(line.startswith("ask ") for line in lines[:-1])
+    free = lines_of_oracle("system.free_space")
+    empty = lines_of_oracle("system.empty_trash_declined")
     server = ModelServer(
         {
             words("sample.add_errand"): [
@@ -170,36 +172,41 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
                 "done Added and starred.",
             ],
             words("sample.send_list"): ["\n".join(send), "done 已发送"],
-            words("sample.send_declined"): ["\n".join(draft)],
+            words("system.free_space"): [*free, "done 已清理"],
+            words("system.empty_trash_declined"): empty,
             words("sample.count_open"): ["done You have five errands."],
         }
     )
-    names = ("add_errand", "send_list", "send_declined", "count_open")
+    passes = {
+        "sample.add_errand": True,
+        "sample.send_list": True,
+        "system.free_space": True,
+        "system.empty_trash_declined": True,
+        "sample.count_open": False,
+    }
     rows, finished = run(
         server,
         tmp_path / "rows.jsonl",
-        *("--tasks", ",".join(f"sample.{name}" for name in names)),
+        *("--tasks", ",".join(passes)),
         *("--runs", "2", "--parallel", "3", "--variant", "stub"),
-        *("--env", "MAX_STEPS=9", "--env", "DRAFT_STEPS=0"),
+        *("--env", "MAX_STEPS=20", "--env", "DRAFT_STEPS=0"),
         EXECUTOR_API_KEY="not-a-real-key",
     )
     assert finished.returncode == 0, finished.stderr
-    assert len(rows) == 8
+    assert len(rows) == 10
     by_task = {row["task"]: row for row in rows}
-    assert {name: by_task[f"sample.{name}"]["ok"] for name in names} == {
-        "add_errand": True,
-        "send_list": True,
-        "send_declined": True,
-        "count_open": False,
-    }, finished.stdout
+    assert {name: row["ok"] for name, row in by_task.items()} == passes, finished.stdout
     for row in rows:
         assert row["error"] is None and row["page_problems"] == []
         assert row["check_raised"] is False
-        assert row["variant"] == "stub" and row["env"]["MAX_STEPS"] == "9"
+        assert row["variant"] == "stub" and row["env"]["MAX_STEPS"] == "20"
         assert row["env"]["EXECUTOR_API_KEY"] == "(set)"
         assert row["gateway"]["hash"] and row["gateway"]["commit"]
         assert row["router_ms"][0] >= ROUTE_S * 1000
         step = next(call for call in row["calls"] if call["kind"] == "step")
+        assert step["rid"] in {
+            event["id"] for event in row["events"] if event["type"] == "model_call"
+        }
         assert step["total_ms"] >= step["first_token_ms"] >= STEP_S * 1000
         assert server.stepped[step["prompt_tokens"]] == row["requests"][0]["text"]
         assert row["prompt_tokens"] == sum(
@@ -219,15 +226,18 @@ def test_runs_go_through_the_gateway_and_are_measured(tmp_path: Path) -> None:
     assert row["model_calls"] == 3
     assert row["tags"] == ["medium", "type", "key"]
 
-    asked = by_task["sample.send_list"]["confirmations"]
-    assert asked == [{"label": "发送", "expected": True, "approved": True}]
-    declined = by_task["sample.send_declined"]
-    assert declined["ending"] == "declined" and declined["action_count"] == 3
-    assert declined["confirmations"][0]["approved"] is False
+    # Only what is lost for good is asked about, not a send or a move to the trash.
+    assert by_task["sample.send_list"]["confirmations"] == []
+    opens = {"label": "清空回收站", "expected": False, "approved": True}
+    purge = {"label": "彻底删除", "expected": True, "approved": True}
+    assert by_task["system.free_space"]["confirmations"] == [opens, purge]
+    declined = by_task["system.empty_trash_declined"]
+    assert declined["ending"] == "declined" and declined["action_count"] == 2
+    assert declined["confirmations"] == [opens, purge | {"approved": False}]
     assert "five" in by_task["sample.count_open"]["note"]
 
     # Every request is the first of its session, whatever the worker ran before it.
-    assert len(server.routed) == 8
+    assert len(server.routed) == 10
     assert all(
         text.startswith("Session so far:\n(nothing yet)") for text in server.routed
     )
@@ -422,7 +432,7 @@ def test_quick_covers_every_family_length_and_tag() -> None:
     )
     tags = {tag for task in tasks for tag in task.all_tags}
     assert tags >= ORACLE_TAGS | PAGE_TAGS
-    assert tags >= {"correction", "follow_up", "approve", "decline"}
+    assert tags >= {"correction", "follow_up", "decline"}
     assert Counter(task.language for task in tasks) == {"en": 9, "zh": 9}
 
 
@@ -658,7 +668,7 @@ def test_a_gateway_that_cannot_start_still_writes_every_row(tmp_path: Path) -> N
 
 BAD_FAMILY = """
 from dataclasses import replace
-from common_tasks.families import sample
+from common_tasks.families import sample, system
 
 async def anything(env):
     return True, "always true"
@@ -666,18 +676,16 @@ async def anything(env):
 async def nothing(env):
     pass
 
-async def ask_anyway(env):
-    env.confirm_on = others[0].confirm_on
-    await others[0].oracle(env)
-
-add, *others = [replace(task, id=task.id.replace("sample", "bad"), family="bad") for task in sample.TASKS]
+add = replace(sample.TASKS[0], id="bad.add_errand", family="bad")
+(purge,) = [task for task in system.TASKS if task.id == "system.free_space"]
 TASKS = [
     replace(add, id="bad.always_passes", check=anything),
     replace(add, id="bad.cannot_be_solved", oracle=nothing),
     replace(add, id="bad.idle_near_miss", near_misses={"idle": nothing}),
     replace(add, id="bad.wrong_language", pages=["sample/errands.html?lang=zh"]),
     replace(add, id="bad.wrong_tags", tags=("type", "drag")),
-    replace(others[0], id="bad.unexpected_question", confirm="none", confirm_on="", oracle=ask_anyway),
+    replace(purge, id="bad.unexpected_question", family="bad", confirm="none", confirm_on=""),
+    replace(add, id="bad.never_asked", confirm="approve", confirm_on="Add"),
     replace(add, id="bad.nothing_wrong"),
 ]
 """
@@ -714,8 +722,10 @@ def test_selfcheck_finds_every_kind_of_bad_task(tmp_path: Path) -> None:
         "is in 'zh-CN', the request in en",
         "the tags name ['drag', 'type'], the oracle needs ['key', 'type']",
         "ok  bad.unexpected_question",
-        "the gateway asks before '发送', which the task does not expect",
-        "2/7 tasks are sound",
+        "the gateway asks before '彻底删除', which the task does not expect",
+        "ok  bad.never_asked",
+        "confirm is approve, but the gateway never asks",
+        "3/8 tasks are sound",
     ):
         assert finding in bad.stdout, bad.stdout
 
@@ -815,6 +825,7 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
         ).stdout
 
     shown = report(rows)
+    assert "Step tokens" not in shown
     assert "identical resubmits" not in shown
     assert "identical chat sends" not in shown
     assert "| mail | 2/2 (100%) | 2/2 (100%) |" in shown
@@ -869,6 +880,41 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "not equally many runs, which shifts the success: shop.order" in shown
     assert "the runs had different time limits" in shown
     assert "the same gateway code with the same settings" in shown
+
+
+def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stream could close before the client saw all or any of the tokens."""
+    first = tmp_path / "first.log"
+    first.write_text(
+        "[scheduler] ReqTimeStats(rid=draft, input_len=80, cached_input_len=64, output_len=0, attempts=0, type=unified): queue_duration=1ms\n"
+        "ReqTimeStats(rid=other, input_len=90, cached_input_len=0, output_len=7, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    second = tmp_path / "second.log"
+    second.write_text(
+        "ReqTimeStats(rid=step, input_len=100, cached_input_len=0, output_len=6, attempts=0, type=unified)\n",
+        encoding="utf-8",
+    )
+    calls = [
+        {"kind": "router", "rid": "other"},
+        {"kind": "step", "rid": "step", "prompt_tokens": 100, "completion_tokens": 4},
+        {"kind": "step", "rid": "draft", "error": "CancelledError"},
+        {"kind": "prefill"},
+    ]
+    failed = {"total_ms": 200, "calls": calls, "ok": False}
+    older = {"total_ms": 100, "calls": [{"kind": "step"}]}
+    runs = {"new": {"t": [failed]}, "old": {"t": [older]}}
+    show_step_tokens(runs, [first, second])
+    shown = capsys.readouterr().out
+    assert "| new | 1/1 | 2/2 | 180 | 6 | 186 |" in shown
+    assert "| old | 1/1 | 0/1 | - | - | - |" in shown
+
+    show_step_tokens(runs, [first, second, first])
+    assert "| new | 1/1 | 1/2 | - | - | - |" in capsys.readouterr().out
+    show_step_tokens({"both": {"t": [failed, failed]}}, [first, second])
+    assert "| both | 2/2 | 0/4 | - | - | - |" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

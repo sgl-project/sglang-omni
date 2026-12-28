@@ -155,7 +155,8 @@ def test_reply_without_an_action_is_asked_again(
     async def check(page, runner, answer, texts) -> None:
         assert answer == "finished"
         assert len(texts) == 3
-        assert texts[1] == texts[0] + executor_prompts.NO_ACTION_NOTE
+        assert texts[1].startswith(texts[0] + "\nYour last reply ")
+        assert texts[1].endswith(executor_prompts.NO_ACTION_NOTE)
         assert executor_prompts.NO_ACTION_NOTE not in texts[2]
 
     events: list[dict] = []
@@ -163,22 +164,54 @@ def test_reply_without_an_action_is_asked_again(
     assert [e["status"] for e in events if e["type"] == "done"] == ["completed"]
 
 
-def test_second_reply_in_a_row_without_an_action_fails(
+def test_text_that_shows_late_is_not_typed_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text shows after two replies without a command. The model types again as long as it reads of no effect."""
+    told: list[str] = []
+    replies = ["append hello\n", NO_ACTION, NO_ACTION, "", "done Typed"]
+    step_text = Executor.step_text
+
+    async def read_step(self, task: str, history: list[str]) -> str:
+        told.append(await step_text(self, task, history))
+        return told[-1]
+
+    def answer(runner: Executor, count: int) -> None:
+        if count == 3:
+            show = "document.querySelector('textarea').style.opacity = 1"
+            shown.append(asyncio.create_task(runner.page.evaluate(show)))
+        elif count == 4:
+            has_text = "NO EFFECT" not in told[-1]
+            replies[3] = "done Typed" if has_text else "append hello\n"
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[1] and "NO EFFECT" in texts[2]
+        assert answer == "Typed" and len(texts) == 4
+        assert await page.input_value("textarea") == "hello"
+
+    shown: list[asyncio.Task] = []
+    monkeypatch.setattr(Executor, "step_text", read_step)
+    content = "<textarea autofocus style='opacity:0'></textarea>"
+    run_script(monkeypatch, replies, check, content, on_request=answer, reply_s=0.3)
+
+
+def test_fourth_reply_in_a_row_without_an_action_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     patch_all(monkeypatch, "executor", "DUMP_DIR", str(tmp_path))
 
     async def check(page, runner, answer, texts) -> None:
         assert answer is None
-        assert len(texts) == 2
+        assert len(texts) == 4
 
     events: list[dict] = []
-    run_script(monkeypatch, [NO_ACTION, NO_ACTION, "key a\n"], check, events=events)
+    run_script(monkeypatch, [*[NO_ACTION] * 4, "key a\n"], check, events=events)
     assert [e for e in events if e["type"] in ("action", "done")] == [
         {
             "type": "done",
             "status": "failed",
-            "answer": "The model wrote no command for this request.",
+            "reason": "no_command",
+            "answer": "The model gave no usable step. Say it again, or choose another model.",
         }
     ]
     log = (tmp_path / "log.txt").read_text(encoding="utf-8")
@@ -924,6 +957,18 @@ def test_type_replaces_and_append_adds_at_the_end(
     html += "<script>field.value='old'</script>"
     lines = "click 1 20\ntype new\nclick 1 20\nappend est\n"
     run_script(monkeypatch, [lines, "done"], check, html)
+
+
+def test_number_field_keeps_both_minus_signs_on_tab(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.input_value("#amount") == "-2e-3"
+        assert await page.evaluate("window.saved") == -0.002
+
+    html = """<input id=amount type=number step=any onchange="window.saved=this.valueAsNumber">
+    <input><script>amount.focus()</script>"""
+    run_script(monkeypatch, ["type −2\nappend e−3\nkey Tab\n", "done"], check, html)
 
 
 @pytest.mark.parametrize(
@@ -4448,7 +4493,11 @@ def test_final_spaced_text_command_without_trailing_newline_keeps_stuck_detectio
             ],
         ),
         (
-            ["<think>need to open email</think>", "Still thinking without a command."],
+            [
+                "<think>need to open email</think>",
+                "Still thinking without a command.",
+                "click #2\n",
+            ],
             False,
             [
                 ("(first try)", "<think>need to open email</think>"),
@@ -4510,7 +4559,7 @@ def test_no_command_logs_raw_reply_on_first_try_and_retry(
     warnings = [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING
+        if record.getMessage().startswith("No command in")
     ]
     assert len(warnings) == len(expected_logs)
     for message, (attempt_tag, expected_snippet) in zip(warnings, expected_logs):
@@ -4626,7 +4675,7 @@ def test_no_command_logs_sse_reasoning_tool_calls_and_stop_reason(
     warnings = [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING
+        if record.getMessage().startswith("No command in")
     ]
     assert len(warnings) == 2
     assert "(first try, stop reason 'length')" in warnings[0]
@@ -4669,7 +4718,7 @@ def test_no_command_keeps_desktop_reply_out_of_warning_log(
     warnings = [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING
+        if record.getMessage().startswith("No command in")
     ]
     assert warnings == ["No command in kimi-k3 reply (first try, stop reason 'stop')"]
     assert secret_reply not in warnings[0]
@@ -4681,7 +4730,7 @@ def test_no_command_keeps_desktop_reply_out_of_warning_log(
     warnings = [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING
+        if record.getMessage().startswith("No command in")
     ]
     assert warnings == ["No command in kimi-k3 reply (first try, stop reason 'stop')"]
     assert secret_reply not in warnings[0]
@@ -4717,7 +4766,7 @@ def test_no_command_logs_claude_stop_reason(
         async def get_final_message(self) -> Mock:
             return Mock(stop_reason=self.reason)
 
-    reasons = iter(["refusal", "max_tokens"])
+    reasons = iter(["max_tokens", "refusal"])
 
     async def read() -> list[tuple[dict[str, str | int], str]]:
         actor = Executor(
@@ -4737,11 +4786,11 @@ def test_no_command_logs_claude_stop_reason(
     warnings = [
         record.getMessage()
         for record in caplog.records
-        if record.levelno == logging.WARNING
+        if record.getMessage().startswith("No command in")
     ]
     assert warnings == [
-        "No command in claude-sonnet-5-5 reply (first try, stop reason 'refusal'): reply=''",
-        "No command in claude-sonnet-5-5 reply (retry, stop reason 'max_tokens'): reply=''",
+        "No command in claude-sonnet-5-5 reply (first try, stop reason 'max_tokens'): reply=''",
+        "No command in claude-sonnet-5-5 reply (retry, stop reason 'refusal'): reply=''",
     ]
 
 

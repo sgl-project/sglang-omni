@@ -101,15 +101,20 @@ def test_enter_after_clicking_send_is_flagged() -> None:
     run_on_page(MAIL, check)
 
 
+# Ant Design draws a space inside a button of two Chinese characters. A dictated newline must not send either.
+@pytest.mark.parametrize(
+    "label,dictating",
+    [("Pay", False), ("支 付", False), ("Send", True), ("发 送", True)],
+)
 def test_windows_enter_on_focused_payment_asks_first(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, label: str, dictating: bool
 ) -> None:
     class Desktop:
         def foreground(self) -> int:
             return 1
 
         async def focused_label(self) -> str:
-            return "Pay"
+            return label
 
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     patch_all(monkeypatch, "executor", "MACOS", False)
@@ -117,8 +122,9 @@ def test_windows_enter_on_focused_payment_asks_first(
     async def run() -> None:
         runner = Executor("", "", Tabs([Desktop()]), no_events, decline)
         runner.may_act.set()
-        assert not await runner.allowed({"action": "key", "key": "enter"}, 1)
-        assert await runner.allowed({"action": "key", "key": "ArrowLeft"}, 1)
+        enter, left = ({"action": "key", "key": key} for key in ("enter", "ArrowLeft"))
+        assert not await runner.allowed(enter, 1, dictating=dictating)
+        assert await runner.allowed(left, 1, dictating=dictating)
 
     asyncio.run(run())
 
@@ -330,7 +336,13 @@ def test_a_subject_or_a_draft_is_no_send(name: str) -> None:
             "草稿已写好，没有发送成功。",
             False,
         ),
-        (["done The invoice was sent."], "The invoice was sent.", False),
+        (
+            ["done The invoice was sent.", "done The invoice was not sent."],
+            "The invoice was not sent.",
+            False,
+        ),
+        # Note (Jiaxin Deng): a sent claim without any action is questioned once, so a true answer comes twice.
+        (["done The invoice was sent."] * 2, "The invoice was sent.", False),
     ],
 )
 def test_typing_is_not_reported_as_sent(
@@ -838,6 +850,99 @@ def test_select_next_to_something_greyed_out_still_chooses(dropdown: str) -> Non
         assert await page.locator("select").input_value() == "B"
 
     run_on_page(dropdown.format(f'style="{PLACE}"'), check)
+
+
+@pytest.mark.parametrize(
+    "choices,option,chosen",
+    [
+        ("<option>All<option value=b>&nbsp;&nbsp;Laptops", "Laptops", "b"),
+        ("<option>Choose<option value=b>New&nbsp;York", "New York", "b"),
+        ("<option>Choose<option value=b>10&#8201;kg", "10 kg.", "b"),
+        ("<option>Choose<option value=b>東京&#12288;都", "東京 都", "b"),
+        ("<option>Choose<option value=b label='  New   York '>", "new york", "b"),
+        ("<option>Choose<option value=b>New York", "New \xa0York", "b"),
+        ("<option>All<option value=b>&nbsp;Laptops", "Kind: Laptops", "b"),
+        ("<option>Choose<option value=a>Mb<option value=b>MB", "MB", "b"),
+        ("<option>Choose<option value=a>&nbsp;m<option value=b>&nbsp;M", "M", "b"),
+        (
+            "<option>Choose<option value=a>&nbsp;Inc<option value=b>&nbsp;Inc.",
+            "inc.",
+            "b",
+        ),
+        # The last two chose the first label before the change as well, and must go on doing so.
+        ("<option>Choose<option value=a>Mb<option value=b>MB", "mb", "a"),
+        (
+            "<option>Choose<option value=a>New York<option value=b>New&nbsp;York",
+            "New York",
+            "a",
+        ),
+    ],
+    ids=[
+        "indented",
+        "no-break space",
+        "thin space and a full stop",
+        "ideographic space",
+        "spaces in a label attribute",
+        "spaces written by the model",
+        "name of the dropdown",
+        "capitals as written",
+        "capitals as written, indented",
+        "full stop kept, indented",
+        "no label written this way",
+        "same label twice",
+    ],
+)
+def test_select_reads_a_label_as_it_is_shown(
+    choices: str, option: str, chosen: str
+) -> None:
+    """A label with a no-break space could not be chosen, and of two labels that differ in capitals only the first could."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        await runner.execute(action)
+        assert await page.locator("select").input_value() == chosen
+
+    run_on_page(f'Kind <select style="{PLACE}">{choices}</select>', check)
+
+
+@pytest.mark.parametrize("option", ["missing", "NewYork", "New-York", "B"])
+def test_select_lists_the_labels_as_they_can_be_written(option: str) -> None:
+    """The list showed a no-break space as \\xa0, which the model cannot copy into the next line."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": option}
+        failure = (
+            "the option '\\xa0B' is greyed out"
+            if option == "B"
+            else f"no option '{option}'; the options are ['A', 'New York', 'B']"
+        )
+        with pytest.raises(PlaywrightError) as error:
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert str(error.value).startswith(failure)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>&nbsp;New&nbsp;York<option disabled>&nbsp;B</select>',
+        check,
+    )
+
+
+def test_select_does_not_choose_another_label_for_a_greyed_one() -> None:
+    """With Mb and a greyed-out MB, select MB chose Mb."""
+
+    async def check(page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        action = {"action": "select", "x": 40, "y": 40, "option": "MB"}
+        with pytest.raises(PlaywrightError, match="the option 'MB' is greyed out"):
+            await asyncio.wait_for(runner.execute(action), timeout=3)
+        assert await page.locator("select").input_value() == "A"
+
+    run_on_page(
+        f'<select style="{PLACE}"><option>A<option>Mb<option disabled>MB</select>',
+        check,
+    )
 
 
 def test_select_does_not_wait_long_for_a_dropdown_that_cannot_be_used() -> None:
@@ -1946,6 +2051,7 @@ def test_paid_or_permanent_action_requires_confirmation(label):
         ("Inbox", "Delete", False),
         ("Trash", "Pay", True),
         ("回收站", "删除", True),
+        ("回收站", "删 除", True),
         ("This cannot be undone", "Pay", True),
         ("Weekly updates", "Subscribe", False),
         ("Billing", "Upgrade plan", True),
@@ -2029,6 +2135,28 @@ def test_a_mark_counts_on_a_windows_desktop(monkeypatch: pytest.MonkeyPatch) -> 
     runner.table = [{"name": "Continue"}]
     action = {"action": "click", "x": 1, "y": 1, "element": "Continue", "ask": True}
     assert not asyncio.run(runner.is_mark_needless(action))
+
+
+def test_a_send_drawn_with_a_space_is_a_send_on_a_windows_desktop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Desktop:
+        def foreground(self) -> int:
+            return 1
+
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", False)
+
+    async def run() -> None:
+        runner = Executor("", "local", Tabs([Desktop()]), no_events, decline)
+        runner.may_act.set()
+        runner.table = [{"name": "发 送"}]
+        click = {"action": "click", "x": 1, "y": 1, "element": "发 送"}
+        assert not await runner.allowed({**click, "ask": True}, 1)
+        assert await runner.allowed(click, 1)
+        assert runner.irreversible == [click]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("ask", [True, False])
@@ -2251,6 +2379,8 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         (("I agree", "This removes all members from the team."), False),
         (("Proceed", "Transfer ownership to bob"), False),
         (("继续", "即将删除 3 个仓库"), False),
+        (("确 定", "即将删除 3 个仓库"), False),
+        (("确 定", "编 辑删 除"), False),
         (("Continue", "This will cancel your subscription"), False),
         (("OK", "This will reset all settings"), False),
         (("Continue", "Step 2 of 2\nCancel"), True),
@@ -2275,6 +2405,7 @@ def test_a_new_message_can_use_the_same_send_button(monkeypatch, text, second, a
         # A native window may draw the amount itself.
         (("Continue", "Welcome", False), False),
         (("Next", "Welcome", False), False),
+        (("确 定", "Welcome", False), False),
         (("", "Welcome", False), True),
         (None, False),
     ],

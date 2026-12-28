@@ -45,6 +45,7 @@ from gateway.executor.actions import (
     PLAN,
     contextual_risk,
     is_checkout,
+    one_word,
     presses_enter,
     presses_focused,
     risky_control,
@@ -703,7 +704,8 @@ class DesktopPage:
         if enter and ax.attribute(hit[0], "AXRole") in ax.LINE_ROLES:
             return any(map(is_checkout, ax.page_urls(hit[0])))
         button = ax.pressed_button(hit[0])
-        if button is not None and (PLAN.match(hit[1]) or DELETE.match(hit[1])):
+        name = one_word(hit[1])
+        if button is not None and (PLAN.match(name) or DELETE.match(name)):
             parent = ax.attribute(button, "AXParent")
             nearby = (
                 [
@@ -720,7 +722,7 @@ class DesktopPage:
             window = ax.attribute(button, "AXWindow")
             if window:
                 nearby.append(ax.label(window))
-            if contextual_risk(hit[1], "\n".join(nearby)):
+            if contextual_risk(name, "\n".join(nearby)):
                 return True
         return (
             button is not None
@@ -884,6 +886,56 @@ class DesktopPage:
         else:
             chromium = is_chromium(target.pid)
         pending_insert = None
+
+        previous_count = None
+        previous_value = None
+
+        def check_typing_target() -> None:
+            ax.check_input(element, for_typing=True)
+            if ax.focus(target.pid) != element:
+                raise PlaywrightError(
+                    "Text focus changed while typing; action cancelled"
+                )
+            else:
+                pass
+
+        async def check_typing() -> None:
+            nonlocal previous_count, previous_value
+            check_input()
+            self.check(target)
+            check_typing_target()
+            if previous_count is None:
+                previous_count = ax.attribute(element, "AXNumberOfCharacters")
+                previous_value = ax.attribute(element, "AXValue")
+                check_typing_target()
+                return
+            else:
+                deadline = time.monotonic() + 1.0
+            while True:
+                if ax.focus(target.pid) != element:
+                    raise PlaywrightError(
+                        "Text focus changed while typing; action cancelled"
+                    )
+                value = ax.attribute(element, "AXValue")
+                count = ax.attribute(element, "AXNumberOfCharacters")
+                if value is not None and previous_value is not None:
+                    # Replacing a selection can leave the count unchanged.
+                    if value != previous_value:
+                        previous_value = value
+                        previous_count = count
+                        return
+                elif count is not None and previous_count is not None:
+                    if count != previous_count:
+                        previous_count = count
+                        return
+                else:
+                    return
+                if time.monotonic() >= deadline:
+                    raise PlaywrightError(
+                        "Text did not change while typing; action cancelled"
+                    )
+                await asyncio.sleep(0.01)
+
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -932,7 +984,7 @@ class DesktopPage:
         ):
             # Note (cosekii): Calculator has no text field. It ignores a pasted "=" and a pasted "12*34=", so the result never shows.
             self.check(target)
-            type_characters(text)
+            await type_characters(text, check_typing)
             return element != approved_focus
         else:
             pass
@@ -960,17 +1012,25 @@ class DesktopPage:
                     raise PlaywrightError("Text focus changed before paste")
                 else:
                     before = ax.selection(element)
-            if not paste.owns_clipboard():
-                raise PlaywrightError("Clipboard changed before paste")
+            if getattr(paste, "use_unicode", False) is True:
+                # The original clipboard is untouched because it was unreadable
+                # or could not be backed up. Unicode key events avoid both a
+                # false permission failure and an empty clipboard after paste.
+                await type_characters(text, check_typing)
+                await ax.wait_for_paste(element, before)
+            elif not paste.owns_clipboard():
+                raise PlaywrightError(
+                    f"Clipboard changed before paste. {ax.PASTE_PERMISSION_GUIDANCE}"
+                )
             else:
                 keypress("Command+v")
-            try:
-                await ax.wait_for_paste(element, before)
-            except asyncio.CancelledError:
-                # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
-                # once would have it paste the user's own clipboard into the page.
-                await asyncio.sleep(PASTE_GRACE_S)
-                raise
+                try:
+                    await ax.wait_for_paste(element, before)
+                except asyncio.CancelledError:
+                    # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
+                    # once would have it paste the user's own clipboard into the page.
+                    await asyncio.sleep(PASTE_GRACE_S)
+                    raise
         return element != approved_focus
 
     async def press_listed(

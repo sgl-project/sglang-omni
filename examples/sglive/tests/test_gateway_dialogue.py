@@ -135,6 +135,122 @@ def test_asking_for_progress_keeps_the_task(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "words,reply,busy",
+    [
+        ("小助手，你能听到我讲话吗？", "听到了。", False),
+        ("小助手，你能听到我讲话吗？", "听到了。", True),
+        ("小助手能听见我的声音吗", "听到了。", True),
+        ("小助手能听见我的声音吗", "听到了。", False),
+        ("SGLive, can you hear me?", "I heard you.", True),
+        ("SGLive, can you hear me?", "I heard you.", False),
+        ("S. G. Live. Is my microphone working?", "I heard you.", False),
+        ("S. G. Live. Is my microphone working?", "I heard you.", True),
+        ("SG Live, can you hear my voice?", "I heard you.", True),
+        ("SG Live, can you hear my voice?", "I heard you.", False),
+        ("你能听到我讲话吗？", "听到了。", False),
+        ("能听见我的声音吗", "听到了。", False),
+        ("Can you hear me?", "I heard you.", False),
+        ("Is my microphone working?", "I heard you.", False),
+        ("听得见吗？", "听到了。", False),
+        ("你还在吗？", "听到了。", False),
+        ("小助手，听见了吗？", "听到了。", False),
+        ("小助手，你听到了吗？", "听到了。", True),
+        ("Are you there?", "I heard you.", False),
+        ("SGLive, are you still there?", "I heard you.", True),
+    ],
+)
+def test_a_spoken_mic_check_needs_no_task_or_model(
+    monkeypatch: pytest.MonkeyPatch, words: str, reply: str, busy: bool
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            if not busy:
+                gateway.task = gateway.executor = gateway.task_progress = None
+            else:
+                pass
+            monkeypatch.setattr(routing, "SPECULATE", True)
+            owner, history = gateway.task, gateway.memory.lines()
+            await submit_reply(gateway, "voice", words)
+            route.assert_not_awaited()
+            gateway.tabs.describe.assert_not_awaited()
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            (answer,) = [e for e in events if e["type"] == "assistant_message"]
+            assert answer["kind"] == "mic_check" and answer["text"] == reply
+            assert speech_text_for_event(answer) is None
+            assert [
+                e["text"]
+                for e in events
+                if e["type"] == "user_text" and not e["partial"]
+            ] == [words]
+            assert gateway.task is owner and gateway.memory.lines() == history
+            assert not busy or gateway.executor.may_act.is_set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "source,words,busy",
+    [
+        ("text", "SGLive, can you hear me?", True),
+        ("text", "你能听到我讲话吗？", False),
+        ("voice", "你能听到我讲话吗？", True),
+        ("voice", "Can you hear me?", True),
+        ("voice", "听到了吗？", False),
+        ("voice", "Are you there?", True),
+        ("voice", "你在吗？", True),
+        ("voice", "Can you guys hear me on Zoom?", False),
+        ("voice", "喂，妈，听得到吗？", False),
+        ("voice", "输入你能听到我讲话吗", False),
+        ("voice", "小周，你能听到我讲话吗？", False),
+        ("voice", "Nora, can you hear me?", False),
+        ("voice", "小助手，帮我输入你能听见我说话吗", True),
+        ("voice", "Can you hear me? Open the report.", False),
+        ("voice", "SGLive, can you hear me? Open the report.", True),
+        ("voice", "SGLive, is my microphone muted?", True),
+    ],
+)
+def test_only_a_mic_check_skips_routing_and_it_needs_a_name_while_busy(
+    monkeypatch: pytest.MonkeyPatch, source: str, words: str, busy: bool
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            if not busy:
+                gateway.task = gateway.executor = gateway.task_progress = None
+            else:
+                pass
+            monkeypatch.setattr(
+                routing, "answer_side_question", AsyncMock(return_value=None)
+            )
+            route.return_value = {"action": "ignore"}
+            await submit_reply(gateway, source, words)
+            route.assert_awaited_once()
+            assert not any(
+                call.args[0].get("kind") == "mic_check"
+                for call in gateway.broadcast.await_args_list
+            )
+
+    asyncio.run(run())
+
+
+def test_a_stop_after_a_mic_check_still_stops_the_task(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            task = gateway.task = asyncio.create_task(asyncio.sleep(60))
+            await asyncio.wait_for(
+                submit_reply(gateway, "voice", "小助手，你听得见吗，先停下来"), 1
+            )
+            assert task.cancelled() and gateway.task is None
+            route.assert_not_awaited()
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            assert any(event["type"] == "stopped" for event in events)
+            assert not any(event.get("kind") == "mic_check" for event in events)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("source", ["voice", "text"])
 @pytest.mark.parametrize("is_tracked", [True, False])
 def test_the_router_can_stop_the_task(
@@ -201,6 +317,39 @@ def test_an_unanswered_question_keeps_the_original_route(
                 call.args[0].get("side_answer")
                 for call in gateway.broadcast.await_args_list
             )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "SGLive, type how many days are in a year",
+        "SGLive, please write down is Paris in France?",
+        "小助手，输入一年有多少天",
+        "小助手，輸入2.5乘4是多少？",
+        "小助手，把一天有几个小时打出来",
+    ],
+)
+def test_a_question_to_type_keeps_its_place_in_the_queue(
+    monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    async def run() -> None:
+        async with progress_dialogue(monkeypatch) as (gateway, route):
+            route.return_value = {"action": "other"}
+            choice = {"finish_reason": "stop", "message": {"content": "ANSWER: 365"}}
+            post = AsyncMock(
+                return_value=httpx.Response(
+                    200,
+                    request=httpx.Request("POST", "https://example.test/"),
+                    json={"choices": [choice]},
+                )
+            )
+            monkeypatch.setattr(gateway.http, "post", post)
+            await submit_reply(gateway, "voice", words)
+            post.assert_not_awaited()
+            assert list(gateway.waiting) == [words]
+            assert gateway.executor.may_act.is_set()
 
     asyncio.run(run())
 

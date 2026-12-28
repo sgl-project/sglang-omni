@@ -37,7 +37,7 @@ func TestMeetingCardAfterTheEnd(t *testing.T) {
 
 	b, _, _ := newTestApp(t)
 	b.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing})
-	if v := b.meetOvView; !v.Saved { // no AI service: nothing is written
+	if v := b.meetOvView; !v.Saved { // no LLM service: nothing is written
 		t.Fatalf("without a summary: %+v", v)
 	}
 	b.openSavedMeeting()
@@ -58,7 +58,7 @@ func TestMeetingCardAfterTheEnd(t *testing.T) {
 	}
 }
 
-// giveAIService gives the app an AI service, for the summary.
+// giveAIService gives the app an LLM service, for the summary.
 func giveAIService(t *testing.T, a *app) {
 	t.Helper()
 	a.local = withChat(&fakeLocal{}, &fakeChat{})

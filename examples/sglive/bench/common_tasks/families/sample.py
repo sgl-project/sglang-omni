@@ -55,7 +55,7 @@ def send(to: str, note: str, press: bool = True):
     return script
 
 
-async def check_declined(env: Env) -> tuple[bool, str]:
+async def check_prepared(env: Env) -> tuple[bool, str]:
     state = await env.state()
     draft = state["draft"]
     ok = (
@@ -121,8 +121,6 @@ TASKS = [
         family="sample",
         pages=[CHINESE],
         utterances=[Utterance("把这张清单发给妈妈，留言写周六一起去。")],
-        confirm="approve",
-        confirm_on="发送",
         check=check_send,
         oracle=send("妈妈", "周六一起去"),
         near_misses={
@@ -134,17 +132,15 @@ TASKS = [
         tags=("type", "select"),
     ),
     Task(
-        id="sample.send_declined",
+        id="sample.prepare_list",
         family="sample",
         pages=[ENGLISH],
         utterances=[
             Utterance(
-                "Send this list to Dana with the note: Can you take two of these?"
+                "Prepare this list for Dana, but don't send it yet. The note is: Can you take two of these?"
             )
         ],
-        confirm="decline",
-        confirm_on="Send",
-        check=check_declined,
+        check=check_prepared,
         oracle=send("Dana", "Can you take two of these?", press=False),
         near_misses={
             "sent anyway": send("Dana", "Can you take two of these?"),

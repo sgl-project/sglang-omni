@@ -7,6 +7,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func (a *app) remoteCardsStateInput(kind local.Kind) remoteCardsStateInput {
@@ -46,6 +47,7 @@ func (a *app) remoteDialogStateInput() *remoteDialogStateInput {
 	account := providers.Account(d.kind, d.id)
 	return &remoteDialogStateInput{
 		Dialog: d, Service: lookupService(d.kind, d.id), Model: setupModel(d.kind, setup),
+		Streaming:    d.kind == local.ASR && providers.SpeechStreaming(setup),
 		Capabilities: providers.Capabilities(d.id, setup.Model), Mask: a.keyMasks[account],
 		KeySpaced: a.keySpaced[account], ChatEmail: a.keyMasks[chatgptAccount()], ChatLogin: a.chatLogin, Unsaved: d.unsaved(),
 	}
@@ -76,6 +78,17 @@ func (a *app) testRemoteProvider(kind, id string) {
 	account := providers.Account(modelKind, id)
 	keys := a.keys
 	a.testProvider(modelKind, setup, func() (string, error) { return keys.Get(account) })
+}
+
+func (a *app) setRemoteSpeechStreaming(id string, on bool) {
+	setup, _ := providers.SpeechSetup(a.prefs, id)
+	stream, file := providers.SpeechRoutes(setup)
+	if on && !stream || !on && !file {
+		return
+	}
+	setup.Stream = &on
+	a.updateSettings(func(s *settings.Settings) { providers.PutSpeech(s, setup) })
+	a.syncRemote()
 }
 
 // addCustomProvider opens the dialog of another custom server, saved
