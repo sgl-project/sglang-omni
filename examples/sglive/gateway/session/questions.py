@@ -155,6 +155,7 @@ class Questions:
                 "kind": "question",
                 "text": paused_task_instruction(self.chinese),
                 "id": self.question_id,
+                "resume": True,
             }
         )
 

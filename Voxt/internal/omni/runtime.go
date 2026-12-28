@@ -26,6 +26,9 @@ const EnvRuntime = "VOXTNEW_OMNI_RUNTIME"
 // ServerBinary is the server's path in a runtime directory.
 const ServerBinary = "bin/qwen3_asr_server"
 
+// CPUBinary is the pure-CPU server's path in a runtime directory.
+const CPUBinary = "bin/cpu_asr_server"
+
 // Timeouts and limits of a Runtime (Config's zero values).
 const (
 	DefaultIdleTimeout  = 10 * time.Minute
@@ -92,7 +95,7 @@ func Locate(exe string) (string, error) {
 		if p, ok := try(env); ok {
 			return p, nil
 		}
-		return "", fmt.Errorf("omni: %s=%s has no %s", EnvRuntime, env, ServerBinary)
+		return "", fmt.Errorf("omni: %s=%s has no %s or %s", EnvRuntime, env, ServerBinary, CPUBinary)
 	}
 	if exe != "" {
 		dir := filepath.Dir(exe)
@@ -108,14 +111,32 @@ func Locate(exe string) (string, error) {
 
 // runtimeBinary is the server binary in a runtime directory: with the
 // .exe Windows gives it, without it for the bundles and unpacked trees
-// that keep the plain name.
+// that keep the plain name. It prefers qwen3_asr_server and falls back
+// to cpu_asr_server for pure-CPU distributions.
 func runtimeBinary(dir string) (string, error) {
-	plain := filepath.Join(dir, ServerBinary)
-	fi, err := os.Stat(plain)
-	if runtime.GOOS != "windows" || (err == nil && fi.Mode().IsRegular()) {
-		return plain, err
+	if p, ok := resolveBinary(dir, ServerBinary); ok {
+		return p, nil
 	}
-	return filepath.Join(dir, ServerBinary+".exe"), nil
+	if p, ok := resolveBinary(dir, CPUBinary); ok {
+		return p, nil
+	}
+	plain := filepath.Join(dir, ServerBinary)
+	_, err := os.Stat(plain)
+	return plain, err
+}
+
+func resolveBinary(dir, rel string) (string, bool) {
+	plain := filepath.Join(dir, rel)
+	if fi, err := os.Stat(plain); err == nil && fi.Mode().IsRegular() {
+		return plain, true
+	}
+	if runtime.GOOS == "windows" {
+		win := plain + ".exe"
+		if fi, err := os.Stat(win); err == nil && fi.Mode().IsRegular() {
+			return win, true
+		}
+	}
+	return "", false
 }
 
 // Runtime supervises the servers: one per model, one speech model at a

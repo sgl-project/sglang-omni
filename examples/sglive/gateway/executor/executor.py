@@ -48,8 +48,11 @@ from gateway.executor.checks import (
 )
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
 from gateway.executor.model import (
+    CLICK_FORMAT,
+    COMMAND_FORMAT,
     REQUEST,
     ModelCalls,
+    RejectedLine,
     list_rows,
     missing_rows,
     progress_report,
@@ -342,7 +345,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
 
     def line_system_prompt(self) -> str:
         prompt = super().line_system_prompt()
-        if self.adaptive_wait_enabled() and not MACOS:
+        if not DESKTOP and STYLE == "line":
             return prompt.replace(
                 "\ndone ANSWER", f"\n{WAIT_INSTRUCTION}\ndone ANSWER", 1
             )
@@ -1601,14 +1604,26 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             explanation = action.get(
                                 "message",
                                 (
-                                    "a click needs coordinates: find the target on this screen and write click X Y NAME, "
-                                    "or scroll if it is out of view"
+                                    CLICK_FORMAT
                                     if line.startswith("click ")
-                                    else "not a valid command, write it exactly in one of the forms above"
+                                    else COMMAND_FORMAT
                                 ),
                             )
-                            history.append(f"{line}   FAILED: {explanation}")
-                            results.append(history[-1])
+                            failure = f"{line}   FAILED: {explanation}"
+                            results.append(failure)
+                            # Other specific errors can report a partially dispatched command.
+                            off_grid = action.pop("off_grid", False)
+                            if (
+                                not DESKTOP
+                                and STYLE == "line"
+                                and (off_grid or "message" not in action)
+                            ):
+                                failure = RejectedLine(failure)
+                                if not off_grid and line.startswith("click "):
+                                    failure.malformed_click = line
+                                else:
+                                    pass
+                            history.append(failure)
                             action_id += 1
                             await self.emit(
                                 {
