@@ -2157,6 +2157,24 @@ def test_dictation_keeps_the_minus_in_number_and_text_fields() -> None:
     asyncio.run(run())
 
 
+def test_dictation_rejects_a_comma_only_in_a_number_field() -> None:
+    """Dictating 12,50 into a number field entered 1250 without reporting a failure."""
+
+    async def run() -> None:
+        content = '<iframe srcdoc="<input type=number>"></iframe><input id=note>'
+        async with session(content) as (gateway, client, page):
+            amount = page.frame_locator("iframe").locator("input")
+            await amount.focus()
+            await ask(gateway, "Start dictation. 12,50")
+            assert await amount.input_value() == ""
+            assert client.of("action")[-1]["status"] == "failed"
+            await page.focus("#note")
+            await ask(gateway, "12,50")
+            assert await page.input_value("#note") == "12,50"
+
+    asyncio.run(run())
+
+
 def test_english_dictation_keeps_a_leading_decimal_point() -> None:
     """The gateway used to type .5 percent as 5 percent in the focused field."""
 
