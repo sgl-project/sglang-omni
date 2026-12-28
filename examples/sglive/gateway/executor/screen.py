@@ -71,6 +71,9 @@ CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
+# Note (Jiaxin Deng): a page often writes "Sent" right under the button, so only the button's own height is left out.
+BUTTON_REACH = (120, 24)
+SEND_REACTION_PIXELS = 150
 # Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
 SCROLL_WAIT_S = 10
 
@@ -104,6 +107,45 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     # Note (Jiaxin Deng): games animate their background, so equal bytes never happen; a still game screen
     # differs from the last one by under 0.25 grey levels on average, a real change by 5 or more.
     return screen_change(a, b) < limit
+
+
+def straight_runs(changed: Image.Image, across: bool) -> Image.Image:
+    """The pixels that lie in an unbroken straight run of 32 across or 16 down."""
+    spans = (1, 2, 4, 8, 16) if across else (1, 2, 4, 8)
+    run = changed
+    for combine, sign in ((ImageChops.darker, -1), (ImageChops.lighter, 1)):
+        for span in spans:
+            shift = (sign * span, 0) if across else (0, sign * span)
+            run = combine(run, ImageChops.offset(run, *shift))
+    return run
+
+
+def reacted_to_send(
+    before: ScreenSample, after: ScreenSample, button: tuple[float, float] | None
+) -> bool:
+    """Whether the page changed after a press on Send, other than the button itself.
+
+    The mean of the screen cannot tell: a line that says "Sent" moves it by 0.4, a focus ring that goes away by up to 0.8.
+    """
+    if button is None:
+        return not looks_same(before, after)
+    first, second = (
+        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (before, after)
+    )
+    if first.size != second.size:
+        return True
+    changed = ImageChops.difference(first, second).point(
+        lambda level: 255 if level >= CHANGED_LEVELS else 0
+    )
+    (x, y), (reach_x, reach_y) = map(round, button), BUTTON_REACH
+    changed.paste(0, (x - reach_x, y - reach_y, x + reach_x, y + reach_y))
+    # Note (Jiaxin Deng): a caret or a focus ring that goes away is a thin straight line, which text never has.
+    solid = changed.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))
+    lines = ImageChops.lighter(
+        straight_runs(changed, across=True), straight_runs(changed, across=False)
+    )
+    marks = ImageChops.lighter(solid, ImageChops.subtract(changed, lines))
+    return marks.histogram()[255] >= SEND_REACTION_PIXELS
 
 
 def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:

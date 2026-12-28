@@ -25,7 +25,6 @@ from gateway.executor.actions import (
     ENDS_STEP,
     SENDS,
     one_word,
-    presses_enter,
     presses_focused,
     same_action,
     split_shortcut,
@@ -81,6 +80,7 @@ from gateway.executor.screen import (
     history_parts,
     looks_same,
     no_effect,
+    reacted_to_send,
     screen_change,
 )
 from gateway.executor.tabs import Tabs
@@ -414,6 +414,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_failure = ""
         send_needs_check = False
         send_shot = None
+        send_pixel = None
+        unseen_send = ""
+        questioned_unseen_send = False
         pattern: list[tuple[int, int, str | tuple]] = []
         click_context = None
         self.expected_clicks = ()
@@ -1710,6 +1713,44 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             for metric in self.metrics
                             if metric.action["action"] != "wait"
                         ][-1:]
+                        send_seen_late = (
+                            action["action"] == "done"
+                            and send_needs_check
+                            and reacted_to_send(
+                                ScreenSample(send_shot), ScreenSample(shot), send_pixel
+                            )
+                        )
+                        if send_seen_late:
+                            successful_actions = max(successful_actions, 1)
+                        if (
+                            action["action"] == "done"
+                            and send_needs_check
+                            and not send_seen_late
+                            and SAYS_SENT.search(
+                                SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
+                            )
+                        ):
+                            # Note (Jiaxin Deng): text typed before the send counts as a successful action, so the check
+                            # below let this claim through.
+                            if questioned_unseen_send:
+                                await accept()
+                                await self.emit(
+                                    {
+                                        "type": "done",
+                                        "status": "completed",
+                                        "answer": unseen_send,
+                                    }
+                                )
+                                return unseen_send
+                            history.append(
+                                f"done   NOT CONFIRMED: {unseen_send}. The page has not changed since you pressed Send. "
+                                "Do not press it again; write done and say that you did not see it go out"
+                            )
+                            communication_history_count += 1
+                            questioned_unseen_send = True
+                            guessed = ""
+                            last_screen_history_index = len(history) - 1
+                            break
                         if (
                             action["action"] == "done"
                             and successful_actions == 0
@@ -2052,6 +2093,20 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 dispatch_screenshots=dispatch_screenshots,
                             )
                         )
+                        sends = action["action"] == "click" and SENDS.fullmatch(
+                            one_word(action.get("element") or "")
+                        )
+                        before_send = shot
+                        if (
+                            sends
+                            and DESKTOP
+                            and not CLIENT
+                            and not moved
+                            and len(results) > communication_results
+                        ):
+                            # Note (Jiaxin Deng): the step's screenshot can be older than the draft, which would then look
+                            # like the page's answer to the press.
+                            before_send = await self.screenshot()
                         action_origin = (
                             sample
                             if MACOS and len(results) == communication_results
@@ -2141,15 +2196,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 ScreenSample(shot), ScreenSample(send_shot)
                             ):
                                 send_needs_check = False
-                            if send_needs_check and (
-                                presses_enter(action)
-                                or (
-                                    action["action"] == "click"
-                                    and SENDS.fullmatch(
-                                        one_word(action.get("element") or "")
-                                    )
-                                )
-                            ):
+                            if send_needs_check and (presses_focused(action) or sends):
                                 raise PlaywrightError(
                                     "Send was not confirmed on the page; do not retry it"
                                 )
@@ -2350,23 +2397,23 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             results.append(history[-1])
                         if (
                             status == "succeeded"
-                            and action["action"] == "click"
-                            and execution_method == "accessibility"
-                            and SENDS.fullmatch(one_word(action.get("element") or ""))
+                            and sends
+                            and execution_method in ("accessibility", "pointer")
                         ):
-                            # An accessibility press can report success without the
+                            # A press can report success without the
                             # page receiving it. Check before claiming anything about it.
                             deadline = monotonic() + 2.0
                             while True:
                                 after = await self.screenshot()
-                                if not looks_same(
-                                    ScreenSample(after), ScreenSample(shot)
-                                ):
-                                    break
-                                if monotonic() >= deadline:
+                                reacted = reacted_to_send(
+                                    ScreenSample(before_send),
+                                    ScreenSample(after),
+                                    pixel,
+                                )
+                                if reacted or monotonic() >= deadline:
                                     break
                                 await asyncio.sleep(0.05)
-                            if looks_same(ScreenSample(after), ScreenSample(shot)):
+                            if not reacted:
                                 status = "failed"
                                 message = (
                                     "没看到发出去，请核对"
@@ -2374,7 +2421,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     else "Not confirmed as sent; please check"
                                 )
                                 send_needs_check = True
-                                send_shot = shot
+                                unseen_send = message
+                                send_shot = before_send
+                                send_pixel = pixel
                                 last_failure = message
                                 history[-1] = f"{line}   FAILED: {message}"
                                 results[-1] = history[-1]
