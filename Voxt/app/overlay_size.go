@@ -226,7 +226,8 @@ type sessionOverlayLayoutInput struct {
 // sessionCardPreviewWidth is the width the transcription preview owns for the
 // answer that follows it in the same session.
 func sessionCardPreviewWidth(sessionID string, card *sessionCardViewState, memory sessionOverlayLayoutMemory) (int, bool) {
-	if card == nil || memory.LiveID != sessionID || memory.LiveWidth <= 0 {
+	if card == nil || memory.LiveID != sessionID || memory.LiveWidth < layout.AnswerW ||
+		card.Frame.W > 0 || card.SizeStep > 0 {
 		return 0, false
 	}
 	return memory.LiveWidth, true
