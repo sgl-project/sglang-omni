@@ -6,9 +6,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
+
+type resumeGateAudio struct {
+	*fakeAudio
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (a *resumeGateAudio) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+	if a.entered != nil {
+		close(a.entered)
+		a.entered = nil
+		<-a.release
+	}
+	return a.fakeAudio.Record(ctx, id, p, fn)
+}
 
 // TestSetModeRecoveryAfterVoiceMemo covers the three ways leaving a voice memo
 // can fail or succeed: the ordinary switch, system audio refusing to open, and
@@ -84,6 +101,72 @@ func TestSetModeRecoveryAfterVoiceMemo(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A mode change made while Resume opens its tracks is a recording change:
+// Resume has claimed the meeting back from Pause, so the new mode's tracks
+// must open instead of taking SetMode's paused path.
+func TestSetModeDuringResumeStartsNewModeTracks(t *testing.T) {
+	ctx := context.Background()
+	r := newCaptureRig(t)
+	mic := &resumeGateAudio{fakeAudio: newFakeAudio(nil)}
+	m := meeting.NewManager(meeting.Config{
+		Mic: mic, System: r.sys, Store: r.meetings, Dir: r.dir,
+		Now:       newFakeClock(time.Unix(1_700_000_000, 0)).Now,
+		Privacy:   func() settings.Privacy { return settings.Privacy{KeepHistory: true} },
+		FreeSpace: func(string) (int64, error) { return meeting.DiskMinStartBytes() + 1, nil },
+		Settings:  func() settings.Meeting { return settings.Meeting{NoAutoSummary: true, NoFinalPass: true} },
+	})
+	t.Cleanup(func() {
+		if mic.release != nil {
+			select {
+			case <-mic.release:
+			default:
+				close(mic.release)
+			}
+		}
+		if cur := m.Current(); cur.ID != "" && cur.State.Active() {
+			_ = m.Finish(context.Background(), cur.ID)
+		}
+	})
+	id, err := m.Start(ctx, meeting.StartRequest{Mode: meeting.ModeRecording})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	mic.entered = entered
+	mic.release = make(chan struct{})
+	resumed := make(chan error, 1)
+	go func() { resumed <- m.Resume(ctx, id) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Resume did not open its microphone")
+	}
+	if err := m.SetMode(ctx, id, meeting.ModeMeeting); err != nil {
+		t.Fatalf("SetMode while Resume opens the microphone: %v", err)
+	}
+	close(mic.release)
+	select {
+	case err = <-resumed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Resume did not finish")
+	}
+	if r.sys.running() != 1 {
+		t.Fatalf("system captures open = %d, want 1 after SetMode during Resume", r.sys.running())
+	}
+	if got := m.Current(); got.Mode != meeting.ModeMeeting || got.State != meeting.StateRecording {
+		t.Fatalf("after SetMode during Resume: mode %s, state %s; want meeting, recording", got.Mode, got.State)
+	}
+	if mic.running() != 1 {
+		t.Fatalf("microphone captures open = %d, want 1", mic.running())
+	}
+	if err != nil {
+		t.Fatalf("Resume after SetMode: %v", err)
 	}
 }
 
