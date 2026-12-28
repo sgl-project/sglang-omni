@@ -2131,6 +2131,10 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
     assert clipboard.contents() == {windows_desktop.UNICODE_TEXT: previous_bytes}
 
 
+# Note (Jiaxin Deng): the Windows module does not import elsewhere, and pytest reads the cases below on every system.
+CF_TEXT, CF_DIB, UNICODE_TEXT, CF_HDROP, CF_LOCALE = 1, 8, 13, 15, 16
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows clipboard")
 @pytest.mark.parametrize(
     "initial, expected_after",
@@ -2138,11 +2142,11 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
         pytest.param(
             {
                 2: b"opaque-hbitmap",
-                windows_desktop.CF_DIB: b"BM-fake-dib",
+                CF_DIB: b"BM-fake-dib",
                 0xC0A3: b"\x89PNG-fake",
             },
             {
-                windows_desktop.CF_DIB: b"BM-fake-dib",
+                CF_DIB: b"BM-fake-dib",
                 0xC0A3: b"\x89PNG-fake",
             },
             id="screenshot-dib-png-and-synthesized-bitmap",
@@ -2152,54 +2156,52 @@ def test_windows_type_marks_pasted_clipboard_as_unrecorded(
                 3: b"opaque-metafilepict",
                 14: b"opaque-enhmetafile",
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             {
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             id="office-copy-skips-metafiles-and-keeps-rtf-text",
         ),
         pytest.param(
-            {windows_desktop.CF_HDROP: b"DROPFILES-fake C:\\report.docx\x00\x00"},
-            {windows_desktop.CF_HDROP: b"DROPFILES-fake C:\\report.docx\x00\x00"},
+            {CF_HDROP: b"DROPFILES-fake C:\\report.docx\x00\x00"},
+            {CF_HDROP: b"DROPFILES-fake C:\\report.docx\x00\x00"},
             id="explorer-file-list",
         ),
         pytest.param(
             {
                 0xC0A1: b"Version:0.9 <b>bold</b>",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
-                windows_desktop.CF_TEXT: b"bold\x00",
-                windows_desktop.CF_LOCALE: b"\x09\x04\x00\x00",
+                UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                CF_TEXT: b"bold\x00",
+                CF_LOCALE: b"\x09\x04\x00\x00",
             },
             {
                 0xC0A1: b"Version:0.9 <b>bold</b>",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
-                windows_desktop.CF_TEXT: b"bold\x00",
-                windows_desktop.CF_LOCALE: b"\x09\x04\x00\x00",
+                UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                CF_TEXT: b"bold\x00",
+                CF_LOCALE: b"\x09\x04\x00\x00",
             },
             id="browser-html-and-text",
         ),
         pytest.param(
             {
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             {
                 0xC0A2: b"{\\rtf1 {\\b bold}}",
-                windows_desktop.UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
+                UNICODE_TEXT: "bold".encode("utf-16-le") + b"\x00\x00",
             },
             id="word-rtf-and-text",
         ),
         pytest.param(
             {
-                windows_desktop.UNICODE_TEXT: "secret".encode("utf-16-le")
-                + b"\x00\x00",
+                UNICODE_TEXT: "secret".encode("utf-16-le") + b"\x00\x00",
                 0xC0A4: b"\x00\x00\x00\x00",
             },
             {
-                windows_desktop.UNICODE_TEXT: "secret".encode("utf-16-le")
-                + b"\x00\x00",
+                UNICODE_TEXT: "secret".encode("utf-16-le") + b"\x00\x00",
                 0xC0A4: b"\x00\x00\x00\x00",
             },
             id="protected-text-with-dword-marker",
