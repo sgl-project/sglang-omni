@@ -6643,6 +6643,55 @@ def test_spec_overlap_orders_launch_consumption_and_shared_reads(
 
 
 @pytest.mark.parametrize(
+    "early_prefill, drain_minimum",
+    [(False, 1), (True, 1), (False, 2)],
+    ids=["overlap", "early-prefill", "drain-small-prefill"],
+)
+def test_spec_overlap_releases_consumed_batches_before_idle(
+    monkeypatch: pytest.MonkeyPatch,
+    spec_overlap_scheduler: OmniScheduler,
+    early_prefill: bool,
+    drain_minimum: int,
+) -> None:
+    """Consumed prefill and synchronous decode snapshots and results stayed live while idle."""
+    monkeypatch.setenv("SGLANG_DISABLE_OVERLAP_AFTER_PREFILL", str(int(early_prefill)))
+    scheduler = spec_overlap_scheduler
+    scheduler.prefill_drain_below_batch_size = drain_minimum
+    scheduler.async_decode_min_batch_size = 2
+    request = multimodal_prefill_request("release", [1])
+    batches = [
+        ScheduleBatch(
+            reqs=[request],
+            forward_mode=mode,
+            spec_algorithm=SpeculativeAlgorithm.DFLASH,
+            forward_iter=index,
+        )
+        for index, mode in enumerate([ForwardMode.EXTEND, ForwardMode.DECODE])
+    ]
+    snapshots: list[weakref.ReferenceType[ScheduleBatch]] = []
+    results: list[weakref.ReferenceType[GenerationBatchResult]] = []
+
+    def consume(batch: ScheduleBatch, result: GenerationBatchResult) -> None:
+        assert result.next_token_ids.item() == batch.forward_iter == len(results)
+        snapshots.append(weakref.ref(batch))
+        results.append(weakref.ref(result))
+
+    def idle() -> None:
+        assert len(results) == 2
+        assert all(snapshot() is None for snapshot in snapshots)
+        assert all(result() is None for result in results)
+        scheduler.running = False
+
+    scheduler.get_next_batch_to_run = iter([*batches, None]).__next__
+    scheduler.run_batch = lambda batch: GenerationBatchResult(
+        next_token_ids=torch.tensor([batch.forward_iter])
+    )
+    scheduler.process_batch_result = consume
+    scheduler.sleep_during_idle = idle
+    scheduler.event_loop_spec_overlap()
+
+
+@pytest.mark.parametrize(
     "min_batch_size, expected",
     [
         (
