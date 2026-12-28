@@ -218,6 +218,15 @@ func TestRetry(t *testing.T) {
 			t.Errorf("requests %+v", reqs)
 		}
 	})
+	t.Run("no speech heard: the model gets the whole recording", func(t *testing.T) {
+		file := &fakeFile{text: "hello"}
+		h, e := retryHarness(t, file, &fakeLLM{text: "Hello."}, false)
+		h.vadModel = &fakeVAD{speaks: func(int) bool { return false }}
+		out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
+		if err != nil || out.Result != "Hello." || file.calls != 1 || out.SentMS == 0 {
+			t.Fatalf("entry %+v, %d uploads, %v", out, file.calls, err)
+		}
+	})
 	t.Run("the new answer's title replaces the old one", func(t *testing.T) {
 		model := &fakeLLM{text: `{"title": "Polite decline", "content": "Thanks, but no."}`}
 		h, e := retryHarness(t, &fakeFile{text: "decline politely"}, model, false)

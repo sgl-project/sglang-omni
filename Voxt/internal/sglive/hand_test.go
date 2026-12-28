@@ -9,6 +9,7 @@ import (
 
 // slowScreen types until the test says what that came to.
 type slowScreen struct {
+	Screen  // no looks and clicks
 	started chan context.Context
 	result  chan Result
 }
@@ -18,6 +19,11 @@ func (s slowScreen) Type(ctx context.Context, _ string) Result {
 	return <-s.result
 }
 
+// quickScreen types at once.
+type quickScreen struct{ Screen }
+
+func (quickScreen) Type(context.Context, string) Result { return Result{Result: Done} }
+
 func typing(request string) Event {
 	return Event{Request: request, Name: "act", Arguments: Act{Action: "type", Text: "今天天气不错"}}
 }
@@ -26,6 +32,8 @@ func typing(request string) Event {
 func TestHandRefuses(t *testing.T) {
 	long := typing("a")
 	long.Arguments.Text = strings.Repeat("天", maxTyped+1)
+	planned := typing("a")
+	planned.Arguments.View = "v1"
 	for name, tc := range map[string]struct {
 		before func(*Hand)
 		call   Event
@@ -35,8 +43,11 @@ func TestHandRefuses(t *testing.T) {
 		"a stopped request":     {(*Hand).Stop, typing("a"), "stopped"},
 		"an ended request":      {func(h *Hand) { h.Ended("a") }, typing("a"), "stopped"},
 		"while the user speaks": {func(h *Hand) { h.Composing(true) }, typing("a"), "user_spoke"},
-		"another action":        {func(*Hand) {}, Event{Request: "a", Name: "act", Arguments: Act{Action: "click"}}, ""},
+		"while words come":      {func(h *Hand) { h.Coming("b") }, typing("a"), "user_spoke"},
+		"more words come":       {func(h *Hand) { h.Coming("b"); h.Coming("c"); h.Heard("b") }, typing("a"), "user_spoke"},
+		"another action":        {func(*Hand) {}, Event{Request: "a", Name: "act", Arguments: Act{Action: "scroll"}}, ""},
 		"too much text":         {func(*Hand) {}, long, ""},
+		"text for a look":       {func(*Hand) {}, planned, ""},
 	} {
 		var h Hand
 		h.Begin("a", nil) // a call that gets through panics
@@ -54,10 +65,35 @@ func TestHandRefuses(t *testing.T) {
 	}
 }
 
+// Words on their way hold the requests before them until the gateway has them,
+// or they never got there.
+func TestHandGoesOnAfterTheWords(t *testing.T) {
+	for name, tc := range map[string]struct {
+		request string
+		after   func(*Hand)
+	}{
+		"the gateway has them":  {"a", func(h *Hand) { h.Heard("b") }},
+		"they were not sent":    {"a", func(h *Hand) { h.Ended("b") }},
+		"their own request":     {"b", func(*Hand) {}},
+		"a stop, then the next": {"b", func(h *Hand) { h.Stop(); h.Begin("b", quickScreen{}) }},
+	} {
+		var h Hand
+		h.Begin("a", quickScreen{})
+		h.Begin("b", quickScreen{})
+		h.Coming("b")
+		tc.after(&h)
+		replies := make(chan any)
+		h.Call(typing(tc.request), func(output any) { replies <- output })
+		if got := (<-replies).(Result); got.Result != Done {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
 // A new request waits for an act that was cancelled but still checks its paste.
 func TestHandWaitsForACancelledAct(t *testing.T) {
 	var h Hand
-	screen := slowScreen{make(chan context.Context), make(chan Result)}
+	screen := slowScreen{started: make(chan context.Context), result: make(chan Result)}
 	first, second, third := make(chan any, 1), make(chan any, 1), make(chan any, 1)
 	h.Begin("a", screen)
 	h.Call(typing("a"), func(output any) { first <- output })
@@ -103,10 +139,12 @@ func TestHandCancels(t *testing.T) {
 		"a stop during the paste": {(*Hand).Stop, Unsure, Result{Result: Unsure}},
 		"the request ended":       {func(h *Hand) { h.Ended("a") }, ViewChanged, refusedFor(errStopped)},
 		"the user spoke":          {func(h *Hand) { h.Composing(true) }, Failed, refusedFor(errUserSpoke)},
+		"its follow-up comes":     {func(h *Hand) { h.Coming("b") }, Failed, refusedFor(errUserSpoke)},
+		"its own words come":      {func(h *Hand) { h.Coming("a") }, Failed, Result{Result: Failed}},
 		"another request ended":   {func(h *Hand) { h.Ended("b") }, Failed, Result{Result: Failed}},
 	} {
 		var h Hand
-		screen := slowScreen{make(chan context.Context), make(chan Result)}
+		screen := slowScreen{started: make(chan context.Context), result: make(chan Result)}
 		h.Begin("a", screen)
 		replies := make(chan any)
 		reply := func(output any) { replies <- output }

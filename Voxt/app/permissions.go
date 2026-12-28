@@ -7,8 +7,7 @@ package main
 // are VoxtNew's. Speech Recognition is System dictation's, which the
 // helper runs too. Before the helper is ready they are read here
 // (internal/permission). The section reads
-// them again when it opens, when VoxtNew comes to the front and with
-// Check again. Browser addresses are read through Accessibility only, so
+// them again when it opens and when VoxtNew comes to the front. Browser addresses are read through Accessibility only, so
 // there is no Automation permission to ask for.
 
 import (
@@ -20,7 +19,6 @@ import (
 type permissionsActions interface {
 	askRequired()
 	requestPermission(which string)
-	checkPermissionsAgain()
 	privacyActions
 }
 
@@ -29,67 +27,60 @@ type privacyActions interface {
 }
 
 // permissionsSettings is the Permissions section of the settings dialog.
-// The dialog is too narrow for a row's status and buttons beside its name,
-// so they go under it on every row, not only on rows that happen to wrap.
 func permissionsSettings(c *ui.Context, state permissionsViewState, actions permissionsActions) {
-	permissionRows(c, state, actions, settingRowUnder)
+	permissionRows(c, state, actions, settingRow)
 }
 
 // permissionRows lists the permissions, each a row made by row.
 func permissionRows(c *ui.Context, state permissionsViewState, actions permissionsActions, row func(c *ui.Context, key, title, desc string, control func())) {
-	t := c.Theme()
 	if state.AskRequired {
-		ui.Row(c).Children(func() {
-			if ui.Button(c.Key("perm-ask-required"), i18n.T("Ask for the required permissions")).Tooltip(i18n.Platform("macOS asks for each in turn: the microphone, then Accessibility.", "Windows asks for the microphone the first time you record.")).Clicked() {
+		pageNotice(c, "perm-ask", noticeWarn, i18n.T("Voxt needs two permissions"), i18n.T("One to hear you, one to type for you"), func() {
+			if ui.Button(c.Key("perm-ask-required"), i18n.T("Allow…")).Label(i18n.T("Ask for the required permissions")).Clicked() {
 				actions.askRequired()
 			}
 		})
 	}
-	sectionTitle(c, i18n.T("Required"))
-
-	row(c, "perm-mic", i18n.T("Microphone"), "", func() {
-		permissionBadge(c, state.Microphone)
-		if state.Microphone.Ask {
-			if ghostButton(c.Key("perm-mic-ask"), i18n.T("Ask")).Clicked() {
-				actions.requestPermission(state.Microphone.PermissionID)
-			}
-		}
-		permissionOpen(c, "perm-mic-open", state.Microphone, actions)
+	settingGroup(c, i18n.T("Needed"), func() {
+		row(c, "perm-mic", i18n.T("Microphone"), i18n.T("To hear you"), func() {
+			permissionBadge(c, state.Microphone)
+			permissionOpen(c, "perm-mic-open", state.Microphone, actions)
+		})
+		row(c, "perm-access", i18n.T("Accessibility"), i18n.T("To type, read selected text and use single-key shortcuts"), func() {
+			permissionBadge(c, state.Accessibility)
+			permissionOpen(c, "perm-access-open", state.Accessibility, actions)
+		})
 	})
-	row(c, "perm-access", i18n.T("Accessibility"), i18n.T("Lets Voxt type results, read the selected text and the browser tab's address, and use single keys like Right ⌥ as shortcuts."), func() {
-		permissionBadge(c, state.Accessibility)
-		if state.Accessibility.Ask {
-			if ghostButton(c.Key("perm-access-ask"), i18n.T("Ask")).Tooltip(i18n.T("Adds Voxt to the list in System Settings")).Clicked() {
-				actions.requestPermission(state.Accessibility.PermissionID)
+	settingGroup(c, i18n.T("For some features"), func() {
+		row(c, "perm-system-audio", i18n.T("System audio recording"), i18n.Platform("Meetings, to hear the other side", "Meetings, to hear the other side. Windows needs no permission"), func() {
+			// macOS has no public read for this permission.
+			permissionBadge(c, state.SystemAudio)
+			if state.SystemAudio.Ask {
+				if ghostButton(c.Key("perm-system-audio-ask"), i18n.T("Allow…")).Clicked() {
+					actions.requestPermission(state.SystemAudio.PermissionID)
+				}
 			}
+			permissionOpen(c, "perm-system-audio-open", state.SystemAudio, actions)
+		})
+		if screen := state.ScreenRecording; screen != nil {
+			row(c, "perm-screen", i18n.T("Screen recording"), i18n.T("Only to send a screenshot with a request"), func() {
+				permissionBadge(c, *screen)
+				if screen.Ask {
+					if ghostButton(c.Key("perm-screen-ask"), i18n.T("Allow…")).Clicked() {
+						actions.requestPermission(screen.PermissionID)
+						actions.openPrivacy(c.Services(), screen.SettingsURL)
+					}
+				}
+			})
 		}
-		permissionOpen(c, "perm-access-open", state.Accessibility, actions)
-	})
-	sectionTitle(c, i18n.T("Optional"))
-	row(c, "perm-system-audio", i18n.T("System audio recording"), i18n.Platform("Lets Voxt record sound from other apps during a meeting. macOS asks the first time a meeting records system audio.", "Lets Voxt record sound from other apps during a meeting. No permission is needed on Windows."), func() {
-		// macOS has no public read for this permission.
-		permissionBadge(c, state.SystemAudio)
-		if state.SystemAudio.Ask {
-			if ghostButton(c.Key("perm-system-audio-ask"), i18n.T("Ask")).Tooltip(i18n.T("Adds Voxt to the list in System Settings")).Clicked() {
-				actions.requestPermission(state.SystemAudio.PermissionID)
+		row(c, "perm-speech", i18n.T("Speech recognition"), i18n.T("Only for Mac dictation"), func() {
+			permissionBadge(c, state.SpeechRecognition)
+			if state.SpeechRecognition.Ask {
+				if ghostButton(c.Key("perm-speech-ask"), i18n.T("Allow…")).Clicked() {
+					actions.requestPermission(state.SpeechRecognition.PermissionID)
+				}
 			}
-		}
-		permissionOpen(c, "perm-system-audio-open", state.SystemAudio, actions)
-	})
-	row(c, "perm-speech", i18n.T("Speech Recognition"), i18n.T("Needed only for System dictation."), func() {
-		permissionBadge(c, state.SpeechRecognition)
-		if state.SpeechRecognition.Ask {
-			if ghostButton(c.Key("perm-speech-ask"), i18n.T("Ask")).Clicked() {
-				actions.requestPermission(state.SpeechRecognition.PermissionID)
-			}
-		}
-		permissionOpen(c, "perm-speech-open", state.SpeechRecognition, actions)
-	})
-	ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Margin(px(t, sp2), 0, 0, 0).Children(func() {
-		if secondaryIconButton(c.Key("perm-recheck"), icons.Refresh, i18n.T("Check again")).Label(i18n.T("Check again")).Clicked() {
-			actions.checkPermissionsAgain()
-		}
-		infoTip(c.Key("perm-note"), i18n.T("After changing a permission, you may need to reopen Voxt."))
+			permissionOpen(c, "perm-speech-open", state.SpeechRecognition, actions)
+		})
 	})
 }
 

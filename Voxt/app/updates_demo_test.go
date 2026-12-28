@@ -15,9 +15,9 @@ func TestUpdatesDemoActionControls(t *testing.T) {
 		want    []string
 		check   func(*testing.T, *meetingDemoHost)
 	}{
-		{name: "check", fixture: "en/updates-about-normal", steps: historySteps("Check for Updates…"), want: []string{"checkForUpdates"}},
-		{name: "restart", fixture: "en/updates-about-installed", steps: historySteps("Restart Voxt"), want: []string{"relaunch"}},
-		{name: "automatic checks", fixture: "en/updates-about-normal", steps: historySteps("Check for updates automatically"), want: []string{"setAutoCheck false"}},
+		{name: "check", fixture: "en/updates-about-normal", steps: historySteps("Check now"), want: []string{"checkForUpdates"}},
+		{name: "restart", fixture: "en/updates-about-installed", steps: historySteps("Restart to update"), want: []string{"relaunch"}},
+		{name: "automatic checks", fixture: "en/updates-about-normal", steps: historySteps("Check for updates every day"), want: []string{"setAutoCheck false"}},
 		{name: "automatic install", fixture: "en/updates-about-normal", steps: historySteps("Install updates without asking"), want: []string{"setAutoInstall true"}},
 		{name: "automatic install disabled", fixture: "en/updates-about-autocheck-off", steps: []historyDemoStep{{label: "Install updates without asking", click: true}}, check: func(t *testing.T, host *meetingDemoHost) {
 			if !host.updatesUI.autoInstall {

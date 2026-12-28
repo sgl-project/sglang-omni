@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -54,6 +55,16 @@ def stream_token_id(data: int | HasItem) -> int:
     return int(data.item())
 
 
+def record_bounded(seen: OrderedDict[str, None], request_id: str) -> None:
+    seen[request_id] = None
+    seen.move_to_end(request_id)
+    if len(seen) > DONE_SEEN_MAX:
+        for _ in range(len(seen) - DONE_SEEN_EVICT_TO):
+            seen.popitem(last=False)
+    else:
+        pass
+
+
 class StreamingDetokenizeScheduler:
     """Stream-aware decode stage. build_result owns the model-specific final dict."""
 
@@ -71,20 +82,51 @@ class StreamingDetokenizeScheduler:
         self.eos_token_id = eos_token_id
         self.build_result = build_result
         self.stage_name = stage_name
+        self.state_lock = threading.Lock()
         self.is_running = False
+        self.stopped = False
         self.request_states: dict[str, RequestState] = {}
         self.done_seen: OrderedDict[str, None] = OrderedDict()
+        self.aborted_seen: OrderedDict[str, None] = OrderedDict()
+        self.in_flight_request_id: str | None = None
+        self.in_flight_aborted = False
 
     def warm_up_serving_thread(self) -> None:
         pass
 
+    def is_aborted_locked(self, request_id: str) -> bool:
+        return request_id in self.aborted_seen or (
+            self.in_flight_request_id == request_id and self.in_flight_aborted
+        )
+
     def start(self) -> None:
-        self.is_running = True
-        while self.is_running:
+        with self.state_lock:
+            if self.stopped:
+                return
+            else:
+                pass
+            self.is_running = True
+        while True:
+            with self.state_lock:
+                if not self.is_running:
+                    return
+                else:
+                    pass
             try:
                 msg = self.inbox.get(timeout=0.1)
             except queue.Empty:
                 continue
+            if msg.type == "wakeup":
+                continue
+            else:
+                pass
+            with self.state_lock:
+                if msg.request_id in self.aborted_seen:
+                    continue
+                else:
+                    pass
+                self.in_flight_request_id = msg.request_id
+                self.in_flight_aborted = False
             try:
                 if msg.type == "new_request":
                     self.on_new_request(msg.request_id, msg.data)
@@ -99,21 +141,42 @@ class StreamingDetokenizeScheduler:
                 logger.exception(
                     f"StreamingDetokenizeScheduler failed request {msg.request_id}"
                 )
-                self.abort(msg.request_id)
-                self.outbox.put(
-                    OutgoingMessage(
-                        request_id=msg.request_id,
-                        type="error",
-                        data=exc,
-                    )
-                )
+                with self.state_lock:
+                    was_aborted = self.is_aborted_locked(msg.request_id)
+                    self.record_abort_locked(msg.request_id)
+                    if not was_aborted:
+                        self.outbox.put(
+                            OutgoingMessage(
+                                request_id=msg.request_id,
+                                type="error",
+                                data=exc,
+                            )
+                        )
+                    else:
+                        pass
+            finally:
+                with self.state_lock:
+                    self.in_flight_request_id = None
+                    self.in_flight_aborted = False
 
     def stop(self) -> None:
-        self.is_running = False
+        with self.state_lock:
+            self.stopped = True
+            self.is_running = False
+        self.inbox.put(IncomingMessage(request_id="", type="wakeup"))
 
-    def abort(self, request_id: str) -> None:
+    def record_abort_locked(self, request_id: str) -> None:
+        if self.in_flight_request_id == request_id:
+            self.in_flight_aborted = True
+        else:
+            pass
         self.request_states.pop(request_id, None)
         self.done_seen.pop(request_id, None)
+        record_bounded(self.aborted_seen, request_id)
+
+    def abort(self, request_id: str) -> None:
+        with self.state_lock:
+            self.record_abort_locked(request_id)
 
     def ensure_request_state(self, request_id: str) -> RequestState:
         request_state = self.request_states.get(request_id)
@@ -140,71 +203,99 @@ class StreamingDetokenizeScheduler:
         )
 
     def on_stream_chunk(self, request_id: str, chunk: StreamChunk) -> None:
-        request_state = self.ensure_request_state(request_id)
-        request_state.pending_tokens.append(stream_token_id(chunk.data))
-        candidate = self.tokenizer.decode(
-            request_state.pending_tokens, skip_special_tokens=True
-        )
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+        token_id = stream_token_id(chunk.data)
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            request_state = self.ensure_request_state(request_id)
+            request_state.pending_tokens.append(token_id)
+            tokens_to_decode = list(request_state.pending_tokens)
+        candidate = self.tokenizer.decode(tokens_to_decode, skip_special_tokens=True)
         # note (ratish): emitted tokens leave pending_tokens, so an incomplete UTF-8
         # sequence can only end the candidate; a literal U+FFFD before it streams.
         if candidate.endswith("\ufffd"):
             return
         else:
             pass
-        request_state.pending_tokens.clear()
-        if candidate:
-            self.emit_text_delta(request_id, candidate)
-        else:
-            pass
-
-    def on_stream_done(self, request_id: str) -> None:
-        request_state = self.request_states.get(request_id)
-        if request_state is None:
-            self.done_seen[request_id] = None
-            overflow = len(self.done_seen) - DONE_SEEN_MAX
-            if overflow > 0:
-                for _ in range(len(self.done_seen) - DONE_SEEN_EVICT_TO):
-                    self.done_seen.popitem(last=False)
+        with self.state_lock:
+            if (
+                self.is_aborted_locked(request_id)
+                or self.request_states.get(request_id) is not request_state
+            ):
+                return
             else:
                 pass
-            return
-        else:
-            pass
-        request_state.done = True
-        if request_state.payload is not None:
+            request_state.pending_tokens.clear()
+            if candidate:
+                self.emit_text_delta(request_id, candidate)
+            else:
+                pass
+
+    def on_stream_done(self, request_id: str) -> None:
+        should_finalize = False
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            request_state = self.request_states.get(request_id)
+            if request_state is None:
+                record_bounded(self.done_seen, request_id)
+                return
+            else:
+                pass
+            request_state.done = True
+            should_finalize = request_state.payload is not None
+        if should_finalize:
             self.finalize(request_id)
         else:
             pass
 
     def on_new_request(self, request_id: str, payload: StagePayload) -> None:
-        request_state = self.ensure_request_state(request_id)
-        request_state.payload = payload
-        if request_id in self.done_seen:
-            request_state.done = True
-            self.done_seen.pop(request_id, None)
-        else:
-            pass
-        is_streaming = bool((payload.request.params or {}).get("stream", False))
-        if request_state.done or not is_streaming:
+        should_finalize = False
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            request_state = self.ensure_request_state(request_id)
+            request_state.payload = payload
+            if request_id in self.done_seen:
+                request_state.done = True
+                self.done_seen.pop(request_id, None)
+            else:
+                pass
+            is_streaming = bool((payload.request.params or {}).get("stream", False))
+            should_finalize = request_state.done or not is_streaming
+        if should_finalize:
             self.finalize(request_id)
         else:
             pass
 
     def finalize(self, request_id: str) -> None:
-        request_state = self.request_states.pop(request_id, None)
-        self.done_seen.pop(request_id, None)
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            request_state = self.request_states.pop(request_id, None)
+            self.done_seen.pop(request_id, None)
         if request_state is None or request_state.payload is None:
             return
         else:
             pass
+        leftover = ""
         if request_state.pending_tokens:
             leftover = self.tokenizer.decode(
                 request_state.pending_tokens, skip_special_tokens=True
             )
-            if leftover:
-                self.emit_text_delta(request_id, leftover)
-            else:
-                pass
         else:
             pass
         is_streaming = bool(
@@ -213,10 +304,19 @@ class StreamingDetokenizeScheduler:
         request_state.payload.data = self.build_result(
             request_state.payload, is_streaming
         )
-        self.outbox.put(
-            OutgoingMessage(
-                request_id=request_id,
-                type="result",
-                data=request_state.payload,
+        with self.state_lock:
+            if self.is_aborted_locked(request_id):
+                return
+            else:
+                pass
+            if leftover:
+                self.emit_text_delta(request_id, leftover)
+            else:
+                pass
+            self.outbox.put(
+                OutgoingMessage(
+                    request_id=request_id,
+                    type="result",
+                    data=request_state.payload,
+                )
             )
-        )

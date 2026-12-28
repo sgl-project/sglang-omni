@@ -23,13 +23,15 @@ PCM_BIT_DEPTH = 16
 PCM_BYTES_PER_SAMPLE = 2
 STREAM_CHUNK_BYTES = 4096
 TTS_API_KEY_ENV_VAR = "TTS_API_KEY"
+# The speaker holds about 0.2 s, so a reply is heard a little longer than the gateway estimates.
+PLAYBACK_TAIL_SECONDS = 0.3
 ESTIMATED_CJK_CHARS_PER_SECOND = 4.5  # conversational Mandarin speaking rate
 ESTIMATED_LATIN_CHARS_PER_SECOND = 14.0  # conversational English speaking rate
 CJK_CHARACTER = re.compile(r"[\u4e00-\u9fff]")
 ASCII_ALPHANUMERIC = string.ascii_letters + string.digits
 FAILURE_DONE_ANSWERS: frozenset[str] = frozenset(
     {
-        "The model wrote no command for this request.",
+        "The model gave no usable step. Say it again, or choose another model.",
         "The action limit was reached before the task was completed.",
         "The model stopped without completing the task.",
     }
@@ -56,7 +58,7 @@ class SpeechPlaybackState:
     sample_rate_hz: int = DEFAULT_SAMPLE_RATE_HZ
     channel_count: int = DEFAULT_CHANNEL_COUNT
     streamed_seconds: float = 0.0
-    first_audio_monotonic_seconds: float | None = None
+    playback_origin_seconds: float | None = None
     is_stream_complete: bool = False
     is_interruption_recorded: bool = False
 
@@ -133,7 +135,8 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     elif event_type == "assistant_message":
         kind, message = event.get("kind"), event.get("text")
         text = message.strip() if isinstance(message, str) else ""
-        if not text or kind not in ("question", "progress"):
+        # The task can ask for confirmation next. A spoken side answer like "yes" could be heard as consent.
+        if event.get("side_answer") or not text or kind not in ("question", "progress"):
             return None
         else:
             return kind, text
@@ -232,21 +235,37 @@ class SpeechSynthesizer:
         self.next_speech_id: int = 0
         self.active_state: SpeechPlaybackState | None = None
         self.active_task: asyncio.Task[None] | None = None
-        self.cancel_generation: int = 0
+        self.speech_generation: int = 0
         self.speech_lock: asyncio.Lock = asyncio.Lock()
+
+    def audible_speech_id(self) -> int | None:
+        """The reply whose sound the microphone may be picking up now."""
+        state = self.active_state
+        if state is None or state.playback_origin_seconds is None:
+            return None
+        else:
+            elapsed_seconds = self.clock() - state.playback_origin_seconds
+            is_audible = (
+                elapsed_seconds < state.streamed_seconds + PLAYBACK_TAIL_SECONDS
+            )
+            return state.speech_id if is_audible else None
 
     async def speak(self, text: str, kind: SpeechKind) -> int | None:
         text = text.strip()
         if not text:
             return None
         else:
-            started_generation = self.cancel_generation
+            self.speech_generation += 1
+            started_generation = self.speech_generation
             async with self.speech_lock:
                 await self.cancel_locked(
-                    "superseded", emit_stop=True, record_interruption=False
+                    "superseded",
+                    emit_stop=True,
+                    record_interruption=False,
+                    stop_queued_audio=True,
                 )
-                # Note (sglive): a barge-in or stop that arrived while superseding wins over the new reply.
-                if self.cancel_generation != started_generation:
+                # A newer reply, barge-in or stop can arrive while we wait for the previous audio to stop.
+                if self.speech_generation != started_generation:
                     return None
                 else:
                     self.next_speech_id += 1
@@ -280,12 +299,17 @@ class SpeechSynthesizer:
                     aligned_bytes = len(pcm) - len(pcm) % frame_bytes
                     remainder = pcm[aligned_bytes:]
                     for offset in range(0, aligned_bytes, chunk_bytes):
+                        now_seconds = self.clock()
                         if self.active_state is not state:
                             return
-                        elif state.first_audio_monotonic_seconds is None:
-                            state.first_audio_monotonic_seconds = self.clock()
+                        elif state.playback_origin_seconds is None:
+                            state.playback_origin_seconds = now_seconds
                         else:
-                            pass
+                            # Note (sglive): the browser cannot play through a gap after its queued audio runs out.
+                            state.playback_origin_seconds = max(
+                                state.playback_origin_seconds,
+                                now_seconds - state.streamed_seconds,
+                            )
                         payload = pcm[offset : min(offset + chunk_bytes, aligned_bytes)]
                         streamed_frames += len(payload) // frame_bytes
                         state.streamed_seconds = streamed_frames / sample_rate_hz
@@ -315,7 +339,8 @@ class SpeechSynthesizer:
             logger.warning(
                 f"TTS request failed for speech_id={state.speech_id}: {error}"
             )
-            if self.active_state is state:
+            # The browser can still be playing audio queued before the failure.
+            if self.active_state is state and not state.streamed_seconds:
                 self.active_state = None
                 self.active_task = None
             else:
@@ -327,14 +352,16 @@ class SpeechSynthesizer:
         *,
         emit_stop: bool = True,
         record_interruption: bool = True,
+        stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         """Serialize starts and stops so a barge-in during supersession also stops the replacement."""
-        self.cancel_generation += 1
+        self.speech_generation += 1
         async with self.speech_lock:
             return await self.cancel_locked(
                 reason,
                 emit_stop=emit_stop,
                 record_interruption=record_interruption,
+                stop_queued_audio=stop_queued_audio,
             )
 
     async def cancel_locked(
@@ -343,6 +370,7 @@ class SpeechSynthesizer:
         *,
         emit_stop: bool,
         record_interruption: bool,
+        stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         state, task = self.active_state, self.active_task
         if state is None:
@@ -351,8 +379,8 @@ class SpeechSynthesizer:
             was_streaming = task is not None and not task.done()
             elapsed_seconds = (
                 0.0
-                if state.first_audio_monotonic_seconds is None
-                else max(0.0, self.clock() - state.first_audio_monotonic_seconds)
+                if state.playback_origin_seconds is None
+                else max(0.0, self.clock() - state.playback_origin_seconds)
             )
             is_still_playing = was_streaming or (
                 state.streamed_seconds > 0.0
@@ -366,12 +394,17 @@ class SpeechSynthesizer:
             await asyncio.gather(task, return_exceptions=True)
         else:
             pass
-        if not is_still_playing:
-            return None
-        elif emit_stop:
+        # Note (Zihao Wang): Browser delivery can lag the playback estimate, so a stop need not imply an interruption in memory.
+        if emit_stop and (
+            is_still_playing or (stop_queued_audio and state.streamed_seconds > 0.0)
+        ):
             await self.broadcast(
                 {"type": "tts_stop", "speech_id": state.speech_id, "reason": reason}
             )
+        else:
+            pass
+        if not is_still_playing:
+            return None
         else:
             pass
 

@@ -6,6 +6,19 @@ import re
 
 from gateway.session.options import VOCABULARY
 
+# A recognizer, or a user who reads Traditional Chinese, writes these phrases in the other script. One character stands for
+# one, so that offsets in the copy still index the original.
+TO_SIMPLIFIED = str.maketrans(
+    "來別動點聽開進結關閉記筆寫錄謝請幫現煩畢確認發換個務對夠趕緊馬兩們倆誒唄銷輸車選餵録繼續剛",
+    "来别动点听开进结关闭记笔写录谢请帮现烦毕确认发换个务对够赶紧马两们俩诶呗销输车选喂录继续刚",
+)
+
+
+def in_simplified(text: str) -> str:
+    """A copy to match the phrases of this module on. What is typed or sent to a model stays as it was said."""
+    return text.translate(TO_SIMPLIFIED)
+
+
 STOP_WORDS = re.compile(
     r"^\W*(?:(?:停|停下|停住|停止|别动|等等|等一下|stop|halt)\W*)+$|急停|停下来|(?a:\bstop (?:it|now)\b)",
     re.IGNORECASE,
@@ -13,7 +26,7 @@ STOP_WORDS = re.compile(
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
 STOP_SENTENCE = re.compile(
-    r"(?:(?:ok(?:ay)?|please|hey|so|now|no|好了?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
+    r"(?:(?:ok(?:ay)?|please|hey|so|now|no|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
     r"(?:stop(?: (?:playing|doing (?:that|it)|that|everything|the game)(?: for me)?)?"
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
@@ -24,12 +37,28 @@ STOP_SENTENCE = re.compile(
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
 # "打开第一首歌。听一下。" ends in a real request.
 MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
+MIC_CHECK = re.compile(
+    r"\s*(?:(?P<name>s\.?[ \t]*g\.?[ \t]*live|小助手)[\s,，、。.!！:：]*)?"
+    r"(?:(?P<chinese>你?(?:还?在|(?:能|可以)?听得?[到见]"
+    r"(?:我(?:说话|讲话|的声音)?了?|(?P<followup>了))?)吗)"
+    r"|can you hear (?:me|my voice)|is my mic(?:rophone)? working|are you (?:still )?there)[\s?？。.!！]*",
+    re.IGNORECASE,
+)
 YES_WORD = (
     r"(?:确认(?:发送)?|确定|是的|好的|ok(?:ay)?|yes(?:,? send it)?|confirm|go ahead)"
 )
 # note (Wilson Zheng): people say yes twice, as in "Yes. Go ahead."; any other word, or a comma at the end, still declines.
 YES_WORDS = re.compile(
     rf"\s*{YES_WORD}(?:[\s，,。.!！]*{YES_WORD})*[\s。.!！]*", re.IGNORECASE
+)
+# Note (Jiaxin Deng): ASR writes the question "都确认？" as "都确认。", so short words like these approve nothing.
+APPROVES_ALL = re.compile(
+    r"[\s，,。.!！]*(?:(?:好的?|嗯|行|可以|请|ok(?:ay)?|yes)[\s，,。.!！]*)?(?:(?:后面|接下来|之后|以后|剩下)的?[\s，,。.!！]*)?"
+    r"(?:我(?:都|全部|全都)(?:确认|批准|允许|同意)|我(?:确认|批准|允许|同意)(?:一切|全部|所有)(?:操作)?"
+    r"|(?:都)?(?:不用|不要|别)(?:再?问我|再(?:找|让|跟)我确认)"
+    r"|I (?:approve|confirm) (?:all|everything)(?: of (?:it|them))?|(?:do not|don['’]t) ask(?: me)?(?: again)?)"
+    r"(?:了|吧|啦)*[\s，,。.!！]*",
+    re.IGNORECASE,
 )
 QUESTION_FILLER = re.compile(
     r"[\s，,。.!！？?；;:：]*(?:(?:嗯+|呃+|啊+|那个|uh+|um+|hmm+)[\s，,。.!！？?；;:：]*)+",
@@ -41,6 +70,11 @@ QUESTION_REPLACEMENT = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 DICTATION_NAMES = r"(?:记笔记|做笔记|听写|口述|记录)(?:模式)?"
+# A sentence with one of these that is not one of the exact phrases below goes to the router model, so a new wording does
+# not need a new pattern. 记录 is left out: it is too common in ordinary text.
+DICTATION_MENTION = re.compile(
+    r"\bdictat(?:ion|ing)\b|记笔记|做笔记|听写|口述", re.IGNORECASE | re.ASCII
+)
 DICTATION_SPACE = r"[^\S\r\n]+"
 DICTATION_PAUSE = r"[ \t,，]+"
 # Spoken particles and thanks around a Chinese command are not dictated text: 开始听写吧, 结束听写，谢谢。
@@ -78,7 +112,8 @@ DICTATION_OFF = re.compile(
     rf"(?:{DICTATION_PARTICLES})?"
     rf"(?:{DICTATION_SEPARATOR}*{DICTATION_THANKS}(?:{DICTATION_PARTICLES})?)?"
     r"""[^\w?？"'“”‘’「」『』]*$"""
-    rf"|(?:^|(?<=[，,。.!！?？:：;；\n]))\s*(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
+    r"""|(?:^|(?<=[，,。.!！?？:：;；…\n])|(?<=[。.!！?？…]["'”’」』]))\s*"""
+    rf"(?:(?<!\.){DICTATION_LEAD_WORDS}{DICTATION_PAUSE}){{0,3}}"
     rf"(?:(?:stop|end|finish|exit|leave|turn off|disable){DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation(?:{DICTATION_SPACE}mode)?|(?:stop|end|finish){DICTATION_SPACE}dictating"
     rf"|dictation(?:{DICTATION_SPACE}mode)?{DICTATION_SPACE}off"
     rf"|(?:i['’]m{DICTATION_SPACE}|i{DICTATION_SPACE}am{DICTATION_SPACE})?done{DICTATION_SPACE}(?:dictating|with{DICTATION_SPACE}(?:the{DICTATION_SPACE})?dictation))"
@@ -89,11 +124,12 @@ DICTATION_OFF = re.compile(
 
 def match_dictation_start(text: str) -> re.Match[str] | None:
     """Match on a copy whose character offsets still index the original text."""
-    return DICTATION_ON.match(text.replace("\u00a0", " "))
+    return DICTATION_ON.match(in_simplified(text).replace("\u00a0", " "))
 
 
 def only_vocabulary(text: str) -> bool:
     """True for a transcript that is only names from the vocabulary prompt, which the ASR model reads back for short noise."""
+    text = re.sub(r"^\s*Keywords\s*[:：]\s*", "", text, flags=re.IGNORECASE)
     terms = {term.strip().casefold() for term in VOCABULARY.split(",") if term.strip()}
     parts = [
         part.strip().casefold()
@@ -105,6 +141,7 @@ def only_vocabulary(text: str) -> bool:
 
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
+    text = in_simplified(text)
     sentences = [
         part.strip() for part in re.split(r"(?<=[.!?。！？])\s*", text) if part.strip()
     ]
@@ -113,3 +150,33 @@ def is_stop(text: str) -> bool:
         or STOP_SENTENCE.fullmatch(sentence.rstrip(".!?。！？ "))
         for sentence in [text, *sentences[-1:]]
     )
+
+
+RESUME_PREVIOUS_TASK = re.compile(
+    r"(?:resume (?:the )?(?:previous|original) task|continue (?:the )?(?:previous|original) task|"
+    r"继续(?:原来|之前|刚才)的任务|继续原任务)[.!?。！？ ]*",
+    re.IGNORECASE,
+)
+
+# Note (rickymao-apple): a bare no cancels only in response to the recovery question.
+RESUME_NO_WORDS = re.compile(
+    r"\s*(?:no(?: thanks)?|don't resume|do not resume|不|不要|不用|不必|不继续|否|不用了)[\s。.!！]*",
+    re.IGNORECASE,
+)
+RESUME_YES_WORDS = re.compile(
+    r"\s*(?:yes,? (?:continue|resume)|是|好|继续)[\s。.!！]*", re.IGNORECASE
+)
+
+
+def resume_answer(text: str) -> bool | None:
+    text = in_simplified(text.strip())
+    if (
+        RESUME_PREVIOUS_TASK.fullmatch(text)
+        or YES_WORDS.fullmatch(text)
+        or RESUME_YES_WORDS.fullmatch(text)
+    ):
+        return True
+    elif RESUME_NO_WORDS.fullmatch(text):
+        return False
+    else:
+        return None

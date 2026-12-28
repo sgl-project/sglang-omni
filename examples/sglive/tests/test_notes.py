@@ -7,6 +7,7 @@ import itertools
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 from gateway.executor import executor, tabs
 from patching import patch_all, patched, patched_all
 from test_executor_lines import run_script
@@ -59,6 +60,27 @@ def test_switch_without_a_note_is_held_once():
     runner, prompts = run_replies(["tab 2\n", "tab 2\n", "done ok\n"])
     assert "HELD ONCE" in prompts[1] and "Form (active)" not in prompts[1]
     assert "Form (active)" in prompts[2]
+    assert "Notes:\nnone" in prompts[1]
+    assert "tab 2   HELD ONCE: you have no note" in prompts[1]
+
+
+@pytest.mark.parametrize(
+    "first_reply, feedback",
+    [
+        ("tab 1", "tab 1"),
+        ("tab 0", "FAILED: no tab 0"),
+        ("tab 3", "FAILED: no tab 3"),
+        ("note   \ntab 2", "note   FAILED"),
+    ],
+)
+def test_first_real_tab_switch_still_asks_for_a_note(
+    first_reply: str, feedback: str
+) -> None:
+    """A switch to the current or a missing tab, or an empty note, used up the reminder."""
+    _, prompts = run_replies([first_reply, "tab 2", "note 42\ntab 2", "done"])
+    assert feedback in prompts[1] and "HELD ONCE" not in prompts[1]
+    assert "Rules (active)" in prompts[2] and "tab 2   HELD ONCE" in prompts[2]
+    assert "Form (active)" in prompts[3] and "[tab 1: Rules] 42" in prompts[3]
 
 
 def test_note_does_not_mark_the_action_before_it_as_without_effect():
@@ -144,7 +166,7 @@ class Windows(ScriptedMac):
             self.application = {"Rules": "Form", "Form": "Rules"}[self.application]
 
 
-def run_desktop(replies: list[str]) -> tuple[Windows, list[str]]:
+def run_desktop(replies: list[str], *, notes: bool = True) -> tuple[Windows, list[str]]:
     desktop, prompts = Windows("Rules"), []
 
     async def deltas(client: httpx.AsyncClient, image: str, text: str):
@@ -156,7 +178,7 @@ def run_desktop(replies: list[str]) -> tuple[Windows, list[str]]:
     )
     runner.may_act.set()
     with (
-        patched_all("executor", NOTES=True, DESKTOP=True, MACOS=True),
+        patched_all("executor", NOTES=notes, DESKTOP=True, MACOS=True),
         patch.object(runner, "deltas", deltas),
     ):
         asyncio.run(runner.run("Fill in the form"))
@@ -234,3 +256,51 @@ def test_desktop_names_the_applications_on_another_screen():
     assert line in prompts[0]
     _, prompts = run_desktop(["done ok\n"])
     assert "Active window: Rules\n" in prompts[0] and "screen" not in prompts[0]
+
+
+def test_desktop_tab_click_waits_once_for_a_note() -> None:
+    tab = {
+        "role": "radio",
+        "name": "Answer",
+        "rect": (30, 20, 90, 40),
+        "inactive_tab": True,
+    }
+    with (
+        patch.object(Windows, "elements", AsyncMock(return_value=[tab])),
+        patch.dict(Windows.CONTROLS, {"Rules": {"Answer": (60, 30)}}),
+    ):
+        desktop, prompts = run_desktop(["click #1\n", "click #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "HELD ONCE: this action did not run." in prompts[1]
+        assert "Active window: Rules" in prompts[1]
+        assert "Notes:\nThis is your last look" in prompts[1]
+        assert "Active window: Form" in prompts[2]
+        assert "Notes:\nnone" in prompts[2] and "HELD ONCE" not in prompts[2]
+
+        desktop, prompts = run_desktop(["note 17 + 25 = 42\nclick #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "[Rules] 17 + 25 = 42" in prompts[1]
+        assert "HELD ONCE" not in prompts[1]
+
+        desktop, prompts = run_desktop(["click Shift #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "HELD ONCE" not in prompts[1]
+
+        desktop, prompts = run_desktop(["click #1\n", "done\n"], notes=False)
+        assert desktop.log == ["click"]
+        assert "HELD ONCE" not in prompts[1]
+
+        desktop, prompts = run_desktop(["click #1\n", "note 42\nclick #1\n", "done\n"])
+        assert desktop.log == ["click"]
+        assert "[Rules] 42" in prompts[2]
+        assert "NOT NOTED" not in prompts[2]
+
+        desktop, prompts = run_desktop(["click #1", "note 42", "click #1", "done"])
+        assert desktop.log == ["click"]
+        assert ["This is your last look" in text for text in prompts] == [
+            False,
+            True,
+            False,
+            False,
+        ]
+        assert "[Rules] 42" in prompts[3] and "HELD ONCE" not in prompts[3]

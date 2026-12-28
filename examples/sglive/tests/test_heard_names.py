@@ -35,6 +35,14 @@ def test_a_name_of_an_earlier_request_is_marked_too(gateway: Gateway) -> None:
     assert "already spelled right: SGLive. " in gateway.look_task("继续")
 
 
+def test_names_follow_multiline_user_entries(gateway: Gateway) -> None:
+    """A second line was missed in user speech but counted in an answer quoting a user."""
+    gateway.memory.record(EventKind.INSTRUCTION, "Read about\nSGLive")
+    gateway.memory.record(EventKind.DICTATION, "Meeting notes:\nSGLang")
+    gateway.memory.record(EventKind.RESULT, 'Transcript:\nUser: "Look up vLLM"')
+    assert "already spelled right: SGLang, SGLive. " in gateway.look_task("Continue.")
+
+
 @pytest.mark.parametrize("text", ["搜一下 s g live", "scroll down"])
 def test_a_request_without_such_a_name_keeps_the_plain_list(
     gateway: Gateway, text: str

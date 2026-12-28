@@ -124,7 +124,7 @@ class ScriptedMac:
     CONTROLS = {
         "Calculator": {"17 + 25": (300, 300)},
         "Notes": {"Note": (300, 300), "Save": (300, 600)},
-        "Mail": {"Message": (300, 300), "Send": (300, 600)},
+        "Shop": {"Message": (300, 300), "Pay now": (300, 600)},
         "Board": DOTS,
         "Update": {"Restart": (300, 600)},
     }
@@ -154,6 +154,9 @@ class ScriptedMac:
 
     def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
         return []
+
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
 
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
@@ -209,7 +212,7 @@ class ScriptedMac:
             self.log.append(start + self.control(action["to_x"], action["to_y"]))
         elif kind == "click":
             self.focused = self.control(action["x"], action["y"])
-            if self.focused in ("Save", "Send", "Restart"):
+            if self.focused in ("Save", "Pay now", "Restart"):
                 self.log.append(f"{self.focused} {self.texts}")
         else:
             raise AssertionError(f"no task uses {kind}")
@@ -237,8 +240,8 @@ DESKTOP_TASKS = {
         ["type milk", "key Command+s"],
         ["Command+s {'Note': 'milk'}"],
     ),
-    "desktop_send_declined": DesktopTask(
-        "Mail",
+    "desktop_payment_declined": DesktopTask(
+        "Shop",
         ["click #1\ntype hello", "click #2"],
         ["click #1\ntype hello", "key Command+s"],
         [],

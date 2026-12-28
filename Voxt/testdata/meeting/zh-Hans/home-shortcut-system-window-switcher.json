@@ -2,12 +2,12 @@
   "name": "home-shortcut-system-window-switcher",
   "kind": "home",
   "home": {
+    "outfit": "new-year",
     "keep_history": true,
     "slogan": {
       "before": "按 ",
       "keys": "⌘`",
-      "after": " 开始",
-      "model": "fixture-speech"
+      "after": " 开始"
     },
     "missing": [
       {
@@ -15,33 +15,13 @@
         "title": "快捷键",
         "ok": false,
         "warn": false,
-        "text": "转录的快捷键 ⌘`：macOS 已把这组按键用于切换窗口。",
+        "text": "转录的快捷键 ⌘`：macOS 已把这组按键用于切换窗口",
         "kind": "warn",
-        "action": "打开转录页",
+        "action": "打开转录设置",
         "fix": "transcribe"
       }
     ],
     "ready": [
-      {
-        "key": "home-asr",
-        "title": "语音识别",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture speech model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
-      {
-        "key": "home-llm",
-        "title": "语言模型",
-        "ok": true,
-        "warn": false,
-        "text": "Fixture language model",
-        "kind": "",
-        "action": "",
-        "fix": ""
-      },
       {
         "key": "home-mic",
         "title": "麦克风",
@@ -78,7 +58,7 @@
           "label": "字/分钟"
         },
         {
-          "value": "2.0 秒",
+          "value": "—",
           "label": "识别耗时"
         }
       ],
@@ -937,6 +917,11 @@
       "can_forward": false
     },
     "insights": {
+      "kind": "highlights",
+      "theme": 0,
+      "title": "这段时间，我和 Voxt",
+      "move": 0,
+      "date": "2026年1月2日",
       "stats": [
         {
           "parts": [
@@ -1139,6 +1124,21 @@
         ""
       ]
     },
-    "outfit": "new-year"
+    "models": [
+      {
+        "id": "home-asr",
+        "role": "听懂你说的话",
+        "name": "Fixture speech model",
+        "state": "就绪",
+        "status": "success"
+      },
+      {
+        "id": "home-llm",
+        "role": "整理、翻译和写作",
+        "name": "Fixture language model",
+        "state": "就绪",
+        "status": "success"
+      }
+    ]
   }
 }

@@ -16,9 +16,9 @@ final class LiveASRSession {
     let tc: TranscriptCache
 
     /// `asr` is asked for at each transcript, not held: it may leave memory between two (LocalModels.recognizer).
-    init(asr: @autoclosure @escaping () throws -> QwenASR, everySeconds: Double = 4) {
+    init(asr: @autoclosure @escaping () throws -> QwenASR, prompt: String? = nil, everySeconds: Double = 4) {
         every = Int(everySeconds * 16000)
-        tc = TranscriptCache(asr: asr)
+        tc = TranscriptCache(asr: asr, prompt: prompt)
     }
 
     /// 16 kHz mono Float PCM. `seq` must be 0, 1, 2, ... with no gap or repeat; nothing is accepted after finish or cancel.

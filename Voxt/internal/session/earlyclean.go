@@ -129,7 +129,7 @@ func (e *earlyClean) finalize() {
 // (settings.Transcribe.CleanAfterStop); the live clean-up ends here.
 func (r *run) hearPiece(stable string) {
 	r.endLive()
-	if r.req.Kind != store.KindTranscribe {
+	if r.kindNow() != store.KindTranscribe {
 		return
 	}
 	select {

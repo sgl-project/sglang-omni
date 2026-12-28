@@ -386,3 +386,42 @@ func TestCorrectTranscriptBoundsReasoning(t *testing.T) {
 		t.Fatalf("correction request thinking %+v", th)
 	}
 }
+
+func TestTranslationCacheAcrossTargets(t *testing.T) {
+	m, repo, _ := correctFixture(t, store.MeetingSegment{Idx: 0, Source: store.SegmentMic, Text: "hello"}, store.MeetingSegment{Idx: 1, Source: store.SegmentMic, Text: "bye"})
+	ctx := t.Context()
+	mt, _, err := repo.Meeting(ctx, "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.id, m.seq = "m", mt.Seq
+	m.snap.Segments = []Segment{{StoreIdx: 1, Text: "bye"}}
+	set := func(target, main string) {
+		t.Helper()
+		if err := m.SetTranslate("m", target, main); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("ja", "")
+	for i := range 2 {
+		if err := repo.UpdateSegmentTranslation(ctx, mt.Seq, i, "old"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.snap.Segments[0].Translation = "old"
+	previous := m.Current()
+	for _, target := range []string{"", "ja", ""} {
+		set(target, "")
+		if m.Current().Segments[0].Translation != "old" {
+			t.Fatal("lost translation on toggle")
+		}
+	}
+	set("ja", "en")
+	if m.Current().Segments[0].Translation != "" || previous.Segments[0].Translation != "old" {
+		t.Fatal("wrong cached translation after switching to automatic")
+	}
+	_, rows, err := repo.Meeting(ctx, "m")
+	if err != nil || len(rows) != 2 || rows[0].Translation != "" || rows[1].Translation != "" {
+		t.Fatalf("old translations persisted: %+v %v", rows, err)
+	}
+}

@@ -314,12 +314,13 @@ def install_decode_graph_indices(
 
     attn_backend.init_forward_metadata_out_graph = init_forward_metadata_out_graph
     sglang_runner.capture_head_hooks.append(graph_indices.capture_head_hook)
+    plan_detail = (
+        "; covered replays keep self-attention plans that fit the rows"
+        if reuse_plans
+        else "; self-attention plans run every step"
+    )
     logger.info(
         f"{model_name} decode graph captures add the self-attention index build"
-        + (
-            "; covered replays keep self-attention plans that fit the rows"
-            if reuse_plans
-            else "; self-attention plans run every step"
-        )
+        f"{plan_detail}"
     )
     return graph_indices

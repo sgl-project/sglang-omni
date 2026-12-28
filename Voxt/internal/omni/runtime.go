@@ -28,7 +28,6 @@ const ServerBinary = "bin/qwen3_asr_server"
 
 // Timeouts and limits of a Runtime (Config's zero values).
 const (
-	DefaultStartTimeout = 180 * time.Second // Voxt's: a cold first load compiles Metal kernels
 	DefaultIdleTimeout  = 10 * time.Minute
 	DefaultStallTimeout = 15 * time.Second
 	shutdownGrace       = 5 * time.Second
@@ -134,6 +133,9 @@ type Runtime struct {
 	// draining are speech models' servers retired by a switch or an
 	// Unload, until they stopped: the next speech model starts after them.
 	draining []*server
+	// retiring are the servers a switch or an Unload retired, of any
+	// kind, until they stopped: Close stops them with the others.
+	retiring []*server
 	closed   bool
 
 	cacheLimitOnce  sync.Once
@@ -262,7 +264,10 @@ func (rt *Runtime) Close() {
 	rt.mu.Lock()
 	rt.closed = true
 	rt.draining = nil
-	all := make([]*server, 0, len(rt.servers))
+	// A retired server still in use (a dictation's Final, a meeting's
+	// Hold) is off the map but runs until its last lease ends.
+	all := append(make([]*server, 0, len(rt.servers)+len(rt.retiring)), rt.retiring...)
+	rt.retiring = nil
 	for k, s := range rt.servers {
 		all = append(all, s)
 		delete(rt.servers, k)
@@ -313,6 +318,15 @@ func (rt *Runtime) drain(retired []*server) {
 		}
 	}
 	rt.draining = kept
+	var retiring []*server
+	for _, o := range append(rt.retiring, retired...) {
+		select {
+		case <-o.stopped:
+		default:
+			retiring = append(retiring, o)
+		}
+	}
+	rt.retiring = retiring
 }
 
 // Running lists the ids of the models whose servers run now (for the
@@ -374,15 +388,13 @@ func (rt *Runtime) Warm(spec Spec, dir, draft string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), rt.cfg.StartTimeout+time.Second)
 		defer cancel()
-		l, err := s.acquire(ctx)
+		err := s.load(ctx)
 		if errors.Is(err, errRetired) {
 			rt.logf("info", "stopped warming %s: %v", spec.ID, err)
 			return
 		}
 		if err != nil {
 			rt.logf("warning", "warming %s: %v", spec.ID, err)
-			return
 		}
-		l.release()
 	}()
 }

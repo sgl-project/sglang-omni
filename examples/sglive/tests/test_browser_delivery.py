@@ -109,7 +109,7 @@ class BrowserDeliveryTest(unittest.IsolatedAsyncioTestCase):
         page.screenshot.reset_mock()
         page.title.reset_mock()
         self.gateway.front = AsyncMock()
-        with patched("session", "time", Mock(monotonic=Mock(return_value=100))):
+        with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
             await self.preview_ticks(3)
         page.screenshot.assert_awaited_once()
         page.title.assert_not_awaited()

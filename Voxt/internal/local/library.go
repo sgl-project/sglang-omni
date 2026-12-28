@@ -9,6 +9,7 @@ import (
 	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
 )
 
@@ -60,12 +61,14 @@ func NewLibrary(m *models.Manager, open Openers, name func(id string) string) *L
 }
 
 // Installed lists the installed models of kind in catalogue order, the
-// recommended first. It skips retired models and Neural Engine models
-// (models.Model.NeuralEngine). Memory only.
+// recommended first. It skips retired models, Neural Engine models
+// (models.Model.NeuralEngine) and those this platform's runtime does not
+// serve (omni.Runs). Memory only.
 func (l *Library) Installed(kind Kind) []Model {
 	var out []Model
 	for m := range models.All() {
-		if string(m.Kind) == string(kind) && !m.Retired && !m.NeuralEngine() && l.models.Installed(m.ID) {
+		if string(m.Kind) == string(kind) && !m.Retired && !m.NeuralEngine() &&
+			(m.Runtime != models.Omni || omni.Runs(m.ID)) && l.models.Installed(m.ID) {
 			out = append(out, Model{Kind: kind, ID: m.ID, Name: l.name(m.ID), Features: m.Features, Stream: kind == ASR && m.Runtime == models.Omni})
 		}
 	}

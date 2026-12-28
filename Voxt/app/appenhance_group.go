@@ -1,7 +1,7 @@
 package main
 
-// A selected group's editor. Draft text and dialog choices stay in local UI
-// state; committed values and display options come from view state.
+// An app rule's sheet. It changes a draft, which Done saves; what is typed
+// and the open dialogs stay in local UI state.
 
 import (
 	"fmt"
@@ -18,100 +18,102 @@ func appEnhancementSyncFields(state *appEnhancementGroupDetail, local *appEnhanc
 		return
 	}
 	local.editFor = state.ID
-	local.name, local.prompt = state.Name, state.Prompt
+	local.name = state.Name
 	local.urlIn, local.urlErr = state.URLInput, state.URLError
 	local.keyCustom, local.keyErr = state.AutoKey.Custom, state.AutoKey.Error
 	local.keyText = state.AutoKey.Text
 	local.keySel = state.AutoKey.CurrentLabel
 }
 
-func appEnhancementDetail(c *ui.Context, state *appEnhancementGroupDetail, actions appEnhancementActions, local *appEnhancementLocalUI, iconSource appEnhancementIconSource) {
-	theme := c.Theme()
-	appEnhancementSyncFields(state, local)
-	card(c.Key("ae-group")).Children(func() {
-		ui.Row(c).Gap(px(theme, sp2)).AlignItems(ui.Center).Children(func() {
-			input := ui.TextInput(c.Key("ae-name"), &local.name).Label(i18n.T("Group name")).Placeholder(i18n.T("Group name")).Grow(1).MinWidth(0)
-			if input.Changed() {
-				actions.setAppEnhancementGroupName(state.ID, local.name)
-			}
-			on := state.Enabled
-			ui.Switch(c.Key("ae-enabled"), &on).Label(i18n.T("Group enabled")).Tooltip(i18n.T("Group enabled")).OnChange(func() {
-				actions.setAppEnhancementGroupEnabled(state.ID, on)
-			})
-			moreMenu(c.Key("ae-more"), "", func(menu *ui.Menu) {
-				if menu.Item(i18n.T("Delete group…")).Chosen() {
-					local.delAsk = true
-				}
+func appEnhancementEditor(c *ui.Context, state *appEnhancementEditorState, actions appEnhancementActions, local *appEnhancementLocalUI) {
+	if state == nil {
+		local.sheet.shown = false
+		return
+	}
+	appEnhancementSyncFields(&state.appEnhancementGroupDetail, local)
+	if local.appsOpen { // over it, then back
+		return
+	}
+	if local.instruction.open {
+		labTextSheet(c, &labSheetViewState{
+			ID: state.ID, Title: i18n.T("Instruction for %s", state.Title), Sub: i18n.T("Added after your instructions"), Placeholder: state.PromptPlaceholder, Text: state.Prompt,
+		}, &local.instruction, actions.setAppEnhancementGroupPrompt, nil)
+		return
+	}
+	sheetFrame(c, "ae-sheet", &local.editing, &local.sheet, state.Heading, state.Sub, 560, func() {
+		pageScroll(c, "ae-sheet-body").Grow(1).Shrink(1).MinHeight(0).Children(func() {
+			ui.Column(c).Gap(px(c.Theme(), 14)).Children(func() {
+				settingGroup(c, "", func() { appEnhancementRuleRows(c, state, actions, local) })
+				settingGroup(c, "", func() { appEnhancementWriteRows(c, state, actions, local) })
 			})
 		})
-		ui.Row(c).Wrap().GapX(px(theme, sp4)).GapY(px(theme, sp1)).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Gap(px(theme, 6)).AlignItems(ui.Center).Children(func() {
-				caption(c, i18n.T("Applies to"))
-				infoTip(c, i18n.T("Translate is off by default, since a scene's tone rarely suits a translation."))
-			})
-			for _, feature := range state.Features {
-				on := feature.Checked
-				ui.Checkbox(c.Key("ae-f-"+feature.ID), &on, feature.Label).Label(i18n.T("Use the group for %s", feature.Label)).OnChange(func() {
-					actions.setAppEnhancementGroupFeature(state.ID, feature.ID, on)
-				})
-			}
-		})
-		if state.TranscribeCleanup != "" {
-			settingRow(c, "ae-cleanup", i18n.T("Transcribe clean-up"),
-				i18n.T("Use default follows the global Transcribe clean-up setting. Off skips the language model."), func() {
-					choices := []string{i18n.X("clean-up override", "Use default"), i18n.T("On"), i18n.T("Off")}
-					values := []string{"default", "on", "off"}
-					selected := choices[0]
-					for i, value := range values {
-						if state.TranscribeCleanup == value {
-							selected = choices[i]
-						}
-					}
-					if ui.Select(c.Key("ae-cleanup-sel"), &selected, choices).Label(i18n.T("Transcribe clean-up")).Width(px(theme, 180)).Changed() {
-						actions.setAppEnhancementGroupTranscribeCleanup(state.ID, values[slices.Index(choices, selected)])
-					}
-				})
+	}, func() {
+		if sheetButton(c, ui.Button(c.Key("cancel"), i18n.T("Cancel"))).Clicked() {
+			local.editing = false
+		}
+		done := i18n.T("Done")
+		if state.New {
+			done = i18n.T("Add rule")
+		}
+		if sheetButton(c, primaryButton(c.Key("done"), done)).Clicked() {
+			actions.saveAppEnhancementGroup()
 		}
 	})
-	appEnhancementScene(c, state, actions, local)
-	appEnhancementApps(c, state, actions, iconSource)
-	appEnhancementURLs(c, state, actions, local)
-	appEnhancementAutoKeyEditor(c, state, actions, local)
 }
 
-func appEnhancementScene(c *ui.Context, state *appEnhancementGroupDetail, actions appEnhancementActions, local *appEnhancementLocalUI) {
-	theme := c.Theme()
-	colors := tok(theme)
-	sectionTitleTip(c, i18n.T("Group prompt"), i18n.T("Added on top of each feature's own rules."))
-	input := ui.TextArea(c.Key("ae-prompt"), &local.prompt).Label(i18n.T("Prompt for this group")).
-		Placeholder(i18n.T("For example: this is a team chat; keep it short and casual, no greetings or sign-offs.")).MinHeight(px(theme, 88))
-	if input.Changed() {
-		actions.setAppEnhancementGroupPrompt(state.ID, local.prompt)
-	}
-	ui.Row(c.Key("ae-vars")).Wrap().Gap(px(theme, sp1)).AlignItems(ui.Center).Children(func() {
-		caption(c, i18n.T("Variables:"))
-		for _, variable := range state.Variables {
-			button := ui.ButtonBase(c.Key("ae-var-"+variable.Name)).Padding(px(theme, 2), px(theme, 6)).Radius(px(theme, 4)).Background(colors.Hover).
-				Label(variable.Token).Tooltip(variable.Tooltip).Shrink(0)
-			if button.Hovered() {
-				button.Background(colors.Pressed)
-			}
-			button.Children(func() {
-				ui.Text(c, variable.Token).FontSize(px(theme, fsCaption)).Font("monospace").SingleLine()
-			})
-			if button.Clicked() {
-				actions.copyAppEnhancementVariable(variable.Token)
-			}
+// appEnhancementRuleRows say what the rule is, and where it works.
+func appEnhancementRuleRows(c *ui.Context, state *appEnhancementEditorState, actions appEnhancementActions, local *appEnhancementLocalUI) {
+	t := c.Theme()
+	title := i18n.T("Use this rule")
+	settingRow(c, "ae-on", title, "", func() {
+		on := state.Enabled
+		if toggle(c.Key("ae-enabled"), &on).Label(title).Changed() {
+			actions.setAppEnhancementGroupEnabled(state.ID, on)
 		}
 	})
+	settingRow(c, "ae-name-row", i18n.T("Name"), "", func() {
+		if ui.TextInput(c.Key("ae-name"), &local.name).Label(i18n.T("Rule name")).Width(px(t, 220)).Changed() {
+			actions.setAppEnhancementGroupName(state.ID, local.name)
+		}
+	})
+	settingRowNote(c, "ae-apps-row", i18n.T("Apps and websites"), state.Where, func() {
+		if ui.Button(c.Key("ae-add-app"), i18n.T("Add…")).Label(i18n.T("Add apps and websites")).Clicked() {
+			actions.openAppEnhancementApps()
+		}
+	})
+	settingRow(c, "ae-use", i18n.T("Use for"), "", func() {
+		menuFace(c, ui.Button(c.Key("ae-features"), "").Label(i18n.T("Use for")), state.Use).Menu(func(menu *ui.Menu) {
+			for _, feature := range state.Features {
+				if menu.Item(feature.Label).Checked(feature.Checked).Chosen() {
+					actions.setAppEnhancementGroupFeature(state.ID, feature.ID, !feature.Checked)
+				}
+			}
+		})
+	})
+}
+
+// appEnhancementWriteRows are how it writes there.
+func appEnhancementWriteRows(c *ui.Context, state *appEnhancementEditorState, actions appEnhancementActions, local *appEnhancementLocalUI) {
+	t := c.Theme()
+	navRow(c, "ae-instruction", i18n.T("Instruction"), i18n.T("Added after your instructions"), state.Facts[0].Text, func() { local.instruction.edit(state.ID) })
+	if state.TranscribeCleanup != "" {
+		title := i18n.T("AI polish in these apps")
+		settingRowNote(c, "ae-cleanup", title, i18n.T("Transcribe only"), func() {
+			choices := []string{i18n.T("Same as Transcribe"), i18n.T("Always"), i18n.T("Never")}
+			values := []string{"default", "on", "off"}
+			selected := choices[max(slices.Index(values, state.TranscribeCleanup), 0)]
+			if ui.Select(c.Key("ae-cleanup-sel"), &selected, choices).Label(title).Width(px(t, 180)).Changed() {
+				actions.setAppEnhancementGroupTranscribeCleanup(state.ID, values[slices.Index(choices, selected)])
+			}
+		})
+	}
+	appEnhancementAutoKeyEditor(c, &state.appEnhancementGroupDetail, actions, local)
 }
 
 func appEnhancementApps(c *ui.Context, state *appEnhancementGroupDetail, actions appEnhancementActions, iconSource appEnhancementIconSource) {
 	theme := c.Theme()
 	colors := tok(theme)
-	if sectionTitleAdd(c, "ae-add-app", i18n.T("Apps"), i18n.T("A browser added here covers the websites no website rule matches."), i18n.T("Add apps…")) {
-		actions.openAppEnhancementApps()
-	}
+	sectionTitleTip(c, i18n.T("Apps"), i18n.T("A browser added here covers the websites no website rule matches."))
 	card(c.Key("ae-apps")).Gap(px(theme, sp1)).Children(func() {
 		if len(state.Apps) == 0 {
 			caption(c, i18n.T("No apps yet."))
@@ -135,7 +137,7 @@ func appEnhancementApps(c *ui.Context, state *appEnhancementGroupDetail, actions
 func appEnhancementURLs(c *ui.Context, state *appEnhancementGroupDetail, actions appEnhancementActions, local *appEnhancementLocalUI) {
 	theme := c.Theme()
 	colors := tok(theme)
-	sectionTitleTip(c, i18n.T("Websites"), i18n.T("Match a site (github.com), part of it (github.com/acme/*) or its subdomains (*.notion.so). A website rule wins over the browser's group."))
+	sectionTitleTip(c, i18n.T("Websites"), i18n.T("Match a site (github.com), part of it (github.com/acme/*) or its subdomains (*.notion.so). A website here wins over a rule for its browser."))
 	card(c.Key("ae-urls")).Gap(px(theme, sp1)).Children(func() {
 		if len(state.URLs) == 0 {
 			caption(c, i18n.T("No website rules yet."))
@@ -174,8 +176,8 @@ func appEnhancementURLs(c *ui.Context, state *appEnhancementGroupDetail, actions
 
 func appEnhancementAutoKeyEditor(c *ui.Context, state *appEnhancementGroupDetail, actions appEnhancementActions, local *appEnhancementLocalUI) {
 	theme := c.Theme()
-	sectionTitle(c, i18n.T("After inserting"))
-	settingRow(c, "ae-key", i18n.T("Press a key"), i18n.T("For example, Return to send in a chat app."), func() {
+	title := i18n.T("Then press")
+	settingRow(c, "ae-key", title, "", func() {
 		options := make([]string, len(state.AutoKey.Options))
 		labels := make(map[string]string, len(state.AutoKey.Options))
 		for index, option := range state.AutoKey.Options {
@@ -187,7 +189,7 @@ func appEnhancementAutoKeyEditor(c *ui.Context, state *appEnhancementGroupDetail
 		} else if !slices.Contains(options, local.keySel) {
 			local.keySel = state.AutoKey.CurrentLabel
 		}
-		if ui.Select(c.Key("ae-key-sel"), &local.keySel, options).Label(i18n.T("Key after inserting")).Width(px(theme, 180)).Changed() {
+		if ui.Select(c.Key("ae-key-sel"), &local.keySel, options).Label(title).Width(px(theme, 180)).Changed() {
 			if local.keySel == state.AutoKey.CustomLabel {
 				local.keyCustom, local.keyText, local.keyErr = true, state.AutoKey.Value, ""
 				return
@@ -195,7 +197,10 @@ func appEnhancementAutoKeyEditor(c *ui.Context, state *appEnhancementGroupDetail
 			actions.setAppEnhancementAutoKey(state.ID, labels[local.keySel])
 		}
 	})
-	if local.keyCustom {
+	if !local.keyCustom {
+		return
+	}
+	groupBlock(c, func() {
 		input := ui.TextInput(c.Key("ae-key-custom"), &local.keyText).Placeholder("Command+Return").Label(i18n.T("Custom key after inserting")).Font("monospace").MaxWidth(px(theme, 300))
 		if input.Submitted() || input.Changed() && !input.Focused() {
 			actions.commitAppEnhancementCustomAutoKey(state.ID, local.keyText)
@@ -205,5 +210,5 @@ func appEnhancementAutoKeyEditor(c *ui.Context, state *appEnhancementGroupDetail
 		} else {
 			caption(c, i18n.T("Type the keys and press Return: Command+Return, Control+Return, Tab."))
 		}
-	}
+	})
 }

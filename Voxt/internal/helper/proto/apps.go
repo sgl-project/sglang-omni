@@ -14,6 +14,8 @@ type PermissionsResult struct {
 	// ScreenRecording: CGPreflightScreenCaptureAccess (screen.window);
 	// absent while not allowed.
 	ScreenRecording bool `json:"screenRecording,omitempty"`
+	// InputMonitoring: CGPreflightListenEventAccess; absent while not allowed.
+	InputMonitoring bool `json:"inputMonitoring,omitempty"`
 	// SystemAudio is System Audio Recording as the helper's self-test found
 	// it, PermGranted or PermDenied: in permissions.request {systemAudio}'s
 	// answer only, as no call reads it; "" otherwise and from an older helper.
@@ -34,7 +36,7 @@ const (
 // the prompt that adds VoxtNew to the list in System Settings (answered
 // at once: the user grants it there).
 type PermissionsRequestParams struct {
-	Permission string `json:"permission"` // PermissionMicrophone | PermissionAccessibility | PermissionSpeechRecognition | PermissionScreenRecording | PermissionSystemAudio
+	Permission string `json:"permission"` // PermissionMicrophone | PermissionAccessibility | PermissionSpeechRecognition | PermissionScreenRecording | PermissionInputMonitoring | PermissionSystemAudio
 }
 
 // Permissions, as in permissions.request and permission_denied's data.
@@ -43,6 +45,7 @@ const (
 	PermissionAccessibility     = "accessibility"
 	PermissionSpeechRecognition = "speechRecognition"
 	PermissionScreenRecording   = "screenRecording" // asks once, adds Voxt to the list in System Settings, answers at once
+	PermissionInputMonitoring   = "inputMonitoring" // as screenRecording; the helper needs it for nothing, SGLive does
 	PermissionSystemAudio       = "systemAudio"     // the self-test (PermissionsResult.SystemAudio): asks once, answered when the user chose; macOS also asks on capture.system
 )
 

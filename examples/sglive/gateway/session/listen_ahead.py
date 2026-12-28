@@ -19,6 +19,7 @@ from gateway.executor.actions import RISKY
 from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, STYLE
+from gateway.executor.page_scripts import ONE_WORD
 from gateway.executor.requests import executor_headers, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
@@ -27,6 +28,10 @@ from playwright.async_api import Error as PlaywrightError
 LISTEN_AHEAD = os.environ.get("LISTEN_AHEAD", "0") == "1"
 if LISTEN_AHEAD and DESKTOP:
     raise RuntimeError("LISTEN_AHEAD=1 requires the browser executor")
+elif LISTEN_AHEAD and STYLE == "tick":
+    raise RuntimeError("LISTEN_AHEAD=1 cannot plan a step for --executor-style tick")
+else:
+    pass
 # A new partial transcript every this much speech.
 # 0.6 s drafted 4.6 times a voice request against 3.4 at 1.0 s, with the same first action time.
 PARTIAL_EVERY_S = 1.0
@@ -54,7 +59,7 @@ VERIFY_PROMPT = (
 # the row around the control, which tells one unlabelled checkbox from the next.
 PAGE_JS = (
     "([x,y,point])=>{const d=e=>e?e.tagName+'#'+(e.id||'')+':'+(e.innerText||e.value||e.getAttribute('aria-label')"
-    "||e.name||'').slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
+    f"||e.name||''){ONE_WORD}.slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
     "const c=e&&(e.closest('button,a,input,select,textarea,label,[role=button]')||e);"
     "const p=c&&c.tagName==='LABEL'&&c.control||e&&e.closest('button,input')||c;"
     "const submits=!!p&&!!p.form&&p.matches('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]');"
@@ -156,12 +161,15 @@ class ListenAhead:
         if self.job and not self.job.done():
             self.pending_partial = text
             return
+        gateway.close_screen()
         self.job = asyncio.create_task(self.plan_partials(text))
 
     def can_draft(self, text: str) -> bool:
         gateway = self.gateway
         return not (
             gateway.dictating
+            or gateway.held_progress is not None
+            or gateway.locked_task() is not None
             or phrases.match_dictation_start(text)
             or (gateway.pending_confirm and not gateway.pending_confirm.done())
             or (gateway.pending_question and not gateway.pending_question.done())
@@ -204,7 +212,7 @@ class ListenAhead:
     async def plan(self, draft: Draft) -> None:
         """The executor's first step for the words so far, with the same prompt as the real request; nothing runs."""
         gateway = self.gateway
-        planner = gateway.make_executor(True, no_events, never)
+        planner = gateway.make_executor(True, gateway.broadcast, never)
         started = time.perf_counter()
         try:
             draft.shot = await planner.screenshot()
@@ -315,7 +323,9 @@ class ListenAhead:
         try:
             reply = await self.gateway.http.post(
                 f"{options.EXECUTOR_URL}/chat/completions",
-                json=with_reasoning(body, options.EXECUTOR_REASONING),
+                json=with_reasoning(
+                    body, options.EXECUTOR_REASONING, options.EXECUTOR_URL
+                ),
                 headers=executor_headers(),
             )
             answer = reply.raise_for_status().json()["choices"][0]["message"]
@@ -336,6 +346,8 @@ class ListenAhead:
         if await executor.is_risky(dict(action)):
             return "risky target"
         try:
+            if await executor.dropdown_blocks(action):
+                return "dropdown open"
             state = await self.read_page(executor, action)
         except PlaywrightError:
             return "page changed"

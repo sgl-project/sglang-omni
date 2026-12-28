@@ -7,6 +7,9 @@ import re
 
 from sglang_omni.admission import QueueFullError
 
+# A request ID that a live, retired or aborting request still holds; the caller can send again with another ID.
+REQUEST_ID_CONFLICT = re.compile(r"^Request .+ already exists$", re.DOTALL)
+
 _BAD_REQUEST_MARKERS = (
     "Invalid Index-Translate request.",
     "Unsupported language:",
@@ -57,6 +60,9 @@ _BAD_REQUEST_MARKERS = (
     "Audar-TTS top_p must be in (0, 1]",
     "Audar-TTS repetition_penalty must be positive",
     "Audar-TTS reference audio must be 5-15 seconds",
+    "Fun-CosyVoice3 reference audio must be at least 45 ms",
+    "CosyVoice3 reference audio exceeds 30 seconds",
+    "supported for speech token extraction",
     "exceeds the maximum allowed length",
     "sequence exceeds max_length",
     "multimodal_train_inputs",
@@ -80,6 +86,7 @@ _BAD_REQUEST_MARKERS = (
     "PersonaPlex sampling parameters must be",
     "PersonaPlex takes one caller recording",
     "Unsupported PersonaPlex audio input",
+    "Moshi takes no ",
     "Drama 3 request:",
     "Zonos3 request:",
     "Ming 3 ASR request:",
@@ -100,7 +107,7 @@ _BAD_REQUEST_PATTERNS = (
     re.compile(r"^Request\s+\S+\s+exceeds the maximum number of tokens:"),
     re.compile(r"Request requires more tokens than the \S+ KV cache can hold"),
     re.compile(r"^Request\s+\S+\s+requires too many SWA KV tokens for"),
-    re.compile(r"^Request .+ already exists$", re.DOTALL),
+    REQUEST_ID_CONFLICT,
     re.compile(r"^stop_regex is \d+ bytes, over the \d+-byte limit"),
     re.compile(r"^Media URL returned HTTP 404: "),
     re.compile(r"^S2-Pro top_k must be -1 or between 1 and \d+; got -?\d+$"),
@@ -136,9 +143,11 @@ def is_bad_request_error(exc: BaseException) -> bool:
 
 
 def generation_error_status_code(exc: BaseException) -> int:
-    """Map a failure to 503 for a full queue, 400 for a caller error, else 500."""
+    """Map a failure to 503 for a full queue, 409 for a request ID in use, 400 for another caller error, else 500."""
     if QueueFullError.matches(exc):
         return 503
+    elif REQUEST_ID_CONFLICT.search(str(exc)) is not None:
+        return 409
     elif is_bad_request_error(exc):
         return 400
     else:

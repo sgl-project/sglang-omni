@@ -39,6 +39,8 @@ const (
 	ModeNormal = ""
 	// ModeFail reports {"event":"failed"} instead of ready.
 	ModeFail = "fail"
+	// ModeNoGPU fails as a server on a computer without a GPU it runs on.
+	ModeNoGPU = "no-gpu"
 	// ModeHang never reports, never stops on stdin (only a kill ends it).
 	ModeHang = "hang"
 	// ModeStall answers a Final's headers, then nothing (no heartbeat).
@@ -49,6 +51,10 @@ const (
 	ModeError = "error"
 	// ModeVADError fails the voice activity endpoints.
 	ModeVADError = "vad-error"
+	// ModeDeaf reports ready, then never reads its stdin: neither the
+	// shutdown command nor the end of stdin stops it (a server hung in
+	// its exit); only a kill ends it.
+	ModeDeaf = "deaf"
 )
 
 // Opts are a fake's options.
