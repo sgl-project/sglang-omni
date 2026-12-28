@@ -7,15 +7,13 @@ type dictionaryActions interface {
 	setDictionaryASRHints(on bool)
 	setDictionaryGlossary(on bool)
 	setDictionaryLearn(on bool)
-	setDictionaryAutoAdd(on bool)
-	openDictionaryTranscribe()
+	openDictionaryModels()
 	importTerms()
 	importLegacy()
 	exportTerms(format string)
 	openDictionaryTerm(id string)
 	submitTerm()
 	deleteDictionaryTerm(id, original, profile string)
-	setDictionaryTermEnabled(id string, enabled bool)
 	acceptDictionarySuggestion(key string)
 	editDictionarySuggestion(key string)
 	dismissSuggestion(key string)
@@ -35,9 +33,6 @@ type notesActions interface {
 	deleteDictionaryNote(id, text string)
 	copyNote(text string)
 	saveNoteEdit(id, text string)
-	setNoteKeys(keys string)
-	recordNoteKeys(keys string) notesShortcutViewState
-	updateNoteKeysDraft(text string) notesShortcutViewState
-	setNoteHotkeyFocus(focused bool)
-	openNotePermissions()
+	keyActions
+	navigate(path string)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -48,7 +49,7 @@ func speakToSGLive(t *testing.T, endpoint, words string, options ...string) (*se
 	a.useSGLive(endpoint)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
 	a.speak()
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 	a.pump("the draft", func() bool { return a.tasksUI.draft == words })
 	a.sendTask()
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 })
@@ -177,6 +178,31 @@ func TestSGLiveSecondTask(t *testing.T) {
 	}
 }
 
+// Each card has a conversation of its own, also after another card spoke.
+func TestSGLiveConversationOfACard(t *testing.T) {
+	lines := []string{`> {"pid":1,"type":"hello"}`}
+	for i, words := range []string{"one", "two", "one again"} {
+		id, card := fmt.Sprintf("r%d", i), words[:3]
+		lines = append(lines, `> {"id":"`+id+`","text":"look `+words+`","type":"text","conversation":"`+card+`"}`,
+			`< {"request": "`+id+`", "type": "done", "answer": "seen"}`, `< {"request": "`+id+`", "type": "ended"}`)
+	}
+	a, first := speakToSGLive(t, sglivetest.Serve(t, lines), "look one")
+	rest := func(item *taskItem, earlier int) {
+		t.Helper()
+		a.pump("the answer", func() bool {
+			return len(item.turns) == earlier && item.snap.State == harness.Waiting && !a.tasks.sending
+		})
+	}
+	rest(first, 0)
+	a.tasksUI.draft, a.tasks.to = "look two", ""
+	a.sendTask()
+	a.pump("the second task", func() bool { return len(a.tasks.items) == 2 })
+	rest(a.tasks.items[0], 0)
+	a.tasksUI.draft, a.tasks.to = "look one again", first.id
+	a.sendTask()
+	rest(first, 1)
+}
+
 // sgliveRunning is a task that sent the requests, on a link without a gateway.
 func sgliveRunning(requests ...string) *sgliveRun {
 	l := &sgliveLink{turned: func(harness.Snapshot) {}}
@@ -234,7 +260,7 @@ func TestSGLiveStopBeforeTheWordsGoOut(t *testing.T) {
 	r.link.endpoint = sglivetest.Serve(t, []string{`> {"type":"hello","pid":1}`, `> {"type":"text","text":"send the form","id":"a"}`,
 		`< {"request": "a", "type":"confirm_request","id":1}`, `> {"type":"stop"}`, `< {"request": "a", "type":"ended"}`})
 	r.snap.State = harness.Waiting
-	if err := r.SayWithBackup("send the form", "", ""); err != nil {
+	if err := r.SayWithBackup("send the form", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	sgliveUntil(t, r, harness.Asking)
@@ -243,7 +269,7 @@ func TestSGLiveStopBeforeTheWordsGoOut(t *testing.T) {
 	r.turn.Ask = sglive.Ask{} // answered: words may follow
 	r.showAsk()
 	r.link.mu.Unlock()
-	err := r.SayWithBackup("and print it", "", "")
+	err := r.SayWithBackup("and print it", "", "", "")
 	r.Stop()
 	r.link.wire.Unlock()
 	if err != nil {
@@ -264,7 +290,7 @@ func TestSGLiveComposingAfterAReconnect(t *testing.T) {
 		words string
 		end   harness.State
 	}{{"one", harness.Failed}, {"two", harness.Waiting}} {
-		if err := r.SayWithBackup(step.words, "", ""); err != nil {
+		if err := r.SayWithBackup(step.words, "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		sgliveUntil(t, r, step.end)
@@ -356,7 +382,7 @@ func TestSGLiveConfirmationOpensBeforeTheWordsGoOut(t *testing.T) {
 	a.pump("an action", func() bool { return len(item.snap.Steps) > 0 })
 	run := item.run.(*sgliveRun)
 	run.link.wire.Lock()
-	err := run.SayWithBackup("yes, and print it", "", "")
+	err := run.SayWithBackup("yes, and print it", "", "", "")
 	request, _, _ := strings.Cut(item.snap.Steps[0].ID, "/")
 	run.link.mu.Lock()
 	client := run.link.client

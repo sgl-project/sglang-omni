@@ -28,8 +28,11 @@ type taskResultNotice struct {
 func (a *app) addTaskResult(item *taskItem) {
 	n := &a.panel.result
 	row := taskResultRow{id: item.id, title: oneLine(item.title()), failed: item.snap.State == harness.Failed}
+	row.empty = !row.failed && !taskGives(item.snap)
 	if row.failed {
 		row.detail = taskFailure(i18n.CurrentTranslator(), item.snap, item.model.Provider != "").Text
+	} else if row.empty && !item.private {
+		row.detail = i18n.T("No final reply")
 	} else if !item.private {
 		row.detail, _, _ = strings.Cut(strings.TrimSpace(item.snap.Result), "\n")
 	}
@@ -202,7 +205,7 @@ func (a *app) drawTaskResults() {
 	}
 	if n.win == nil {
 		content := taskResultsContent(func() []taskResultRow { return n.rows }, &n.scroll, a, func() meetingOverlayFaceStyle {
-			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
+			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
 		})
 		opts := floatingWindowOptions("Voxt", frame.Width, frame.Height, content)
 		opts.HoverWhileInactive = true

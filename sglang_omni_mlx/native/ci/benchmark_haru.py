@@ -47,8 +47,6 @@ MODEL_REPO = "higurashi-ai/Haru-4B"
 FRAME_SECONDS = 3200 / 24000
 UNIT_MILLISECONDS = 400
 EVENT_TIMEOUT_SECONDS = 120
-# Two sessions with one seed must replay the same audio; compare their digests.
-REPEAT_SESSIONS = 2
 
 
 @dataclass
@@ -292,11 +290,6 @@ def run_session(
 
 def summary(sessions: list[Session]) -> dict:
     warm = [session for session in sessions if session.step_seconds]
-    repeats = sessions[:REPEAT_SESSIONS]
-    deterministic = len(repeats) == REPEAT_SESSIONS and (
-        repeats[0].audio_sha256 == repeats[1].audio_sha256
-        and repeats[0].transcript == repeats[1].transcript
-    )
     return {
         "session_update_s": {
             "cold": sessions[0].update_s,
@@ -324,7 +317,6 @@ def summary(sessions: list[Session]) -> dict:
             session.audio_seconds for session in sessions
         ),
         "transcripts": [session.transcript for session in sessions],
-        "same_seed_replays_the_same_audio": deterministic,
     }
 
 
@@ -344,6 +336,15 @@ def report(sessions: list[Session], startup_s: float, arguments) -> dict:
         for index, session in enumerate(sessions)
         for name, passed in session.checks.items()
     }
+    # Every session uses one seed, so all of them must replay the first one.
+    if len(sessions) > 1:
+        checks["same_seed_replays_the_same_audio"] = all(
+            (session.audio_sha256, session.transcript)
+            == (sessions[0].audio_sha256, sessions[0].transcript)
+            for session in sessions[1:]
+        )
+    else:
+        pass
     return {
         "device": device(),
         "python": platform.python_version(),

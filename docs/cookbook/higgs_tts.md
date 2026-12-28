@@ -61,6 +61,22 @@ sgl-omni serve \
 The voice-cloning examples below use local reference clips from
 `docs/_static/audio`.
 
+### FP8 Decoder on SM120
+
+On SM120 GPUs such as the RTX 5080 and RTX 5090 the server converts the decoder weights to FP8 when it loads the model. This takes 4.2 GB instead of 7.6 GB for the weights and leaves more memory for the KV cache. Other GPUs keep BF16, and so do `cpu_offload_gb` and same-GPU weight sharing. An explicit `quantization` skips this automatic conversion, and the selected quantizer determines the weight format.
+
+Online weight updates need the BF16 weights, so the server refuses them while the FP8 decoder is on. To keep BF16 on a 16 GB RTX 5080:
+
+```bash
+sgl-omni serve \
+  --model-path bosonai/higgs-audio-v3-tts-4b \
+  --tts_engine.factory.enable_fp8_decoder false \
+  --mem-fraction-static 0.72 \
+  --port 8000
+```
+
+`--mem-fraction-static 0.72` gives the engine a smaller share of memory. A 16 GB card needs it with FP8 too.
+
 CUDA reference encoding temporarily disables cuDNN convolutions and cuDNN
 attention. These settings affect the whole process, so `audio_encoder` must
 run in a separate process from CUDA stages such as `tts_engine` and `vocoder`,

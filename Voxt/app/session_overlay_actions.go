@@ -6,8 +6,10 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 func (a *app) copyOverlayText(text string) {
@@ -18,11 +20,24 @@ func (a *app) copyOverlayText(text string) {
 	_ = mygo.Clipboard.Write(transfer.TextData(text))
 }
 
+// copyAnswer copies the card's text. A Transcribe or Translate card is done
+// with then: it closes and Copied shows for a moment. An Ask card stays for
+// the next instruction, and so does a card while a session runs.
 func (a *app) copyAnswer() {
 	a.closeLangMenu()
 	if !a.answer.open || a.answer.text == "" {
 		return
 	}
+	a.markCopied()
+	if a.answer.kind == store.KindRewrite || a.sess.State.Live() || a.bgID != "" && a.bgSess.State.Live() {
+		return
+	}
+	a.closeAnswer()
+	a.showNotice(sessionNotice{text: i18n.T("Copied"), ok: true, over: a.answer.open})
+}
+
+// markCopied copies the card's text and marks its Copy for a moment.
+func (a *app) markCopied() {
 	a.copyOverlayText(a.answer.text)
 	a.setDelivery(a.answer.id, "copy", proto.App{})
 	a.answer.copySeq++
@@ -46,8 +61,6 @@ func (a *app) toggleQuote(turn int) {
 	a.ov.projection.cardReady = false
 	a.overlaySync()
 }
-
-const bubbleMark = 1200 * time.Millisecond
 
 // cardHovered binds the card's letter keys while the pointer is over the
 // card and unbinds them when it leaves (wall 146: bound whenever the card
@@ -99,25 +112,4 @@ func (a *app) pointerOnCard() bool {
 // cardOnTop says the card's window is the frontmost one at p.
 var cardOnTop = func(a *app, p mygo.Point) bool {
 	return a.ov.win != nil && macx.WindowAt(p.X, p.Y) == macx.WindowNumber(a.ov.win.NativeHandle())
-}
-
-// copyBubble copies the displayed block bytes, including their trimming and
-// empty-text ellipsis, rather than reconstructing a raw conversation turn.
-func (a *app) copyBubble(block sessionCardBlock) {
-	text := block.Text
-	if block.Title != "" {
-		text = block.Title + "\n\n" + text
-	}
-	a.copyOverlayText(text)
-	a.ov.ui.bubbleCopied = block.Text
-	a.ov.ui.bubbleSeq++
-	sequence := a.ov.ui.bubbleSeq
-	a.later(bubbleMark, func() {
-		if a.ov.ui.bubbleSeq == sequence {
-			a.ov.ui.bubbleCopied = ""
-			if a.ov.win != nil {
-				a.ov.win.Invalidate()
-			}
-		}
-	})
 }

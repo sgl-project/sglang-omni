@@ -6,17 +6,20 @@ package main
 import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 const (
-	ovLangW      = 200
-	ovLangRowH   = 30
-	ovLangPad    = 6
-	ovLangMaxH   = 336
-	ovLangGap    = 6
-	ovLangRadius = 12
+	ovLangW    = 200
+	ovLangRowH = 30
+	// ovMenuHintRowH is a row with a line under its name (menuRow).
+	ovMenuHintRowH = 40
+	ovLangPad      = 6
+	ovLangMaxH     = 336
+	ovLangGap      = 6
+	ovLangRadius   = 12
 )
 
 func sessionLanguageMenuHeight(rows int) int {
@@ -30,7 +33,7 @@ func sessionLanguageMenuFrame(card mygo.Rectangle, top bool, rows int) mygo.Rect
 	x := capsuleRight - ovLangW
 	y := faceY - ovLangGap - height
 	if top {
-		y = faceY + layout.CardPadTop + layout.CardHeadH + ovLangGap
+		y = faceY + card.Height - 2*layout.Pad + ovLangGap
 	}
 	return mygo.Rectangle{X: x - layout.Pad, Y: y - layout.Pad, Width: ovLangW + 2*layout.Pad, Height: height + 2*layout.Pad}
 }
@@ -65,11 +68,31 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 	defer context.Root().Background(ui.Transparent)
 	k := tok(context.Theme())
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
-		ui.Column(context.Key("ov-lang-face")).Fill().Radius(ovLangRadius).Background(k.OverlayFace.Mix(ovInk(context, 1), 0.035).Alpha(0.98)).
-			Border(1, k.OverlayLine).Shadow(0, layout.ShadowY, layout.ShadowBlur, 0, ui.RGBA(0, 0, 0, layout.ShadowA)).
+		ui.Column(context.Key("ov-lang-face")).Fill().Radius(ovLangRadius).Background(k.Pop).Border(layout.Border, ui.Color{}).
+			Shadow(0, 0, 0, hairline, k.PopLine).Shadow(0, layout.ShadowY, layout.ShadowBlur, 0, k.Shade(.5)).
 			Label(state.Label).Children(func() {
 			ui.Scroll(context.Key("ov-lang-scroll")).Fill().TrackScroll(&local.langScroll).Children(func() {
 				ui.Column(context).Padding(ovLangPad - layout.Border).Children(func() {
+					if state.Kind == sessionMenuResult {
+						for index, option := range state.Options {
+							if menuRow(context.Key(index), option.Label, "", false, false) {
+								actions.toggleResultMenu()
+								switch option.Label {
+								case i18n.T("Save as note"):
+									actions.saveAnswerNote()
+								case i18n.T("Add a word to Dictionary…"):
+									actions.addWordFromCard()
+								case i18n.T("Thinking level"):
+									actions.toggleThinkMenu()
+								case i18n.T("Hand to DeepSeek Harness"):
+									actions.answerToTask()
+								case i18n.T("Reset position"):
+									actions.resetVoicePlace()
+								}
+							}
+						}
+						return
+					}
 					if state.Kind != sessionMenuLanguage {
 						thinkMenuView(context, state.Options, actions)
 						return
@@ -85,31 +108,33 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 	})
 }
 
+// placeMenu is the menu of what drags the voice panel.
+func placeMenu(reset func()) func(*ui.Menu) {
+	return func(menu *ui.Menu) {
+		if menu.Item(i18n.T("Reset position")).Chosen() {
+			reset()
+		}
+	}
+}
+
 // menuRow is a row of a card's menu (the language, the thinking, the
 // meeting card's modes and More, the Rewrite card's Add), with the line
 // under it that hint is, if any; danger: it discards something.
 func menuRow(context *ui.Context, name, hint string, chosen, danger bool) bool {
-	return menuRowWithTooltip(context, name, hint, chosen, danger, "")
-}
-
-func menuRowWithTooltip(context *ui.Context, name, hint string, chosen, danger bool, tip string) bool {
 	height := float32(ovLangRowH)
 	if hint != "" {
-		height = meetingOvMenuRowH
+		height = ovMenuHintRowH
 	}
 	button := ui.ButtonBase(context).Height(height).Padding(0, 10).Radius(8).Shrink(0).Label(name).Checked(chosen)
-	if tip != "" {
-		button.Tooltip(tip)
-	}
 	if button.Hovered() {
-		button.Background(ovInk(context, 0.08))
+		button.Background(tok(context.Theme()).AccentSoft)
 	}
 	return button.Children(func() {
 		ui.Row(context).Fill().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Column(context).Grow(1).MinWidth(0).Gap(1).Children(func() {
 				row := cardRow(context, name).SingleLine().Ellipsis("…")
 				if danger {
-					row.TextColor(mtRecDot)
+					row.TextColor(tok(context.Theme()).Danger)
 				}
 				if hint != "" {
 					cardHint(context, hint).SingleLine().Ellipsis("…")

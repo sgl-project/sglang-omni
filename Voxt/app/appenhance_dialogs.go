@@ -11,13 +11,16 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
-func appEnhancementAppsDialogView(c *ui.Context, state *appEnhancementAppsDialog, actions appEnhancementActions, local *appEnhancementLocalUI, iconSource appEnhancementIconSource) {
-	if state == nil {
+func appEnhancementAppsDialogView(c *ui.Context, state *appEnhancementAppsDialog, rule *appEnhancementEditorState, actions appEnhancementActions, local *appEnhancementLocalUI, iconSource appEnhancementIconSource) {
+	if state == nil || rule == nil {
 		return
 	}
 	theme := c.Theme()
 	colors := tok(theme)
 	dialogFrame(c, "ae-apps-dlg", &local.appsOpen, state.Title, "", 480, func() {
+		appEnhancementApps(c, &rule.appEnhancementGroupDetail, actions, iconSource)
+		appEnhancementURLs(c, &rule.appEnhancementGroupDetail, actions, local)
+		sectionTitle(c, i18n.T("Add apps"))
 		ui.Row(c).Children(func() { searchField(c, "ae-apps-search", &local.appsQuery, i18n.T("Search apps"), 0) })
 		switch {
 		case state.Loading:
@@ -35,7 +38,7 @@ func appEnhancementAppsDialogView(c *ui.Context, state *appEnhancementAppsDialog
 				row := ui.ButtonBase(c.Key("ae-pick-"+app.Ref.BundleID)).Padding(px(theme, 6), px(theme, sp2)).Radius(px(theme, radiusControl)).
 					Label(app.Ref.Name).Gap(px(theme, sp2)).AlignItems(ui.Center).Checked(app.Member)
 				if row.Hovered() {
-					row.Background(colors.Hover)
+					row.Background(colors.RowHover)
 				}
 				if row.Clicked() {
 					actions.toggleAppEnhancementApp(app.Ref.BundleID)
@@ -60,7 +63,7 @@ func appEnhancementAppsDialogView(c *ui.Context, state *appEnhancementAppsDialog
 		if state.NoMatches {
 			caption(c, i18n.T("No app matches."))
 		}
-		ui.Box(c).Height(1).Background(colors.Line).Shrink(0).Margin(px(theme, sp1), 0)
+		ui.Box(c).Height(1).BorderWidth(hairline, 0, 0, 0).BorderColor(colors.Line).Shrink(0).Margin(px(theme, sp1), 0)
 		caption(c, i18n.T("Not listed? Add it by its bundle ID:"))
 		ui.Row(c).Gap(px(theme, sp2)).AlignItems(ui.Center).Children(func() {
 			input := ui.TextInput(c.Key("ae-bundle-in"), &local.bundleIn).Label(i18n.T("Bundle ID")).Placeholder("com.example.app").Font("monospace").Grow(1).MinWidth(0)
@@ -114,7 +117,7 @@ func appEnhancementBrowsersDialogView(c *ui.Context, state *appEnhancementBrowse
 		if state.OthersText != "" {
 			caption(c, state.OthersText).TextColor(colors.Text3)
 		}
-		ui.Box(c).Height(1).Background(colors.Line).Shrink(0).Margin(px(theme, sp1), 0)
+		ui.Box(c).Height(1).BorderWidth(hairline, 0, 0, 0).BorderColor(colors.Line).Shrink(0).Margin(px(theme, sp1), 0)
 		caption(c, i18n.T("Add another browser by its bundle ID."))
 		ui.Row(c).Gap(px(theme, sp2)).AlignItems(ui.Center).Wrap().Children(func() {
 			ui.TextInput(c.Key("ae-br-id"), &local.brID).Label(i18n.T("Bundle ID")).Placeholder("com.example.browser").Font("monospace").Grow(1).Basis(px(theme, 180)).MinWidth(0)
