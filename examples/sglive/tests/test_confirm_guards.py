@@ -1766,6 +1766,38 @@ def test_the_name_of_a_record_does_not_hide_a_payment_or_deletion(name: str) -> 
 
 
 @pytest.mark.parametrize(
+    "name,is_risky",
+    [
+        ("Format", True),
+        ("Format…", True),
+        ("Reformat", True),
+        ("Format disk", True),
+        ("Format disks", True),
+        ("Format this drive", True),
+        ("Format volume", True),
+        ("Format partition", True),
+        ("Format SD card", True),
+        ("Format USB", True),
+        ("Format storage", True),
+        ("Format device", True),
+        ("Format D:", True),
+        ("Format (D:)", True),
+        ("Reformat disk", True),
+        ("Format painter", False),
+        ("Format cells", False),
+        ("Format as table", False),
+        ("Format selection", False),
+        ("Format document", False),
+        ("Format: Plain text", False),
+        ("Reformat code", False),
+    ],
+)
+def test_only_formatting_storage_asks_first(name: str, is_risky: bool) -> None:
+    """Formatting cells or text asked for confirmation as if it erased a disk."""
+    assert risky_control(name) == is_risky
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "Payment history",
