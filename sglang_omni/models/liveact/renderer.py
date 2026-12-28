@@ -47,6 +47,7 @@ from sglang_omni.models.speech_video_common.session import (
     SessionSettings,
     SpeechVideoHooks,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.session import DEFAULT_MAX_CONCURRENCY, SessionScheduler
 from sglang_omni.utils.device import device_guard, resolve_device_spec
 from sglang_omni.utils.process import terminate_gpu_worker
@@ -121,11 +122,15 @@ def load_model(
 def init_group(
     rank: int, world: int, store: dist.TCPStore, device: torch.device
 ) -> None:
-    torch.cuda.set_device(device)
+    current_platform.set_device(device)
     # note (ratish): Two ranks gain nothing from NVLink SHARP, and NCCL fails to set it up where the stage holds some of a machine's GPUs.
     os.environ.setdefault("NCCL_NVLS_ENABLE", "0")
     dist.init_process_group(
-        "nccl", store=store, rank=rank, world_size=world, device_id=device
+        current_platform.get_torch_distributed_backend_str(),
+        store=store,
+        rank=rank,
+        world_size=world,
+        device_id=device,
     )
 
 
@@ -139,11 +144,11 @@ def follow(
 ) -> None:
     # note (ratish): A stage process that is killed sends its followers nothing, so each ends with it.
     kill_itself_when_parent_died()
-    device = torch.device("cuda", gpu)
+    device = torch.device(resolve_device_spec(None, gpu))
     init_group(rank, world, dist.TCPStore("127.0.0.1", port, is_master=False), device)
     model = load_model(device, dist.group.WORLD, options)
     # Note (Junnan Li): This GPU drops the encoders it loaded for the stage's prompt and portrait, so their memory goes back.
-    torch.cuda.empty_cache()
+    current_platform.empty_cache()
     while (step := conn.recv()) is not None:
         if isinstance(step, FirstStateStep):
             model.first_state(step.seed, step.avatar)
@@ -234,6 +239,11 @@ class LiveActRenderer(ChunkRenderer):
                 self.stop_after_failed_step()
                 raise
             assert frames is not None
+            # note (anupa): torchvision encodes a JPEG on the device through nvjpeg, which only an NVIDIA CUDA build carries, so every other accelerator encodes the chunk's frames on the host.
+            if current_platform.is_cuda() and self.model.device.type == "cuda":
+                pass
+            else:
+                frames = frames.cpu()
             jpegs = encode_jpeg(list(frames), quality=JPEG_QUALITY)
             sizes = [jpeg.numel() for jpeg in jpegs]
             data = torch.cat(jpegs).cpu().numpy()

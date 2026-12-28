@@ -5,8 +5,10 @@ import json
 import logging
 from array import array
 from dataclasses import dataclass, field, replace
+from functools import partial
 from hashlib import sha256
 from itertools import compress
+from typing import Literal
 
 import torch
 from sglang.srt.layers.rotary_embedding.base import RotaryEmbedding
@@ -29,6 +31,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
 )
+from sglang_omni.models.minicpm_o.realtime_warmup import warm_up_minicpm_session
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.special_tokens import (
     DELEGATE_SPECIAL_TOKENS,
@@ -42,9 +45,15 @@ from sglang_omni.models.minicpm_o.thinker_state import (
     ReplyUnit,
 )
 from sglang_omni.proto.request import OmniRequest, StagePayload
-from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
+from sglang_omni.proto.session import (
+    OutputChunk,
+    SessionIdentity,
+    SessionLimits,
+    TimedChunk,
+)
 from sglang_omni.proto.streams import (
     CONTROL,
+    INJECT_TEXT,
     INTERRUPT,
     PCM16_BYTES_PER_SAMPLE,
     SESSION_CONTROL,
@@ -86,12 +95,23 @@ logger = logging.getLogger(__name__)
 
 # note (ruoyu): A client's truncate follows its stop within a unit or two; this many listen units after a reply's last spoken unit, a cut would re-feed more audio than any stop needs, so the reply is no longer cut.
 TRUNCATE_WINDOW_UNITS = 10
+# note (CuzMi): A stacked unit carries its first frame and one stacked frame of the rest.
+STACKED_UNIT_IMAGES = 2
 DELEGATE_FUNCTION_NAME = "delegate"
 # note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
+
+
+def sanitize_protocol_text(text: str) -> str:
+    """Strip MiniCPM-o protocol tokens until none remain, even when nested."""
+    sanitized = text
+    while any(token in sanitized for token in PROTOCOL_TOKENS):
+        for token in PROTOCOL_TOKENS:
+            sanitized = sanitized.replace(token, "")
+    return sanitized
 
 
 def plan_embedding_spans(
@@ -182,6 +202,8 @@ class ThinkerAdapter(ARSessionAdapter):
             # note (cuzmi): A stop ends the turn, and a task the model had not finished writing is no task.
             state.delegate_task_ids = None
             state.is_delegate_malformed = False
+            # Drop queued mid-session injections so a prompt queued before an interrupt is not spoken later; delegate results in backend_token_ids survive stops.
+            state.injected_token_ids = []
             self.cut_reply(state, keep_through_unit_of(event))
         elif control_type(event) == TRUNCATE:
             state = self.states[session_identity]
@@ -193,21 +215,13 @@ class ThinkerAdapter(ARSessionAdapter):
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
             delegate_tokens = self.special.delegate_tokens
-            if state.backend_token_ids:
-                pass
-            else:
-                # note (cuzmi): Like a hold, a result's wait may follow units the detector never heard, so it starts the detector afresh.
-                state.speech_detector.reset()
+            token_ids: list[int] = []
             for response in tool_responses_of(event):
                 assert isinstance(response.response, str)
                 assert delegate_tokens is not None
                 # note (cuzmi): No text in a result's backend span reads as a special token, so a result can neither open a span nor switch the model between speaking and listening.
-                sanitized = response.response
-                # note (cuzmi): One pass would join a token spelled across another back together, so the tokens are stripped until none is left.
-                while any(token in sanitized for token in PROTOCOL_TOKENS):
-                    for token in PROTOCOL_TOKENS:
-                        sanitized = sanitized.replace(token, "")
-                state.backend_token_ids += [
+                sanitized = sanitize_protocol_text(response.response)
+                token_ids += [
                     delegate_tokens.backend_start,
                     *self.tokenizer.encode(
                         sanitized.strip(),
@@ -216,8 +230,72 @@ class ThinkerAdapter(ARSessionAdapter):
                     ),
                     delegate_tokens.backend_end,
                 ]
+            self.queue_pending_tokens(state, token_ids, is_injection=False)
+        elif control_type(event) == INJECT_TEXT:
+            state = self.states[session_identity]
+            payload = event.payload
+            if isinstance(payload, dict):
+                if payload.get("clear"):
+                    state.injected_token_ids = []
+                else:
+                    role = payload.get("role", "system")
+                    text = payload.get("text", "")
+                    if isinstance(role, str) and isinstance(text, str):
+                        self.queue_pending_tokens(
+                            state,
+                            self.encode_injected_text(text, role=role),
+                            is_injection=True,
+                        )
+                    else:
+                        pass
+            else:
+                pass
         else:
             pass
+
+    def queue_pending_tokens(
+        self,
+        state: MiniCPMOThinkerSessionState,
+        token_ids: list[int],
+        *,
+        is_injection: bool,
+    ) -> None:
+        """Append delegate result or mid-session injected tokens to the pending idle-unit queue."""
+        if not token_ids:
+            return
+        else:
+            pass
+        if state.backend_token_ids or state.injected_token_ids:
+            pass
+        else:
+            # note (cuzmi): Like a hold, a result's wait may follow units the detector never heard, so it starts the detector afresh.
+            state.speech_detector.reset()
+        if is_injection:
+            # Explicit mid-session text injection arriving after a stop should be spoken on the next idle unit rather than staying blocked behind the cancelled reply's listen hold.
+            state.is_listen_held = False
+            state.injected_token_ids += token_ids
+        else:
+            state.backend_token_ids += token_ids
+
+    def encode_injected_text(self, text: str, *, role: str) -> list[int]:
+        """Encode mid-session injected text with protocol tokens stripped.
+
+        Always uses a bracketed role prefix rather than delegate backend tokens so
+        non-tool system messages (e.g. confirmation prompts) are not confused with
+        completed delegate tool results on Venus checkpoints.
+        """
+        sanitized = sanitize_protocol_text(text).strip()
+        if not sanitized:
+            return []
+        else:
+            pass
+        return list(
+            self.tokenizer.encode(
+                f"[{role}] {sanitized}\n",
+                add_special_tokens=False,
+                split_special_tokens=True,
+            )
+        )
 
     def cut_reply(
         self, state: MiniCPMOThinkerSessionState, keep_through_unit: int | None
@@ -312,7 +390,10 @@ class ThinkerAdapter(ARSessionAdapter):
         if (
             state.is_listen_held
             or is_reply_draining
-            or (state.is_turn_ended and state.backend_token_ids)
+            or (
+                state.is_turn_ended
+                and (state.backend_token_ids or state.injected_token_ids)
+            )
         ):
             pcm = (
                 chunk.payload["pcm"]
@@ -355,15 +436,16 @@ class ThinkerAdapter(ARSessionAdapter):
             and not hears_user
         ):
             # note (cuzmi): A result waits for a unit in which no one speaks and the model is free to answer it; otherwise the answer talks over the user or over the reply still playing, or a forced listen right after it reads as the model passing it over.
-            backend_token_ids = state.backend_token_ids
+            pending_token_ids = [*state.backend_token_ids, *state.injected_token_ids]
             state.backend_token_ids = []
+            state.injected_token_ids = []
         else:
-            backend_token_ids = []
-        own_token_ids = [*plan["token_ids"], *backend_token_ids]
+            pending_token_ids = []
+        own_token_ids = [*plan["token_ids"], *pending_token_ids]
         if is_listen_forced:
             # note (bianyutong): A forced listen ends the unit at its first token, so no draft can be accepted.
             draft_token_ids = []
-        elif backend_token_ids:
+        elif pending_token_ids:
             # note (bianyutong): The draft read the silence unit alone, so a unit that reads a result does not verify it.
             draft_token_ids = []
         else:
@@ -423,7 +505,10 @@ class ThinkerAdapter(ARSessionAdapter):
             or state.is_listen_held
             or state.force_listen_counter < sampling.force_listen_count
             or state.kept_token_count is not None
-            or (state.is_turn_ended and bool(state.backend_token_ids))
+            or (
+                state.is_turn_ended
+                and bool(state.backend_token_ids or state.injected_token_ids)
+            )
         ):
             return None
         else:
@@ -905,9 +990,10 @@ class OutputConverter:
 
 
 class RealtimeAdapter(CoordinatorAdapter):
-    """The coordinator adapter with the client stop, the client truncate and the client's answers to the calls of a native duplex reply."""
+    """The coordinator adapter with the client stop, the client truncate, mid-session text injection, and the client's answers to the calls of a native duplex reply."""
 
     output_converter: OutputConverter
+    has_pending_injection: bool = False
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""
@@ -979,8 +1065,25 @@ class RealtimeAdapter(CoordinatorAdapter):
         assert self.session_identity is not None
         kept_reply = self.output_converter.cancel()
         if kept_reply is None:
-            pass
+            if self.has_pending_injection:
+                self.has_pending_injection = False
+                # No open reply to cut, but still clear any queued mid-session text injections so a cancelled prompt is not spoken on the next idle unit.
+                await self.client.control_session(
+                    self.session_identity,
+                    TimedChunk(
+                        CONTROL,
+                        0,
+                        0,
+                        0,
+                        {"type": INJECT_TEXT, "clear": True},
+                        format=SESSION_CONTROL,
+                    ),
+                    stages=[THINKER_STAGE],
+                )
+            else:
+                pass
         else:
+            self.has_pending_injection = False
             await self.client.control_session(
                 self.session_identity,
                 TimedChunk(
@@ -1055,12 +1158,45 @@ class RealtimeAdapter(CoordinatorAdapter):
             stages=[THINKER_STAGE],
         )
 
+    async def create_item(self, role: Literal["user", "system"], text: str) -> None:
+        """Inject a text message into the running thinker at its next idle unit."""
+        assert self.session_identity is not None
+        if not text.strip():
+            raise ProtocolError(
+                "invalid_request", "injected message text is blank", "item.content"
+            )
+        elif len(text) > MAX_CALL_OUTPUT_CHARS:
+            raise ProtocolError(
+                "invalid_request",
+                f"injected message exceeds {MAX_CALL_OUTPUT_CHARS} characters",
+                "item.content",
+            )
+        else:
+            pass
+        self.has_pending_injection = True
+        try:
+            await self.client.control_session(
+                self.session_identity,
+                TimedChunk(
+                    CONTROL,
+                    0,
+                    0,
+                    0,
+                    {"type": INJECT_TEXT, "role": role, "text": text},
+                    format=SESSION_CONTROL,
+                ),
+                stages=[THINKER_STAGE],
+            )
+        except Exception:
+            self.has_pending_injection = False
+            raise
+
 
 def build_realtime_deployment(
     client: Client, config: MiniCPMODuplexPipelineConfig
 ) -> RealtimeDeployment:
 
-    def factory() -> RealtimeAdapter:
+    def factory(session_limits: SessionLimits | None = None) -> RealtimeAdapter:
         return RealtimeAdapter(
             client,
             request_builder=lambda session: OmniRequest(
@@ -1079,6 +1215,7 @@ def build_realtime_deployment(
                     "max_slice_nums": session.get("sglang", {}).get(
                         "max_slice_nums", config.vision.max_slice_nums
                     ),
+                    "stack_frames": session.get("sglang", {}).get("stack_frames", 1),
                 },
             ),
             output_converter=OutputConverter(),
@@ -1089,32 +1226,56 @@ def build_realtime_deployment(
             ),
             input_sample_rate_hz=SAMPLE_RATE,
             atomic_consumption=True,
+            limits=session_limits,
+        )
+
+    image_frames_per_unit = tuple(
+        min(
+            config.vision.max_frames_per_unit,
+            config.vision.max_tiles_per_unit // (1 if slices == 1 else slices + 1),
+        )
+        for slices in range(1, config.vision.max_slice_nums_limit + 1)
+    )
+    stacking_slice_counts = [
+        slice_count
+        for slice_count, frame_count in enumerate(image_frames_per_unit, start=1)
+        if frame_count >= STACKED_UNIT_IMAGES
+    ]
+    capabilities = Capabilities(
+        native_unit_ms=UNIT_MS,
+        output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
+        output_modalities=("audio", "text"),
+        input_modalities=("audio", "image"),
+        image_frames_per_unit=image_frames_per_unit,
+        default_max_slice_nums=config.vision.max_slice_nums,
+        # note (CuzMi): A deployment without room for two frames per unit cannot carry a stacked frame.
+        max_stack_frames=(
+            config.vision.stack_frames_limit if stacking_slice_counts else 1
+        ),
+        max_stack_slice_nums=max(stacking_slice_counts, default=1),
+        tail_policy="pad",
+        supports_natural_finish=True,
+        supports_reference_audio=True,
+        supports_text_injection=True,
+        supports_truncate=True,
+        supports_cancel=True,
+        sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
+        function_names=(DELEGATE_FUNCTION_NAME,),
+    )
+    limits = runtime_limits_for_pipeline(config)
+
+    async def warmup(timeout_seconds: float) -> None:
+        await warm_up_minicpm_session(
+            capabilities,
+            partial(factory, SessionLimits(operation_timeout_s=timeout_seconds)),
+            limits,
+            timeout_seconds,
         )
 
     return RealtimeDeployment(
-        Capabilities(
-            native_unit_ms=UNIT_MS,
-            output_sample_rate_hz=OUTPUT_SAMPLE_RATE,
-            output_modalities=("audio", "text"),
-            input_modalities=("audio", "image"),
-            image_frames_per_unit=tuple(
-                min(
-                    config.vision.max_frames_per_unit,
-                    config.vision.max_tiles_per_unit
-                    // (1 if slices == 1 else slices + 1),
-                )
-                for slices in range(1, config.vision.max_slice_nums_limit + 1)
-            ),
-            default_max_slice_nums=config.vision.max_slice_nums,
-            tail_policy="pad",
-            supports_natural_finish=True,
-            supports_reference_audio=True,
-            supports_truncate=True,
-            supports_cancel=True,
-            sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
-            function_names=(DELEGATE_FUNCTION_NAME,),
-        ),
+        capabilities,
         factory,
-        limits=runtime_limits_for_pipeline(config),
+        limits=limits,
         max_connections=config.max_sessions,
+        warmup=warmup,
     )

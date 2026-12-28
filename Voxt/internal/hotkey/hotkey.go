@@ -293,6 +293,18 @@ const (
 	// Note is the binding id of Features.Note: it starts a Transcribe
 	// session whose text becomes a note.
 	Note = "note"
+	// Task is Features.Task's: its text waits on the Tasks page.
+	Task = "task"
+	// SGLive is Features.SGLive.Shortcut's: it opens SGLive's bar, then turns
+	// its microphone on and off. Its binding id is SGLiveOpen's.
+	SGLive = "sglive"
+	// SGLiveStop is Features.SGLive.StopShortcut's: it stops what SGLive does. Build
+	// includes it only when the app asks for it, and not for Esc, which the
+	// gateway sees itself.
+	SGLiveStop = "sglive-stop"
+	// SGLiveHold is the same for modifiers alone that are held: a tap ends with
+	// their release, and a long one is none.
+	SGLiveHold = SGLiveStop + "/hold"
 	// Meeting is Features.Meeting's binding id (dev builds).
 	Meeting = "meeting"
 	// Session1 … Session3 are the binding ids of Features.Sessions: a
@@ -324,10 +336,27 @@ var Features = []string{Transcribe, Translate, Rewrite}
 // ID is a feature binding's id: "transcribe/0".
 func ID(feature string, i int) string { return feature + "/" + strconv.Itoa(i) }
 
+// SGLiveOpen is the binding id of keys that open SGLive, and stops says that they
+// also stop it. An event of an older configuration still tells both, and a change of
+// either is another configuration.
+func SGLiveOpen(keys string, stops bool) string {
+	if stops {
+		return SGLive + "/stop/" + keys
+	}
+	return SGLive + "/" + keys
+}
+
+// ParseSGLiveOpen splits an id of SGLiveOpen.
+func ParseSGLiveOpen(id string) (keys string, stops, ok bool) {
+	keys, ok = strings.CutPrefix(id, SGLive+"/")
+	keys, stops = strings.CutPrefix(keys, "stop/")
+	return keys, stops, ok
+}
+
 // ParseID splits a binding id: ("transcribe", 0, true); PasteLast, Note
 // and the session slots are (id, 0, true); "cancel" and others are false.
 func ParseID(id string) (feature string, index int, ok bool) {
-	if id == PasteLast || id == Note || id == Meeting {
+	if id == PasteLast || id == Note || id == Task || id == Meeting {
 		return id, 0, true
 	}
 	if _, ok := SessionSlot(id); ok {
@@ -352,40 +381,6 @@ func ParseID(id string) (feature string, index int, ok bool) {
 		return "", 0, false
 	}
 	return f, i, true
-}
-
-// HotkeysOf is a feature's bindings in f.
-func HotkeysOf(f settings.Features, feature string) []settings.Hotkey {
-	switch feature {
-	case Translate:
-		return f.Translate.Hotkeys
-	case Rewrite:
-		return f.Rewrite.Hotkeys
-	case PasteLast:
-		if f.PasteLast.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.PasteLast}
-	case CancelID:
-		if f.Cancel.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Cancel}
-	case Note:
-		if f.Note.Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Note}
-	case Meeting:
-		return f.Meeting.Hotkeys
-	}
-	if slot, ok := SessionSlot(feature); ok {
-		if !f.SessionsOn || f.Sessions[slot].Keys == "" {
-			return nil
-		}
-		return []settings.Hotkey{f.Sessions[slot]}
-	}
-	return f.Transcribe.Hotkeys
 }
 
 // Carbon is a binding through mygo.GlobalShortcut.
@@ -459,6 +454,9 @@ func Build(f settings.Features, enabled []string) Plan {
 	if f.Note.Keys != "" && !f.IsHidden(settings.HideNotes) {
 		add(Note, f.Note, proto.BehaviorTap)
 	}
+	if f.TasksOn && f.Task.Keys != "" {
+		add(Task, f.Task, Behavior(f.Task.Trigger))
+	}
 	for i, id := range Sessions {
 		if f.SessionsOn && f.Sessions[i].Keys != "" {
 			add(id, f.Sessions[i], proto.BehaviorTap)
@@ -467,6 +465,15 @@ func Build(f settings.Features, enabled []string) Plan {
 	if slices.Contains(enabled, Meeting) {
 		for i, h := range f.Meeting.Hotkeys {
 			add(ID(Meeting, i), h, Behavior(h.Trigger))
+		}
+	}
+	if c, err := Parse(f.SGLive.Shortcut.Keys); err == nil && f.SGLive.On { // last: every other feature keeps its keys
+		add(SGLiveOpen(c.String(), SGLiveSharesKeys(f)), f.SGLive.Shortcut, proto.BehaviorTap)
+	}
+	if keys := SGLiveStopKeys(f); keys != settings.DefaultCancel && slices.Contains(enabled, SGLiveStop) {
+		add(SGLiveStop, settings.Hotkey{Keys: keys}, proto.BehaviorTap) // left out if SGLive's own shortcut has these keys
+		if c, err := Parse(keys); err == nil && c.ModifierOnly() {
+			add(SGLiveHold, settings.Hotkey{Keys: keys}, proto.BehaviorLongPress)
 		}
 	}
 	if slices.Contains(enabled, FinishID) {
@@ -534,46 +541,50 @@ func (p Plan) Configure(active bool) proto.HotkeyConfigureParams {
 	return proto.HotkeyConfigureParams{Bindings: bs, SwallowFn: p.UsesFn(), Active: active, Cancel: p.Cancel}
 }
 
-// CardCopy and CardInsert are the binding IDs of the answer card's
-// single-letter keys (#4127): c copies the answer, r inserts it. They
-// go out as bindings only while the card shows, so the letters reach
-// the app in front at any other time, as the cancel shortcut's key does.
-const (
-	CardCopy   = "card.copy"
-	CardInsert = "card.insert"
-)
+// ModeNext is the binding ID of the key that switches a recording to the
+// next feature (Transcribe, Translate, Rewrite, around): Tab, bound only
+// while a session that can switch records or recognises, so Tab reaches
+// the app in front at any other time. Its id carries the session's
+// generation, as the card's keys do.
+const ModeNext = "mode.next"
 
-// CardBindings are the card's keys as the helper's event tap takes
-// them: bare c and r, swallowed while bound. Their ids carry the card's
-// generation, and a bare cancel key keeps priority over the same card key.
-func CardBindings(generation uint64, cancel *proto.HotkeyBinding) []proto.HotkeyBinding {
-	bindings := []proto.HotkeyBinding{
-		binding(CardCopy, Chord{Key: "C", Code: keyCodes["C"], Mods: map[string]string{}}, proto.BehaviorTap),
-		binding(CardInsert, Chord{Key: "R", Code: keyCodes["R"], Mods: map[string]string{}}, proto.BehaviorTap),
+// ModeBindings are the switching key as the helper's event tap takes it:
+// bare Tab, swallowed while bound. A bare cancel key on Tab keeps it.
+func ModeBindings(generation uint64, cancel *proto.HotkeyBinding) []proto.HotkeyBinding {
+	b := binding(ModeNext, Chord{Key: "Tab", Code: keyCodes["Tab"], Mods: map[string]string{}}, proto.BehaviorTap)
+	if cancel != nil && len(cancel.Modifiers) == 0 && cancel.Key != nil && *cancel.Key == *b.Key {
+		return nil
 	}
-	out := make([]proto.HotkeyBinding, 0, len(bindings))
-	for _, b := range bindings {
-		if cancel != nil && len(cancel.Modifiers) == 0 && cancel.Key != nil && *cancel.Key == *b.Key {
-			continue
-		}
-		b.ID = fmt.Sprintf("%s/%d", b.ID, generation)
-		out = append(out, b)
-	}
-	return out
+	b.ID = fmt.Sprintf("%s/%d", ModeNext, generation)
+	return []proto.HotkeyBinding{b}
 }
 
-// CardAction reads a generation-qualified card binding id.
-func CardAction(id string) (action string, generation uint64, ok bool) {
-	for _, action := range []string{CardCopy, CardInsert} {
-		rest, found := strings.CutPrefix(id, action+"/")
-		if !found {
-			continue
-		}
-		generation, err := strconv.ParseUint(rest, 10, 64)
-		if err != nil || generation == 0 {
-			return "", 0, false
-		}
-		return action, generation, true
+// ModeAction reads a generation-qualified switching binding id.
+func ModeAction(id string) (generation uint64, ok bool) {
+	rest, found := strings.CutPrefix(id, ModeNext+"/")
+	if !found {
+		return 0, false
 	}
-	return "", 0, false
+	generation, err := strconv.ParseUint(rest, 10, 64)
+	if err != nil || generation == 0 {
+		return 0, false
+	}
+	return generation, true
+}
+
+// NextFeature is the feature after current in the switching order
+// (Transcribe, Translate, Rewrite, around), skipping the hidden ones;
+// "" when no other is shown.
+func NextFeature(current string, shown func(feature string) bool) string {
+	at := slices.Index(Features, current)
+	if at < 0 {
+		return ""
+	}
+	for step := 1; step < len(Features); step++ {
+		next := Features[(at+step)%len(Features)]
+		if shown == nil || shown(next) {
+			return next
+		}
+	}
+	return ""
 }

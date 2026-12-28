@@ -35,7 +35,13 @@ func homeActivitySection(c *ui.Context, state *homeViewState, actions homeAction
 	if act == nil {
 		return // the log is on its way
 	}
-	sectionTitle(c, i18n.T("Activity"))
+	ui.Row(c.Key("activity-title")).AlignItems(ui.Center).Children(func() {
+		sectionTitleText(c, i18n.T("Activity"))
+		ui.Spacer(c)
+		if shareSparkleButton(c.Key("home-share"), i18n.T("Share")) {
+			actions.openInsightsShare()
+		}
+	})
 	if !state.KeepHistory {
 		caption(c, i18n.T("History is off, so nothing is counted."))
 		return
@@ -47,7 +53,7 @@ func homeActivitySection(c *ui.Context, state *homeViewState, actions homeAction
 			ui.Column(c.Key("activity-calendar")).Gap(px(t, activityGap)).Grow(1).Basis(0).MinWidth(0).Children(func() {
 				homeActivityCalendar(c, act, actions)
 			})
-			homeActivityNumbers(c, act.Stats)
+			homeActivityNumbers(c, act.Stats, actions)
 		})
 	})
 }
@@ -80,14 +86,28 @@ func homeActivityGridW(c *ui.Context, act *homeActivityViewState) float32 {
 
 // homeActivityNumbers is the four usage numbers beside the calendar,
 // after a hairline.
-func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState) {
+func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actions homeActions) {
 	t := c.Theme()
 	k := tok(t)
 	ui.Box(c.Key("numbers-line")).Width(1).AlignSelf(ui.Stretch).Background(k.Line).Shrink(0)
 	ui.Column(c.Key("activity-numbers")).Gap(px(t, sp4)).Justify(ui.Center).Padding(0, px(t, sp2)).Shrink(0).Children(func() {
 		for index, stat := range stats {
-			ui.Row(c.Key(index)).Gap(px(t, 8)).AlignItems(ui.End).Label(stat.Value + " " + stat.Label).Children(func() {
-				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine()
+			ui.Column(c.Key(index)).Gap(px(t, 2)).AlignItems(ui.Start).Label(stat.Value + " " + stat.Label).Children(func() {
+				// Keep the same line height when CJK glyphs use a fallback font.
+				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4)
+				if index == 1 {
+					ghostBase(c.Key("stats-range")).Label(stat.Label).Gap(px(t, 3)).Margin(0, 0, px(t, 3), 0).Children(func() {
+						ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine()
+						ui.Icon(c, icons.AltArrowDown.Linear).Size(px(t, 12), px(t, 12)).TextColor(k.Text3)
+					}).Menu(func(menu *ui.Menu) {
+						for _, p := range []struct{ id, label string }{{"1d", i18n.T("1 day")}, {"1w", i18n.T("Last week")}, {"", i18n.T("30 days")}, {"1y", i18n.T("Last year")}, {"all", i18n.T("All time")}} {
+							if menu.Item(p.label).Checked(p.id == stat.Period).Chosen() {
+								actions.setHomeStatsRange(p.id)
+							}
+						}
+					})
+					return
+				}
 				ui.Text(c, stat.Label).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Margin(0, 0, px(t, 3), 0)
 			})
 		}

@@ -174,7 +174,37 @@ func uncommittedSuffix(cumulative, committed string) string {
 	for i > 0 && i < len(cumulative) && !utf8.RuneStart(cumulative[i]) {
 		i--
 	}
-	return trimLeadPunct(cumulative[i:])
+	return trimLeadPunct(cumulative[i+respelled(cumulative[i:], committed[i:]):])
+}
+
+// respelled is how much of tail only spells the committed words in rest
+// again: the same letters and digits, with other spaces, marks or case
+// ("SGLang," → "SG Lang."). 0 when tail goes another way, or on past them
+// within a word; all of a tail that has not reached their end yet.
+func respelled(tail, rest string) int {
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	want := []rune(strings.ToLower(strings.Map(func(r rune) rune {
+		if word(r) {
+			return r
+		}
+		return -1
+	}, rest)))
+	if len(want) == 0 {
+		return 0
+	}
+	for i, r := range tail {
+		if !word(r) {
+			if len(want) == 0 {
+				return i
+			}
+			continue
+		}
+		if len(want) == 0 || unicode.ToLower(r) != want[0] {
+			return 0
+		}
+		want = want[1:]
+	}
+	return len(tail) // all of tail so far respells rest
 }
 
 // clauseEnd is the offset just after s's last sentence end, else its last

@@ -9,6 +9,10 @@ at least 1.
 
 from __future__ import annotations
 
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 def arkasr_num_audio_tokens(mel_frames: int, merge_factor: int = 4) -> int:
     downsampled = (int(mel_frames) + 1) // 2
@@ -29,8 +33,8 @@ def arkasr_audio_token_lengths(mel_frame_lengths, merge_factor: int = 4):
             return merged.clamp(min=1)
         else:
             pass
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug(f"Falling back to scalar ARK-ASR audio token lengths: {exc}")
     return [arkasr_num_audio_tokens(m, merge_factor) for m in mel_frame_lengths]
 
 

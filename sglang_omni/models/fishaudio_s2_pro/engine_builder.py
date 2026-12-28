@@ -224,7 +224,6 @@ class FishS2ProEngineBuilder(TtsEngineBuilder[request_builders.S2ProSGLangReques
         from sglang.srt.runtime_context import get_schedule
 
         from sglang_omni.models.fishaudio_s2_pro import bootstrap as fish_bootstrap
-        from sglang_omni.models.fishaudio_s2_pro.tokenizer import S2ProTokenizerAdapter
 
         model = model_worker.model_runner.model
         fish_bootstrap.truncate_rope_to_bf16(model)

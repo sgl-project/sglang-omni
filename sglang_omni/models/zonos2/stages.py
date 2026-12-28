@@ -150,7 +150,6 @@ def create_vocoder_executor(
     vocoder_warmup: bool = False,
 ) -> Zonos2StreamingVocoderScheduler:
     from sglang_omni.models.zonos2.components.streaming_vocoder import (
-        Zonos2StreamingVocoderScheduler,
         decode_batch,
         decode_to_pcm,
     )

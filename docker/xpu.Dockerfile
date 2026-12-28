@@ -106,6 +106,12 @@ RUN cd /workspace/sglang-omni \
 RUN pip install --no-cache-dir --no-deps sox \
     && pip install --no-cache-dir --no-deps qwen-tts==0.1.1
 
+# --stage-offload-components needs torch_memory_saver's Level Zero backend, which has no
+# wheel: TMS_PLATFORM=xpu builds it with icpx against the torch installed above.
+ARG TORCH_MEMORY_SAVER_REF=v0.0.10
+RUN TMS_PLATFORM=xpu pip install --no-cache-dir --no-build-isolation --no-deps \
+    git+https://github.com/fzyzcjy/torch_memory_saver.git@${TORCH_MEMORY_SAVER_REF}
+
 WORKDIR /workspace/sglang-omni
 
 # Do NOT source /opt/intel/oneapi/setvars.sh: the `+xpu` wheels ship their own

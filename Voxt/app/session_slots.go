@@ -24,7 +24,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -44,6 +43,7 @@ type parkedSlot struct {
 	titled        string
 	answer, under answerCard
 	followUp      string
+	draft         askDraft
 	// conv is the conversation of the card it last closed: switching
 	// back, or a restart, rebuilds that card from History (wall 164).
 	conv string
@@ -62,6 +62,19 @@ func (a *app) slotIndex(id int) int {
 	return slices.IndexFunc(a.sessions(), func(p parkedSlot) bool { return p.id == id })
 }
 
+// A temporary result can also sit under a streaming answer. Neither a
+// switch nor a restart should bring it back as the session's own card.
+func (a *app) cardsForSlot() (answerCard, answerCard) {
+	under := a.under
+	if under.temporary {
+		under = answerCard{}
+	}
+	if a.answer.temporary {
+		return under, answerCard{}
+	}
+	return a.answer, under
+}
+
 // switchSlot parks the current session's cards and restores session
 // id's. While a session records or works it does nothing; a streaming
 // answer finishes in the background in its own session. An open Rewrite
@@ -74,7 +87,6 @@ func (a *app) switchSlot(id int) {
 	if id == a.slot || n < 0 || a.answer.inserting {
 		return // an insert pastes: its callback must find its card in place
 	}
-	pin, pinned := a.cardWindowFrame()
 	wasBox, boxTarget := a.box.open, a.box.target
 	if a.box.open && a.sess.State.Live() && a.sess.ID == a.boxSessionID() && !a.answerBackgroundable() {
 		a.closeBox() // which cancels its session
@@ -95,21 +107,19 @@ func (a *app) switchSlot(id int) {
 	if a.box.open {
 		a.closeBox()
 	}
-	if pinned {
-		a.slotPin = &pin
-	}
 	from := &a.slots[a.slotIndex(a.slot)]
 	if from.answer.open && a.answer.open && !a.under.open {
 		a.under = from.answer // the card that waited here since the restart, never shown
 	}
 	if a.answer.open || !from.answer.open {
-		from.answer, from.under, from.followUp = a.answer, a.under, a.followUp
-		if from.answer.open && !a.inSession(from.answer.kind) {
-			from.answer, from.under = a.under, answerCard{} // a card outside the sessions stays behind: the one under it is the session's
-		}
+		from.answer, from.under = a.cardsForSlot()
+		from.followUp = a.followUp
 	}
 	to := &a.slots[n]
+	// Only the active session owns the shared Ask editor and its restart draft.
+	from.draft, a.askDraft, to.draft = a.askDraft, to.draft, askDraft{}
 	a.slot = id
+	a.persistAskDraft()
 	a.answer, a.under, a.followUp = to.answer, to.under, to.followUp
 	to.answer, to.under, to.followUp = answerCard{}, answerCard{}, ""
 	a.notice, a.renaming = nil, false
@@ -143,6 +153,17 @@ func cardLog(c answerCard) string {
 // switchSession is the user's own switch to session id (a session on
 // the card, a session shortcut): it counts in Settings' use counts.
 func (a *app) switchSession(id int) {
+	if a.taskInFront() || a.panel.open && a.panelVisible() {
+		if a.sess.State.Live() || a.slotIndex(id) < 0 {
+			return
+		}
+		a.panel.selected = false
+		if id == a.slot {
+			a.showSession(id)
+			a.overlaySync()
+			return
+		}
+	}
 	from := a.slot
 	a.switchSlot(id)
 	if a.slot == from {
@@ -160,6 +181,9 @@ func (a *app) switchSession(id int) {
 // newSession adds an empty session at the end of the list and switches
 // to it (the session row's "+").
 func (a *app) newSession() {
+	if a.taskVoiceOnCard() {
+		return
+	}
 	a.sessions()
 	a.slotSeq++
 	a.slots = append(a.slots, parkedSlot{id: a.slotSeq})
@@ -292,9 +316,13 @@ func (a *app) sessionsMenu(act func(func()) func(*mygo.MenuItem, *mygo.Window)) 
 		label := strconv.Itoa(i+1) + " " + cmpOr(cmpOr(p.name, p.title), i18n.T("New session"))
 		items = append(items, &mygo.MenuItem{Label: label, Type: mygo.MenuItemCheckbox, Checked: id == a.slot, Click: act(func() { a.showSession(id) })})
 	}
-	return append(items,
+	items = append(items,
 		&mygo.MenuItem{Label: i18n.T("New session"), Click: act(a.newSession)},
 		&mygo.MenuItem{Label: i18n.T("Rename session"), Click: act(a.renameCurrentSession)})
+	if len(a.slots) > 1 {
+		items = append(items, &mygo.MenuItem{Label: i18n.T("Clear all sessions…"), Click: act(a.askClearSessions)})
+	}
+	return items
 }
 
 // sessionTitleMax is how many characters of a title the current
@@ -382,18 +410,8 @@ func (a *app) boxForAnswer() {
 // boxIn opens the Rewrite card for target with nothing running: an
 // answer restored in it, or a new session's first instruction to come.
 func (a *app) boxIn(target proto.App) {
-	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, dragged: a.ov.cardDragged}
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true}
+	a.restoreAskDraft()
 	a.boxShare.reset()
 	a.boxSync()
-}
-
-// cardWindowFrame is the frame of the card window on screen, if any.
-func (a *app) cardWindowFrame() (mygo.Rectangle, bool) {
-	switch {
-	case a.box.open && a.box.winShown:
-		return a.box.frame, true
-	case a.ov.shown && a.ov.mode == ovAnswer:
-		return a.ov.frame, true
-	}
-	return mygo.Rectangle{}, false
 }

@@ -70,12 +70,12 @@ func servedByQwen(kind string) bool { return kind == kindQwen3ASR || kind == kin
 
 // ASRTuning is a speech model's request policy (Voxt's, for Qwen3-ASR).
 type ASRTuning struct {
-	// TokensPerSecond and ExtraTokens make a Final's budget:
+	// TokensPerSecond and ExtraTokens make the budget of each request of a
+	// Final, from the seconds of its audio:
 	// ceil(seconds × TokensPerSecond) + ExtraTokens, within
 	// [MinTokens, MaxTokens] (Voxt: 28/s covers dense mixed Chinese and
 	// English; the end token still stops early).
-	// TokensPerSecond 0: each request's budget is MaxTokens (0: the
-	// server's own), not shared by the chunks.
+	// TokensPerSecond 0: the budget is MaxTokens (0: the server's own).
 	TokensPerSecond float64
 	ExtraTokens     int
 	MinTokens       int
@@ -120,6 +120,14 @@ type ASRTuning struct {
 	// SpeechOnly: the model gets only the speech Silero finds (speech.go),
 	// as Whisper and MOSS invent words for audio without any.
 	SpeechOnly bool
+	// PauseFinal: a live session runs the Final once the user has been silent
+	// this long, and Stop takes it when nothing was said since
+	// (pause_final.go). It needs SpeechOnly and Silero. 0: only after Stop.
+	PauseFinal time.Duration
+	// SkipSpeechFree: a request whose audio has no speech is not made
+	// (speechFree): told the language, Qwen3-ASR writes its context, or
+	// words of its own, for it.
+	SkipSpeechFree bool
 	// A live session longer than PiecesAfter is recognised in pieces while
 	// it records (pieces.go), so that Stop leaves only the tail: a piece
 	// is cut in a pause of at least PauseMin, PieceMin to PieceSeconds
@@ -164,8 +172,9 @@ func qwenTuning() *ASRTuning {
 		TokensPerSecond: 28, ExtraTokens: 64, MinTokens: 256, MaxTokens: 8192,
 		ChunkSeconds: 60, MinChunkSeconds: 1, CutSearch: 5 * time.Second, CutWindow: 100 * time.Millisecond,
 		ContextTerms: 500, ContextChars: 8000,
-		AudioLayout: "voxt_swift",
-		Realtime:    true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
+		SkipSpeechFree: true,
+		AudioLayout:    "voxt_swift",
+		Realtime:       true, FirstDecode: 100 * time.Millisecond, DecodeInterval: time.Second, MaxSegment: 30 * time.Second,
 		PiecesAfter: 60 * time.Second, PieceMin: 20 * time.Second, PieceSeconds: 30 * time.Second, PieceMax: 45 * time.Second,
 		PauseMin: 300 * time.Millisecond,
 		CacheMB:  512,
@@ -274,11 +283,15 @@ var specs = []Spec{
 	{
 		ID: ASRMoss, Repo: "OpenMOSS-Team/MOSS-Transcribe-Diarize", Revision: "704aa4a9c304e8520be88901e0d1960158ef5b15",
 		Kind: kindMoss, Binary: "moss_transcribe_diarize_server", Languages: []string{"zh", "en"}, ASR: func() *ASRTuning {
-			t := streamTuning(60)
+			// One request up to the server's limit: it cuts a longer one
+			// at its pauses into chunks of at most 60 s and decodes them
+			// together.
+			t := streamTuning(1200)
 			t.ContextTerms, t.ContextChars = 500, 8000
 			t.Hotwords = true
 			t.Instruction = mossPlain
 			t.SpeechOnly = true
+			t.PauseFinal = 300 * time.Millisecond
 			return t
 		}(),
 	},

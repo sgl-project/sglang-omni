@@ -8,10 +8,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func (a *app) overlaySize(mode overlayMode) (width, height int, exact bool) {
-	if mode == ovAnswer {
-		return a.cardSize()
-	}
+func (a *app) overlaySize(_ overlayMode) (width, height int, exact bool) {
 	return a.sessionOverlaySize(&a.ov.projection.view)
 }
 
@@ -30,17 +27,19 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		WorkArea: a.ov.area,
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
-			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, Dark: overlay.Dark,
+			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
 			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
 		Memory: sessionOverlayLayoutMemory{
-			LiveID: a.ov.live.id, LiveWidth: a.ov.live.w, StreamHeight: a.ov.stream.h,
+			LiveID: a.ov.live.id, LiveWidth: a.ov.live.w, LiveHeight: a.ov.live.h, LiveFaceW: a.ov.live.faceW, StreamHeight: a.ov.stream.h,
 		},
 		Measured:       a.ov.textW,
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
 		Reveal:         a.ov.reveal,
+		Resizing:       a.ov.resize.edges != 0 && a.ov.resize.key == recordingSizeKey,
+		StablePreview:  usesRecordingPreview(a.sess),
 	})
-	a.ov.live.id, a.ov.live.w = model.LiveID, model.LiveWidth
+	a.ov.live = liveFace{id: model.LiveID, w: model.LiveWidth, h: model.LiveHeight, faceW: model.LiveFaceW}
 	a.ov.stream.h = model.StreamHeight
 	a.ov.layout = model
 	return model.Width, model.Height, model.Exact
@@ -113,12 +112,12 @@ func (a *app) overlayDisplay() (mygo.Rectangle, string) {
 	}
 	if frame, ok := overlayFocusedWindowFrame(); ok {
 		display := overlayDisplayMatching(mygo.Rectangle(frame))
-		return display.WorkArea, fmt.Sprintf("display=%s[%d] area=%v source=focused window", display.Label, display.ID, display.WorkArea)
+		return a.screenArea(display), fmt.Sprintf("display=%s[%d] area=%v source=focused window", display.Label, display.ID, display.WorkArea)
 	}
 	display := overlayPointerDisplay()
-	return display.WorkArea, fmt.Sprintf("display=%s[%d] area=%v source=pointer", display.Label, display.ID, display.WorkArea)
+	return a.screenArea(display), fmt.Sprintf("display=%s[%d] area=%v source=pointer", display.Label, display.ID, display.WorkArea)
 }
 
 func (a *app) cardSize() (width, height int, exact bool) {
-	return a.sessionOverlaySize(&a.ov.projection.view)
+	return a.overlaySize(ovAnswer)
 }

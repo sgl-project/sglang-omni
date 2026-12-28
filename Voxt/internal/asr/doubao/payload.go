@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -179,59 +178,12 @@ func newRequest(m mode, langHint string, hints []string, prompt string) (request
 	return r, nil
 }
 
-// hotwords cleans the hints (one line each, trimmed, no duplicates by
-// case) and keeps as many as the endpoint takes, in order.
+// hotwords are as many of the hints as the endpoint takes, in order.
 func hotwords(hints []string, m mode) []string {
-	var out []string
-	seen := map[string]bool{}
-	tokens := 0
-	for _, h := range hints {
-		w := strings.Join(strings.Fields(h), " ")
-		if w == "" {
-			continue
-		}
-		k := strings.ToLower(w)
-		if seen[k] {
-			continue
-		}
-		if m == modeNostream || m == modeFlash {
-			if len(out) == nostreamHints {
-				break
-			}
-		} else {
-			n := estimateTokens(w)
-			if tokens+n > streamHintTokens {
-				break
-			}
-			tokens += n
-		}
-		seen[k] = true
-		out = append(out, w)
+	if m == modeNostream || m == modeFlash {
+		return asr.FitHints(hints, nostreamHints, 0)
 	}
-	return out
-}
-
-// estimateTokens guesses a word's token count: one per CJK (or other
-// non-Latin letter) rune, one per run of Latin letters or digits. It is
-// rough, but errs on the side of sending fewer words.
-func estimateTokens(s string) int {
-	n := 0
-	inWord := false
-	for _, r := range s {
-		switch {
-		case r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r)):
-			if !inWord {
-				n++
-			}
-			inWord = true
-		case unicode.IsSpace(r) || unicode.IsPunct(r):
-			inWord = false
-		default:
-			n++
-			inWord = false
-		}
-	}
-	return max(n, 1)
+	return asr.FitHints(hints, 0, streamHintTokens)
 }
 
 // language maps a language hint to the nostream endpoint's audio.language

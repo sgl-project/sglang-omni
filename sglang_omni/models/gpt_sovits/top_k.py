@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""GPT-SoVITS draws without nucleus filtering for the 1,025-token semantic vocabulary."""
+"""GPT-SoVITS draws for the 1,025-token semantic vocabulary: repetition penalty, top-p, temperature and top-k in one kernel per row."""
 
 from __future__ import annotations
 
@@ -44,6 +44,7 @@ if current_platform.is_cuda():
         history = tl.load(seen + slot * VOCAB + ids, mask=valid, other=0)
         penalty = tl.load(parameters + slot)
         top_k = tl.load(top_ks + slot)
+        top_p = tl.load(parameters + POOL_ROWS + slot)
         temperature = tl.load(parameters + 2 * POOL_ROWS + slot)
         step = tl.load(counts + slot)
         if USE_GDC:
@@ -55,10 +56,27 @@ if current_platform.is_cuda():
         scores = tl.where(history, penalized, scores)
         greedy = tl.argmax(scores, axis=0)
         # note (XXXXRT666): comparing against the pivot before temperature keeps all ties, including ties outside the first 16 ids.
-        best = tl.topk(scores, LIMIT)
-        pivot = tl.max(
-            tl.where(tl.arange(0, LIMIT) == top_k - 1, best, -float("inf")), axis=0
-        )
+        if top_p < 1.0 or top_k > LIMIT:
+            # note (XXXXRT666): the whole row is sorted. The nucleus is the sorted prefix whose running probability stays within top_p, plus the first id, and its last value is a second pivot; ties at that value are all kept.
+            ordered = tl.sort(scores, descending=True)
+            positions = tl.arange(0, BLOCK)
+            pivot = tl.max(
+                tl.where(
+                    positions == tl.minimum(top_k, VOCAB) - 1, ordered, -float("inf")
+                ),
+                axis=0,
+            )
+            running = tl.cumsum(tl.softmax(ordered), axis=0)
+            nucleus = (running <= top_p) | (positions == 0) | (top_p >= 1.0)
+            pivot = tl.maximum(
+                pivot, tl.min(tl.where(nucleus, ordered, float("inf")), axis=0)
+            )
+        else:
+            best = tl.topk(scores, LIMIT)
+            pivot = tl.max(
+                tl.where(tl.arange(0, LIMIT) == top_k - 1, best, -float("inf")),
+                axis=0,
+            )
         filtered = tl.where(
             scores >= pivot, tl.div_rn(scores, temperature), -float("inf")
         )

@@ -61,6 +61,7 @@ class HaruPipelineConfig(PipelineConfig):
     codec_backend: Literal["torch", "triton", "auto"] = "auto"
     fa3_single_split_decode: bool = False
     gdn_single_row_decode_norm: bool = False
+    reference_cache_bytes: int = Field(default=64 * 1024 * 1024, ge=0)
     instructions: str = ""
     sampling: HaruSampling = Field(default_factory=HaruSampling)
 
@@ -73,6 +74,7 @@ class HaruPipelineConfig(PipelineConfig):
             "codec_backend": self.codec_backend,
             "fa3_single_split_decode": self.fa3_single_split_decode,
             "gdn_single_row_decode_norm": self.gdn_single_row_decode_norm,
+            "reference_cache_bytes": self.reference_cache_bytes,
         }
 
 

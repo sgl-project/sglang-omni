@@ -13,15 +13,9 @@
             "default": false,
             "installed": true,
             "size_text": "占用 2.0 GB",
+            "status_text": "已安装",
             "languages": "30 种语言和 22 种中文方言，包括中文、英语、粤语、日语和韩语",
             "actions": [
-              {
-                "kind": "hide",
-                "model_id": "asr.qwen3-6bit",
-                "label": "隐藏",
-                "accessibility_label": "隐藏 Qwen3-ASR 1.7B (6bit)",
-                "tooltip": "不在功能页的模型菜单里列出"
-              },
               {
                 "kind": "delete",
                 "model_id": "asr.qwen3-6bit",
@@ -33,19 +27,18 @@
                 "model_id": "asr.qwen3-6bit",
                 "model_kind": "asr",
                 "label": "应用到",
-                "accessibility_label": "将 Qwen3-ASR 1.7B (6bit) 应用到功能",
-                "tooltip": "选择使用此模型的功能"
+                "accessibility_label": "将 Qwen3-ASR 1.7B (6bit) 应用到功能"
               }
             ],
             "draft": {
               "model_id": "asr.accurate.draft",
               "parent_id": "asr.qwen3-6bit",
-              "help": "使用推测解码：一个小的草稿模型（725.7 MB）每次先提出几个词，再由语音识别模型校验。需要先下载草稿模型。",
+              "help": "使用推测解码：小的草稿模型（725.7 MB）先猜出几个词，再由语音识别模型校验，速度更快。需要先下载草稿模型。",
               "installed": false,
               "needs_download": false,
               "size_text": "占用 725.7 MB",
               "on": false,
-              "switch_label": "Qwen3-ASR 1.7B (6bit) 的转录加速",
+              "switch_label": "",
               "actions": [
                 {
                   "kind": "use",
@@ -97,25 +90,7 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "source": 0,
-      "source_labels": [
-        "自动",
-        "只用 Hugging Face",
-        "只用 hf-mirror.com"
-      ],
-      "source_caption": "",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
     "speech_context": "",
     "speech_context_unused": false

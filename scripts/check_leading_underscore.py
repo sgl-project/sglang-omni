@@ -344,7 +344,7 @@ def format_violation(violation: Violation) -> str:
         f"{rel}:{violation.lineno}:{violation.col}: "
         f"leading-underscore {violation.kind} {violation.name!r}; "
         f"nested functions may keep '_'; {hint}, or use a public "
-        f"name / '# noqa: {NOQA_CODE}'"
+        f"name / '# noqa: {NOQA_CODE}'. Read AGENTS.md before fixing."
     )
 
 
@@ -665,7 +665,7 @@ def report_violations(violations: list[Violation]) -> int:
         print(format_violation(violation), file=sys.stderr)
     print(
         f"{len(violations)} leading-underscore class/function/attribute name(s) "
-        f"in sglang_omni/ and tests/",
+        "in sglang_omni/ and tests/. Read AGENTS.md before fixing.",
         file=sys.stderr,
     )
     return 1

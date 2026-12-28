@@ -45,6 +45,8 @@ python -m sglang_omni.cli serve \
 
 The [MiniCPM-o installation notes](../other_platforms/installation_npu.md#minicpm-o) list the tested software versions and explain how the encoders use NPU streams.
 
+For single-rank, non-speculative full-duplex Talker decode on Ascend, add `--talker.env.SGLANG_NPU_ATTN_BACKEND_NEEDS_CPU_SEQ_LENS 0` to the session command below. Leave this variable unset in the parent shell and keep decode graphs enabled. The Talker reads sequence lengths from the device during graph replay. This requires `paged_mtp_attention_decode` from sgl-kernel-npu (tested with 2026.11.0.post4). The first capture can take longer to compile, and floating-point differences from FIA can change sampled audio. Remove the Talker override and restart to restore the default. You can enable the Speech Flow graph independently.
+
 For native full-duplex Speech Flow graph replay on Ascend, enable the opt-in NPU setting. It requires FP32 Speech and graph-compatible Host queues in the Speech worker. Queue level 2 is only for eager Speech. Graph capture uses the configured `speech.n_timesteps`. The example uses the default of five steps to match the performance measurements.
 
 ```bash
@@ -57,7 +59,11 @@ env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \
     --speech.env.ASCEND_LAUNCH_BLOCKING 0
 ```
 
-Speech records graphs at startup for a single stream with a history no longer than the default voice's prompt plus the bounded streaming tail. Longer histories and wider batches run eagerly. The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, omit the flag or set it to false and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
+By default this records graphs for one stream. To replay batched Flow on Ascend, add `--speech.chunk_npu_graph_max_streams 4` and set `--max_sessions 4`. The limit accepts 1 through 4 and is capped by the session count. At four streams the worker captures widths 1, 2 and 4, padding a three-stream batch to four rows. Batches over the limit and histories longer than the default prompt plus the bounded streaming tail run eagerly.
+
+The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.
+
+The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set `--speech.enable_chunk_npu_graph false` and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
 
 ### Send a chat request
 

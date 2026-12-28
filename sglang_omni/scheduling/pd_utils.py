@@ -185,6 +185,7 @@ class DecodeAdmission:
     continuation: DecodeContinuation
     allocation: ReservedKV
     replica_bindings: dict[str, int] = dataclasses.field(default_factory=dict)
+    generation: int = 0
 
 
 StateBuilder = Callable[
@@ -288,9 +289,6 @@ def req_from_continuation(
     state_restorer: StateRestorer,
 ) -> Req:
     """Install a transferred request as SGLang's existing PREBUILT input."""
-
-    from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
 
     sampling_values = dict(continuation.sampling_params)
     if isinstance(sampling_values.get("stop_token_ids"), list):
@@ -545,6 +543,15 @@ class DecodeKVReceiver:
         else:
             pass
         bindings = dict(request.metadata.get("replica_bindings") or {})
+        raw_generation = request.metadata.get("generation", 0)
+        if (
+            isinstance(raw_generation, int)
+            and not isinstance(raw_generation, bool)
+            and raw_generation >= 0
+        ):
+            generation = raw_generation
+        else:
+            generation = 0
         with self.lock:
             if self.closed:
                 raise RuntimeError("decode KV receiver is closed")
@@ -579,7 +586,7 @@ class DecodeKVReceiver:
                 seq_len=seq_len,
             )
             self.reservations[request.transfer_id] = DecodeAdmission(
-                continuation, allocation, bindings
+                continuation, allocation, bindings, generation=generation
             )
         return KVPageDestination(self.pool_id, allocation.page_indices)
 

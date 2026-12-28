@@ -338,12 +338,9 @@ def make_text_stream_output_builder(
     (MingStreamingDetokenizeScheduler) does incremental detokenization and
     emits text deltas to the Coordinator.
     """
-    import torch
-
     from sglang_omni.models.ming_omni.components.streaming_detokenizer import (
         text_output_requested,
     )
-    from sglang_omni.scheduling.message import OutgoingMessage
 
     def _build_stream_output(
         request_id: str,
@@ -408,9 +405,6 @@ def make_thinker_stream_output_builder(
     Incomplete UTF-8 sequences (\\ufffd in the decoded result) are buffered
     until the next token completes them.
     """
-    import torch
-
-    from sglang_omni.scheduling.message import OutgoingMessage
 
     def _build_stream_output(
         request_id: str,
@@ -502,8 +496,6 @@ def make_thinker_stream_output_builder(
 
 
 def torch_long() -> torch.dtype:
-    import torch
-
     return torch.long
 
 

@@ -35,11 +35,20 @@ def admission_fields(
     """Fields fixed once the session is OPEN; everything else may be hot-updated."""
     admission_config = copy.deepcopy(config)
     admission_config.pop("output_modalities", None)
-    admission_config.get("audio", {}).get("input", {}).pop("turn_detection", None)
+    if not admission_config.get("sglang", {}).get("tentative_barge_in", False):
+        admission_config.get("audio", {}).get("input", {}).pop("turn_detection", None)
+    else:
+        pass
     admission_config.pop("tools", None)
     admission_config.pop("tool_choice", None)
     if capabilities.supports_instruction_updates:
         admission_config.pop("instructions", None)
+    else:
+        pass
+    # Node options change the way instructions do: through the graph's configure.
+    admission_config.get("sglang", {}).pop("nodes", None)
+    if not admission_config.get("sglang", True):
+        admission_config.pop("sglang", None)
     else:
         pass
     if capabilities.supports_sampling_updates:
@@ -122,6 +131,24 @@ class SessionNegotiation:
         else:
             pass
         self.validate_extension(candidate)
+        extension = candidate.get("sglang", {})
+        if extension.get("tentative_barge_in", False):
+            if not extension.get("priority_output_control", False):
+                raise ProtocolError(
+                    "invalid_request",
+                    "tentative barge-in requires priority output control",
+                    "session.sglang.tentative_barge_in",
+                )
+            elif "audio" not in granted_modalities:
+                raise ProtocolError(
+                    "invalid_request",
+                    "tentative barge-in requires granted audio output",
+                    "session.sglang.tentative_barge_in",
+                )
+            else:
+                pass
+        else:
+            pass
         return self.grant(candidate, requested_modalities, granted_modalities)
 
     def validate_audio(self, candidate: SessionConfiguration) -> None:
@@ -205,6 +232,17 @@ class SessionNegotiation:
             )
         else:
             pass
+        if (
+            extension.get("tentative_barge_in", False)
+            and not self.capabilities.supports_tentative_barge_in
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "tentative barge-in is unavailable",
+                "session.sglang.tentative_barge_in",
+            )
+        else:
+            pass
         unsupported_sampling = set(extension.get("sampling", {})) - set(
             self.capabilities.sampling_parameters
         )
@@ -213,6 +251,17 @@ class SessionNegotiation:
                 "not_applicable",
                 f"unsupported sampling parameters: {', '.join(sorted(unsupported_sampling))}",
                 "session.sglang.sampling",
+            )
+        else:
+            pass
+        unsupported_engine = set(extension.get("engine", {})) - set(
+            self.capabilities.engine_options
+        )
+        if unsupported_engine:
+            raise ProtocolError(
+                "not_applicable",
+                f"unsupported engine options: {', '.join(sorted(unsupported_engine))}",
+                "session.sglang.engine",
             )
         else:
             pass
@@ -263,6 +312,33 @@ class SessionNegotiation:
             )
         else:
             pass
+        stack_frames = extension.get("stack_frames", 1)
+        slice_count = extension.get(
+            "max_slice_nums", self.capabilities.default_max_slice_nums
+        )
+        if (
+            "stack_frames" in extension
+            and "image" not in self.capabilities.input_modalities
+        ):
+            raise ProtocolError(
+                "not_applicable",
+                "image input is unavailable",
+                "session.sglang.stack_frames",
+            )
+        elif stack_frames > self.capabilities.max_stack_frames:
+            raise ProtocolError(
+                "invalid_request",
+                "stacked frame count exceeds deployment limit",
+                "session.sglang.stack_frames",
+            )
+        elif stack_frames > 1 and slice_count > self.capabilities.max_stack_slice_nums:
+            raise ProtocolError(
+                "invalid_request",
+                f"stacked frames need max_slice_nums {self.capabilities.max_stack_slice_nums} or lower",
+                "session.sglang.stack_frames",
+            )
+        else:
+            pass
         native_unit_ms = extension.get("timebase", {}).get(
             "native_unit_ms", self.capabilities.native_unit_ms
         )
@@ -287,9 +363,13 @@ class SessionNegotiation:
             slice_count = candidate.get("sglang", {}).get(
                 "max_slice_nums", self.capabilities.default_max_slice_nums
             )
-            granted["input_image_format"]["max_frames_per_unit"] = (
-                self.capabilities.image_frames_per_unit[slice_count - 1]
-            )
+            stack_frames = candidate.get("sglang", {}).get("stack_frames", 1)
+            if stack_frames > 1:
+                granted["input_image_format"]["max_frames_per_unit"] = stack_frames
+            else:
+                granted["input_image_format"]["max_frames_per_unit"] = (
+                    self.capabilities.image_frames_per_unit[slice_count - 1]
+                )
         else:
             pass
         granted.update(

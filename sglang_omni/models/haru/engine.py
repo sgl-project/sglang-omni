@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import atexit
+import importlib
 import json
 import shutil
 import tempfile
@@ -54,12 +55,14 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         *,
         max_sessions: int,
         codec_backend: Literal["torch", "triton", "auto"],
+        reference_cache_bytes: int,
         fa3_single_split_decode: bool = False,
         gdn_single_row_decode_norm: bool = False,
         tp_rank: int = 0,
         tp_size: int = 1,
         nccl_port: int | None = None,
     ) -> None:
+        self.reference_cache_bytes = reference_cache_bytes
         self.max_sessions: int = max_sessions
         self.codec_backend: Literal["torch", "triton", "auto"] = codec_backend
         self.fa3_single_split_decode: bool = fa3_single_split_decode
@@ -200,9 +203,8 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         )
         if self.fa3_single_split_decode:
             # Loading the FA3 backend requires CUDA kernels even before it is initialized.
-            from sglang_omni.models.haru.fa3 import enable_single_split_fa3_decode
-
-            enable_single_split_fa3_decode(model_worker.model_runner)
+            fa3 = importlib.import_module("sglang_omni.models.haru.fa3")
+            fa3.enable_single_split_fa3_decode(model_worker.model_runner)
         else:
             pass
         if self.gdn_single_row_decode_norm:
@@ -228,6 +230,7 @@ class HaruEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             context_length=self.context_length,
             codec_backend=self.codec_backend,
             max_sessions=self.max_sessions,
+            reference_cache_bytes=self.reference_cache_bytes,
         )
         return {"session_adapter": self.session_adapter}
 
@@ -245,6 +248,7 @@ def create_executor(
     nccl_port: int | None = None,
     dtype: str = "bfloat16",
     max_sessions: int = 1,
+    reference_cache_bytes: int,
     codec_backend: Literal["torch", "triton", "auto"] = "auto",
     fa3_single_split_decode: bool = False,
     gdn_single_row_decode_norm: bool = False,
@@ -253,6 +257,7 @@ def create_executor(
 ) -> OmniScheduler[SGLangARRequestData]:
     builder = HaruEngineBuilder(
         max_sessions=max_sessions,
+        reference_cache_bytes=reference_cache_bytes,
         codec_backend=codec_backend,
         fa3_single_split_decode=fa3_single_split_decode,
         gdn_single_row_decode_norm=gdn_single_row_decode_norm,

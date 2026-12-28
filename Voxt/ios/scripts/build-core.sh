@@ -21,6 +21,11 @@ export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 # Xcode's build phases run with a short PATH.
 export PATH="$PATH:/usr/local/go/bin:/opt/homebrew/bin:$HOME/go/bin"
 
+# Refresh embedded open-source licenses (idempotent: only rewrites when changed).
+if command -v python3 >/dev/null 2>&1 && [ -f "$module/scripts/generate-licenses.py" ]; then
+	python3 "$module/scripts/generate-licenses.py" --platform ios
+fi
+
 archive() { # archive <sdk> <GOOS> [CC]
 	local dir="$out/$1"
 	mkdir -p "$dir"

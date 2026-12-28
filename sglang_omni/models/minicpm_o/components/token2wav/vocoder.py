@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
@@ -38,6 +39,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.packed_dit_cuda_graph imp
 from sglang_omni.models.minicpm_o.components.token2wav.speech_tokenizer import (
     S3TokenizerV2,
 )
+from sglang_omni.platforms.device_graph import freeze_gc_for_capture
 from sglang_omni.preprocessing.cache_key import hash_bytes
 from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeHook,
@@ -309,26 +311,27 @@ class Token2Wav(torch.nn.Module):
         """Capture dense steps or compose Flow boundaries around eager packed DiT."""
         decoder = self.flow.decoder
         estimator = decoder.estimator
-        if estimator.enable_variable_length and packed_capture_shapes:
-            packed_runner = PackedDiTCudaGraphRunner(
-                estimator.run_packed_blocks,
-                device=self.device,
-                hidden_size=estimator.in_proj.out_features,
-                output_channels=estimator.out_channels,
-                convolution_guard_frames=estimator.blocks[0].conv.kernel_size - 1,
+        with freeze_gc_for_capture():
+            if estimator.enable_variable_length and packed_capture_shapes:
+                packed_runner = PackedDiTCudaGraphRunner(
+                    estimator.run_packed_blocks,
+                    device=self.device,
+                    hidden_size=estimator.in_proj.out_features,
+                    output_channels=estimator.out_channels,
+                    convolution_guard_frames=estimator.blocks[0].conv.kernel_size - 1,
+                )
+                packed_runner.capture(packed_capture_shapes)
+                estimator.packed_graph_runner = packed_runner
+            else:
+                pass
+            runner = FlowCudaGraphRunner(
+                decoder.euler_step,
+                decoder.rand_noise,
+                estimator=estimator,
+                inference_cfg_rate=decoder.inference_cfg_rate,
             )
-            packed_runner.capture(packed_capture_shapes)
-            estimator.packed_graph_runner = packed_runner
-        else:
-            pass
-        runner = FlowCudaGraphRunner(
-            decoder.euler_step,
-            decoder.rand_noise,
-            estimator=estimator,
-            inference_cfg_rate=decoder.inference_cfg_rate,
-        )
-        runner.capture(flow_capture_shapes)
-        decoder.graph_runner = runner
+            runner.capture(flow_capture_shapes)
+            decoder.graph_runner = runner
 
     @torch.inference_mode()
     def prepare_prompt(self, source: str | bytes) -> SpeakerPrompt:
@@ -436,6 +439,86 @@ class Token2Wav(torch.nn.Module):
                     torch.zeros(rows, 1, 0, device=self.device),
                 )
 
+    def trim_attention_history(
+        self,
+        chunk: StreamChunk,
+        new_frame_count: int,
+        flow_cache: dict[str, torch.Tensor],
+    ) -> None:
+        prompt_mel_frames = chunk.prompt.prompt_mel.shape[1]
+        estimator = flow_cache["estimator_attention_cache"]
+        prompt_start_frame = estimator.shape[4] - prompt_mel_frames
+        # note (goldenfox2025): the estimator prepends windows but keeps rows within each window chronological, so a partial window must keep its suffix.
+        window_end_frames = [new_frame_count]
+        previous_end_frames = chunk.caches[0].get("estimator_window_ends")
+        if previous_end_frames is not None:
+            window_end_frames.extend(
+                new_frame_count + end_frame
+                for end_frame in previous_end_frames.tolist()
+            )
+        else:
+            assert prompt_start_frame == new_frame_count, (
+                prompt_start_frame,
+                new_frame_count,
+            )
+        if prompt_start_frame > FLOW_CACHE_TAIL_FRAMES:
+            boundary_window_index = bisect_left(
+                window_end_frames, FLOW_CACHE_TAIL_FRAMES
+            )
+            window_start_frame = (
+                window_end_frames[boundary_window_index - 1]
+                if boundary_window_index
+                else 0
+            )
+            window_end_frame = window_end_frames[boundary_window_index]
+            skipped_frame_count = window_end_frame - FLOW_CACHE_TAIL_FRAMES
+            flow_cache["estimator_attention_cache"] = torch.cat(
+                (
+                    estimator[..., :window_start_frame, :],
+                    estimator[
+                        ...,
+                        window_start_frame + skipped_frame_count : window_end_frame,
+                        :,
+                    ],
+                    estimator[..., prompt_start_frame:, :],
+                ),
+                dim=4,
+            )
+            window_end_frames = window_end_frames[:boundary_window_index] + [
+                FLOW_CACHE_TAIL_FRAMES
+            ]
+        else:
+            pass
+        flow_cache["estimator_window_ends"] = torch.tensor(
+            window_end_frames, device="cpu"
+        )
+        conformer = flow_cache["conformer_attention_cache"]
+        if conformer.shape[3] > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES:
+            # note (goldenfox2025): lower-rate layers pack repeated whole histories, so trim in token units before repeating.
+            stride = self.flow.up_rate
+            lower_layers = len(self.flow.encoder.encoders)
+            prompt_tokens = prompt_mel_frames // stride
+            history_tokens = FLOW_CACHE_TAIL_FRAMES // stride
+            lower_history = torch.cat(
+                (
+                    conformer[:lower_layers, :, :, :prompt_tokens],
+                    conformer[:lower_layers, :, :, -history_tokens:],
+                ),
+                dim=3,
+            )
+            upper_history = torch.cat(
+                (
+                    conformer[lower_layers:, :, :, :prompt_mel_frames],
+                    conformer[lower_layers:, :, :, -FLOW_CACHE_TAIL_FRAMES:],
+                ),
+                dim=3,
+            )
+            flow_cache["conformer_attention_cache"] = torch.cat(
+                (lower_history.repeat(1, 1, 1, stride, 1), upper_history)
+            )
+        else:
+            pass
+
     @torch.inference_mode()
     def stream_batch(
         self, chunks: list[StreamChunk]
@@ -462,41 +545,7 @@ class Token2Wav(torch.nn.Module):
         for index, (chunk, (predicted_mel, flow_cache)) in enumerate(
             zip(chunks, decoded, strict=True)
         ):
-            prompt_mel_frames = chunk.prompt.prompt_mel.shape[1]
-            if (
-                flow_cache["estimator_attention_cache"].shape[4]
-                > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
-            ):
-                flow_cache["estimator_attention_cache"] = torch.cat(
-                    [
-                        flow_cache["estimator_attention_cache"][
-                            :, :, :, :, :prompt_mel_frames
-                        ],
-                        flow_cache["estimator_attention_cache"][
-                            :, :, :, :, -FLOW_CACHE_TAIL_FRAMES:
-                        ],
-                    ],
-                    dim=4,
-                )
-            else:
-                pass
-            if (
-                flow_cache["conformer_attention_cache"].shape[3]
-                > prompt_mel_frames + FLOW_CACHE_TAIL_FRAMES
-            ):
-                flow_cache["conformer_attention_cache"] = torch.cat(
-                    [
-                        flow_cache["conformer_attention_cache"][
-                            :, :, :, :prompt_mel_frames, :
-                        ],
-                        flow_cache["conformer_attention_cache"][
-                            :, :, :, -FLOW_CACHE_TAIL_FRAMES:, :
-                        ],
-                    ],
-                    dim=3,
-                )
-            else:
-                pass
+            self.trim_attention_history(chunk, predicted_mel.shape[2], flow_cache)
             hift_cache = chunk.caches[1]
             groups[
                 (

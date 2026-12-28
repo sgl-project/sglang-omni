@@ -106,7 +106,7 @@ func TestBuildFollowUpRequestHistoryOrder(t *testing.T) {
 func TestAnswerFollowUpCallsChat(t *testing.T) {
 	chat := &followUpChat{text: "Budget was approved."}
 	history := []meeting.ChatMessage{{Role: "user", Content: "prior"}, {Role: "assistant", Content: "prior answer"}}
-	got, err := meeting.AnswerFollowUp(context.Background(), chat, "English", "Me: budget approval noted.", nil, history, "Who approved?")
+	got, err := meeting.AnswerFollowUp(context.Background(), chat, "English", "Me: budget approval noted.", nil, history, "Who approved?", nil)
 	if err != nil || got != "Budget was approved." {
 		t.Fatalf("%q %v", got, err)
 	}

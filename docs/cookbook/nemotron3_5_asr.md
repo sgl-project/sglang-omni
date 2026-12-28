@@ -65,6 +65,34 @@ add `--enable-realtime` to mount the WebSocket endpoint. Results recorded for
 this model used a single Ascend 910B4 (A2, 32 GB HBM), and every performance
 claim should name the tested SKU.
 
+### Intel CPU
+
+Install the CPU environment from [Installation — Intel CPU](../other_platforms/installation_cpu.md), then start the server inside it:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path nvidia/nemotron-3.5-asr-streaming-0.6b \
+  --enable-realtime \
+  --port 8000
+```
+
+Transcribe a complete file with the request from [Transcribe Audio](#transcribe-audio), for example as plain text:
+
+```bash
+curl http://localhost:8000/v1/audio/transcriptions \
+  -F model=nvidia/nemotron-3.5-asr-streaming-0.6b \
+  -F file=@tests/data/query_to_cars.wav \
+  -F response_format=text
+```
+
+For live audio, run the [Native Streaming](#native-streaming) client unchanged against the same server.
+
+The model runs eager in `float32` with PyTorch SDPA attention. The streaming encoder does not capture graphs on CPU, so `enable_encoder_cuda_graph` has no effect. Nemotron does not run on an SGLang engine, so SGLang's CPU attention backends such as `intel_amx` do not apply.
+
+The ASR process starts with `OMP_NUM_THREADS=32`, or with the usable CPU count when that is smaller. A larger OpenMP team slows this model down: on a 512-CPU Xeon 6980P, the 512 threads the process would otherwise get ran one realtime session at RTF 2.1, against 0.55 with 32 threads. To use another count, export `OMP_NUM_THREADS` before `sgl-omni serve`; an `env_defaults` entry in a pipeline config also takes precedence over the default.
+
+These results used one Intel Xeon 6980P host (2 sockets, 512 CPUs) with the CPU builds of PyTorch 2.14.0 and SGLang 1.0.0 and the default `float32` and `num_lookahead_tokens=3`. Validated: complete-file transcription in `json`, `verbose_json`, `text`, and SSE; native realtime sessions, one and four at a time; and FLEURS clips in German, French, Spanish, Japanese, and Korean. Other CPU models, other dtypes, and other lookahead values were not tested.
+
 ## Transcribe Audio
 
 Upload a complete audio file; the server converts it to mono 16 kHz audio:

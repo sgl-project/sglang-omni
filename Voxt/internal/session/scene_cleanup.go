@@ -22,7 +22,7 @@ func cleanupCanVary(rules appctx.Rules, bundleID string, global bool) bool {
 // Notes and Try keep their global setting regardless of the foreground app.
 func (r *run) transcribeCleanup() bool {
 	global := r.settings.Features.Transcribe.Enhance
-	if r.req.Kind != store.KindTranscribe || r.req.Note || r.req.Try {
+	if r.req.Kind != store.KindTranscribe || r.req.aside() || r.req.Try {
 		return global
 	}
 	m, known := r.knownScene()
@@ -45,7 +45,7 @@ func (r *run) transcribeCleanup() bool {
 // a picture the ended-up-off choice does not need is never sent.
 func (r *run) windowCleanup() bool {
 	global := r.settings.Features.Transcribe.Enhance
-	if r.req.Kind != store.KindTranscribe || r.req.Note || r.req.Try {
+	if r.req.Kind != store.KindTranscribe || r.req.aside() || r.req.Try {
 		return global
 	}
 	if m, known := r.knownScene(); known {
