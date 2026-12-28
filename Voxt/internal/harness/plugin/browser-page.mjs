@@ -110,11 +110,19 @@ export const signInData = (url) =>
 
 // Runs in the page. A click or a text that only finds, shows or hides something
 // goes with the choice for the site. Whatever is unclear asks. The model has
-// said that the action changes nothing if harmless is true.
-export function ordinary(node, action, words, harmless, value) {
+// said that the action changes nothing if harmless is true. Where the user is
+// signed in (account) that is not enough: a mistake changes their account. There
+// a control must also show by its kind, or by all that it says, that it only
+// finds or shows something. This is against mistakes, not against a hostile site,
+// which needs no click to change what it holds itself.
+export function ordinary(node, action, words, harmless, value, account) {
     const names = (e) => [e.name, e.id, e.title, e.placeholder, ...[...(e.labels ?? [])].map((l) => l.innerText), e.getAttribute('aria-label')].join('\n');
     const acting = (text) => new RegExp(words, 'i').test(text);
+    // A choice can be saved at once, unless its form has a button for that and the markup runs nothing before.
+    const waits = () => [...node.form?.elements ?? []].some((e) => ['submit', 'image'].includes(e.type)) &&
+        ![node, node.form].some((e) => ['onclick', 'onchange', 'oninput'].some((name) => e.getAttribute(name) !== null));
     if (action === 'fill') {
+        if (account && node.tagName === 'SELECT' && !waits() && !/\b(?:sort|order by|filter|show|view|per page)\b|排序|筛选|显示|每页/i.test(names(node))) return false;
         // A list or a rich text can be saved at once, without a button.
         if ((node.tagName === 'SELECT' || node.isContentEditable) && (!harmless || acting(names(node)) || (node.tagName === 'SELECT' && (acting(value) ||
             [...node.options].some((o) => o.text.replace(/\s+/g, ' ').trim().slice(0, 60) === value && acting(o.label + '\n' + o.value)))))) return false;
@@ -128,14 +136,27 @@ export function ordinary(node, action, words, harmless, value) {
     const command = row ? [node.innerText, node.value, node.title, ...names(node).split('\n')].filter((s) => s && String(s).trim().length <= 80).join('\n') : says;
     const submits = ['submit', 'image'].includes(node.type);
     if (!harmless || acting(command) || node.getAttribute('role') === 'switch') return false;
+    const role = node.getAttribute('role');
+    const shows = () => {
+        // An entry of a list has more to say than a choice such as "Done".
+        if (row) return role !== 'option' || says.trim().length > 40;
+        // Any other link is opened, not clicked. A bare "#" says nothing.
+        if (node.matches('a[href]') && node.protocol !== 'javascript:' && /[^#!/]/.test(node.hash))
+            return !/cancel|destroy|log-?out|sign-?out/i.test(node.hash) && !acting(node.hash.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[\W_]+/g, ' '));
+        if (role === 'tab' || node.matches('summary') || node.getAttribute('aria-expanded') !== null || ![null, 'false'].includes(node.getAttribute('aria-haspopup'))) return true;
+        const said = [node.innerText, node.getAttribute('aria-label'), node.title].map((s) => s?.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')).filter(Boolean);
+        return said.length > 0 && said.every((s) =>
+            /^(?:(?:next|previous|prev|older|newer)(?: (?:page|results|messages))?|(?:load|show|see|view|read) (?:more|less)(?: (?:results|messages))?|(?:expand|collapse)(?: all)?|(?:下|上)一?页|(?:加载|显示|查看)更多|展开(?:全部)?|收起)$/i.test(s));
+    };
     // Ticking or picking something in a form does not send it.
-    if (['checkbox', 'radio'].includes(node.type) || (!submits && ['checkbox', 'radio', 'tab', 'option', 'treeitem'].includes(node.getAttribute('role')))) return true;
+    if (['checkbox', 'radio'].includes(node.type) || (!submits && ['checkbox', 'radio'].includes(role))) return !account || waits();
+    if (!submits && ['tab', 'option', 'treeitem'].includes(role)) return !account || shows();
     const form = node.form ?? node.closest('[role=dialog]') ?? node.closest('form');
-    if (!form) return true;
+    if (!form) return !account || shows();
     // A button in a form sends it, unless the form is seen to be a search.
     const finds = /\bsearch|\bquery\b|\bq\b|\bfind\b|\bfilter|keyword|搜索|搜寻|查找|查询|筛选|关键[字词]/i;
     const texts = [...form.querySelectorAll('input:not([type]),input[type=text],input[type=search]')];
-    if (!submits && !texts.length && !form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel]')) return true;
+    if (!submits && !texts.length && !form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel]')) return !account || shows();
     // A field named "action" hides the form's own.
     return form.method === 'get' && typeof form.action === 'string' && new URL(form.action, location.href).origin === location.origin &&
         !acting(form.action.replace(/[\W_]+/g, ' ')) && !/\bcancel/i.test(form.action) && !node.hasAttribute('formaction') && !node.hasAttribute('formmethod') &&

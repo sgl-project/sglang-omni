@@ -388,7 +388,7 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
                         /(password|one-time-code|cc-)/i.test(node.autocomplete || '')
                     )
                         throw Error();
-                    if (words && !globalThis.voxtControls.ordinary(node, action, words, harmless, value)) throw Error();
+                    if (words && !globalThis.voxtControls.ordinary(node, action, words, harmless, value, guarded)) throw Error();
                     if (action === 'fill' && node.tagName === 'SELECT') {
                         const picked = options(node).filter((o) => option(o) === value);
                         if (picked.length !== 1) throw Error();
@@ -486,10 +486,10 @@ export function taskBrowser(child, releaseProfile, visible, labels, profileOrigi
         signal.addEventListener('abort', close, { once: true });
         try {
             signal.throwIfAborted();
-            const covered = await page(false, function (expected, id, action, words, harmless, value) {
+            const covered = await page(false, function (expected, id, action, words, harmless, value, account) {
                 const { href, nodes, ordinary } = globalThis.voxtControls ?? {};
-                return location.href === expected && href === expected && ordinary(nodes[Number(id) - 1], action, words, harmless, value);
-            }, url.href, args.element, args.action, acts.source, args.changes === 'no', args.value ?? '');
+                return location.href === expected && href === expected && ordinary(nodes[Number(id) - 1], action, words, harmless, value, account);
+            }, url.href, args.element, args.action, acts.source, args.changes === 'no', args.value ?? '', visible);
             if (covered === true && version === navigation) return { version };
         } catch {
             // Unknown state must use ordinary approval.

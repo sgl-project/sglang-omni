@@ -20,7 +20,7 @@ function node(tag, attrs = {}, text = '', more = {}) {
         getClientRects: () => [1], getAttribute: attr, closest: () => null, dispatchEvent() {},
         matches: selectors => selectors.split(',').some(selector => {
             const [, name, tests] = /^([a-z]*)(.*)$/.exec(selector);
-            return (!name || name === tag) && [...tests.matchAll(/\[([a-z]+)(?:=([a-z]+))?\]/g)]
+            return (!name || name === tag) && [...tests.matchAll(/\[([a-z-]+)(?:=([a-z]+))?\]/g)]
                 .every(([, key, value]) => value ? attr(key) === value : attr(key) !== null);
         }),
         click() { this.clicks++; },
@@ -523,7 +523,7 @@ test('in a signed-in mailbox the action decides what asks, as on any site', asyn
     await tool.run({ action: 'sign_in', url: mail });
     const message = node('div', { role: 'option' }, 'Bank Please confirm your order and update your address before Friday, or reply to this message');
     for (const [target, changes, want] of [
-        [node('button', {}, '其他'), 'no', act], [message, 'no', act], [message, 'yes', ask],
+        [node('button', { role: 'tab' }, '其他'), 'no', act], [node('button', {}, '其他'), 'no', ask], [message, 'no', act], [message, 'yes', ask],
         [node('div', { role: 'option' }, 'Delete all'), 'no', ask], // short enough to be a command
         [Object.assign(node('div', { role: 'option' }, message.innerText), { title: 'Delete all' }), 'no', ask],
         [Object.assign(node('button', { role: 'option' }, 'Continue'), { type: 'submit', form: { method: 'post', querySelector: () => ({}), querySelectorAll: () => [] } }), 'no', ask],
@@ -672,6 +672,55 @@ test('a sign-in ends on account hosts and past login pages, and keeps its codes 
     const [said] = await sign('https://code.example/', s => { s.redirect = 'https://code.example/?%63ode=private'; });
     assert.match(said, /holds sign-in data\. Open https:\/\/code\.example\/ instead/);
     assert.doesNotMatch(said, /private/);
+});
+
+test('in a signed-in window a harmless label and the word of the model are not enough', async () => {
+    const at = 'https://shop.example/orders', act = 'voxt-browser-act:https://shop.example', ask = 'voxt-browser-action';
+    const button = (label, attrs = {}, more) => node('button', attrs, label, more);
+    const link = (hash) => node('a', { href: at + hash }, 'Details', { hash });
+    const form = (elements, attrs = {}) => ({ method: 'post', elements, querySelector: () => null, querySelectorAll: () => [], getAttribute: name => attrs[name] ?? null });
+    const send = { type: 'submit' }, tick = (form, attrs) => node('input', { type: 'checkbox', 'aria-label': 'Gift wrap', ...attrs }, '', { type: 'checkbox', form });
+    const list = (label, form) => {
+        const e = node('select', { 'aria-label': label }, '', { type: 'select-one', form, value: '' });
+        e.options = ['Newest', 'Oldest'].map((text, index) => ({ text, label: text, value: text, index }));
+        return Object.assign(e, { selectedOptions: [e.options[0]] });
+    };
+    const pick = { action: 'fill', value: 'Oldest' };
+    // Each: the control, what the user is asked where they are signed in, and where they are not.
+    const cases = [
+        [button('Open'), ask, act], [node('div', { role: 'button' }, 'View'), ask, act], [button('Start'), ask, act], [button('Close'), ask, act], [button('关闭'), ask, act],
+        [button('✓'), ask, act], [button('Open', { 'aria-label': 'Next page' }), ask, act], [button('Load more and go'), ask, act], [button('Open', {}, { type: 'button', form: form([]) }), ask, act],
+        [button('Next page'), act, act], [button('Load more'), act, act], [button('Next →'), act, act], [button('下一页'), act, act], [button('加载更多'), act, act],
+        [button('Details', { 'aria-expanded': 'false' }), act, act], [button('Shipped', { role: 'tab' }), act, act], [button('Options', { 'aria-haspopup': 'menu' }), act, act],
+        [node('tr', { role: 'row' }, 'Alice Lunch on Friday', { cursor: 'pointer' }), act, act], [node('div', { role: 'option' }, 'Done'), ask, act],
+        [link('#detail'), act, act], [link('#'), ask, act], [link('#/orders/5/cancel'), ask, act],
+        [tick(null), ask, act], [tick(form([send])), act, act], [tick(form([])), ask, act], [tick(form([send]), { onchange: 'save()' }), ask, act], [tick(form([send], { onchange: 'save()' })), ask, act],
+        [node('div', { role: 'checkbox' }, 'Gift wrap'), ask, act],
+        [list('Sort by', null), act, act, pick], [list('Status', null), ask, act, pick], [list('Status', form([send])), act, act, pick],
+    ];
+    for (const signedIn of [true, false]) {
+        const s = fixture(signedIn), tool = toolFor(s);
+        s.world.origin = 'https://shop.example';
+        s.world.URL = URL;
+        await tool.run({ action: signedIn ? 'sign_in' : 'open', url: at });
+        for (const [target, there, elsewhere, more] of cases) {
+            s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
+            await tool.run({ action: 'read', url: at });
+            const label = target.getAttribute('aria-label') || target.innerText;
+            await tool.run({ action: 'click', url: at, element: '1', label, changes: 'no', ...more });
+            assert.equal(tool.reasons.at(-1), signedIn ? there : elsewhere, `${label} ${target.tagName} ${signedIn}`);
+        }
+        if (signedIn) {
+            // The kind is checked again at the click.
+            const late = { 'aria-expanded': 'false' }, target = button('Open', late);
+            s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
+            await tool.run({ action: 'read', url: at });
+            s.approve = () => { delete late['aria-expanded']; };
+            await assert.rejects(tool.run({ action: 'click', url: at, element: '1', label: 'Open', changes: 'no' }), /changed/);
+            assert.equal(target.clicks, 0);
+        }
+        tool.end();
+    }
 });
 
 test('in a signed-in window a link that changes something is not covered by the site', async () => {
