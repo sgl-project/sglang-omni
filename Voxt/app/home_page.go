@@ -38,7 +38,7 @@ func homeInsights(c *ui.Context, state *homeViewState) {
 	if state.Insights == nil || !state.KeepHistory {
 		return
 	}
-	insightsCardFace(c, state.Insights, insightsSettled, false)
+	insightsCardFace(c, state.Insights, insightsSettled, false, insightsAppPalette(c))
 }
 
 // homeSection is a card under its title, with trailing at the title's right.
