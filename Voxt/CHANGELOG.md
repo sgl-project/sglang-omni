@@ -29,7 +29,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 
 ### Changed
-- **Fewer browser prompts in Tasks**: Allow this site for this turn covers opening and reading the pages of one site, also from the first page a task opens. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Clicking, typing, signing in and sending still ask.
+- **Fewer browser prompts in Tasks**: Allow this site for this turn covers opening and reading the pages of one site, also from the first page a task opens. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask.
+- **Sign in on any site during a task**: when a page needs your account, the task opens a separate Chrome window where you sign in yourself, and then goes on. This used to work for Gmail and Outlook only. **Remember sign-ins** in the Tasks settings now applies to every site.
 - **Tasks that read web pages cost less**: opening a page also asks for its content, page details are listed briefly, and earlier reads stay unchanged so that the model provider bills them at its lower price for repeated input.
 - **Everyday tasks cost less, and Voxt itself keeps the originals of changed files**: Voxt now saves the original in `.trash` when a task changes or deletes a file, also from a command. Before, the model had to copy it first, which took extra steps.
 - **The reading font also applies to the main window**. Fresh installs use Serif (Charter, with Songti SC for Chinese); existing documents with an empty font keep Sans, and Sans, Serif and Mono remain available.
@@ -144,7 +145,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 
 #### 变更
-- **任务里的浏览器少弹确认**：“本轮允许此网站”包含打开和读取同一网站的网页，任务打开第一页时就能选。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。点击、填写、登录和发送仍会询问。
+- **任务里的浏览器少弹确认**：“本轮允许此网站”包含打开和读取同一网站的网页，任务打开第一页时就能选。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。
+- **任务里可以登录任何网站**：网页需要你的账号时，任务会打开独立的 Chrome 窗口，由你自己登录，然后继续执行。以前只支持 Gmail 和 Outlook。任务设置里的**记住网站登录状态**现在适用于所有网站。
 - **读网页的任务更省钱**：打开网页时一并请求读取内容，网页信息用更短的写法，之前读过的内容保持不变，模型服务商会按重复输入的低价计费。
 - **日常任务更省钱，改过的文件由 Voxt 自动留原件**：任务修改或删除文件时，Voxt 会把原件存进 `.trash`，用命令改的也一样。以前要靠模型自己先复制，步骤更多。
 - **阅读字体现在也作用于主界面**：新安装默认使用衬线（Charter，中文回退 Songti SC）；旧文档字体值为空时保持无衬线，无衬线、衬线和等宽选项都保留。

@@ -58,8 +58,8 @@ func TestTaskBrowserReadGrant(t *testing.T) {
 			for _, id := range []string{"login", "resume", "click", "fill", "send"} {
 				ask := harness.Ask{ID: id, Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","label":"Send"}`}}
 				if id == "login" || id == "resume" {
-					ask.MailProvider = "Gmail"
-					ask.MailResume = id == "resume"
+					ask.SignIn = "mail.google.com"
+					ask.SignedIn = id == "resume"
 				}
 				if id == "fill" {
 					ask.Step.Input = `{"action":"fill"}`

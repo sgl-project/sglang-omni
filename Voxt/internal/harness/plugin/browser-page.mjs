@@ -86,25 +86,57 @@ export function compose(node) {
     return JSON.stringify(draft);
 }
 
-export function mailLogin(url, current, fresh) {
-    if (url.protocol !== 'https:' || url.port) return;
-    const host = new URL(current).origin;
-    // A fresh incognito profile cannot inherit the user's existing mailbox.
-    if (fresh && host === url.origin && /^\/(?:mail\/?)?$/.test(url.pathname) && !url.search && !url.hash) {
-        if (url.hostname === 'mail.google.com') return url.origin + '/';
-        if (['outlook.live.com', 'outlook.office.com', 'outlook.office365.com'].includes(url.hostname))
-            return url.origin + '/mail/';
+// What a control says when using it sends, buys, deletes or changes something.
+// A second check: the model has judged the click already, in any language.
+export const acts = /\b(?:send|submit|post|publish|share|reply|comment|buy|purchase|pay|donate|order now|place (?:your |an? )?order|check ?out|subscribe|unsubscribe|book|reserve|delete|remove|discard|erase|clear all|trash|archive|cancel (?:my |your |the |this )?\w+|confirm|accept|agree|approve|allow|authori[sz]e|grant|connect|install|download|upload|import|save|apply|update|create|add|join|follow|unfollow|like|vote|rate|report|block|invite|register|sign (?:in|up|out)|log ?(?:in|out|off)|merge|deploy|transfer|withdraw|start (?:a |your |my )?(?:free )?trial)\b|取消\S|发送|发布|发表|提交|回复|评论|转发|分享|购买|支付|付款|下单|结算|订阅|退订|预订|预约|删除|移除|清空|清除|丢弃|归档|确认|确定|同意|接受|批准|授权|允许|安装|下载|上传|导入|保存|应用|更新|创建|新建|添加|加入|关注|点赞|投票|举报|拉黑|邀请|注册|登录|登入|登出|退出|注销|转账|提现|合并|部署/i;
+
+// The same for an address, whose words are joined by any sign: a page can put
+// "Continue" on a link that cancels an order.
+export function actingAddress(url) {
+    let path = url.pathname + url.search + url.hash;
+    try {
+        path = decodeURI(path);
+    } catch {
+        return true;
     }
-    if (
-        url.hostname === 'mail.google.com' &&
-        ['https://accounts.google.com', 'https://www.google.com', 'https://workspace.google.com'].includes(host)
-    )
-        return 'https://mail.google.com/';
-    if (
-        ['outlook.live.com', 'outlook.office.com', 'outlook.office365.com'].includes(url.hostname) &&
-        ['https://login.live.com', 'https://login.microsoftonline.com', 'https://www.microsoft.com'].includes(host)
-    )
-        return url.origin + '/mail/';
+    path = path.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[\s_\-./?=&+%#!]+/g, ' ');
+    return /\b(?:cancel|destroy|logout|signout)/i.test(path) || acts.test(path.replace(/\b(?:log|sign) ?(?:in|on)\b/gi, ' '));
+}
+
+// What a sign-in leaves in an address. The model must not get it.
+export const signInData = (url) =>
+    [url.search, url.hash.replace(/^#[^?=&]*\?|^#/, '')].some((part) => [...new URLSearchParams(part).keys()].some((key) =>
+        /^(?:code|ticket|session(?:_?id)?|[\w-]*token|samlresponse|assertion|otp)$/i.test(key)));
+
+// Runs in the page. A click or a text that only finds, shows or hides something
+// goes with the choice for the site. Whatever is unclear asks. The model has
+// said that the action changes nothing if harmless is true.
+export function ordinary(node, action, words, harmless, value) {
+    const names = (e) => [e.name, e.id, e.title, e.placeholder, ...[...(e.labels ?? [])].map((l) => l.innerText), e.getAttribute('aria-label')].join('\n');
+    const acting = (text) => new RegExp(words, 'i').test(text);
+    if (action === 'fill') {
+        // A list or a rich text can be saved at once, without a button.
+        if ((node.tagName === 'SELECT' || node.isContentEditable) && (!harmless || acting(names(node)) || (node.tagName === 'SELECT' && (acting(value) ||
+            [...node.options].some((o) => o.text.replace(/\s+/g, ' ').trim().slice(0, 60) === value && acting(o.label + '\n' + o.value)))))) return false;
+        // Submitting it asks. A site could collect a number like these before that.
+        return !/card.?(?:num|no\b)|\bcv[vc]\b|\biban\b|account.?num|routing|\bssn\b|social.?security|passport|passcode|\botp\b|one.?time|verification.?code|\b(?:pin|token|secret|api.?key)\b|卡号|账号|帳號|证件|身份证|护照|验证码|密码|密钥/i.test(names(node));
+    }
+    const says = [node.innerText, node.value, node.title, names(node)].join('\n');
+    if (!harmless || acting(says) || node.getAttribute('role') === 'switch') return false;
+    // Ticking or picking something in a form does not send it.
+    if (['checkbox', 'radio'].includes(node.type) || ['checkbox', 'radio', 'tab', 'option', 'treeitem'].includes(node.getAttribute('role'))) return true;
+    const form = node.form ?? node.closest('[role=dialog]') ?? node.closest('form');
+    const submits = ['submit', 'image'].includes(node.type);
+    if (!form) return true;
+    // A button in a form sends it, unless the form is seen to be a search.
+    const finds = /\bsearch|\bquery\b|\bq\b|\bfind\b|\bfilter|keyword|搜索|搜寻|查找|查询|筛选|关键[字词]/i;
+    const texts = [...form.querySelectorAll('input:not([type]),input[type=text],input[type=search]')];
+    if (!submits && !texts.length && !form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel]')) return true;
+    // A field named "action" hides the form's own.
+    return form.method === 'get' && typeof form.action === 'string' && new URL(form.action, location.href).origin === location.origin &&
+        !acting(form.action.replace(/[\W_]+/g, ' ')) && !/\bcancel/i.test(form.action) && !node.hasAttribute('formaction') && !node.hasAttribute('formmethod') &&
+        !form.querySelector('textarea,[contenteditable=true],input[type=email],input[type=tel],input[type=password],input[type=file]') &&
+        (form.getAttribute('role') === 'search' || finds.test(says) || (texts.length === 1 && (texts[0].type === 'search' || finds.test(names(texts[0])))));
 }
 
 export function loginURL(url) {
@@ -116,7 +148,7 @@ export function loginURL(url) {
 // Never return document text or controls from this call.
 export async function verifyRead(request, url) {
     const { frameTree: { frame } } = await request('Page.getFrameTree');
-    if (new URL(frame.url).origin !== url.origin || mailLogin(url, frame.url, true) || loginURL(url)) return false;
+    if (new URL(frame.url).origin !== url.origin || loginURL(url)) return false;
     const { executionContextId } = await request('Page.createIsolatedWorld', {
         frameId: frame.id, worldName: 'voxt-task',
     });

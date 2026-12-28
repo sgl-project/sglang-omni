@@ -29,7 +29,7 @@ test('browser asks before launch and refuses invalid actions without starting Ch
     for (const url of ['file:///tmp/demo', 'javascript:alert(1)', 'https://name:password@example.invalid/']) {
         await assert.rejects(tool.execute({ ...open, url }, exec), /HTTP/);
     }
-    await assert.rejects(tool.execute({ ...open, action: 'click' }, exec), /labeled/);
+    await assert.rejects(tool.execute({ ...open, action: 'click' }, exec), /exact label/);
     await assert.rejects(tool.execute({ ...open, action: 'fill', element: '3', label: 'Text' }, exec), /Missing/);
     assert.equal(decisions.length, 0);
     await assert.rejects(tool.execute(open, exec), /declined/);
@@ -142,8 +142,8 @@ test('approval errors, unavailable Chrome and failed mailbox handoff stop both t
         }, x => x, x => x, async () => {
             if (stage === 'launch') throw Error('No Chrome');
             return {
-                run: async args => args.action === 'open' ? 'Opened' : { login: url },
-                resume: async () => false,
+                run: async args => 'Opened',
+                resume: async () => undefined,
                 close() {},
             };
         }, undefined, turn);
@@ -154,11 +154,11 @@ test('approval errors, unavailable Chrome and failed mailbox handoff stop both t
         else if (stage === 'launch') await assert.rejects(invoke('open'), /No Chrome/);
         else {
             await invoke('open');
-            await assert.rejects(invoke('read'), /Mailbox not found/);
+            await assert.rejects(invoke('sign_in'), /still asks to sign in/);
         }
         await end();
         await assert.rejects(invoke('open'), /new user request/);
         assert.throws(() => program({ action: 'read', app: 'org.example.Mail' }, undefined, turn), /new user request/);
-        assert.equal(asks, stage === 'resume' ? 4 : 1);
+        assert.equal(asks, stage === 'resume' ? 5 : 1);
     }
 });

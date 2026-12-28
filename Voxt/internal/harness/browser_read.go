@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 const (
 	browserReadPrefix = "voxt-browser-read:"
+	browserActPrefix  = "voxt-browser-act:"  // a click or a text that changes and sends nothing, by the model and by the plugin
 	browserLinkPrefix = "voxt-browser-link:" // the open address is a link on a page of that origin the user let the task read
 )
 
@@ -25,7 +27,7 @@ func (a *Ask) browserTarget() (string, *url.URL) {
 	for d.More() {
 		key, _ := d.Token()
 		k, ok := key.(string)
-		if !ok || (k != "action" && k != "url" && k != "part" && k != "description") {
+		if !ok || !slices.Contains([]string{"action", "url", "part", "description", "element", "label", "value", "changes"}, k) {
 			return "", nil
 		}
 		if _, dup := fields[k]; dup {
@@ -38,12 +40,25 @@ func (a *Ask) browserTarget() (string, *url.URL) {
 		}
 		fields[k] = s
 	}
+	action := fields["action"]
+	control := action == "click" || action == "fill"
+	if _, ok := fields["element"]; ok != control {
+		return "", nil
+	}
+	for _, k := range []string{"label", "value", "changes"} {
+		if _, ok := fields[k]; ok && !control {
+			return "", nil
+		}
+	}
+	if action == "click" && fields["changes"] != "no" {
+		return "", nil
+	}
 	raw := fields["url"]
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(raw, "\\\r\n\t") {
 		return "", nil
 	}
-	return fields["action"], u
+	return action, u
 }
 
 // The plugin supplies the origin independently of the tool input.
@@ -53,11 +68,7 @@ func (a *Ask) browserRead(origin string) bool {
 	if action != "read" && action != "open" {
 		return false
 	}
-	host := strings.ToLower(u.Host)
-	if u.Scheme == "https" && u.Port() == "443" || u.Scheme == "http" && u.Port() == "80" {
-		host = strings.TrimSuffix(host, ":"+u.Port())
-	}
-	if origin != u.Scheme+"://"+host {
+	if origin != browserOrigin(u) {
 		return false
 	}
 	a.BrowserRead = true
@@ -68,8 +79,29 @@ func (a *Ask) browserRead(origin string) bool {
 	return true
 }
 
+// browserOrigin is u's origin as a browser writes it.
+func browserOrigin(u *url.URL) string {
+	host := strings.ToLower(u.Host)
+	if u.Scheme == "https" && u.Port() == "443" || u.Scheme == "http" && u.Port() == "80" {
+		host = strings.TrimSuffix(host, ":"+u.Port())
+	}
+	return u.Scheme + "://" + host
+}
+
+// browserAct is a click or a text on a page that the site's choice can cover.
+func (a *Ask) browserAct(origin string) bool {
+	action, u := a.browserTarget()
+	if (action != "click" && action != "fill") || origin != browserOrigin(u) {
+		return false
+	}
+	if a.Matched && readableBrowserURL(*u) {
+		a.BrowserAct = origin
+	}
+	return true
+}
+
 // "auth" also starts "author", which is no sign-in page.
-var sensitiveBrowserPage = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?in|sign[-_]?in|sign[-_]?up|auth(?:$|[^o]|ori)|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
+var sensitiveBrowserPage = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?(?:in|out|off)|sign[-_]?(?:in|up|out|off)|delete|unsubscribe|auth(?:$|[^o]|ori)|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
 var mailboxFragment = regexp.MustCompile(`^inbox(?:/[a-zA-Z0-9_-]+)?$`)
 
 // readableBrowserURL also takes a query: the user let the task open that page, or read one that links to it.
@@ -78,6 +110,10 @@ func readableBrowserURL(u url.URL) bool {
 		return false
 	}
 	u.RawQuery = ""
+	// A fragment stays in the browser. In a mailbox it can hold the user's words.
+	if !mailboxHost(u.Hostname()) && len(u.Fragment) <= 256 && !sensitiveBrowserPage.MatchString(u.Fragment) {
+		u.Fragment, u.RawFragment = "", ""
+	}
 	return reusableBrowserURL(u)
 }
 
@@ -85,11 +121,12 @@ func reusableBrowserURL(u url.URL) bool {
 	if u.Scheme != "https" || u.RawPath != "" || strings.Contains(u.Path, "%") || sensitiveBrowserPage.MatchString(u.Host+u.Path) {
 		return false
 	}
-	switch u.Hostname() {
-	case "mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com":
-		if mailboxFragment.MatchString(u.Fragment) {
-			u.Fragment = ""
-		}
+	if mailboxHost(u.Hostname()) && mailboxFragment.MatchString(u.Fragment) {
+		u.Fragment = ""
 	}
 	return plainBrowserURL(&u)
+}
+
+func mailboxHost(host string) bool {
+	return slices.Contains([]string{"mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"}, strings.ToLower(host))
 }

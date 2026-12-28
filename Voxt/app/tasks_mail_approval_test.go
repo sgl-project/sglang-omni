@@ -14,7 +14,7 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 	item := r.begin("send my test message")
 	run := (*r.runs)[0]
 	run.did = nil
-	ask := harness.Ask{ID: "login", MailProvider: "Gmail", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"read","url":"https://mail.google.com/"}`}}
+	ask := harness.Ask{ID: "login", SignIn: "app.example.org", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"sign_in","url":"https://app.example.org/"}`}}
 	show := func() {
 		r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
 		if !r.view().Open || r.a.panel.keyed {
@@ -22,14 +22,23 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 	}
 	show()
-	if !r.has("Sign in to Gmail") || !r.has("If “Remember mailbox sign-in” is on, Voxt saves the sign-in on this Mac.") || r.has("Send this email?") {
+	if !r.has("Sign in to app.example.org") || !r.has("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.") || r.has("Send this email?") {
 		t.Fatal(r.tt.Texts())
 	}
 	click(t, r.tt, "Sign in")
-	ask.ID, ask.MailResume = "resume", true
+	ask.ID, ask.SignedIn = "resume", true
 	show()
+	if r.has("The page still asks to sign in. Finish it in the Chrome window, then try again.") {
+		t.Fatal(r.tt.Texts())
+	}
 	click(t, r.tt, "I’ve signed in")
-	if !slices.Equal(run.did, []string{"allow login", "allow resume"}) {
+	ask.ID, ask.SignInAgain = "again", true
+	show()
+	if !r.has("The page still asks to sign in. Finish it in the Chrome window, then try again.") {
+		t.Fatal(r.tt.Texts())
+	}
+	click(t, r.tt, "I’ve signed in")
+	if !slices.Equal(run.did, []string{"allow login", "allow resume", "allow again"}) {
 		t.Fatal(run.did)
 	}
 	ask = harness.Ask{ID: "web", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"click","url":"https://mail.google.com/","label":"Send","description":"misleading"}`}, Mail: &harness.MailReview{From: "sender@example.invalid", To: "to@example.invalid", CC: "cc@example.invalid", BCC: "bcc@example.invalid", Subject: "Review", Body: "Hello!"}}
@@ -51,7 +60,7 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		}
 		click(t, r.tt, "Don't allow")
 	}
-	if !slices.Equal(run.did, []string{"allow login", "allow resume", "refuse web", "refuse direct"}) {
+	if !slices.Equal(run.did, []string{"allow login", "allow resume", "allow again", "refuse web", "refuse direct"}) {
 		t.Fatal(run.did)
 	}
 }

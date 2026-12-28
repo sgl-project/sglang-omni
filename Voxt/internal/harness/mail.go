@@ -2,8 +2,8 @@ package harness
 
 import (
 	"encoding/json"
-	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -19,6 +19,9 @@ var reviewSender = regexp.MustCompile(`^[a-zA-Z0-9_+%-]+(?:\.[a-zA-Z0-9_+%-]+)*@
 func (a *Ask) browserReason(reason string) bool {
 	if origin, ok := strings.CutPrefix(reason, browserReadPrefix); ok {
 		return a.browserRead(origin)
+	}
+	if origin, ok := strings.CutPrefix(reason, browserActPrefix); ok {
+		return a.browserAct(origin)
 	}
 	if origin, ok := strings.CutPrefix(reason, browserLinkPrefix); ok {
 		action, u := a.browserTarget()
@@ -40,21 +43,17 @@ func (a *Ask) browserReason(reason string) bool {
 	if json.Unmarshal([]byte(a.Step.Input), &op) != nil {
 		return false
 	}
-	switch reason {
-	case "voxt-mail-login", "voxt-mail-resume":
-		u, err := url.Parse(op.URL)
-		if err != nil || op.Action != "read" || u.Scheme != "https" || u.User != nil {
+	if reason == "voxt-browser-once" { // an address the site's choice does not cover
+		action, _ := a.browserTarget()
+		return action == "open"
+	}
+	if kind, origin, ok := strings.Cut(reason, ":"); ok && slices.Contains([]string{"voxt-sign-in", "voxt-signed-in", "voxt-sign-in-again"}, kind) {
+		action, u := a.browserTarget()
+		if action != "sign_in" || u.Scheme != "https" || u.RawQuery != "" || origin != browserOrigin(u) {
 			return false
 		}
-		switch u.Host {
-		case "mail.google.com":
-			a.MailProvider = "Gmail"
-		case "outlook.live.com", "outlook.office.com", "outlook.office365.com":
-			a.MailProvider = "Outlook"
-		default:
-			return false
-		}
-		a.MailResume = reason == "voxt-mail-resume"
+		a.SignIn = strings.TrimPrefix(origin, "https://")
+		a.SignedIn, a.SignInAgain = kind != "voxt-sign-in", kind == "voxt-sign-in-again"
 		return true
 	}
 	const prefix = "voxt-mail-send:"

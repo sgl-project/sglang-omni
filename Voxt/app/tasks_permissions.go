@@ -135,7 +135,7 @@ func (item *taskItem) reuseTaskRead() {
 	}
 	args := stepArgs(ask.Step)
 	switch {
-	case ask.BrowserOrigin == p.browser || ask.BrowserPage != "" && siteOf(ask.BrowserPage) == p.browser:
+	case ask.BrowserOrigin == p.browser || ask.BrowserAct == p.browser || ask.BrowserPage != "" && siteOf(ask.BrowserPage) == p.browser:
 		if item.run.Allow(ask.ID, true) == nil {
 			p.readAnswered = ask.ID
 		}
@@ -167,8 +167,8 @@ func (a *app) allowTaskPages(id, ask string, site bool) {
 		return
 	}
 	pending := item.snap.Asks[0]
-	browser := pending.Step.Tool == "voxt_browser" && (pending.BrowserOrigin != "" || pending.BrowserPage != "")
-	if pending.ID != ask || (!browser && !pending.MailRead) || item.permissions.readAnswered == ask || item.run.Allow(ask, true) != nil {
+	browser := pending.Step.Tool == "voxt_browser" && (pending.BrowserOrigin != "" || pending.BrowserPage != "" || pending.BrowserAct != "")
+	if pending.ID != ask || (!browser && !pending.MailRead) || (pending.BrowserAct != "" && !site) || item.permissions.readAnswered == ask || item.run.Allow(ask, true) != nil {
 		return
 	}
 	switch {
@@ -176,6 +176,8 @@ func (a *app) allowTaskPages(id, ask string, site bool) {
 		item.permissions.mailCall = pending.Step.ID
 	case site && pending.BrowserPage != "":
 		item.permissions.browser, item.permissions.page = siteOf(pending.BrowserPage), ""
+	case pending.BrowserAct != "":
+		item.permissions.browser, item.permissions.page = pending.BrowserAct, ""
 	default:
 		item.permissions.browser, item.permissions.page = pending.BrowserOrigin, pending.BrowserPage
 	}

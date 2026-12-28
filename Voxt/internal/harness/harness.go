@@ -199,8 +199,10 @@ type Ask struct {
 	// shortened.
 	Mail            *MailReview `json:"-"`
 	BrowserPage     string      `json:"-"` // eligible isolated open, never a read
-	MailProvider    string      `json:"-"`
-	MailResume      bool        `json:"-"`
+	BrowserAct      string      `json:"-"` // the site of a click or text that the choice for that site covers
+	SignIn          string      `json:"-"` // the host where the user signs in, in a window of its own
+	SignedIn        bool        `json:"-"` // that window is open: the user says when it is done
+	SignInAgain     bool        `json:"-"` // it was not done yet
 	ComputerConsent string      `json:",omitempty"`
 	Step            Step
 	Questions       []Question

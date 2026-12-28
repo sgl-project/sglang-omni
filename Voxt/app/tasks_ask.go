@@ -16,9 +16,9 @@ import (
 )
 
 type taskAskViewState struct {
-	Mail      *taskMailDraft `json:"-"`
-	MailLogin bool           `json:"-"`
-	ID        string         `json:"id"`
+	Mail   *taskMailDraft `json:"-"`
+	SignIn bool           `json:"-"`
+	ID     string         `json:"id"`
 	// Questions are what it asks, Answered how many have an answer.
 	Questions []taskQuestionViewState `json:"questions"`
 	Answered  int                     `json:"answered"`
@@ -149,6 +149,11 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 			view.Impact = siteImpact(translator, ask.BrowserOrigin)
 			view.Confirm = translator.T("Allow once")
 		}
+		if ask.BrowserAct != "" && len(in.Snapshot.Asks) <= 1 {
+			view.OfferSite = true
+			view.Warning, view.Impact = "", siteImpact(translator, ask.BrowserAct)
+			view.Confirm = translator.T("Allow once")
+		}
 	case step.Tool == "voxt_computer":
 		view.describeComputer(translator, ask, args)
 		if ask.MailRead && len(in.Snapshot.Asks) == 1 {
@@ -214,7 +219,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 }
 
 func siteImpact(translator *i18n.Translator, site string) string {
-	return translator.T("If you allow this site for this turn, the task can open pages at %s and its model can read their text and controls. Clicking, typing and signing in still ask.", site)
+	return translator.T("If you allow this site for this turn, the task can open pages at %s, read them, type and click there. Sending, submitting, buying, deleting, other changes and signing in still ask.", site)
 }
 
 // taskRunsPlaces are where a file is run or trusted without the user

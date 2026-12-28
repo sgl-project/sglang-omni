@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { createContext, runInContext } from 'node:vm';
-import { registerBrowser, taskBrowser } from './browser.mjs';
+import { registerBrowser, taskBrowser, wait } from './browser.mjs';
+
+wait.ms = 5;
 
 const origin = 'https://mail.example', url = origin + '/mail/#inbox';
+const gmail = 'https://mail.google.com', inbox = gmail + '/mail/#inbox';
+let base = url; // of the links in node()
 const labels = { site: 'Site', active: 'Active', paused: 'Paused', outside: 'Outside' };
 const click = { action: 'click', url, element: '1', label: 'Archive' };
 // Enough of an element to run the real selectors: a tag, attributes, and what Chrome derives from them.
@@ -12,7 +16,7 @@ function node(tag, attrs = {}, text = '', more = {}) {
     const attr = name => attrs[name] ?? null;
     return {
         tagName: tag.toUpperCase(), innerText: text, isConnected: true, clicks: 0,
-        ...(tag === 'a' && attrs.href ? (({ href, protocol, username, password }) => ({ href, protocol, username, password }))(new URL(attrs.href, url)) : {}),
+        ...(tag === 'a' && attrs.href ? (({ href, protocol, username, password }) => ({ href, protocol, username, password }))(new URL(attrs.href, base)) : {}),
         getClientRects: () => [1], getAttribute: attr, closest: () => null, dispatchEvent() {},
         matches: selectors => selectors.split(',').some(selector => {
             const [, name, tests] = /^([a-z]*)(.*)$/.exec(selector);
@@ -98,10 +102,10 @@ function fixture(visible = false) {
     return state;
 }
 
-async function ready(visible = true) {
+async function ready(visible = true, url = origin + '/mail/#inbox') {
     const s = fixture(visible);
     await s.run({ action: 'open', url });
-    if (visible) assert.equal(await s.browser.resume(origin), url);
+    if (visible) assert.match(await s.browser.resume(new URL(url)), /The user signed in\. Read \S+#inbox /);
     await s.run({ action: 'read', url });
     return s;
 }
@@ -126,7 +130,6 @@ test('a retained SPA button is bound to the read URL, including before navigatio
 
 test('restoring a window with a hidden task tab and taking focus both require fresh reads', async () => {
     const s = await ready();
-    assert.equal(await s.browser.verify(new URL(url), fresh()), undefined);
     s.windowState = 'normal';
     await assert.rejects(s.run(click), /paused/);
     s.windowState = 'minimized';
@@ -249,23 +252,24 @@ test('a redirect to a sign-in page or an unusable address is not offered for rea
 });
 
 test('the address of a mailbox window is not reported while the user holds it or outside the mailbox', async () => {
-    const s = await ready();
-    s.navigate(origin + '/mail/#inbox/1', true);
-    assert.match(await s.browser.moved(new URL(url), fresh()), /#inbox\/1 /);
-    s.navigate(origin + '/mail/#inbox?compose=new', true);
-    assert.match(await s.browser.moved(new URL(url), fresh()), /compose=new /);
+    const s = await ready(true, inbox);
+    assert.equal(await s.browser.verify(new URL(inbox), fresh()), undefined); // never for the whole site
+    s.navigate(gmail + '/mail/#inbox/1', true);
+    assert.match(await s.browser.moved(new URL(inbox), fresh()), /#inbox\/1 /);
+    s.navigate(gmail + '/mail/#inbox?compose=new', true);
+    assert.match(await s.browser.moved(new URL(inbox), fresh()), /compose=new /);
     s.windowState = 'normal';
-    assert.equal(await s.browser.moved(new URL(url), fresh()), undefined);
+    assert.equal(await s.browser.moved(new URL(inbox), fresh()), undefined);
     s.windowState = 'minimized';
     // Where the user left the window can hold what they searched for.
     for (const view of ['/mail/#search/private', '/mail/#label/private', '/mail/?q=private', '/mail/private']) {
-        s.navigate(origin + view, true);
-        const said = await s.browser.moved(new URL(url), fresh());
+        s.navigate(gmail + view, true);
+        const said = await s.browser.moved(new URL(inbox), fresh());
         assert.match(said, /another view/);
         assert.doesNotMatch(said, /private/);
     }
     s.navigate('https://outside.example/private');
-    assert.doesNotMatch(await s.browser.moved(new URL(url), fresh()), /outside|private/);
+    assert.doesNotMatch(await s.browser.moved(new URL(inbox), fresh()), /outside|private/);
 });
 
 test('cancel or dispose frees busy even when the approval provider ignores abort', async () => {
@@ -310,7 +314,7 @@ test('a login form appearing during site approval prevents the read', async () =
     const s = fixture(), tool = toolFor(s);
     await openOnly(s, tool);
     s.approve = () => { s.document.login = true; };
-    await assert.rejects(tool.run({ action: 'read', url }), /changed/);
+    await assert.rejects(tool.run({ action: 'read', url }), /asks to sign in/);
     assert.equal(tool.reasons.at(-1), 'voxt-browser-read:' + origin);
     assert.equal(s.world.voxtControls, undefined);
     s.approve = undefined;
@@ -504,13 +508,162 @@ test('rows, roles, links and selects are listed with what is needed to use them'
 });
 
 test('a mailbox window lists its own folders but no address that leads out of it', async () => {
+    base = inbox;
     const s = fixture(true);
     varied(s);
-    await s.run({ action: 'open', url });
-    // resume waits for the mailbox list, which this page has.
-    s.document.querySelector = selector => selector.startsWith('a[') ? s.button : null;
-    await s.browser.resume(origin);
-    const page = await s.run({ action: 'read', url });
+    base = url;
+    await s.run({ action: 'open', url: inbox });
+    await s.browser.resume(new URL(inbox));
+    const page = await s.run({ action: 'read', url: inbox });
     assert.match(page, /"Sent"/);
     assert.doesNotMatch(page, /href|"Next"/);
+});
+
+test('the choice for a site covers what only finds or shows something, and the rest asks', async () => {
+    const s = await ready(false), tool = toolFor(s);
+    await openOnly(s, tool);
+    const form = (method, field, action = '/list', texts = [node('input', { 'aria-label': 'Search' })]) =>
+        ({ method, action, querySelector: () => field, querySelectorAll: () => texts, getAttribute: () => null });
+    const address = node('input', { 'aria-label': 'Street' });
+    const list = (label, ...options) => {
+        const e = input('select-one', { 'aria-label': label });
+        e.tagName = 'SELECT';
+        e.options = options.map((text, index) => ({ text, label: text, value: text, index }));
+        return Object.assign(e, { selectedOptions: [e.options[0]] });
+    };
+    const submit = (label, form) => Object.assign(node('button', {}, label), { type: 'submit', form, hasAttribute: () => false });
+    const input = (type, attrs = {}) => Object.assign(node('input', { 'aria-label': 'Field', ...attrs }), { type, value: '' });
+    const act = 'voxt-browser-act:' + origin, ask = 'voxt-browser-action';
+    for (const [target, args, want] of [
+        [node('button', {}, 'Next page'), { changes: 'no' }, act],
+        [node('button', {}, 'Next page'), { changes: 'yes' }, ask],
+        [node('button', {}, 'Next page'), {}, ask], // the model did not say
+        [node('button', {}, 'Delete project'), { changes: 'no' }, ask],
+        [node('button', { 'aria-label': 'More' }, '提交订单'), { changes: 'no' }, ask],
+        [node('button', { role: 'switch' }, 'Dark'), { changes: 'no' }, ask],
+        [submit('Search', form('get', null)), { changes: 'no' }, act],
+        [submit('Search', form('post', null)), { changes: 'no' }, ask],
+        [submit('Search', form('get', null, 'https://other.example/')), { changes: 'no' }, ask],
+        [submit('Search', form('get', null, '/orders/5/cancel')), { changes: 'no' }, ask],
+        [submit('Continue', form('get', null, '/list', [Object.assign(node('input'), { name: 'research' })])), { changes: 'no' }, ask],
+        [submit('Search', form('get', null, node('input', { name: 'action' }))), { changes: 'no' }, ask], // a field hides the address
+        [submit('Go', form('get', {})), { changes: 'no' }, ask], // the form also has a text area or an address
+        [submit('Go', form('get', null)), { changes: 'no' }, act], // its one field is a search
+        [submit('Continue', form('get', null, '/list', [])), { changes: 'no' }, ask],
+        [submit('Continue', form('get', null, '/list', [address, address])), { changes: 'no' }, ask],
+        [Object.assign(submit('Continue', form('post', null, '/list', [address])), { type: 'button' }), { changes: 'no' }, ask],
+        [Object.assign(input('checkbox', { type: 'checkbox' }), { getAttribute: () => null, labels: [{ innerText: 'Delete my files' }] }), { changes: 'no' }, ask],
+        [Object.assign(input('radio', { type: 'radio' }), { form: form('post', {}), closest: () => null }), { changes: 'no' }, act],
+        [Object.assign(node('button', {}, 'Envoyer'), { type: 'button', closest: selector => selector.includes('dialog') ? form(undefined, {}) : null }), { changes: 'no' }, ask],
+        [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest', changes: 'no' }, act],
+        [list('Sort by', 'Newest', 'Oldest'), { action: 'fill', value: 'Oldest' }, ask],
+        [list('With selected', 'Choose', 'Delete selected'), { action: 'fill', value: 'Delete selected', changes: 'no' }, ask],
+        [input('text'), { action: 'fill', value: 'lamp' }, act],
+        [input('email'), { action: 'fill', value: 'a@example.invalid' }, act],
+        [input('text', { 'aria-label': 'Card number' }), { action: 'fill', value: '4242' }, ask],
+        [input('text', { 'aria-label': '身份证号' }), { action: 'fill', value: '1' }, ask],
+    ]) {
+        s.document.querySelectorAll = selector => selector === 'video' ? [] : [target];
+        s.world.URL = URL;
+        await tool.run({ action: 'read', url });
+        const label = target.getAttribute('aria-label') || target.labels?.[0].innerText || target.innerText;
+        await tool.run({ action: 'click', url, element: '1', label, ...args });
+        assert.equal(tool.reasons.at(-1), want, label + JSON.stringify(args));
+    }
+    // What a button does is checked again at the click.
+    const button = submit('Search', form('get', null));
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : [button];
+    await tool.run({ action: 'read', url });
+    s.approve = () => { button.form = form('post', null); };
+    await assert.rejects(tool.run({ action: 'click', url, element: '1', label: 'Search', changes: 'no' }), /changed/);
+    assert.equal(button.clicks, 0);
+});
+
+test('any site can ask the user to sign in, and an account on another site needs its own approval', async () => {
+    const app = 'https://app.example/board', moved = 'https://personal.example/board/0/?state=private';
+    const start = () => {
+        const s = fixture(true), tool = toolFor(s);
+        s.world.document.body.innerText = 'Board';
+        return { s, tool };
+    };
+    const { s, tool } = start();
+    let asked = 0;
+    s.approve = ({ reason }) => {
+        if (reason.startsWith('voxt-sign-in:')) s.redirect = 'https://login.example/start';
+        // The user says it too early once. The window stays.
+        if (reason.startsWith('voxt-signed-in:')) assert.equal(s.world.location.href, s.redirect);
+        if (reason.startsWith('voxt-sign-in-again:') && ++asked) { s.redirect = undefined; s.navigate(moved); }
+    };
+
+    const ready = await tool.run({ action: 'sign_in', url: app });
+    assert.deepEqual(tool.reasons, ['voxt-sign-in:', 'voxt-signed-in:', 'voxt-sign-in-again:'].map(reason => reason + 'https://app.example'));
+    assert.match(ready, /Read https:\/\/personal\.example\/board\/0\/ /);
+    assert.doesNotMatch(ready, /private/);
+    assert.match(s.script, /"https:\/\/personal\.example"/); // the badge names the new site
+    const page = 'https://personal.example/board/0/';
+    await assert.rejects(tool.run({ action: 'read', url: app }), /now at/);
+    await tool.run({ action: 'read', url: page });
+    assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://personal.example');
+    await tool.run({ action: 'open', url: 'https://personal.example/board/1' });
+    assert.equal(tool.reasons.at(-2), 'voxt-browser-once'); // with an account, an address that no page listed asks
+    assert.equal(tool.reasons.at(-1), 'voxt-browser-read:https://personal.example');
+    s.windowState = 'normal'; // the user works in the window
+    await assert.rejects(tool.run({ action: 'open', url: 'https://personal.example/board/2' }), /paused/);
+    s.windowState = 'minimized';
+    await assert.rejects(tool.run({ action: 'open', url: 'https://other.example/' }), /only opens pages of https:\/\/personal\.example/);
+    tool.end();
+
+    const refused = start();
+    refused.s.approve = () => 'rejected';
+    await assert.rejects(refused.tool.run({ action: 'sign_in', url: app }), /declined/);
+    await assert.rejects(refused.tool.run({ action: 'sign_in', url: app }), /new user request/);
+    await assert.rejects(start().tool.run({ action: 'sign_in', url: 'http://app.example/' }), /HTTPS/);
+    for (const bad of ['https://app.example/unsubscribe', 'https://app.example/orders/5/cancel', 'https://app.example/#/orders/5/cancel', 'https://app.example/?a=1', 'https://\u0430pp.example/'])
+        await assert.rejects(start().tool.run({ action: 'sign_in', url: bad }), /plain address/);
+    await assert.rejects(start().tool.run({ action: 'sign_in', url: app, changes: 'no' }), /Only click and fill/);
+});
+
+test('a sign-in ends on account hosts and past login pages, and keeps its codes from the model', async () => {
+    const sign = async (url, arrive) => {
+        const s = fixture(true), tool = toolFor(s);
+        s.approve = ({ reason }) => { if (reason.startsWith('voxt-signed-in')) arrive(s); };
+        return [await tool.run({ action: 'sign_in', url }), tool.reasons.length];
+    };
+    assert.match((await sign('https://account.example/services', () => {}))[0], /Read https:\/\/account\.example\/services /);
+    // The login page the model named would show its form again.
+    assert.match((await sign('https://news.example/login', s => s.navigate('https://news.example/today')))[0], /Read https:\/\/news\.example\/today /);
+    const [said] = await sign('https://code.example/', s => { s.redirect = 'https://code.example/?%63ode=private'; });
+    assert.match(said, /holds sign-in data\. Open https:\/\/code\.example\/ instead/);
+    assert.doesNotMatch(said, /private/);
+});
+
+test('in a signed-in window a link that changes something is not covered by the site', async () => {
+    const s = fixture(true), tool = toolFor(s), at = 'https://shop.example/orders';
+    s.document.querySelectorAll = selector => selector === 'video' ? [] : [
+        node('a', { href: 'https://shop.example/orders/5/cancel' }, 'Continue'),
+        node('a', { href: 'https://shop.example/removeItem/7' }, 'Next'),
+        node('a', { href: 'https://shop.example/orders/5' }, 'Details'),
+        node('a', { href: 'https://shop.example/orders/5/run', 'aria-label': 'More' }, 'Cancel order'),
+    ];
+    s.world.origin = 'https://shop.example';
+    await tool.run({ action: 'sign_in', url: at });
+    await tool.run({ action: 'read', url: at });
+    for (const [path, reason] of [['/orders/5/cancel', 'voxt-browser-once'], ['/removeItem/7', 'voxt-browser-once'], ['/orders/5/run', 'voxt-browser-once'], ['/orders/5', 'voxt-browser-link:https://shop.example']]) {
+        s.approve = undefined;
+        const before = tool.reasons.length;
+        await tool.run({ action: 'open', url: 'https://shop.example' + path });
+        assert.equal(tool.reasons[before], reason);
+        await tool.run({ action: 'open', url: at });
+    }
+});
+
+test('reading an unchanged page again waits for it, and an open is never repeated', async () => {
+    const s = fixture(), tool = toolFor(s);
+    await tool.run({ action: 'open', url });
+    const opens = () => s.calls.filter(method => method === 'Page.navigate').length;
+    await tool.run({ action: 'open', url });
+    assert.equal(opens(), 2);
+    setTimeout(() => { s.document.body.innerText = 'Loaded'; }, 10);
+    assert.equal(JSON.parse(await tool.run({ action: 'read', url })).text, 'Loaded');
+    assert.equal(opens(), 2);
 });

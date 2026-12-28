@@ -45,7 +45,7 @@ func taskPermissionButtons(c *ui.Context, task string, ask *taskAskViewState, ac
 		allow := strong(c.Key("allow"), "").Label(label).Disabled(ask.Checking)
 		allow.Children(func() { keyedLabel(c, label, "⌘⏎", keys && ask.Confirm == "") })
 		no := i18n.T("Don't allow")
-		if ask.MailLogin {
+		if ask.SignIn {
 			no = i18n.T("Cancel")
 		}
 		deny := ui.Button(c.Key("deny"), "").Label(no)

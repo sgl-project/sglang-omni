@@ -50,36 +50,36 @@ function fixture(start, approve, turn = {}) {
 }
 
 test('login requires an explicit window and a separate return decision', async () => {
-    for (const deny of ['voxt-mail-login', 'voxt-mail-resume', 'not-ready', 'none']) {
+    for (const deny of ['voxt-sign-in', 'voxt-signed-in', 'not-ready', 'none']) {
         const log = [];
         const url = 'https://mail.google.com/';
         const f = fixture(
             async (visible) => {
                 log.push(visible ? 'visible' : 'hidden');
                 return {
-                    run: async (args) => (args.action === 'read' ? { login: url } : 'Opened'),
+                    run: async () => 'Opened',
                     close: () => log.push('closed'),
-                    resume: async (origin) => deny === 'not-ready' ? false : origin + '/mail/u/0/#inbox',
+                    resume: async () => deny === 'not-ready' ? undefined : 'The user signed in.',
                 };
             },
             (reason) => {
                 log.push(reason);
-                return reason !== deny;
+                return !reason.startsWith(deny + ':');
             },
         );
         await f.run({ action: 'open', url });
-        const reading = f.run({ action: 'read', url });
-        if (deny === 'none') assert.match(await reading, /No message has been sent/);
+        const reading = f.run({ action: 'sign_in', url });
+        if (deny === 'none') assert.match(await reading, /signed in/);
         else {
-            await assert.rejects(reading, deny === 'not-ready' ? /Mailbox not found/ : /declined/);
-            assert.ok(log.filter(r => r === 'voxt-mail-resume').length <= 1);
+            await assert.rejects(reading, deny === 'not-ready' ? /still asks to sign in/ : /declined/);
+            assert.equal(log.filter(r => r.startsWith('voxt-sign')).length, { 'voxt-sign-in': 1, 'voxt-signed-in': 2, 'not-ready': 4 }[deny]);
             const before = log.length;
             await assert.rejects(f.run({ action: 'open', url }), /Wait for a new user request/);
             assert.equal(log.length, before);
         }
         f.close();
-        assert.equal(log.includes('visible'), deny !== 'voxt-mail-login');
-        assert.equal(log.filter((x) => x === 'closed').length, deny === 'voxt-mail-login' ? 1 : 2);
+        assert.equal(log.includes('visible'), deny !== 'voxt-sign-in');
+        assert.equal(log.filter((x) => x === 'closed').length, deny === 'voxt-sign-in' ? 1 : 2);
     }
 });
 
@@ -140,7 +140,7 @@ test(
         const f = fixture(
             async () => (browser = await launch()),
             async (reason) => {
-                if (reason === 'voxt-browser-action' || reason === 'voxt-browser-read:' + new URL(url).origin) return true;
+                if (['voxt-browser-action', 'voxt-browser-act:' + new URL(url).origin].includes(reason) || reason === 'voxt-browser-read:' + new URL(url).origin) return true;
                 assert.ok(reason.startsWith('voxt-mail-send:'));
                 const review = JSON.parse(reason.split('voxt-mail-send:')[1]);
                 assert.deepEqual(review, draft);
@@ -159,8 +159,13 @@ test(
             turn,
         );
         t.after(f.close);
-        const read = async () => JSON.parse(await f.run({ action: 'read', url })).controls.map(([id, type, label]) => ({ id, type, label }));
-        await f.run({ action: 'open', url });
+        // An open can return the page. A read of the same page then says that it is unchanged.
+        let page = await f.run({ action: 'open', url });
+        const read = async () => {
+            const next = await f.run({ action: 'read', url });
+            if (!next.startsWith('Page unchanged')) page = next;
+            return JSON.parse(page).controls.map(([id, type, label]) => ({ id, type, label }));
+        };
         let fields;
         for (let i = 0; i < 25; i++) {
             try {
@@ -260,9 +265,10 @@ test('visible task tab pauses on takeover and never moves to a different site', 
             res.end();
         } else if (req.url === '/mail/') {
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
-            res.end(`<title>Inbox</title><main role="main"><div role="grid"></div></main>
+            res.end(`<title>Inbox</title><main role="main">Messages<div role="grid"></div></main>
                 <input aria-label="Subject"><script>
                 document.title = 'Inbox (2)';
+                document.addEventListener('visibilitychange', () => document.hidden && requestAnimationFrame(() => document.querySelector('[role=grid]').append('Drawn row')));
                 addEventListener('load', () => fetch('/ready?' + encodeURIComponent(document.title)));
                 document.querySelector('input').addEventListener('input', () => {
                     const before = document.title;
@@ -282,13 +288,13 @@ test('visible task tab pauses on takeover and never moves to a different site', 
     }, new AbortController().signal);
     await run('open');
     assert.equal(await ready.promise, '[Voxt AI · Paused] Inbox (2)');
-    await assert.rejects(run('read'), /approved mailbox/);
-    assert.equal(await browser.resume('http://localhost'), false);
-    assert.equal(await browser.resume(origin), url);
-    await assert.rejects(run('read', url.replace('127.0.0.1', 'localhost')), /approved mailbox/);
+    await assert.rejects(run('read'), /approved session/);
+    assert.match(await browser.resume(new URL(url)), /signed in/);
+    await assert.rejects(run('read', url.replace('127.0.0.1', 'localhost')), /approved session/);
     const snapshot = JSON.parse(await run('read'));
     assert.equal(snapshot.controls[0][2], 'Subject');
     assert.doesNotMatch(snapshot.text, /Voxt/);
+    assert.match(snapshot.text, /Drawn row/, 'a minimized page still draws its lists');
     assert.match(await run('fill'), /Filled/);
     assert.equal(await paused.promise, '[Voxt AI · Active] Inbox (2)|[Voxt AI · Paused] Inbox (2)');
     await assert.rejects(run('fill'), /changed/);
@@ -393,9 +399,7 @@ test('an approved task reads and changes only the signed-in loopback account', {
         return true;
     });
     t.after(task.close);
-    await task.run({ action: 'open', url });
-    await waitFor(url, '1 unread');
-    const page = JSON.parse(await task.run({ action: 'read', url }));
+    const page = JSON.parse(await task.run({ action: 'open', url }));
     assert.match(page.text, /Fixture account: 1 unread/);
     const [[id, , label]] = page.controls;
     assert.equal(label, 'Archive');
