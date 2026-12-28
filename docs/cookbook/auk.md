@@ -58,6 +58,22 @@ The DiT blocks are compiled at startup, which needs a C++ compiler; the CPU Dock
 
 The server process uses 64 OpenMP threads, or the usable CPU count when that is smaller. Export `OMP_NUM_THREADS` to change it. The process is bound to [one NUMA node](../other_platforms/installation_cpu.md#numa); keep other jobs off that node.
 
+Measured on one socket of a Xeon 6980P with PyTorch 2.14.0+cpu and SGLang 1.0.0, one request at a time:
+
+| Request | Audio | AuK | AuK-Flash |
+| --- | ---: | ---: | ---: |
+| Voice description | 3 s | 4.0 s | 1.1 s |
+| Voice description | 10 s | 7.2 s | 1.7 s |
+| Voice cloning, 3.9 s reference | 3 s | 7.4 s | 1.3 s |
+| Voice cloning, 3.9 s reference | 10 s | 9.8 s | 2.1 s |
+| Four 3 s voice descriptions at once | 12 s | 11.4 s | 2.1 s |
+
+AuK-Flash is faster than real time in every row. AuK is slower than real time for 3 s clips. The server is ready in about 40 s with cached weights and peaks at 28 GiB resident memory. The first request at a new audio length takes up to 1 s longer.
+
+With FP32 throughout, both checkpoints reproduce the [upstream](#upstream-parity) conditioning exactly and its latents to within 1e-4 on the parity requests. In the default BF16, 30 SeedTTS English cloning samples gave 1.2% WER for each checkpoint, scored with Whisper-large-v3. No listening test was run on CPU.
+
+As on other devices, `stream: true` returns the audio in one piece after decoding.
+
 ## Apple Silicon
 
 AuK and AuK-Flash run on the standalone native MLX server. Build it, then point it at local copies of the published `tencent/AuK-Flash` (or `tencent/AuK`) and `Qwen/Qwen2.5-Omni-3B` repositories:
