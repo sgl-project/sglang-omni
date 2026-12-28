@@ -38,6 +38,16 @@ EXECUTOR_PARAMETERS = tool_parameters(TOOLS)
 THINK_OPENINGS = ("<think>", "<|open|>think<|sep|>")
 THINK_CLOSINGS = ("</think>", "<|close|>think<|sep|>")
 MAX_THINK_CLOSE_LEN = max(len(tag) for tag in THINK_CLOSINGS)
+KIMI_TOOLS_OPEN = "<|open|>tools<|sep|>"
+KIMI_TOOLS_CLOSE = "<|close|>tools"
+KIMI_TOOL_CALL = re.compile(
+    r"<\|open\|>call(?:\s+[^<]*)?<\|sep\|>(.*?)<\|close\|>call",
+    re.DOTALL,
+)
+KIMI_TOOL_ARGUMENT = re.compile(
+    r'<\|open\|>argument\s+[^<]*?\bkey="([^"]+)"[^<]*<\|sep\|>(.*?)<\|close\|>argument',
+    re.DOTALL,
+)
 
 
 def first_tag(text: str, tags: tuple[str, ...]) -> tuple[int, str]:
@@ -360,6 +370,44 @@ def parse_action(line: str) -> dict:
         raise ValueError(f"unparseable action line: {line!r}")
 
 
+def extract_kimi_tool_lines(reply: str) -> list[str]:
+    """Extract complete line commands wrapped in Kimi's native tool-call markup."""
+    visible = after_thinking(reply)
+    tools_start = visible.find(KIMI_TOOLS_OPEN)
+    if tools_start < 0:
+        return []
+    else:
+        tools_section = visible[tools_start + len(KIMI_TOOLS_OPEN) :]
+    tools_end = tools_section.find(KIMI_TOOLS_CLOSE)
+    if tools_end >= 0:
+        tools_section = tools_section[:tools_end]
+    else:
+        pass
+    extracted: list[str] = []
+    for call_match in KIMI_TOOL_CALL.finditer(tools_section):
+        call_body = call_match.group(1)
+        arguments = KIMI_TOOL_ARGUMENT.findall(call_body)
+        # Only accept a single action argument with no separate coordinate or other arguments whose scale is unchecked.
+        if (
+            len(arguments) != 1
+            or call_body.count("<|open|>argument") != 1
+            or arguments[0][0] != "action"
+        ):
+            break
+        else:
+            candidate = arguments[0][1].strip()
+        if not candidate or not is_command(candidate):
+            break
+        else:
+            try:
+                parse_action(candidate)
+            except ValueError:
+                break
+            else:
+                extracted.append(candidate)
+    return extracted
+
+
 # Clicks on a control whose label reads like one of these pause for user confirmation.
 RISKY = re.compile(
     r"send|submit|delete|remove|pay|purchase|buy|checkout|confirm order|\bplace (?:your |the )?order|uninstall|(?<!in)format|shut ?down|发送|提交|删除|支付|付款|购买|下单|转账|卸载|关机|close window|退出应用"
@@ -476,6 +524,13 @@ def opens_only(name: str, shown: str) -> bool:
     )
 
 
+# In an editor the same verb only changes how text or cells look ("Format cells", "Reformat code").
+FORMATS_STORAGE = re.compile(
+    r"(?:re)?format(?:\W*$|\b.*\b(?:(?:disk|drive|volume|partition|card|device)s?|usb|storage|[a-z]:(?!\w)))",
+    re.I,
+)
+
+
 def risky_control(name: str, *, content: bool = False) -> bool:
     """Ordinary writes rely on the model's full conversation, not a guess at the user's wording."""
     name = one_word(" ".join(name.split()).strip(" .!。！"))
@@ -506,8 +561,9 @@ def risky_control(name: str, *, content: bool = False) -> bool:
         return True
     return bool(
         TRANSACTION.search(name)
+        or FORMATS_STORAGE.match(name)
         or re.match(
-            r"^(?:uninstall|format|reformat|shut ?down|卸载|关机|解除安裝|關機)",
+            r"^(?:uninstall|shut ?down|卸载|关机|解除安裝|關機)",
             name,
             re.I,
         )

@@ -289,10 +289,6 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			b.Children(func() {
 				ui.Icon(c, navIcon(p.Path).Get(p.Path == *local.nav)).Size(px(t, 16), px(t, 16)).TextColor(k.Text70)
 				ui.Text(c, p.Title).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0)
-				if p.Path == settingsPath && local.sideW >= px(t, 196) {
-					ui.Spacer(c)
-					ui.Image(c.Key("sidebar-brand"), shareAttribution()).Size(px(t, 12)*777/118, px(t, 12)).Shrink(0).PassThrough()
-				}
 			})
 			if b.Clicked() {
 				actions.navigate(p.Path)
