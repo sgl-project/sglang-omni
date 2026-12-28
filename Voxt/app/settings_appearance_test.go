@@ -19,6 +19,11 @@ import (
 )
 
 func TestAppearancePalette(t *testing.T) {
+	// This test covers the fallback picker; the native panel has its own test.
+	previous := showSystemColorPanel
+	t.Cleanup(func() { showSystemColorPanel = previous })
+	showSystemColorPanel = func(ui.Color, func(ui.Color)) bool { return false }
+
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/appearance")
 	frames(tt)
