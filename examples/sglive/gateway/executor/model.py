@@ -18,6 +18,7 @@ from gateway.executor.actions import (
     TOOL_CALL,
     ActionText,
     after_thinking,
+    extract_kimi_tool_lines,
     first_tag,
     is_command,
     parse_action,
@@ -774,6 +775,15 @@ class ModelCalls:
             return
         elif is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
+        elif not yielded and not self.cut_off:
+            for kimi_line in extract_kimi_tool_lines(self.last_reply):
+                if yielded >= MAX_LINES:
+                    break
+                else:
+                    yielded += 1
+                    yield self.read_line(kimi_line)
+        else:
+            pass
 
     def log_no_command(self, attempt: str) -> None:
         """Record what the model wrote instead of a command."""
