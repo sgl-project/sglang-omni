@@ -52,6 +52,61 @@ type insightsInks struct {
 	Title, Soft, Ink, Muted, Accent, Track, On ui.Color
 	Marks                                      [3]ui.Color
 	Dark                                       bool
+	App                                        bool
+	Panel, PanelLine                           ui.Color
+}
+
+// insightsCardPalette is the colors one surface passes to the shared card
+// face. A gradient palette carries its painted background; the app palette
+// carries a solid background from the window's tokens instead.
+type insightsCardPalette struct {
+	inks         insightsInks
+	background   *ui.Bitmap
+	solid        ui.Color
+	paper        bool
+	markStrength float32
+}
+
+// insightsSharePalette is the existing share-card look, used by the share
+// sheet and by exported pictures.
+func insightsSharePalette(face *insightsFaceViewState) insightsCardPalette {
+	th := insightsThemes[face.Theme%len(insightsThemes)]
+	palette := insightsCardPalette{
+		inks: insightsThemeInks(face.Theme), paper: th.Paper, markStrength: 1,
+	}
+	if th.Paper {
+		palette.background = insightsPaperBitmap(th.A)
+	} else {
+		palette.background = sharePaintedBackground(th.shareBackground, insightsCardW, insightsCardH)
+	}
+	if th.Dark {
+		palette.markStrength = .5
+	}
+	return palette
+}
+
+// insightsAppPalette makes Home's face follow the window's own colors. Its
+// tiles and heatmap are the activity card's, in either appearance.
+func insightsAppPalette(c *ui.Context) insightsCardPalette {
+	t := c.Theme()
+	k := tok(t)
+	panel, panelLine := k.Raised, ui.Color{}
+	if t.Dark {
+		panel, panelLine = k.Ink(.035), k.Ink(.07)
+	}
+	strength := float32(1)
+	if t.Dark {
+		strength = .5
+	}
+	return insightsCardPalette{
+		solid: k.Bg, markStrength: strength,
+		inks: insightsInks{
+			Title: k.Text, Soft: k.Text2, Ink: k.Text, Muted: k.Text2,
+			Accent: k.Accent, Track: k.Accent.Alpha(activityEmpty), On: k.OnAccent,
+			Marks: [3]ui.Color{k.Accent, k.Accent.Mix(k.Live, .5), k.Live},
+			Dark:  t.Dark, App: true, Panel: panel, PanelLine: panelLine,
+		},
+	}
 }
 
 func insightsThemeInks(theme int) insightsInks {
@@ -85,28 +140,24 @@ func (inks insightsInks) gradient(angle float32) ui.LinearGradient {
 // insightsTile is a panel on the card: white, or glass on a dark theme.
 func insightsTile(c *ui.Context, inks insightsInks) ui.Element {
 	e := ui.Column(c).Radius(18)
+	if inks.App {
+		return e.Background(inks.Panel).Border(1, inks.PanelLine)
+	}
 	if inks.Dark {
 		return e.Background(shareWhite.Alpha(.08)).Border(1, shareWhite.Alpha(.12))
 	}
 	return e.Background(shareWhite.Alpha(.94))
 }
 
-// insightsBackdrop is the card's background (its theme's colors, or its
-// paper) and, over it, its mark.
-func insightsBackdrop(c *ui.Context, face *insightsFaceViewState) {
-	th := insightsThemes[face.Theme%len(insightsThemes)]
-	var background *ui.Bitmap
-	if th.Paper {
-		background = insightsPaperBitmap(th.A)
+// insightsBackdrop draws the palette's background (painted, paper or solid)
+// and, over it, the card's mark.
+func insightsBackdrop(c *ui.Context, face *insightsFaceViewState, palette insightsCardPalette) {
+	if palette.background == nil {
+		ui.Box(c.Key("insights-bg")).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Background(palette.solid)
 	} else {
-		background = sharePaintedBackground(th.shareBackground, insightsCardW, insightsCardH)
+		ui.Image(c.Key("insights-bg"), palette.background).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH)
 	}
-	ui.Image(c.Key("insights-bg"), background).Absolute().Left(0).Top(0).Size(insightsCardW, insightsCardH)
-	strength := float32(1)
-	if th.Dark {
-		strength = .5
-	}
-	ui.Image(c.Key("insights-mark"), insightsMarkBitmap(face.Kind, th.Paper)).Absolute().Left(0).Top(0).Size(insightsCardW, insightsCardH).Opacity(strength)
+	ui.Image(c.Key("insights-mark"), insightsMarkBitmap(face.Kind, palette.paper)).Absolute().Left(0).Top(0).FillWidth().Height(insightsCardH).Opacity(palette.markStrength)
 }
 
 // insightsProgress is how far an entrance that starts at start and takes
