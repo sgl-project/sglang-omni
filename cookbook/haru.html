@@ -842,19 +842,23 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
 <td><p>Maximum concurrent conversations. Extra connections receive HTTP 503. Warmup exercises every batch size up to this value.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--codec_backend</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--reference_cache_bytes</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">67108864</span></code> (64 MiB)</p></td>
+<td><p>Per-rank LRU budget for the deterministic codec means of voice references, keyed by WAV SHA-256 and counted in device bytes; oversized entries are not retained. Set <code class="docutils literal notranslate"><span class="pre">0</span></code> to disable retention. Noise is sampled separately for each session.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--codec_backend</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
 <td><p>VibeVoice codec backend: <code class="docutils literal notranslate"><span class="pre">auto</span></code>, <code class="docutils literal notranslate"><span class="pre">triton</span></code>, or <code class="docutils literal notranslate"><span class="pre">torch</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--instructions</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--instructions</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">&quot;&quot;</span></code></p></td>
 <td><p>Default character card when a session omits <code class="docutils literal notranslate"><span class="pre">instructions</span></code>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--haru.engine.mem_fraction_static</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--haru.engine.mem_fraction_static</span></code></p></td>
 <td><p>auto on CUDA (<code class="docutils literal notranslate"><span class="pre">0.85</span></code> in <code class="docutils literal notranslate"><span class="pre">session_122b_h100.yaml</span></code>); <code class="docutils literal notranslate"><span class="pre">0.85</span></code> on XPU</p></td>
 <td><p>Static GPU memory fraction for the <code class="docutils literal notranslate"><span class="pre">haru</span></code> stage (<code class="docutils literal notranslate"><span class="pre">--mem-fraction-static</span></code> also sets it).</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Report ready without running startup warmup sessions.</p></td>
 </tr>
