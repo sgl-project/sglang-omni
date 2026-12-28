@@ -21,7 +21,10 @@ from sglang_omni.models.personaplex.config import (
 )
 from sglang_omni.models.personaplex.engine_builder import PersonaPlexEngineBuilder
 from sglang_omni.models.personaplex.sampling import AudioSampling
-from sglang_omni.models.personaplex.sglang_model import PersonaPlexForCausalLM
+from sglang_omni.models.personaplex.sglang_model import (
+    PersonaPlexForCausalLM,
+    int8_backbone_weights,
+)
 from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
@@ -194,6 +197,41 @@ def test_packed_depformer_matches_unpacked_weights(
         atol=0.05,
         rtol=0.02,
     )
+
+
+@torch.inference_mode()
+def test_int8_backbone_multiplies_like_its_bf16_weights() -> None:
+    torch.manual_seed(0)
+    projection = torch.randn(64, 128, dtype=torch.bfloat16)
+    projection[3] *= 50
+    norm = torch.randn(128, dtype=torch.bfloat16)
+    hidden = torch.randn(2, 128, dtype=torch.bfloat16)
+    names = {
+        "model.layers.0.self_attn.q_proj.weight": projection,
+        "model.layers.0.input_layernorm.weight": norm,
+        "lm_head.weight": projection,
+    }
+
+    loaded = dict(int8_backbone_weights(names.items()))
+
+    assert loaded.keys() == names.keys() | {
+        "model.layers.0.self_attn.q_proj.weight_scale"
+    }
+    assert torch.equal(loaded["model.layers.0.input_layernorm.weight"], norm)
+    assert torch.equal(loaded["lm_head.weight"], projection)
+    outputs = torch.ops.sgl_kernel.int8_scaled_mm_with_quant(
+        hidden,
+        torch.ops.sgl_kernel.convert_weight_packed(
+            loaded["model.layers.0.self_attn.q_proj.weight"]
+        ),
+        loaded["model.layers.0.self_attn.q_proj.weight_scale"],
+        None,
+        torch.bfloat16,
+        True,
+    )
+    expected = hidden.float() @ projection.float().T
+    error = (outputs.float() - expected).norm(dim=0) / projection.float().norm(dim=1)
+    assert error.max() < 0.05
 
 
 def test_only_cpu_refuses_weight_updates(monkeypatch: pytest.MonkeyPatch) -> None:
