@@ -19,7 +19,7 @@ from itertools import groupby
 import torch
 from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
@@ -45,7 +45,7 @@ from sglang_omni.models.personaplex.timeline import (
     reserve_history_rows,
 )
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
-from sglang_omni.scheduling.types import SchedulerRequest
+from sglang_omni.scheduling.types import SchedulerOutput, SchedulerRequest
 
 
 @dataclass(kw_only=True)
@@ -70,6 +70,26 @@ class PersonaPlexFrameBatch:
 
 class PersonaPlexModelRunner(ModelRunner):
     depformer_cuda_graph: DepformerCudaGraphRunner | None = None
+    replays_session_extend_as_decode: bool = False
+
+    def build_forward_batch(
+        self, scheduler_output: SchedulerOutput
+    ) -> tuple[ForwardBatch | None, ScheduleBatch, bool] | None:
+        schedule_batch = scheduler_output.batch_data
+        if (
+            not self.replays_session_extend_as_decode
+            or schedule_batch is None
+            or not schedule_batch.forward_mode.is_extend()
+            or any(new_positions != 1 for new_positions in schedule_batch.extend_lens)
+            or 0 in schedule_batch.prefix_lens
+        ):
+            return super().build_forward_batch(scheduler_output)
+        else:
+            # A session unit adds one position to its cache, which is a decode step.
+            schedule_batch.forward_mode = ForwardMode.DECODE
+            forward_batch, _, _ = super().build_forward_batch(scheduler_output)
+            schedule_batch.forward_mode = ForwardMode.EXTEND
+            return forward_batch, schedule_batch, True
 
     def sample_before_post_prefill(
         self,
@@ -394,12 +414,16 @@ class PersonaPlexModelRunner(ModelRunner):
                 )
             else:
                 inputs["prefill_forced"] = self.free_codes()
-        attach_omni_prefill_inputs(
-            forward_batch,
-            OmniPrefillInputs(
-                input_embeds=torch.cat(rows, dim=0), input_embeds_are_projected=True
-            ),
-        )
+        input_embeds = torch.cat(rows, dim=0)
+        if forward_batch.forward_mode.is_decode():
+            self.model.fusion_buffer[: len(requests)] = input_embeds
+        else:
+            attach_omni_prefill_inputs(
+                forward_batch,
+                OmniPrefillInputs(
+                    input_embeds=input_embeds, input_embeds_are_projected=True
+                ),
+            )
 
     def post_prefill(
         self,

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
@@ -48,7 +49,9 @@ def scheduled_req(origin: list[int], output: list[int], prefix_len: int):
 def step(runner, model, request, origin, tokens, prefix_len) -> list[torch.Tensor]:
     """Play one request: prefill from prefix_len, then decode, sampling tokens."""
     forward_batch = SimpleNamespace(
-        replace_embeds=None, input_ids=torch.zeros(len(origin) - prefix_len)
+        forward_mode=ForwardMode.EXTEND,
+        replace_embeds=None,
+        input_ids=torch.zeros(len(origin) - prefix_len),
     )
     runner.before_prefill(
         forward_batch,
