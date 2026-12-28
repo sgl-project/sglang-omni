@@ -7,6 +7,7 @@ import asyncio
 import json
 import pickle
 import threading
+import weakref
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,7 @@ from sglang_omni.comm.data_ref import DataRef
 from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
-from sglang_omni.pipeline.stage.stream_queue import StreamQueue
+from sglang_omni.pipeline.stage.stream_queue import StreamItem, StreamQueue
 from sglang_omni.pipeline.umm import (
     CONTEXT_KEY,
     CONTINUATION_METADATA_KEY,
@@ -728,6 +729,28 @@ def start_relay():
     thread = threading.Thread(target=serve)
     thread.start()
     return relay, thread
+
+
+def test_idle_output_relay_releases_the_last_segment_and_result() -> None:
+    """The last stream item and completed payload stayed live while the relay waited for another request."""
+    relay, thread = start_relay()
+    try:
+        item = StreamItem(0, {"kind": "image"}, "orchestrator")
+        segment = weakref.ref(item)
+        payload = initial(stream=True)
+        released = threading.Event()
+        weakref.finalize(payload, released.set)
+        relay.inbox.put(IncomingMessage("req", "stream_chunk", item))
+        relay.inbox.put(IncomingMessage("req", "new_request", payload))
+        del item, payload
+
+        assert relay.outbox.get(timeout=2).data == {"kind": "image"}
+        assert relay.outbox.get(timeout=2).data.request_id == "req"
+        assert released.wait(timeout=2)
+        assert segment() is None
+    finally:
+        relay.stop()
+        thread.join(timeout=2)
 
 
 async def stop_real_stages(stages, controller, relay, relay_thread):
