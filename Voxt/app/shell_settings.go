@@ -277,8 +277,7 @@ func settingsSidebarGroups(translator *i18n.Translator, sections []settingsSecti
 	}
 	groups := []navGroupViewState{{Pages: []navPageViewState{{Path: appPath, Title: translator.T("Back")}}}}
 	for _, group := range settingsGroups() {
-		var items navGroupViewState
-		items.Title = group.title
+		items := navGroupViewState{ID: "settings-" + group.ids[0], Title: group.title}
 		for _, id := range group.ids {
 			title := titles[id]
 			if title == "" {

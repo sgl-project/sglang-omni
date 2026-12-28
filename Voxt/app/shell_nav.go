@@ -291,6 +291,9 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	}
 	ui.Column(c).Shrink(0).Padding(px(t, sp1), px(t, 10), px(t, 10)).Gap(1).Children(func() {
 		for _, p := range state.Footer {
+			if p.Path == settingsPath && state.SettingsSelected {
+				continue // the selected settings section is already the current location; the rail keeps Settings
+			}
 			b := ui.ButtonBase(c.Key("footer"+p.Path)).Justify(ui.Start).Gap(px(t, sp2)).Padding(0, px(t, sp2)).Height(px(t, 26)).Radius(px(t, 6)).Label(p.Title)
 			switch {
 			case p.Path == settingsPath && state.SettingsSelected:

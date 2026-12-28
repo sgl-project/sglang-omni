@@ -22,7 +22,7 @@
         ]
       },
       {
-        "id": "",
+        "id": "settings-general",
         "pages": [
           {
             "path": "/settings/general",
@@ -47,7 +47,7 @@
         ]
       },
       {
-        "id": "",
+        "id": "settings-transcribe",
         "title": "功能",
         "pages": [
           {
@@ -73,7 +73,7 @@
         ]
       },
       {
-        "id": "",
+        "id": "settings-how-it-works",
         "title": "ASR 与 LLM",
         "pages": [
           {
@@ -104,7 +104,7 @@
         ]
       },
       {
-        "id": "",
+        "id": "settings-privacy",
         "title": "你的数据",
         "pages": [
           {
@@ -120,7 +120,7 @@
         ]
       },
       {
-        "id": "",
+        "id": "settings-permissions",
         "title": "这台 Mac",
         "pages": [
           {

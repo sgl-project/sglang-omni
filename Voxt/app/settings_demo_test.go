@@ -11,6 +11,7 @@ import (
 type settingsDemoCase struct {
 	name     string
 	fixture  string
+	height   int
 	prepare  func(*meetingDemoHost)
 	scroll   string
 	row      string
@@ -39,6 +40,10 @@ func TestSettingsDemoActionControls(t *testing.T) {
 				test.prepare(host)
 			}
 			tester := newMeetingDemoTester(t, host)
+			if test.height > 0 {
+				tester.SetSize(1000, test.height)
+				frames(tester)
+			}
 			if test.scroll != "" {
 				scrollToText(tester, test.scroll)
 				frames(tester)
@@ -114,7 +119,7 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", steps: historySteps("Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "Models", "Transcribe", "About"), want: []string{
+		{name: "sections", fixture: "en/settings-normal", height: 1400, steps: historySteps("Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "Models", "Transcribe", "About"), want: []string{
 			"navigate /settings/permissions", "navigate /settings/audio",
 			"navigate /settings/shortcuts", "navigate /settings/languages", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/models", "navigate /settings/transcribe", "navigate /settings/about",
 		}},
