@@ -401,6 +401,39 @@ def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> N
     assert view.phase is Phase.WORKING and view.status == "Preparing to click Send"
 
 
+@pytest.mark.parametrize("route", ["look", "press_key"])
+def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
+    route: str,
+) -> None:
+    bar = Bar()
+    ack = {
+        "type": "assistant_message",
+        "kind": "mic_check",
+        "requested": True,
+        "text": "I heard you.",
+    }
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    idle = bar.apply(ack)
+    assert idle.phase is Phase.IDLE and idle.brief == idle.status == ack["text"]
+    bar.apply({**LOOK, "route": route})
+    before = bar.apply({"type": "action_started", "action": CLICK["action"]})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    active = bar.apply(ack)
+    assert active.phase is Phase.WORKING and active.command == LOOK["text"]
+    assert active.status == before.status
+    assert active.assistant_text == ack["text"]
+    update = {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+    assert bar.apply(update).assistant_text == ack["text"]
+    result = bar.apply({"type": "done", "answer": "Seven"})
+    assert result.assistant_text == "Seven"
+    after = bar.apply(ack)
+    assert after.brief == ack["text"] and after.assistant_text == "Seven"
+
+
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
     bar = Bar()
     bar.apply(LOOK)
@@ -974,7 +1007,14 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     assert gateway.bar is None
     if is_started:
         start_bar.assert_called_once_with(
-            [sys.executable, "-m", bar_control.BAR_MODULE],
+            [
+                sys.executable,
+                "-m",
+                bar_control.BAR_MODULE,
+                "--bar-theme",
+                "dark",
+                *(["--bar-font", "serif"] if sys.platform == "darwin" else []),
+            ],
             stdin=subprocess.PIPE,
             cwd=options.ROOT,
         )

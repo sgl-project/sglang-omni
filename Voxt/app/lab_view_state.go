@@ -55,10 +55,12 @@ type labViewState struct {
 	AboutUnused bool   `json:"about_unused,omitempty"`
 	Rules       string `json:"rules"`
 	HideApps    bool   `json:"hide_apps,omitempty"`
-	// Hints: the speech models get the dictionary's words.
-	Hints   bool                 `json:"hints"`
-	Changes []labChangeViewState `json:"changes,omitempty"`
-	Title   string               `json:"changes_title,omitempty"`
+	// Hints: the speech models get the dictionary's words. DictionaryOff is
+	// the global switch, shared with the Dictionary settings dialog.
+	Hints         bool                 `json:"hints"`
+	DictionaryOff bool                 `json:"dictionary_off,omitempty"`
+	Changes       []labChangeViewState `json:"changes,omitempty"`
+	Title         string               `json:"changes_title,omitempty"`
 }
 
 // labModels are the names of the models a feature uses now, "" for none.
@@ -88,6 +90,7 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 	prefs := input.Settings
 	state := labViewState{AboutUnused: input.SpeechContextUnused, HideApps: prefs.Features.IsHidden(settings.HideAppEnhancement), Changes: buildLabChanges(translator, prefs, input.Models)}
 	state.Hints = prefs.Dictionary.ASRHints
+	state.DictionaryOff = !prefs.Dictionary.Enabled
 	none := translator.X("setting left empty", "None")
 	state.Words = translator.N(input.Words, "%d word", "%d words", input.Words)
 	used := prefs.Dictionary.Enabled && (prefs.Dictionary.Glossary || prefs.Dictionary.ASRHints)
@@ -203,7 +206,7 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		notes = append(notes, translator.T("Needs a speech model"))
 	}
 	if needsLLM && model.LLM == "" && feature != hotkey.Transcribe {
-		notes = append(notes, translator.T("Needs an AI service"))
+		notes = append(notes, translator.T("Needs an LLM service"))
 	}
 	if len(notes) == 0 {
 		uses := model.LLM
@@ -242,7 +245,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 		if feature == hotkey.Transcribe {
 			add(now.EndWord != "", feature, "endword", "/settings/transcribe", translator.T("Say a word to stop"), now.EndWord)
 		}
-		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("AI service"), models[feature].LLM)
+		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("LLM service"), models[feature].LLM)
 		if feature == hotkey.Transcribe {
 			add(!now.Transcribe.Cleanup, feature, "cleanup", "/settings/transcribe", translator.T("Voxt’s clean-up rules"), onOff(false))
 			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/settings/transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
@@ -256,7 +259,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 	add(meeting.ASR != "", settings.HideMeetings, "asr", "/settings/meetings", translator.T("Speech model"), models[settings.HideMeetings].ASR)
 	add(meeting.LiveSpeakers, settings.HideMeetings, "livespeakers", "/settings/meetings", translator.T("Live speaker labels"), onOff(true))
 	add(meeting.Speakers, settings.HideMeetings, "speakers", "/settings/meetings", translator.T("Speaker labels"), onOff(true))
-	add(meeting.LLM != "", settings.HideMeetings, "llm", "/settings/meetings", translator.T("AI service"), models[settings.HideMeetings].LLM)
+	add(meeting.LLM != "", settings.HideMeetings, "llm", "/settings/meetings", translator.T("LLM service"), models[settings.HideMeetings].LLM)
 	add(strings.TrimSpace(meeting.CorrectionStyle) != "", settings.HideMeetings, "style", "/settings/meetings", translator.T("Your own instructions"), "")
 	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/settings/meetings", translator.T("Your own summary template"), "")
 	add(meeting.PowerSaving, settings.HideMeetings, "powersaving", "/settings/meetings", translator.T("Use less power"), onOff(true))

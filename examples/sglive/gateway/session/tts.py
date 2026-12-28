@@ -31,7 +31,7 @@ CJK_CHARACTER = re.compile(r"[\u4e00-\u9fff]")
 ASCII_ALPHANUMERIC = string.ascii_letters + string.digits
 FAILURE_DONE_ANSWERS: frozenset[str] = frozenset(
     {
-        "The model wrote no command for this request.",
+        "The model gave no usable step. Say it again, or choose another model.",
         "The action limit was reached before the task was completed.",
         "The model stopped without completing the task.",
     }
@@ -135,7 +135,8 @@ def speech_text_for_event(event: dict[str, object]) -> tuple[SpeechKind, str] | 
     elif event_type == "assistant_message":
         kind, message = event.get("kind"), event.get("text")
         text = message.strip() if isinstance(message, str) else ""
-        if not text or kind not in ("question", "progress"):
+        # The task can ask for confirmation next. A spoken side answer like "yes" could be heard as consent.
+        if event.get("side_answer") or not text or kind not in ("question", "progress"):
             return None
         else:
             return kind, text
@@ -234,7 +235,7 @@ class SpeechSynthesizer:
         self.next_speech_id: int = 0
         self.active_state: SpeechPlaybackState | None = None
         self.active_task: asyncio.Task[None] | None = None
-        self.cancel_generation: int = 0
+        self.speech_generation: int = 0
         self.speech_lock: asyncio.Lock = asyncio.Lock()
 
     def audible_speech_id(self) -> int | None:
@@ -249,12 +250,19 @@ class SpeechSynthesizer:
             )
             return state.speech_id if is_audible else None
 
-    async def speak(self, text: str, kind: SpeechKind) -> int | None:
+    async def speak(
+        self,
+        text: str,
+        kind: SpeechKind,
+        *,
+        confirmation: asyncio.Future[bool] | None = None,
+    ) -> int | None:
         text = text.strip()
-        if not text:
+        if not text or (confirmation is not None and confirmation.done()):
             return None
         else:
-            started_generation = self.cancel_generation
+            self.speech_generation += 1
+            started_generation = self.speech_generation
             async with self.speech_lock:
                 await self.cancel_locked(
                     "superseded",
@@ -262,8 +270,10 @@ class SpeechSynthesizer:
                     record_interruption=False,
                     stop_queued_audio=True,
                 )
-                # Note (sglive): a barge-in or stop that arrived while superseding wins over the new reply.
-                if self.cancel_generation != started_generation:
+                # Note (Zihao Wang): answering the prompt while the previous audio stops need not start a new reply.
+                if self.speech_generation != started_generation or (
+                    confirmation is not None and confirmation.done()
+                ):
                     return None
                 else:
                     self.next_speech_id += 1
@@ -353,7 +363,7 @@ class SpeechSynthesizer:
         stop_queued_audio: bool = False,
     ) -> InterruptedSpeech | None:
         """Serialize starts and stops so a barge-in during supersession also stops the replacement."""
-        self.cancel_generation += 1
+        self.speech_generation += 1
         async with self.speech_lock:
             return await self.cancel_locked(
                 reason,

@@ -70,7 +70,10 @@ def test_invalid_pcm_never_reaches_playback(headers: dict[str, str]) -> None:
         {"type": "done", "status": "failed", "answer": "Internal error"},
         {"type": "done", "status": "stuck", "answer": "Retry limit"},
         {"type": "done", "answer": "  Stuck: no effect"},
-        {"type": "done", "answer": "The model wrote no command for this request."},
+        {
+            "type": "done",
+            "answer": "The model gave no usable step. Say it again, or choose another model.",
+        },
         {
             "type": "done",
             "answer": "The action limit was reached before the task was completed.",
@@ -80,6 +83,13 @@ def test_invalid_pcm_never_reaches_playback(headers: dict[str, str]) -> None:
         {"type": "done", "answer": "  "},
         {"type": "assistant_message", "kind": "question", "text": " "},
         {"type": "assistant_message", "kind": "progress", "text": None},
+        {
+            "type": "assistant_message",
+            "kind": "progress",
+            "requested": True,
+            "side_answer": True,
+            "text": "Yes.",
+        },
         {"type": "assistant_message", "kind": "internal", "text": "Thinking"},
         {"type": "confirm_request", "action": {}},
         {"type": "front_text", "text": "Already spoken"},
@@ -768,6 +778,95 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             "  conversation: Assistant speech interrupted before playback (button)"
         ]
 
+    async def delay_progress(self) -> tuple[asyncio.Event, asyncio.Task[None]]:
+        sending, resume = asyncio.Event(), asyncio.Event()
+
+        async def send(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1].get("text") == "Checking":
+                sending.set()
+                await resume.wait()
+            else:
+                pass
+
+        self.socket.send_text.side_effect = send
+        pending = asyncio.create_task(
+            self.gateway.broadcast(
+                {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+            )
+        )
+        await asyncio.wait_for(sending.wait(), timeout=5)
+        return resume, pending
+
+    async def test_slow_progress_cannot_interrupt_a_newer_confirmation(self) -> None:
+        resume, pending = await self.delay_progress()
+        confirm = {
+            "type": "confirm_request",
+            "id": 1,
+            "action": {"action": "click", "target": "Send"},
+        }
+        await self.gateway.broadcast(confirm)
+        await self.finish_stream()
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        assert self.synthesizer.next_speech_id == 1
+        assert "Send" in json.loads(self.requests[0].content)["input"]
+        assert not any(event["type"] == "tts_stop" for event in self.events)
+
+    async def test_stop_during_delivery_drops_the_unspoken_progress(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.stop("button")
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        assert self.synthesizer.next_speech_id == 0
+
+    async def test_silent_events_leave_delayed_progress_alone(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.broadcast({"type": "phase", "phase": "observing"})
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        await self.finish_stream()
+        assert json.loads(self.requests[0].content)["input"] == "Checking"
+
+    async def test_old_requested_progress_cannot_displace_a_pending_reply(self) -> None:
+        resume, pending = await self.delay_progress()
+        await self.gateway.broadcast(
+            {
+                "type": "assistant_message",
+                "kind": "progress",
+                "text": "Old",
+                "requested": True,
+            }
+        )
+        resume.set()
+        await asyncio.wait_for(pending, timeout=5)
+        await self.finish_stream()
+        assert json.loads(self.requests[0].content)["input"] == "Checking"
+
+    async def test_only_the_latest_reply_starts_while_stopping_a_previous_one(
+        self,
+    ) -> None:
+        await self.synthesizer.speak("Starting", "progress")
+        await self.finish_stream()
+        stopping, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold_first_stop(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1]["type"] == "tts_stop":
+                stopping.set()
+                await resume.wait()
+            else:
+                pass
+
+        self.socket.send_text.side_effect = hold_first_stop
+        older = asyncio.create_task(self.synthesizer.speak("Checking", "progress"))
+        await asyncio.wait_for(stopping.wait(), timeout=5)
+        latest = asyncio.create_task(self.synthesizer.speak("Confirm Send?", "confirm"))
+        await asyncio.sleep(0)
+        resume.set()
+        assert await asyncio.wait_for(older, timeout=5) is None
+        assert await asyncio.wait_for(latest, timeout=5) == 2
+
     async def test_final_reply_supersedes_progress_without_a_false_interruption(
         self,
     ) -> None:
@@ -905,6 +1004,58 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
             release.set()
             await sender.stop()
             self.gateway.browser_senders.pop(self.socket, None)
+
+    async def test_a_slow_browser_cannot_replay_an_answered_confirmation(self) -> None:
+        """The user already declined on another browser while this one was blocked."""
+        release = asyncio.Event()
+        sender = BrowserSender(self.socket)
+        self.gateway.browser_senders[self.socket] = sender
+
+        async def slow_send(text: str) -> None:
+            await release.wait()
+            self.receive_text(text)
+
+        self.socket.send_text.side_effect = slow_send
+        other = AsyncMock()
+        self.gateway.clients.add(other)
+        try:
+            for index in range(EVENT_HIGH_WATER):
+                sender.enqueue("action", json.dumps({"type": "action", "id": index}))
+            confirmation = asyncio.create_task(
+                self.gateway.ask_confirm({"action": "click", "label": "Submit"})
+            )
+            await asyncio.sleep(0)
+            prompt = json.loads(other.send_text.await_args.args[0])
+            assert prompt["type"] == "confirm_request"
+            assert self.gateway.pending_confirm is not None
+            self.gateway.pending_confirm.set_result(False)
+            release.set()
+            assert not await asyncio.wait_for(confirmation, timeout=5)
+            assert self.requests == []
+            assert self.synthesizer.active_task is None
+        finally:
+            release.set()
+            await sender.stop()
+
+    async def test_confirmation_answered_while_stopping_previous_speech(self) -> None:
+        """The gateway spoke a declined prompt after it finished stopping the previous reply."""
+        await self.synthesizer.speak("Checking", "progress")
+        await self.finish_stream()
+
+        def decline_during_stop(text: str) -> None:
+            self.receive_text(text)
+            if self.events[-1]["type"] == "tts_stop":
+                assert self.gateway.pending_confirm is not None
+                self.gateway.pending_confirm.set_result(False)
+            else:
+                pass
+
+        self.socket.send_text.side_effect = decline_during_stop
+        confirmation = self.gateway.ask_confirm({"action": "click", "target": "Send"})
+        assert not await asyncio.wait_for(confirmation, timeout=5)
+        await asyncio.sleep(0)
+        assert len(self.requests) == 1
+        assert self.synthesizer.active_task is None
 
     async def test_last_browser_disconnect_closes_the_stream(self) -> None:
         stream = PcmStream(b"\x00\x01", pause=True)

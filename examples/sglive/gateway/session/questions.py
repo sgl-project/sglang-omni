@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 
 from gateway.executor.executor import Executor
@@ -46,7 +47,9 @@ class Questions:
             return False
         pending = self.pending_confirm = asyncio.get_running_loop().create_future()
         self.confirmation_id += 1
+        self.confirm_is_extra = action.get("extra") is True
         monitor = self.input_monitor()
+        spoken_by_front = False
         try:
             await self.hooks.on_confirm_request(action)
             if self.pending_confirm is not pending:
@@ -56,6 +59,11 @@ class Questions:
                 monitor.client_process_id = self.client_process_id
             else:
                 pass
+            spoken_by_front = await self.front_inject(
+                f"Confirmation needed before running action: {json.dumps(action, ensure_ascii=False)}. Ask the user to confirm or cancel."
+            )
+            if self.pending_confirm is not pending:
+                return False
             await self.broadcast(
                 {
                     "type": "confirm_request",
@@ -77,6 +85,8 @@ class Questions:
                     monitor.client_process_id = None
                 else:
                     pass
+                if spoken_by_front and self.front:
+                    await self.front_send({"type": "response.cancel"})
             else:
                 pass
 

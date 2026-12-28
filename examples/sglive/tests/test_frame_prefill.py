@@ -37,6 +37,65 @@ def reply(text: str) -> httpx.Response:
 
 
 class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
+    async def test_claim_does_not_cancel_a_running_prefix(self) -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+        events = AsyncMock()
+
+        async def respond(request):
+            started.set()
+            await release.wait()
+            return reply("x")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill("http://localhost/v1", client, events)
+            owner.busy = AsyncMock(return_value=False)
+            frame = body(10)
+            owner.warm(frame, origin="listen_prefill")
+            await started.wait()
+            claim = asyncio.create_task(owner.claim(frame))
+            await asyncio.sleep(0)
+            release.set()
+            self.assertTrue(await claim)
+            await asyncio.sleep(0)
+            states = [
+                call.args[0]["state"]
+                for call in events.await_args_list
+                if call.args[0]["type"] == "draft_timing"
+            ]
+            self.assertEqual(states, ["scheduled", "sent", "completed"])
+
+    async def test_only_the_full_draft_has_a_call_id(self) -> None:
+        sent = []
+        record = AsyncMock()
+        executor_requests.start_turn(record, "phone-3")
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(request.content))
+            chunk = {
+                "choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]
+            }
+            return httpx.Response(
+                200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for kind in (executor.ScreenPrefill, FramePrefill):
+                prefill = kind("http://localhost/v1", client, AsyncMock())
+                prefill.busy = AsyncMock(return_value=False)
+                frame = body(10)
+                prefill.warm(frame)
+                self.assertTrue(await prefill.claim(frame))
+                self.assertEqual(prefill.take(frame) is not None, kind is FramePrefill)
+                self.assertNotIn("rid", frame)
+        screen, draft = sent
+        self.assertEqual(screen["max_tokens"], 1)
+        self.assertNotIn("rid", screen)
+        record.assert_awaited_once()
+        call = record.await_args.args[0]
+        self.assertEqual(
+            (call["kind"], call["turn"], call["id"]), ("draft", "phone-3", draft["rid"])
+        )
+
     async def test_busy_admission_rechecks_only_for_confirmed_idle(self) -> None:
         busy = httpx.Response(200, json={"loads": [{"num_running_reqs": 1}]})
         idle = httpx.Response(
@@ -328,6 +387,11 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(writer.cancelled())
         self.assertTrue(step.done())
         self.assertFalse(step.result())
+        prefill.warm(frame)
+        writer = next(iter(prefill.inflight.values()))
+        self.assertFalse(await prefill.claim(frame, wait_for_text=False))
+        await asyncio.wait([writer])
+        self.assertTrue(writer.cancelled())
 
     async def test_a_step_cancels_a_prefill_of_another_frame(self) -> None:
         gate = asyncio.Event()

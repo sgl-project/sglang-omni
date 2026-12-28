@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from multiprocessing.queues import Queue
+from queue import Queue
 from typing import Literal
 
 import pytest

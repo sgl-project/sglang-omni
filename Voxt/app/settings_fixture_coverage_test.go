@@ -75,7 +75,7 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 	}
 	sectionStates := map[string]bool{
 		"general": state.General != nil, "permissions": state.Permissions != nil,
-		"models": state.Models != nil, "language-models": state.Remote != nil,
+		"models":    state.Models != nil,
 		"audio":     state.Audio != nil,
 		"shortcuts": state.Shortcuts != nil, "appearance": state.Appearance != nil,
 		"privacy": state.Privacy != nil, "storage": state.Storage != nil,
@@ -83,7 +83,9 @@ func checkSettingsDialogFixture(t *testing.T, locale, name string, state *settin
 		"meetings": state.Meeting != nil, "sglive": state.SGLive != nil, "about": state.About != nil,
 	}
 	for id, present := range sectionStates {
-		if want := id == sectionID || id == "general" && sectionID == "languages" || id == "privacy" && sectionID == "storage"; present != want {
+		want := id == sectionID || id == "general" && sectionID == "languages" || id == "privacy" && sectionID == "storage" ||
+			id == "models" && sectionID == "language-models"
+		if present != want {
 			t.Errorf("%s/%s: %s section present=%t, want %t", locale, name, id, present, want)
 		}
 	}

@@ -200,7 +200,6 @@ class Env:
     before_action: Callable[[dict], Awaitable[None]] | None = None
     # What an offline, deterministic page must not do.
     problems: list[str] = field(default_factory=list)
-    confirm_on: str = ""
     identical_resubmits: int | None = None
     identical_chat_sends: int | None = None
 
@@ -244,13 +243,7 @@ class Env:
         """Clicks the middle of the only element that matches, scrolling to it first; times=2 double-clicks."""
         x, y = await self.point(target)
         kind = "double_click" if times == 2 else "click"
-        action = {"action": kind, **grid(x, y), "element": ""}
-        # The gateway need not ask about an ordinary send unless the model marks the click.
-        if self.confirm_on and re.search(
-            self.confirm_on, await self.locate(target).inner_text(), re.IGNORECASE
-        ):
-            action["ask"] = True
-        await self.begin(action)
+        await self.begin({"action": kind, **grid(x, y), "element": ""})
         await self.page.mouse.click(x, y, click_count=times)
         await asyncio.sleep(PAUSE_S)
 
@@ -271,15 +264,6 @@ class Env:
         action = (
             {"action": "enter"} if key == "Enter" else {"action": "key", "key": key}
         )
-        if self.confirm_on and key == "Enter":
-            # In the chat and support forms Enter presses the submit button.
-            label = await self.page.evaluate(
-                """document.activeElement.form?.querySelector(
-                    'button:not([type=button]):not([type=reset]), input[type=submit]'
-                )?.innerText"""
-            )
-            if label and re.search(self.confirm_on, label, re.IGNORECASE):
-                action["ask"] = True
         await self.begin(action)
         await self.page.keyboard.press(key)
         await asyncio.sleep(PAUSE_S)
@@ -379,7 +363,7 @@ async def open_task(browser: Browser, task: Task) -> AsyncIterator[Env]:
     """The task's tabs in a browser context of their own, as the gateway opens them, for a script to drive."""
     context = await browser.new_context(viewport=VIEWPORT, offline=True)
     try:
-        env = Env(context, [await context.new_page()], confirm_on=task.confirm_on)
+        env = Env(context, [await context.new_page()])
         while len(env.pages) < len(task.pages):
             await context.new_page()
         for page, url in zip(env.pages, task.urls):
