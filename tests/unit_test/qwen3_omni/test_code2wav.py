@@ -691,6 +691,8 @@ def test_qwen_code2wav_graph_output_protocol_matches_eager_exactly() -> None:
 
 
 def test_qwen_code2wav_consumes_borrowed_output_under_state_lock() -> None:
+    """Streaming kept each copied waveform alive after publishing its bytes."""
+
     class BorrowedOutputRunner:
         def __init__(self) -> None:
             self.scheduler = None
@@ -741,12 +743,15 @@ def test_qwen_code2wav_consumes_borrowed_output_under_state_lock() -> None:
         )
 
     assert runner.lock_was_held == [True, True]
+    messages = [scheduler.outbox.get_nowait() for _ in range(2)]
     assert [
-        chunk.tolist() for chunk in scheduler.stream_states["req-1"].audio_parts
+        np.frombuffer(message.data["audio_waveform"], dtype=np.float32).tolist()
+        for message in messages
     ] == [
         [1.0, 1.0],
         [2.0, 2.0],
     ]
+    assert not scheduler.stream_states["req-1"].audio_parts
 
 
 def test_qwen_code2wav_replay_error_reaches_base_abort_without_eager_retry() -> None:

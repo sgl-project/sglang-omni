@@ -139,7 +139,7 @@ def test_real_code2wav_pcm_equal(monkeypatch: pytest.MonkeyPatch) -> None:
 
         def decode_stream(
             runner: Code2WavCudaGraphRunner | None, overlap: bool
-        ) -> list[torch.Tensor]:
+        ) -> list[bytes]:
             scheduler = code2wav_scheduler.Code2WavScheduler(
                 model,
                 device="cuda:0",
@@ -148,7 +148,7 @@ def test_real_code2wav_pcm_equal(monkeypatch: pytest.MonkeyPatch) -> None:
                 cuda_graph_runner=runner,
             )
             scheduler.stream_payloads["parity"] = make_qwen_payload(request_id="parity")
-            state = scheduler.get_or_create_stream_state("parity")
+            scheduler.get_or_create_stream_state("parity")
             for index, frame in enumerate(chunk_input[0].T):
                 deliver_code2wav_chunk(
                     scheduler,
@@ -156,7 +156,14 @@ def test_real_code2wav_pcm_equal(monkeypatch: pytest.MonkeyPatch) -> None:
                     StreamItem(index, frame, "talker", metadata={"stream": True}),
                 )
             scheduler.handle_stream_done("parity")
-            return [torch.from_numpy(part.copy()) for part in state.audio_parts]
+            chunks = []
+            while not scheduler.outbox.empty():
+                message = scheduler.outbox.get_nowait()
+                if message.type == "stream":
+                    chunks.append(message.data["audio_waveform"])
+                else:
+                    assert message.type == "result"
+            return chunks
 
         stream_expected = {
             (graph, overlap): decode_stream(eager_runner if graph else None, overlap)
@@ -204,6 +211,4 @@ def test_real_code2wav_pcm_equal(monkeypatch: pytest.MonkeyPatch) -> None:
         for (graph, overlap), chunks in stream_expected.items():
             actual_chunks = decode_stream(fused_runner if graph else None, overlap)
             assert len(actual_chunks) == len(chunks) > 0
-            assert all(
-                torch.equal(actual, pcm) for actual, pcm in zip(actual_chunks, chunks)
-            )
+            assert actual_chunks == chunks

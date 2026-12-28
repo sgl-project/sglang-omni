@@ -1133,6 +1133,8 @@ def test_overlap_sync_scheduler_emits_no_new_event_keys(monkeypatch) -> None:
 
 
 def test_overlap_borrowed_output_copied_before_next_replay(monkeypatch) -> None:
+    """The request kept completed host copies even after streaming the audio."""
+
     class BorrowedOutputRunner:
         def __init__(self) -> None:
             self.static_output = torch.zeros((1, 1, 2), dtype=torch.float32)
@@ -1161,17 +1163,23 @@ def test_overlap_borrowed_output_copied_before_next_replay(monkeypatch) -> None:
     )
     force_pipeline(scheduler, monkeypatch)
     seed(scheduler)
+    events = activate_event_capture(monkeypatch)
     feed(scheduler, "req-1", range(3))
-    state = scheduler.stream_states["req-1"]
+    assert not scheduler.stream_states["req-1"].audio_parts
     scheduler.handle_stream_done("req-1")
 
     # Note (edwardzh): replay N+1 overwrites the static buffer before
     # window N flushes, so this fails if the copy is not launch-ordered.
-    assert [chunk.tolist() for chunk in state.audio_parts] == [
+    assert [
+        np.frombuffer(message[2], dtype=np.float32).tolist()
+        for message in drain_snapshot(scheduler)
+        if message[1] == "stream"
+    ] == [
         [1.0, 1.0],
         [2.0, 2.0],
         [3.0, 3.0],
     ]
+    assert sum(event["event_name"] == "code2wav_first_audio" for event in events) == 1
 
 
 @pytest.mark.accelerator
@@ -1379,7 +1387,10 @@ def test_overlap_gpu_abort_holds_chunks_while_a_queued_window_reads_them() -> No
 
         seed(scheduler, "req-2")
         feed(scheduler, "req-2", range(10), chunks=stage_chunks(device, 10))
-        assert scheduler.stream_states["req-2"].audio_parts
+        assert any(
+            message[:2] == ("req-2", "stream") and message[2]
+            for message in drain_snapshot(scheduler)
+        )
     finally:
         torch.cuda.set_stream(torch.cuda.default_stream(device))
 

@@ -218,6 +218,7 @@ class Code2WavStreamState:
     chunks: list[torch.Tensor] = field(default_factory=list)
     emitted: int = 0
     audio_parts: list[np.ndarray] = field(default_factory=list)
+    has_audio: bool = False
     stream_enabled: bool | None = None
     ready_since: float | None = None
     checked: int = 0
@@ -831,26 +832,26 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
     def keep_audio(
         self, request_id: str, state: Code2WavStreamState, audio: np.ndarray
     ) -> torch.Tensor | None:
-        """Add a window's audio to its request; returns the waveform to stream, if it streams."""
+        """Return a streaming window or keep it for the full waveform."""
         if audio.size == 0:
             return None
         else:
             pass
-        if not state.audio_parts:
+        if not state.has_audio:
             _emit_event(
                 request_id=request_id,
                 stage=None,
                 event_name="code2wav_first_audio",
                 metadata={"samples": int(audio.shape[0])},
             )
+            state.has_audio = True
         else:
             pass
-        state.audio_parts.append(audio)
-        if not state.stream_enabled:
+        if state.stream_enabled:
+            return torch.from_numpy(audio)
+        else:
+            state.audio_parts.append(audio)
             return None
-        else:
-            pass
-        return torch.from_numpy(audio)
 
     def decode_and_emit(
         self, request_id: str, state: Code2WavStreamState
@@ -959,7 +960,7 @@ class Code2WavScheduler(StreamingVocoderBase[Code2WavStreamState, "list[int]"]):
     def final_result_data(
         self, request_id: str, payload: StagePayload, state: Code2WavStreamState
     ) -> dict[str, bytes | list[int] | str | int]:
-        if not state.audio_parts and NO_SPEECH not in payload.data:
+        if not state.has_audio and NO_SPEECH not in payload.data:
             raise RuntimeError(f"code2wav produced no audio for {request_id!r}")
         else:
             pass
